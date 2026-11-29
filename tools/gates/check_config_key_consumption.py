@@ -54,8 +54,12 @@ _NOT_YET_CONSUMED = {
         "含墓碑），缺的是**启动期对已装插件的回扫** —— 已装插件在目录被吊销后"
         "不会在下次启动时被拦下。接线要引入启动期 IO 与缓存失败模式，需单独决策。"
     ),
-    "tuning.adaptive_window": "自适应限流的统计窗口；限流实现改读 tuning 的其他键，此键未接线。",
-    "tuning.adaptive_audit_limit": "同上（自适应审计条数上限），未接线。",
+    "tuning.adaptive_window": (
+        "自适应闭环的信号历史窗口。唯一的消费者是 runtime/auto_pilot.py 的 "
+        "SignalHistory —— 而 AutoPilot **在生产代码里零调用**（只在模块 docstring "
+        "里作为用法示例）。真正在跑的自适应是 live_concurrency.DomainAdmission，"
+        "它用自己的 live_history_window。要接这个键，先决定 AutoPilot 是否还要保留。"
+    ),
     "tuning.adaptive_cooldown_seconds": (
         "自适应降档后的冷却时间。DomainAdmission 里没有「冷却」概念 ——"
         "它每次 observe 都重新按延迟/错误率算，降档可以立刻回升。"

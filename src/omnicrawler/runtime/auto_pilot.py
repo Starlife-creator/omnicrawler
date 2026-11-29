@@ -20,7 +20,13 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from .adaptive_execution import AdaptiveController, Adjustment, RuntimeSignals
+from .adaptive_execution import (
+    ADAPTIVE_AUDIT_LIMIT_DEFAULT,
+    ADAPTIVE_WINDOW_DEFAULT,
+    AdaptiveController,
+    Adjustment,
+    RuntimeSignals,
+)
 
 
 @dataclass
@@ -162,14 +168,22 @@ class AutoPilot:
         min_wait: float = 0.2,
         max_wait: float = 30.0,
         min_disk: int = 536_870_912,  # 512 MB
+        *,
+        window_size: int = ADAPTIVE_WINDOW_DEFAULT,
+        audit_limit: int = ADAPTIVE_AUDIT_LIMIT_DEFAULT,
     ) -> None:
+        # ★ 2026-11-29：``window_size`` / ``audit_limit`` 此前是**写死的 30 与 500**，
+        #   而 ``tuning.adaptive_window``（默认 30）与 ``tuning.adaptive_audit_limit``
+        #   （默认 200）在 config_defaults 里声明、校验器还在管它们的下限 ——
+        #   改配置不会有任何效果。现在由调用方按配置传入。
         self._controller = AdaptiveController(
             enabled=True,
             minimum_concurrency=min_concurrency,
             maximum_concurrency=max_concurrency,
             minimum_free_disk=min_disk,
+            audit_limit=audit_limit,
         )
-        self._history = SignalHistory(window_size=30)
+        self._history = SignalHistory(window_size=max(1, int(window_size)))
         self._state = AutoPilotState()
         self._min_wait = min_wait
         self._max_wait = max_wait

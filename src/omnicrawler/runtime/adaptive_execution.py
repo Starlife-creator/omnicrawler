@@ -26,12 +26,27 @@ class Adjustment:
     upper_bound: Any
 
 
+#: ``tuning.adaptive_*`` 的默认值（与 ``config_defaults`` 一致）。
+#:
+#: ★ 2026-11-29：这两个键此前**零读取点** —— ``adaptive_window: 30`` 与
+#: ``adaptive_audit_limit: 200`` 在 ``config_defaults`` 里声明（校验器还管着
+#: 「不能小于 1」），而 ``AdaptiveController`` 里写死的是 ``[-500:]``，
+#: ``AutoPilot`` 里写死的是 ``SignalHistory(window_size=30)``。改配置毫无效果。
+ADAPTIVE_AUDIT_LIMIT_DEFAULT = 200
+ADAPTIVE_WINDOW_DEFAULT = 30
+
+
 class AdaptiveController:
-    def __init__(self, *, enabled: bool = True, minimum_concurrency: int = 1, maximum_concurrency: int = 8, minimum_free_disk: int = 536_870_912) -> None:
+    def __init__(
+        self, *, enabled: bool = True, minimum_concurrency: int = 1,
+        maximum_concurrency: int = 8, minimum_free_disk: int = 536_870_912,
+        audit_limit: int = ADAPTIVE_AUDIT_LIMIT_DEFAULT,
+    ) -> None:
         self.enabled = enabled
         self.minimum_concurrency = minimum_concurrency
         self.maximum_concurrency = maximum_concurrency
         self.minimum_free_disk = minimum_free_disk
+        self._audit_limit = max(1, int(audit_limit))
         self.audit: list[Adjustment] = []
 
     def propose(self, current: dict[str, Any], signals: RuntimeSignals) -> tuple[Adjustment, ...]:
@@ -53,8 +68,8 @@ class AdaptiveController:
             result.append(Adjustment("ocr", True, False, "PDF文本层质量充分", False, True))
         if signals.free_disk_bytes < self.minimum_free_disk:
             result.append(Adjustment("run_state", "running", "pause", "磁盘低于安全阈值；不会自动删除证据", "pause", "running"))
-        # S2.5.27：audit 有界，不无限增长
-        self.audit = (self.audit + result)[-500:]
+        # S2.5.27：audit 有界，不无限增长（上限由 ``tuning.adaptive_audit_limit`` 决定）
+        self.audit = (self.audit + result)[-self._audit_limit:]
         return tuple(result)
 
     def audit_mapping(self) -> list[dict[str, Any]]:

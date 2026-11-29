@@ -7,7 +7,11 @@ from collections import deque
 from dataclasses import asdict
 from typing import Any
 
-from .adaptive_execution import AdaptiveController, RuntimeSignals
+from .adaptive_execution import (
+    ADAPTIVE_AUDIT_LIMIT_DEFAULT,
+    AdaptiveController,
+    RuntimeSignals,
+)
 
 #: ``tuning.live_*`` 的默认值（与 ``config_defaults`` 一致）。
 #:
@@ -32,12 +36,15 @@ class LiveConcurrency:
         enabled: bool = True,
         history_window: int = LIVE_HISTORY_WINDOW_DEFAULT,
         audit_limit: int = LIVE_AUDIT_LIMIT_DEFAULT,
+        adaptive_audit_limit: int = ADAPTIVE_AUDIT_LIMIT_DEFAULT,
     ) -> None:
         self.maximum = max(1, maximum)
         self.current = self.maximum
         self.enabled = enabled
         self._audit_limit = max(1, int(audit_limit))
-        self._controller = AdaptiveController(maximum_concurrency=self.maximum, minimum_free_disk=0)
+        self._controller = AdaptiveController(
+            maximum_concurrency=self.maximum, minimum_free_disk=0, audit_limit=adaptive_audit_limit
+        )
         self._samples: deque[tuple[float, bool, bool, float]] = deque(maxlen=max(1, int(history_window)))
         self._healthy = 0
         self._healthy_latency: float | None = None
@@ -91,12 +98,18 @@ class DomainAdmission:
         history_window: int = LIVE_HISTORY_WINDOW_DEFAULT,
         audit_limit: int = LIVE_AUDIT_LIMIT_DEFAULT,
         domain_capacity: int = LIVE_DOMAIN_CAPACITY_DEFAULT,
+        adaptive_audit_limit: int = ADAPTIVE_AUDIT_LIMIT_DEFAULT,
     ) -> None:
+        self._adaptive_audit_limit = max(1, int(adaptive_audit_limit))
         self._history_window = max(1, int(history_window))
         self._audit_limit = max(1, int(audit_limit))
         self._domain_capacity = max(1, int(domain_capacity))
         self.global_control = LiveConcurrency(
-            maximum, enabled=enabled, history_window=self._history_window, audit_limit=self._audit_limit
+            maximum,
+            enabled=enabled,
+            history_window=self._history_window,
+            audit_limit=self._audit_limit,
+            adaptive_audit_limit=self._adaptive_audit_limit,
         )
         self.per_domain = max(1, min(maximum, per_domain or maximum))
         self._domains: dict[str, LiveConcurrency] = {}
@@ -132,6 +145,7 @@ class DomainAdmission:
                 enabled=self.enabled,
                 history_window=self._history_window,
                 audit_limit=self._audit_limit,
+                adaptive_audit_limit=self._adaptive_audit_limit,
             ),
         )
         control.observe(latency, failed=failed, rate_limited=rate_limited)
@@ -167,6 +181,9 @@ def admission_from_tuning(config: Any, maximum: int) -> DomainAdmission:
         history_window=int(tuning.get("live_history_window", LIVE_HISTORY_WINDOW_DEFAULT)),
         audit_limit=int(tuning.get("live_audit_limit", LIVE_AUDIT_LIMIT_DEFAULT)),
         domain_capacity=int(tuning.get("live_domain_capacity", LIVE_DOMAIN_CAPACITY_DEFAULT)),
+        # ★ 2026-11-29：``tuning.adaptive_audit_limit`` 此前**零读取点** ——
+        #   ``AdaptiveController`` 里写死 ``[-500:]``，而配置声明的是 200。
+        adaptive_audit_limit=int(tuning.get("adaptive_audit_limit", ADAPTIVE_AUDIT_LIMIT_DEFAULT)),
     )
 
 
