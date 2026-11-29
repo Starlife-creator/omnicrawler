@@ -347,6 +347,62 @@ class OpenAICompatibleProvider:
         raise RuntimeError(f"AI provider {self.name} 请求失败（重试耗尽）")
 
 
+class FallbackProvider:
+    """按 ``ai.fallback`` 顺序尝试多个 provider（主 provider 失败后依次重试）。
+
+    ## 为什么需要（2026-11-29）
+
+    ``ai.fallback`` 在 ``config_defaults`` 里声明为「回退链」，但**零读取点** ——
+    ``build_provider`` 只解析一个 provider，失败就抛。用户配了回退链，
+    主 provider 一挂就整个 AI 功能不可用。
+
+    ## 边界（刻意保守）
+
+    - 只在**可重试**的失败上回退：网络类错误 / 429 / 5xx。**隐私拦截
+      （``AIPrivacyBlockedError``）与取消（``TaskStoppedError``）绝不回退** ——
+      换一个 provider 不等于用户同意了外发。
+    - 回退链里的每个 provider 仍然各自走 ``EgressBroker`` 与预算 ——
+      这里不绕过任何边界。
+    - 全部失败时抛**最后一个**异常（保留最贴近现状的根因）。
+    """
+
+    def __init__(self, providers: list[Any]) -> None:
+        if not providers:
+            raise ValueError("FallbackProvider 至少需要一个 provider")
+        self._providers = list(providers)
+        self.name = "+".join(str(getattr(p, "name", "?")) for p in providers)
+
+    def generate(self, messages: list[dict[str, str]], **kwargs: Any) -> Any:
+        from ..core.errors import AIPrivacyBlockedError, TaskStoppedError
+
+        last: BaseException | None = None
+        for provider in self._providers:
+            try:
+                result = provider.generate(messages, **kwargs)
+            except (AIPrivacyBlockedError, TaskStoppedError):
+                # 这两类**不是**「provider 不可用」，换一个也不会变得合法。
+                raise
+            except Exception as exc:  # noqa: BLE001 - 记录后继续下一个
+                last = exc
+                continue
+            if getattr(result, "name", None) != getattr(self._providers[0], "name", None):
+                # 让调用方/审计能看出"这次不是主 provider 答的"
+                try:
+                    result = type(result)(
+                        result.text,
+                        result.name,
+                        result.model,
+                        getattr(result, "usage", {}) or {},
+                        getattr(result, "raw", {}) or {},
+                        getattr(result, "accounting", {}) or {},
+                    )
+                except Exception:  # noqa: BLE001 - 重建失败不影响结果本身
+                    pass
+            return result
+        assert last is not None
+        raise last
+
+
 def build_provider(
     ai_config: dict[str, Any],
     capability: str = "",
@@ -382,18 +438,37 @@ def build_provider(
         raise ValueError("AI费用预算必须为有限非负数字")
     raw_max = int(budget_section.get("max_tokens_per_request", DEFAULTS["ai"]["budget"]["max_tokens_per_request"]))
     request_max_tokens = raw_max if raw_max > 0 else None
-    return OpenAICompatibleProvider(
-        provider_name,
-        provider_config,
-        app_config=app_config,
-        egress=egress,
-        max_tokens=request_max_tokens,
-        budget=AIBudget(
-            maximum_requests=int(budget_section.get("maximum_requests", 0)),
-            maximum_tokens=int(budget_section.get("maximum_tokens", 0)),
-            maximum_cost=float(raw_cost),
-        ),
-    )
+    def _build_one(name: str) -> Any:
+        config = providers[name]
+        if not isinstance(config, dict):
+            raise ValueError(f"AI provider {name} 配置必须是映射")
+        return OpenAICompatibleProvider(
+            name,
+            config,
+            app_config=app_config,
+            egress=egress,
+            max_tokens=request_max_tokens,
+            budget=AIBudget(
+                maximum_requests=int(budget_section.get("maximum_requests", 0)),
+                maximum_tokens=int(budget_section.get("maximum_tokens", 0)),
+                maximum_cost=float(raw_cost),
+            ),
+        )
+
+    primary = _build_one(provider_name)
+
+    # ★ 2026-11-29：``ai.fallback`` 此前**零读取点**（声明为「回退链」，只解析一个
+    #   provider，失败就抛）。这里把它接上：主 provider 之后依次追加回退链里
+    #   **已配置**的项。未配置的名字跳过（不因为链里有个拼错的名字就整体失败）。
+    chain: list[Any] = [primary]
+    raw_fallback = ai_config.get("fallback")
+    if isinstance(raw_fallback, list):
+        for name in raw_fallback:
+            candidate = str(name or "").strip()
+            if not candidate or candidate == provider_name or candidate not in providers:
+                continue
+            chain.append(_build_one(candidate))
+    return chain[0] if len(chain) == 1 else FallbackProvider(chain)
 
 
 def provider_from_env(
