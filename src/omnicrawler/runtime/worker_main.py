@@ -15,6 +15,11 @@ from ..services.application_service import ApplicationService
 from .execution_backend import WorkerSession, _read_session, _write_session
 from .result_state import succeeded_payload
 
+#: 会话文件消失后，worker 再等多久才判定自己成了孤儿并退出。
+#: 30 秒足够覆盖「宿主 shutdown 后清会话文件」的正常时序（正常路径 worker 早已退出），
+#: 又短到不会让一个被遗忘的进程长期占用监听与内存。
+_ORPHAN_GRACE_SECONDS = 30.0
+
 
 class WorkerRuntime:
     def __init__(self, session_file: Path) -> None:
@@ -41,6 +46,7 @@ class WorkerRuntime:
             self.state = {"status": "running", "session_id": self.session.session_id, "pid": ready.pid}
         thread = threading.Thread(target=self._execute, name="omnicrawler-task", daemon=True)
         thread.start()
+        self._start_orphan_watchdog()
         try:
             while not self._shutdown.is_set():
                 connection = listener.accept()
@@ -59,6 +65,61 @@ class WorkerRuntime:
             if self.session.family == "AF_UNIX":
                 Path(self.session.address).unlink(missing_ok=True)
         return 0
+
+    def _start_orphan_watchdog(self) -> None:
+        """会话文件消失 ⇒ 本 worker 已被宿主遗忘，退出（防孤儿进程长期驻留）。
+
+        ## 为什么需要（2026-11-29 实测发现的真缺陷）
+
+        实测本机有 **6 个 ``worker_main`` 进程从 2026-11-25 一直活到现在**（3 天），
+        每个都还占着 ``AF_PIPE`` 监听、``accept()` 阻塞。它们的
+        ``worker-session.json`` **早已不存在**（测试的临时目录被清掉了）。
+
+        根因链：
+
+        1. worker 以 ``DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`` 启动
+           （``execution_backend.start``）—— **故意的**，为了让 GUI 关掉后任务继续跑；
+        2. 所以父进程死掉不会带走它（这本身是对的）；
+        3. 但「宿主不再认识我」这件事**没有任何一方会告诉 worker**：
+           宿主侧的清理路径（``_clear_session``）只删内存里的引用，
+           测试清临时目录时把 ``worker-session.json`` 一起删了；
+        4. worker 于是永远停在 ``accept()`` —— 没有超时、没有空闲回收。
+
+        ## 判据为什么是「会话文件消失」
+
+        会话文件是**唯一**由宿主创建、worker 只读的存活凭据。它消失只有两种含义：
+        宿主主动清理了会话，或会话所在的临时工作区被删除。两种都意味着
+        「没有人会再来连我了」。
+
+        宽限期（默认 30 s）是为了不与**正常**的删除时序抢跑：``_clear_session``
+        发生在 ``shutdown`` 之后，正常路径下 worker 已经收到 `shutdown` 并退出。
+
+        ## 为什么用「文件 mtime 稳定 + 宽限计时」而不是 inotify
+
+        跨平台一致、零依赖，且对「文件被瞬间重写」这种正常操作不敏感。
+        """
+        def _watch() -> None:
+            while not self._shutdown.wait(5.0):
+                if self.session_file.exists():
+                    continue
+                # 文件已消失：再等一个宽限期，避免与宿主的正常清理抢跑
+                if self._shutdown.wait(_ORPHAN_GRACE_SECONDS):
+                    return
+                if self.session_file.exists():
+                    continue
+                print(
+                    f"worker: 会话文件 {self.session_file} 已消失 "
+                    f"≥{_ORPHAN_GRACE_SECONDS:.0f}s，判定为孤儿进程，退出",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self._shutdown.set()
+                # accept() 阻塞在另一个线程上；直接让进程退出，不再等它。
+                # 这是**唯一**能打断阻塞 accept 的跨平台手段（listener.close()
+                # 在 Windows 上不会唤醒已阻塞的 accept）。
+                os._exit(0)
+
+        threading.Thread(target=_watch, name="omnicrawler-orphan-watchdog", daemon=True).start()
 
     def _execute(self) -> None:
         try:

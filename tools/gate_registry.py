@@ -119,10 +119,22 @@ GATES: tuple[Gate, ...] = (
         ci_note="CI 同步为 src tests tools；纳入 tools 使本地与 CI 完全一致（此前 CI 只查 src tests）。",
     ),
     Gate(
+        # ★ 2026-11-29：从 ``-m mypy src/omnicrawler`` 换成包装器。
+        #
+        # 直接跑 mypy 时，若 ``.mypy_cache/<pyver>/`` 不可写（受限沙箱 /
+        # 只读工作区 / ACL 被改过），它报的是
+        # ``error: INTERNAL ERROR ... sqlite3.OperationalError: unable to open database file``
+        # —— 完全看不出根因是「缓存目录写不进去」，读报告的人会误以为是代码问题。
+        # 包装器先真写一个探针文件探测，不可写就换临时目录并在 stderr 说明。
         name="mypy",
-        args=("-m", "mypy", "src/omnicrawler"),
+        args=("tools/mypy_runner.py", "src/omnicrawler"),
         sets=_STATIC,
-        description="类型检查（与 CI 同一范围）",
+        description="类型检查（与 CI 同一范围；缓存不可写时自动换临时目录）",
+        script="tools/mypy_runner.py",
+        ci_note=(
+            "CI 直接用 -m mypy（工作区可写）；本包装器的价值在**本地受限环境**："
+            "缓存目录不可写时给出可读原因，而不是一段 INTERNAL ERROR。"
+        ),
     ),
     Gate(
         name="templates_validate",
