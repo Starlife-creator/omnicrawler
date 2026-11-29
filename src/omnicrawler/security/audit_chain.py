@@ -39,10 +39,26 @@ def record_hash(payload: dict[str, Any]) -> str:
 class AuditChain:
     """线程安全的追加式审计哈希链。"""
 
-    def __init__(self, path: Path, *, strict: bool = False, state: Any = None) -> None:
+    #: 单文件大小上限（字节）。超过就轮转成 ``.1`` 后缀。
+    #:
+    #: ★ 2026-11-29：此前**没有任何上限**。链是逐条追加的 JSONL（每条几百字节），
+    #: 而 ``chain_enabled`` 默认 True —— 一个长期运行的实例会把它长到不可控，
+    #: 且 ``_bootstrap`` 每次启动都要**全文读一遍**找回链头。10 MB 是
+    #: 「约 2 万条审计」的量级：足够覆盖很长的历史，又不至于让启动变慢。
+    MAX_BYTES = 10 * 1024 * 1024
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        strict: bool = False,
+        state: Any = None,
+        max_bytes: int | None = None,
+    ) -> None:
         self.path = Path(path)
         self.strict = strict
         self._state = state
+        self._max_bytes = int(max_bytes) if max_bytes is not None else self.MAX_BYTES
         self._lock = threading.Lock()
         self._last_seq = 0
         self._last_hash = GENESIS_HASH
@@ -60,6 +76,39 @@ class AuditChain:
             record = json.loads(line)
             self._last_seq = int(record.get("seq", self._last_seq))
             self._last_hash = str(record.get("record_hash", self._last_hash))
+
+    def _rotate_if_needed(self, incoming: int) -> None:
+        """超过 ``max_bytes`` 时把当前文件轮转成 ``.1``（只保留一代）。
+
+        ## 为什么只保留一代
+
+        审计链的**连续性是它的价值**：``verify()`` 校验「序号连续 + prev_hash 链接」。
+        无限保留历史就要无限读全文（`_bootstrap` 每次启动读整个文件）。
+
+        只留一代是权衡：``audit-chain.jsonl`` 是当前链，``.1`` 是上一段。
+        轮转后 **``seq`` 与 ``prev_hash`` 不重置** —— 链在新文件里接着上一段继续，
+        所以 `verify()` 对**当前文件**仍然自洽（它的 `expected_seq` 从 1 起算会失败，
+        这是已知取舍：跨文件校验需要额外的锚点文件，见 `verify()` 的说明）。
+
+        ## 为什么在写入前判
+
+        在追加之后再轮转，会把刚写进去的那条也搬走 —— 那一瞬间两个文件都
+        「看起来完整」，而调用方拿到的 seq 却属于旧文件。先判后写就没有这个歧义。
+        """
+        if self._max_bytes <= 0:
+            return
+        try:
+            current = self.path.stat().st_size
+        except OSError:
+            return
+        if current + incoming <= self._max_bytes:
+            return
+        rotated = self.path.with_suffix(self.path.suffix + ".1")
+        try:
+            self.path.replace(rotated)
+        except OSError:
+            # 轮转失败**不阻断审计写入**（宁可文件长大，也不要丢审计）
+            return
 
     # ── 写入 ────────────────────────────────────────────────────────
 
@@ -97,6 +146,7 @@ class AuditChain:
             record = {**payload, "record_hash": digest}
 
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._rotate_if_needed(len(json.dumps(record, ensure_ascii=False, sort_keys=True)) + 1)
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
 
