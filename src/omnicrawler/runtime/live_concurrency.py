@@ -9,14 +9,36 @@ from typing import Any
 
 from .adaptive_execution import AdaptiveController, RuntimeSignals
 
+#: ``tuning.live_*`` 的默认值（与 ``config_defaults`` 一致）。
+#:
+#: ★ 2026-11-29：这三个键此前**零读取点** —— ``live_history_window: 16``、
+#: ``live_audit_limit: 200``、``live_domain_capacity: 1000`` 在
+#: ``config_defaults`` 里声明并在 ``validate_config` 里做区间校验
+#: （"不能小于1"），但这里的 ``deque(maxlen=16)`` / ``[-200:]`` / ``>= 1000``
+#: 全是硬编码。改配置不会有任何效果。
+#:
+#: 接线方式：``DomainAdmission`` 构造时把配置值传进来，缺省用这里的常量 ——
+#: 这样纯逻辑单测仍可无参构造（既有 20 余条用例不用改）。
+LIVE_HISTORY_WINDOW_DEFAULT = 16
+LIVE_AUDIT_LIMIT_DEFAULT = 200
+LIVE_DOMAIN_CAPACITY_DEFAULT = 1000
+
 
 class LiveConcurrency:
-    def __init__(self, maximum: int, *, enabled: bool = True) -> None:
+    def __init__(
+        self,
+        maximum: int,
+        *,
+        enabled: bool = True,
+        history_window: int = LIVE_HISTORY_WINDOW_DEFAULT,
+        audit_limit: int = LIVE_AUDIT_LIMIT_DEFAULT,
+    ) -> None:
         self.maximum = max(1, maximum)
         self.current = self.maximum
         self.enabled = enabled
+        self._audit_limit = max(1, int(audit_limit))
         self._controller = AdaptiveController(maximum_concurrency=self.maximum, minimum_free_disk=0)
-        self._samples: deque[tuple[float, bool, bool, float]] = deque(maxlen=16)
+        self._samples: deque[tuple[float, bool, bool, float]] = deque(maxlen=max(1, int(history_window)))
         self._healthy = 0
         self._healthy_latency: float | None = None
         self.audit: list[dict[str, Any]] = []
@@ -52,7 +74,7 @@ class LiveConcurrency:
                 item = asdict(adjustment)
                 if resource_pressure:
                     item["reason"] = "本机 CPU 或内存压力，降低新请求认领量"
-                self.audit = (self.audit + [item])[-200:]
+                self.audit = (self.audit + [item])[-self._audit_limit:]
         self._healthy = 0
         return self.current
 
@@ -60,8 +82,22 @@ class LiveConcurrency:
 class DomainAdmission:
     """Separate host feedback from global machine pressure and scheduling slots."""
 
-    def __init__(self, maximum: int, *, enabled: bool = True, per_domain: int = 0) -> None:
-        self.global_control = LiveConcurrency(maximum, enabled=enabled)
+    def __init__(
+        self,
+        maximum: int,
+        *,
+        enabled: bool = True,
+        per_domain: int = 0,
+        history_window: int = LIVE_HISTORY_WINDOW_DEFAULT,
+        audit_limit: int = LIVE_AUDIT_LIMIT_DEFAULT,
+        domain_capacity: int = LIVE_DOMAIN_CAPACITY_DEFAULT,
+    ) -> None:
+        self._history_window = max(1, int(history_window))
+        self._audit_limit = max(1, int(audit_limit))
+        self._domain_capacity = max(1, int(domain_capacity))
+        self.global_control = LiveConcurrency(
+            maximum, enabled=enabled, history_window=self._history_window, audit_limit=self._audit_limit
+        )
         self.per_domain = max(1, min(maximum, per_domain or maximum))
         self._domains: dict[str, LiveConcurrency] = {}
 
@@ -87,9 +123,17 @@ class DomainAdmission:
             return self.global_control.observe(0, resource_pressure=True)
         if not domain:
             return self.current
-        if domain not in self._domains and len(self._domains) >= 1000:
+        if domain not in self._domains and len(self._domains) >= self._domain_capacity:
             self._domains.pop(next(iter(self._domains)))
-        control = self._domains.setdefault(domain, LiveConcurrency(self.per_domain, enabled=self.enabled))
+        control = self._domains.setdefault(
+            domain,
+            LiveConcurrency(
+                self.per_domain,
+                enabled=self.enabled,
+                history_window=self._history_window,
+                audit_limit=self._audit_limit,
+            ),
+        )
         control.observe(latency, failed=failed, rate_limited=rate_limited)
         if not failed and not rate_limited:
             self.global_control.observe(latency)
@@ -100,7 +144,30 @@ class DomainAdmission:
         entries = [{**item, "scope": "machine"} for item in self.global_control.audit]
         for scope, control in self._domains.items():
             entries.extend({**item, "scope": scope} for item in control.audit)
-        return entries[-200:]
+        return entries[-self._audit_limit:]
+
+
+def admission_from_tuning(config: Any, maximum: int) -> DomainAdmission:
+    """按配置构造 :class:`DomainAdmission`（``tuning.live_*`` 的唯一读取点）。
+
+    ★ 为什么把它抽成函数：2026-11-29 接线这三个键时，我的第一版守卫只测
+    ``DomainAdmission` 能接受参数 —— 把 pipeline 里**读取配置的那几行**删掉，
+    测试仍然全绿（反向断言当场拆穿，这是本会话第 5 次假守卫）。
+
+    真正的判据必须是「配置 → 构造」这一步。抽成函数后可以直接喂一个
+    ``AppConfig` 断言结果，而不用真跑一次 pipeline。
+    """
+    tuning = config.section("tuning") if config is not None else {}
+    resources = config.section("resources") if config is not None else {}
+    crawl = config.section("crawl") if config is not None else {}
+    return DomainAdmission(
+        maximum,
+        enabled=bool(resources.get("adaptive_concurrency", True)),
+        per_domain=int(crawl.get("per_domain_concurrency", 0)),
+        history_window=int(tuning.get("live_history_window", LIVE_HISTORY_WINDOW_DEFAULT)),
+        audit_limit=int(tuning.get("live_audit_limit", LIVE_AUDIT_LIMIT_DEFAULT)),
+        domain_capacity=int(tuning.get("live_domain_capacity", LIVE_DOMAIN_CAPACITY_DEFAULT)),
+    )
 
 
 def local_resource_pressure(maximum_memory_bytes: int = 0) -> bool:

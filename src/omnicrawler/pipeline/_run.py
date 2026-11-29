@@ -23,7 +23,7 @@ from ..fetching.domain_semaphore import _resolve_scope
 from ..fetching.streams import collect_sse, collect_websocket
 from ..pipeline_ops.pdf_stage import run_pdf_stage
 from ..plugins.plugin_runtime import prepare_request, transform_record
-from ..runtime.live_concurrency import DomainAdmission, local_resource_pressure
+from ..runtime.live_concurrency import admission_from_tuning, local_resource_pressure
 from ..runtime.resource_profiles import effective_concurrency
 from ..runtime.resources import ResourceLimitError
 from ..security.paths import require_workspace_path
@@ -180,8 +180,12 @@ class _PipelineRun(_PipelineBase):
         if limit < 0:
             raise ValueError(f"max_pages 不能为负数: {limit}")
         concurrency = effective_concurrency(self.config, int(crawl.get("concurrency", 4)))
-        admission = DomainAdmission(concurrency, enabled=self.config.section("resources").get("adaptive_concurrency", True),
-                                    per_domain=int(crawl.get("per_domain_concurrency", 0)))
+        # ★ 2026-11-29：``tuning.live_*`` 三个键此前**零读取点**（``live_concurrency``
+        #   里是硬编码的 16 / 200 / 1000），改配置不会有任何效果。
+        #   映射收进 ``admission_from_tuning`` —— 这样「配置 → 构造」这一步
+        #   可以被直接单测，而不必真跑一次 pipeline（第一版把映射写在这里，
+        #   守卫就测不到它）。
+        admission = admission_from_tuning(self.config, concurrency)
         pressure_checked = 0.0
         resource_pressure = False
         strategy = str(crawl.get("strategy", "bfs"))
