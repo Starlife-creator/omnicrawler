@@ -13,7 +13,7 @@ from typing import Any, TypeVar, overload
 from .._version import __version__
 from ..core.logging_utils import configure_logging
 from ..core.runtime_paths import configure_runtime_environment
-from ..core.utils import atomic_write_text, user_agent
+from ..core.utils import atomic_write_text, parse_key_values, user_agent
 
 # Source installs discover project-local .runtime assets, while frozen builds
 # discover the browser/OCR runtime beside the companion executable.
@@ -824,17 +824,10 @@ def _wizard(output: Path) -> None:
     _json({"created": str(output_path), "next": f"omnicrawler doctor -c {output_path}"})
 
 
-def _key_values(items: list[str], separator: str) -> dict[str, str]:
-    result: dict[str, str] = {}
-    for item in items:
-        if separator not in item:
-            raise ValueError(f"参数必须使用 NAME{separator}VALUE 格式: {item}")
-        key, value = item.split(separator, 1)
-        key = key.strip()
-        if not key:
-            raise ValueError(f"参数名不能为空: {item}")
-        result[key] = value.strip()
-    return result
+#: 兼容别名（``cli/__init__`` 再导出、集成测试直接调用这个名字）。
+#: 实现在 ``core.utils.parse_key_values`` —— 此前 ``commands/template.py``
+#: 有一份逐字节相同的副本，改一处就会漂移（审查记录 audit-20260805 已指出）。
+_key_values = parse_key_values
 
 
 def _run_benchmark(args: argparse.Namespace) -> None:

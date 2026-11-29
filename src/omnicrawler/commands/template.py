@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from ..core.utils import atomic_write, atomic_write_text
+from ..core.utils import atomic_write, atomic_write_text, parse_key_values
 from ..services.config_history import ConfigHistory
 
 # ★ 2026-11-27：`inspect_url` 只在 `inspect` 分支用到，改为**用到时**才导入。
@@ -23,18 +23,10 @@ from ..templates.template_catalog import TemplateProbe, bundled_template_catalog
 from ..templates.template_diff import compare_template_files, merge_template_files
 from ..templates.template_health import TemplatePack, validate_catalog
 
-
-def _key_values(items: list[str], separator: str) -> dict[str, str]:
-    result: dict[str, str] = {}
-    for item in items:
-        if separator not in item:
-            raise ValueError(f"参数必须使用 NAME{separator}VALUE 格式: {item}")
-        key, value = item.split(separator, 1)
-        key = key.strip()
-        if not key:
-            raise ValueError(f"参数名不能为空: {item}")
-        result[key] = value.strip()
-    return result
+#: 兼容别名：既有测试与本模块的调用点用 ``_key_values`` 这个名字。
+#: 实现在 ``core.utils.parse_key_values``（**单一真源**）—— 此前
+#: ``cli/_main.py`` 与这里各有一份逐字节相同的副本，改一处就会漂移。
+_key_values = parse_key_values
 
 
 def execute(

@@ -224,6 +224,32 @@ def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None
     atomic_write(path, text.encode(encoding))
 
 
+def parse_key_values(items: list[str], separator: str) -> dict[str, str]:
+    """把 ``["NAME<sep>VALUE", ...]`` 解析成 dict（CLI 的 ``--header`` / ``--set`` 语法）。
+
+    ★ 2026-11-29：``cli/_main.py`` 与 ``commands/template.py`` 各写过一份**逐字节
+    相同**的实现（审查记录 audit-20260805 早已指出，但一直没合）。
+    两份实现的危险不在重复本身，而在**将来只改一份**：``--header`` 的解析规则
+    是用户可见的 CLI 契约，两边漂移会让「同一条命令在 template 子命令与其它
+    子命令里行为不同」。
+
+    语义保持与原实现完全一致（含错误文案）：
+    - 缺分隔符 ⇒ ``ValueError``；
+    - 参数名为空 ⇒ ``ValueError``；
+    - 值里出现过个分隔符时，**只按第一个切分**（``B=two=parts`` ⇒ ``B: "two=parts"``）。
+    """
+    result: dict[str, str] = {}
+    for item in items:
+        if separator not in item:
+            raise ValueError(f"参数必须使用 NAME{separator}VALUE 格式: {item}")
+        key, value = item.split(separator, 1)
+        key = key.strip()
+        if not key:
+            raise ValueError(f"参数名不能为空: {item}")
+        result[key] = value.strip()
+    return result
+
+
 def json_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 

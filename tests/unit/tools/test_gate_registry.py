@@ -54,6 +54,9 @@ _NON_CHECK_GATE_SCRIPTS = (
     # 采集质量基线：不是 `check_*` 命名（它是可独立运行的基准工具，会产 JSON 报告），
     # 但确实作为 static 门禁被 CI 执行 —— 判据是 4/4 任务满足精确交付契约。
     "benchmarks/benchmark_quality.py",
+    # mypy 门禁的包装器（不是 `check_*` 命名）：缓存目录不可写时换临时目录，
+    # 避免 mypy 报「INTERNAL ERROR + sqlite3.OperationalError」这种看不出根因的红。
+    "mypy_runner.py",
 )
 _SCRIPT_RE = re.compile(
     r"tools/(gates/check_[a-z0-9_]+\.py|"

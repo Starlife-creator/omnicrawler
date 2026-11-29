@@ -61,6 +61,25 @@ _ROOT = Path(__file__).resolve().parents[1]
 _PY_SUFFIXES = (".py",)
 
 
+def _enable_utf8_stdout() -> None:
+    """让输出里的 box-drawing 符号在 GBK 控制台也不炸。
+
+    ★ 实测（2026-11-29）：Windows 默认 cp936 控制台下，**ruff 一旦报出问题**，
+    第 237 行 ``print("\n".join(ruff_problems))`` 会抛 ``UnicodeEncodeError``
+    （ruff 的诊断里含 ``⇒``）—— 于是这个「最便宜的第一道闸」在**真正发现问题时
+    崩掉**，而不是把问题报出来。反向断言里也踩过同一形态（``reverse_assert``）。
+
+    改成 ``errors="replace"``：符号退化成 ``?`` 也比丢结论好。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def _git(*args: str) -> list[str]:
     """跑一条 git 命令，返回非空行。失败返回空列表。"""
     try:
@@ -195,6 +214,7 @@ def _filter_to_paths(lines: list[str], paths: list[Path]) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _enable_utf8_stdout()
     parser = argparse.ArgumentParser(
         description="秒级自检：语法 + ruff + 单文件 mypy",
     )

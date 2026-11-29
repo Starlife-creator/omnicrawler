@@ -400,7 +400,11 @@ def main() -> int:
         default="",
         help=(
             "额外解压这些 edition（逗号分隔）到 --extract-dir 的对应子目录，"
-            "但**不跑完整冒烟**。供 Standard↔Full 能力等价性对账取报告用；"
+            # ★ 2026-11-29：此处原为「Standard↔Full」。``↔``（U+2194）在
+            # cp936 控制台上 ``argparse.print_help()`` 会抛 UnicodeEncodeError ——
+            # **--help 直接崩**，而这个工具在 CI 里正是被 --help 冒烟测的。
+            # 帮助文本是控制台输出，只用 ASCII 能表示的符号。
+            "但**不跑完整冒烟**。供 Standard/Full 能力等价性对账取报告用；"
             "不指定时行为与原来完全一致。"
         ),
     )
