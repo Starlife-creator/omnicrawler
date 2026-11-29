@@ -25,8 +25,18 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[4]  # 工作区根（tests → unit → tools → tests → OmniCrawler → 根）
 _TOOL = _ROOT / "tools" / "workspace_clean.py"
+
+#: 工作区根**不在任何 git 仓库里**，CI 克隆出来的树里根本没有它。
+#: 与仓内其他依赖兄弟仓的用例同一处理（如 test_component_recipe_raw.py）：
+#: 路径不存在就 skip，而不是把一个**本机工作区才有**的前提变成 CI 的红。
+pytestmark = pytest.mark.skipif(
+    not _TOOL.is_file(),
+    reason="需要工作区根的 tools/workspace_clean.py（不在任何 git 仓库里）",
+)
 
 
 def _load():

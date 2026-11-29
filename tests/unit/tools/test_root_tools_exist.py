@@ -23,9 +23,19 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[4]  # 工作区根
 _DOC = _ROOT / "DIRECTORIES.md"
 _TOOLS = _ROOT / "tools"
+
+#: 工作区根**不在任何 git 仓库里**，CI 克隆的树里根本没有
+#: 它，也没有 DIRECTORIES.md。与仓内其他依赖兄弟仓的用例同一处理：
+#: 路径不存在就 skip，而不是把「本机工作区才有」的前提变成 CI 的红。
+pytestmark = pytest.mark.skipif(
+    not (_TOOLS.is_dir() and _DOC.is_file()),
+    reason="需要工作区根的 tools/ 与 DIRECTORIES.md（不在任何 git 仓库里）",
+)
 
 
 def _promised_tool_scripts() -> list[str]:
