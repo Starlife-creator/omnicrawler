@@ -571,14 +571,37 @@ class EgressBroker:
                 "write_failures": self._audit_failures,
             }
 
+    #: 出网审计单文件上限（字节）；超过轮转成 ``.1``。
+    #:
+    #: ★ 2026-11-29：此前与审计链同一个问题 —— **没有任何上限**。出网审计是
+    #: 每条请求一条记录，一次大采集就能写出几十 MB。20 MB 约等于数万条请求，
+    #: 足够事后追溯，又不会让磁盘吃满。
+    AUDIT_MAX_BYTES = 20 * 1024 * 1024
+
+    def _rotate_audit_if_needed(self, incoming: int) -> None:
+        """超过上限时把当前审计文件轮转成 `.1``（只保留一代）。
+
+        轮转失败**不阻断审计写入**：宁可文件长大，也不要丢审计记录 ——
+        与下面 ``OSError`` 分支同一个取舍。
+        """
+        try:
+            if self.audit_path.stat().st_size + incoming <= self.AUDIT_MAX_BYTES:
+                return
+            self.audit_path.replace(self.audit_path.with_suffix(self.audit_path.suffix + ".1"))
+        except OSError:
+            return
+
     def _audit(self, event: str, *, url: str = "", **details: Any) -> None:
         if not self.audit_enabled:
             return
         record = {"timestamp": utcnow(), "event": event, "url": redact_url_for_audit(url), **details}
+        rendered = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
         try:
             self.audit_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._audit_lock, self.audit_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+            with self._audit_lock:
+                self._rotate_audit_if_needed(len(rendered))
+                with self.audit_path.open("a", encoding="utf-8") as handle:
+                    handle.write(rendered)
         except OSError as exc:
             # Network policy and budget enforcement are independent of a local
             # audit sink.  Failing closed here would turn a full log disk into a
