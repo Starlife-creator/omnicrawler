@@ -30,6 +30,25 @@ from .plugin_os_sandbox import E_UNSUPPORTED_ENV, resolve_sandbox_mode
 
 LOGGER = logging.getLogger(__name__)
 
+
+def _redact_child_output(text: str) -> str:
+    """子进程输出在进入异常/审计文本前脱敏（D4.2）。
+
+    ★ 为什么是**函数内导入**：``quality.diagnostics`` 实测约 81 ms，而本模块位于
+    GUI 启动链的插件加载入口上。只有「插件进程意外退出」这一条异常路径会走到这里，
+    为它让每次启动都付 81 ms 不划算。
+
+    ★ 为什么必须有这一步：``stderr_tail`` 的原文会进 ``RuntimeError`` 文本，
+    该文本经 ``pipeline/_run.py`` 写进 run summary、并经
+    ``state_store.add_error()`` 落进 SQLite ``errors.message`` —— 那是 GUI
+    错误对话框与诊断报告的数据源，**不是** 经 ``LOGGER`` 的那条（那条另有
+    ``redact_url`` 兜着）。插件可以往 stderr 打任意内容，包括它自己收到的凭据。
+    """
+    from ..quality.diagnostics import redact_diagnostic_text
+
+    return redact_diagnostic_text(text)
+
+
 ALLOWED_PERMISSIONS = {
     "records:read", "records:write", "artifacts:read", "artifacts:write",
     "responses:read", "responses:payload", "network:scoped", "temp:write",
@@ -352,7 +371,9 @@ class PluginSubprocessSession:
                     stderr_tail = proc.stderr.read()[-500:]
                 except OSError:
                     pass
-            raise RuntimeError(f"插件进程意外退出{f': {stderr_tail}' if stderr_tail else ''}")
+            raise RuntimeError(
+                f"插件进程意外退出{f': {_redact_child_output(stderr_tail)}' if stderr_tail else ''}"
+            )
         value = json.loads(line)
         if not isinstance(value, dict):
             raise ValueError("响应必须是 JSON 对象")

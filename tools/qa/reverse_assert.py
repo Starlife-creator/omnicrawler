@@ -54,6 +54,25 @@ from pathlib import Path
 OK_MARK = "[OK]"
 BAD_MARK = "[FAIL]"
 
+
+def _enable_utf8_stdout() -> None:
+    """让输出里的 ✅ 等符号在 GBK 控制台也不炸。
+
+    ★ 实测（2026-11-29）：Windows 默认 cp936 控制台下，第 3 步打印
+    ``变红 ✅`` 会抛 ``UnicodeEncodeError`` —— 此时**文件已经还原**
+    （在 finally 里），但工具以 traceback 退出、退出码 1，看起来像
+    「反向断言失败」。判据被工具自身的编码缺陷污染，比没有工具更误导。
+
+    改成 ``errors="replace"``：符号退化成 ``?`` 也要把结论打印出来。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
 _ROOT = Path(__file__).resolve().parents[2]
 
 # ★ **每个 tools/ 下的脚本都要这一段**。
@@ -96,6 +115,7 @@ def _tail(text: str, limit: int = 400) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _enable_utf8_stdout()
     parser = argparse.ArgumentParser(
         description="反向断言：破坏源码 ⇒ 测试必须红 ⇒ 还原 ⇒ 必须绿",
     )
