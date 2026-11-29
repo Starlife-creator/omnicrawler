@@ -96,6 +96,46 @@ jobs:
       #   位置在 provenance 之后是**判据要求**：provenance 本身也是发布资产，
       #   提前生成清单会让它落在覆盖范围之外 —— 校验清单漏掉一个真实存在的文件，
       #   是那种"看起来全绿、但证明链缺一环"的静默缺陷。
+      # C-#28：签名状态 fail-closed 登记。
+      #
+      # ★ 2026-11-29：这一步**必须在生成合并校验清单之前**。
+      #   SIGNING-STATUS.json 本身就是发布资产，而清单号称「覆盖全部发布资产」——
+      #   漏掉它就是自相矛盾。实测 v1.2.1：清单 10 条，发布的 13 个资产里有 3 个不在其中
+      #   （SIGNING-STATUS.json + 清单自身 + 它的 .sig）。
+      #   清单不与自身互相引用是合理的；SIGNING-STATUS.json 该被覆盖。
+      - name: 登记签名状态（fail-closed，结论写进发布清单）
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.gpg_private_key }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACTS="$RUNNER_TEMP/artifacts"
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then SIGNED=1; else SIGNED=0; fi
+          python3 - "$ARTIFACTS/SIGNING-STATUS.json" "$SIGNED" <<'PY'
+          import json, pathlib, sys
+          status_path, signed = pathlib.Path(sys.argv[1]), sys.argv[2] == "1"
+          payload = {
+            "schema": 1,
+            "linux_gpg": {
+              "signed": signed,
+              "method": "gpg-detached-armor" if signed else "none",
+              "note": "SHA256SUMS 已 GPG detached 签名，随附 .sig 文件" if signed
+                      else "GPG_PRIVATE_KEY secret 未配置，SHA256SUMS 未签名；请以 SHA-256 校验和核验完整性",
+            },
+            "windows_authenticode": {
+              "signed": False,
+              "method": "none",
+              "note": "未配置 Authenticode 代码签名证书，Windows 便携包未做代码签名",
+            },
+            "macos_developer_id": {
+              "signed": False,
+              "method": "ad-hoc",
+              "note": "仅 ad-hoc 签名，未做 Developer ID 签名与 Apple 公证；首次打开请右键 → 打开",
+            },
+          }
+          status_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+          PY
+
       - name: 生成合并校验清单（覆盖全部发布资产）
         shell: bash
         run: |
@@ -130,10 +170,12 @@ jobs:
         shell: bash
         run: ls -lh "$RUNNER_TEMP/artifacts"
 
-      # C-#28：签名状态 fail-closed 登记。GPG 仅在配置 secret 时执行；无论是否签名，
-      # 都把三平台签名状态写入 SIGNING-STATUS.json 发布清单，未签名显式标注，不再静默跳过。
-      # 注意：secrets 上下文不可用于 if: 条件（工作流解析报错），改在步骤内判断。
-      - name: 登记签名状态并条件执行 GPG 签名（C-#28）
+
+      # ── 上传到 GitHub Release ──────────────────────────────────────
+      # FINAL L2：先组装说明（含 L1 缺席声明），创建 Release 元数据，
+      # 再按文件循环挂载——任何"非预判"上传错误立即硬失败（fail-fast）。
+      # 条件执行 GPG 签名：签的必须是**最终发布的那份**清单，所以排在生成清单之后。
+      - name: 条件执行 GPG 签名（C-#28）
         env:
           GPG_PRIVATE_KEY: ${{ secrets.gpg_private_key }}
           GPG_PASSPHRASE: ${{ secrets.gpg_passphrase }}
@@ -141,9 +183,7 @@ jobs:
         run: |
           set -euo pipefail
           ARTIFACTS="$RUNNER_TEMP/artifacts"
-          SIGNED=0
           if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
-            SIGNED=1
             # 多行 secret 经环境变量传递，用 printf 落文件避免 heredoc 展开问题
             printf '%s' "$GPG_PRIVATE_KEY" > gpg-import.key
             if [ -n "${GPG_PASSPHRASE:-}" ]; then
@@ -169,34 +209,7 @@ jobs:
           else
             echo "未配置 GPG_PRIVATE_KEY secret：SHA256SUMS 不做 GPG 签名，状态已显式登记为未签名。"
           fi
-          python3 - "$ARTIFACTS/SIGNING-STATUS.json" "$SIGNED" <<'PY'
-          import json, pathlib, sys
-          status_path, signed = pathlib.Path(sys.argv[1]), sys.argv[2] == "1"
-          payload = {
-            "schema": 1,
-            "linux_gpg": {
-              "signed": signed,
-              "method": "gpg-detached-armor" if signed else "none",
-              "note": "SHA256SUMS 已 GPG detached 签名，随附 .sig 文件" if signed
-                      else "GPG_PRIVATE_KEY secret 未配置，SHA256SUMS 未签名；请以 SHA-256 校验和核验完整性",
-            },
-            "windows_authenticode": {
-              "signed": False,
-              "method": "none",
-              "note": "未配置 Authenticode 代码签名证书，Windows 便携包未做代码签名",
-            },
-            "macos_developer_id": {
-              "signed": False,
-              "method": "ad-hoc",
-              "note": "仅 ad-hoc 签名，未做 Developer ID 签名与 Apple 公证；首次打开请右键 → 打开",
-            },
-          }
-          status_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-          PY
 
-      # ── 上传到 GitHub Release ──────────────────────────────────────
-      # FINAL L2：先组装说明（含 L1 缺席声明），创建 Release 元数据，
-      # 再按文件循环挂载——任何"非预判"上传错误立即硬失败（fail-fast）。
       - name: 组装发布说明（含缺席声明）
         shell: bash
         run: |

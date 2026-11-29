@@ -211,3 +211,29 @@ def test_signing_doc_does_not_promise_paid_signing() -> None:
     doc = (PROJECT_ROOT / "docs" / "SIGNING.md").read_text(encoding="utf-8")
     for claim in ("已做 Authenticode 签名", "已完成 Apple 公证", "已完成 Developer ID 签名"):
         assert claim not in doc, f"文档声称了未做的签名：{claim}"
+
+def test_signing_status_is_written_before_merged_manifest() -> None:
+    """★ `SIGNING-STATUS.json` 必须在生成合并清单**之前**写好。
+
+    清单自称「覆盖**全部**发布资产」。SIGNING-STATUS.json 本身就是发布资产 ——
+    它在清单之后才生成的话，就不在覆盖范围内。
+
+    实测 v1.2.1 就是这个缺陷：13 个资产里 3 个不在清单中
+    （SIGNING-STATUS.json、清单自身、清单的 .sig）。
+    后两个不与自身互相引用是合理的；第一个不是。
+    """
+    names = _names()
+    status = next(i for i, n in enumerate(names) if "登记签名状态" in n)
+    merged = next(i for i, n in enumerate(names) if "生成合并校验清单" in n)
+    assert status < merged, (
+        f"签名状态（第 {status} 步）必须在合并清单（第 {merged} 步）之前 —— "
+        "否则 SIGNING-STATUS.json 不在清单覆盖范围内"
+    )
+
+
+def test_gpg_signing_runs_after_merged_manifest() -> None:
+    """★ 签名必须在清单生成**之后**：签的必须是最终发布的那份。"""
+    names = _names()
+    merged = next(i for i, n in enumerate(names) if "生成合并校验清单" in n)
+    sign = next(i for i, n in enumerate(names) if "GPG 签名" in n)
+    assert merged < sign, f"签名（第 {sign} 步）必须在清单（第 {merged} 步）之后"
