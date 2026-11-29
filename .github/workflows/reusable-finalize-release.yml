@@ -206,6 +206,30 @@ jobs:
               echo "GPG 签名: $(basename "$checksum").sig"
             done
             rm -f gpg-import.key
+            # ★ 2026-11-29 修正：上面那个 for 循环在 glob **零匹配**时循环体一次都不执行，
+            #   step 照样 exit 0 —— 于是「secret 配了」却「一个 .sig 都没产出」，
+            #   而状态登记只读 secret 是否存在，会写成 signed:true。实测确认：
+            #   glob 无匹配时循环体跳过、退出码 0。
+            #   这里改成**按产出断言**：配了 secret 就必须真有 .sig，否则硬失败。
+            #   宁可让发布停下来，也不要发布一份声称已签名、实际没签的清单。
+            produced=0
+            for checksum in "$ARTIFACTS"/SHA256SUMS*.txt; do
+              [ -e "$checksum" ] || continue
+              if [ ! -s "$checksum.sig" ]; then
+                echo "::error::已配置 GPG_PRIVATE_KEY，但 $checksum 没有产出 .sig"
+                exit 1
+              fi
+              gpg --batch --verify "$checksum.sig" "$checksum" > /dev/null 2>&1 || {
+                echo "::error::签名无法验证: $checksum.sig"
+                exit 1
+              }
+              produced=$((produced + 1))
+            done
+            if [ "$produced" -eq 0 ]; then
+              echo "::error::已配置 GPG_PRIVATE_KEY，但没有任何 SHA256SUMS*.txt 被签名"
+              exit 1
+            fi
+            echo "已签名并验证 $produced 份校验清单"
           else
             echo "未配置 GPG_PRIVATE_KEY secret：SHA256SUMS 不做 GPG 签名，状态已显式登记为未签名。"
           fi

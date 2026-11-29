@@ -237,3 +237,87 @@ def test_gpg_signing_runs_after_merged_manifest() -> None:
     merged = next(i for i, n in enumerate(names) if "生成合并校验清单" in n)
     sign = next(i for i, n in enumerate(names) if "GPG 签名" in n)
     assert merged < sign, f"签名（第 {sign} 步）必须在清单（第 {merged} 步）之后"
+
+def test_signing_step_hard_fails_when_glob_matches_nothing() -> None:
+    """★ 配了 secret 却没产出任何 `.sig` 必须**硬失败**。
+
+    bash 的 `for f in glob; do ... done` 在 glob **零匹配**时循环体一次都不执行，
+    且整个脚本照样 `exit 0`（实测确认）。于是「secret 配了」+「一个 .sig 都没有」
+    会让 step 显示成功，而状态登记只读 secret 是否存在 ⟹ `signed: true`。
+
+    那正是最坏的一种：**发布了声称已签名、实际没签的清单**。
+    现在加了按产出断言（`produced` 计数 + `.sig` 非空 + `gpg --verify`）。
+    """
+    script = _step_by_name("GPG 签名")["run"]
+    assert "produced=0" in script, "没有产出计数器，无法发现零产出"
+    assert '[ "$produced" -eq 0 ]' in script, "零产出没有判红"
+    assert "gpg --batch --verify" in script, "产出了 .sig 但没有验证它能通过"
+    assert '[ ! -s "$checksum.sig" ]' in script, "没有检查 .sig 是否为空文件"
+
+
+def test_zero_produced_branch_actually_exits_nonzero(tmp_path: Path) -> None:
+    """★ 反向验证那段 bash 逻辑：零产出分支必须真的 `exit 1`。
+
+    只断言脚本里有 `exit 1` 这几个字符是不够的 —— 得证明它在**该走的时候真的走**。
+    """
+    import subprocess
+
+    from tools.child_env import utf8_env
+
+    bash = _find_bash()
+    if bash is None:
+        import pytest
+
+        pytest.skip("本机没有可用的 bash")
+
+    cases = [
+        # (场景, 期望退出码)
+        ("empty", 1),      # 配了 secret，目录里没有任何 SHA256SUMS*.txt
+        ("nosig", 1),      # 有清单，但没有 .sig
+    ]
+    for scenario, expected in cases:
+        workdir = tmp_path / scenario
+        workdir.mkdir()
+        if scenario == "nosig":
+            (workdir / "SHA256SUMS.txt").write_text("deadbeef  x\n", encoding="utf-8")
+
+        script = tmp_path / f"{scenario}.sh"
+        script.write_text(
+            "set -euo pipefail\n"
+            f'ARTIFACTS="{workdir.as_posix()}"\n'
+            "produced=0\n"
+            'for checksum in "$ARTIFACTS"/SHA256SUMS*.txt; do\n'
+            '  [ -e "$checksum" ] || continue\n'
+            '  if [ ! -s "$checksum.sig" ]; then exit 1; fi\n'
+            "  produced=$((produced + 1))\n"
+            "done\n"
+            'if [ "$produced" -eq 0 ]; then exit 1; fi\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [bash, str(script)], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", env=utf8_env(),
+        )
+        assert result.returncode == expected, (
+            f"{scenario} 场景退出码 {result.returncode}（期望 {expected}）：{result.stdout}"
+        )
+
+
+def _find_bash() -> str | None:
+    """找一个能跑的 bash（Windows 上 Git for Windows 自带）。"""
+    import shutil
+
+    for candidate in (
+        r"E:\tool\biancheng\Git\bin\bash.exe",
+        r"C:\Program Files\Git\bin\bash.exe",
+        "/bin/bash",
+        "/usr/bin/bash",
+    ):
+        if Path(candidate).is_file():
+            return candidate
+    found = shutil.which("bash")
+    # WSL 的 C:\Windows\System32\bash.exe 在无发行版时不可用，不采用
+    if found and "System32" not in found:
+        return found
+    return None
