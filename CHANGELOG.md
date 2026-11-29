@@ -1,6 +1,34 @@
 # Changelog
 
 ## Unreleased
+## 1.2.1 - 2026-11-29
+
+### 新增
+
+- **Linux GPG 发布签名已启用**：`SHA256SUMS.txt` 现在附带 detached 签名
+  `SHA256SUMS.txt.sig`，公钥随仓库提供（`keys/release-signing.pub.asc`），
+  指纹与验证步骤见 `docs/SIGNING.md`。
+
+### 变更
+
+- **发布资产从 20 个收敛到 14 个**：三份分平台 `SHA256SUMS-<platform>.txt`
+  合并为一份 `SHA256SUMS.txt`（覆盖全部发布资产）；`artifact-size-report-*.json`
+  与 `portable-smoke-*.json` 属 CI 证据，移出发布集（仍保留在 Actions artifacts）。
+- 发布说明重写：逐项说明每个资产是干什么的，不再让用户面对九个看不懂的 json。
+
+### 修复
+
+- 签名 glob 写成 `SHA256SUMS-*.txt`（带横杠），与合并后的 `SHA256SUMS.txt`
+  **一个都匹配不到** —— 配了 secret 也不会产出任何签名。
+- 发布说明脚本在 `set -euo pipefail` 下引用了尚未赋值的 `SIG_SIGNED`，
+  会以 `unbound variable` 中止，整个发布流程卡在最后一步。
+- `generate_checksums` 的覆盖率检查命中第一个平台就 `break`，聚合目录下
+  Windows 的存在会掩盖 Linux/macOS 的缺失。
+- `SKIPPED-<platform>.txt` 曾被写入校验清单，用户会照着哈希一个下不到的文件。
+- `SHA256SUMS-linux.txt` 的核对示例写死了 Windows 包名，照抄必然「文件不存在」。
+- 工作流行尾守卫判据错误：比较工作区行数与 `HEAD` blob 行数，任何合法编辑都会
+  让它变红。改为直接检测孤立 `\r` 与 `\r\r\n` 字节指纹，并补正面验证。
+
 ## 1.2.0 - 2026-11-28
 
 ### 变更

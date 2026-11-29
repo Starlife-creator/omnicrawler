@@ -1,6 +1,6 @@
-# OmniCrawler 1.2.0 配置参考
+# OmniCrawler 1.2.1 配置参考
 
-> 适用版本：1.2.0 · 配置协议：v5 · 维护状态：现行
+> 适用版本：1.2.1 · 配置协议：v5 · 维护状态：现行
 
 配置为 UTF-8 YAML。未知顶层字段会在迁移和 GUI 往返保存时保留。相对路径以配置文件所在项目根目录解析。
 
@@ -230,7 +230,7 @@ SQLite 始终是本地恢复权威；外部后端是记录镜像。`max_errors` 
 - `adaptive_concurrency`：默认 `true`，根据实际延迟、失败/429 和资源压力调节新请求认领量，始终处于 1 与 `crawl.concurrency` 之间；关闭后使用固定上限。不会取消已在途请求，也不会改变 robots、延迟、任务范围或出口预算。
 - `maximum_process_tree_bytes`：默认 `0`，不设置进程树 RSS 压力阈值；正整数提供自适应认领的内存压力参考，不能视为操作系统硬内存上限。缺少资源采样依赖时不伪报零占用。
 
-## egress（1.2.0统一网络出口）
+## egress（1.2.1统一网络出口）
 
 ```yaml
 egress:
@@ -273,7 +273,7 @@ plugins:
   enabled_market_plugins: [site]
   permission_grants:
     site:
-      version: 1.2.0
+      version: 1.2.1
       artifact_sha256: "<64位SHA-256>"
       creator_fingerprint: "<有签名身份时填写>"
       permissions: [network:scoped]
