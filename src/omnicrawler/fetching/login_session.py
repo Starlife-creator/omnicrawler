@@ -63,7 +63,7 @@ from ..security.policy import NetworkTargetPolicy
 from ..security.redaction import redact_url
 from . import session_crypto, session_state
 from .browser_launch import (
-    launch_kwargs,
+    launch_playwright_browser,
     resolve_browser_runtime,
 )
 from .session_lease import session_lease
@@ -217,8 +217,7 @@ class PlaywrightLoginLauncher:
         manager = self._factory() if self._factory is not None else _default_sync_playwright()
         playwright = manager.start()
         try:
-            browser_engine = getattr(playwright, runtime_spec.engine_family, playwright.chromium)
-            browser = browser_engine.launch(**launch_kwargs(runtime_spec, headless=False))
+            browser = launch_playwright_browser(playwright, runtime_spec, headless=False)
             options: dict[str, Any] = {"user_agent": user_agent}
             if storage_state_path.is_file():
                 # U5（§11.8）：与爬取加载同一入口 —— 信封解密 / 旧明文一次性迁移。

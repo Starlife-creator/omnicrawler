@@ -30,7 +30,7 @@ from .browser_data import collect_virtual_items, wait_for_data
 from .browser_engines import run_actions_for_page
 from .browser_guards import strip_cross_origin_credentials
 from .browser_launch import (
-    launch_kwargs,
+    launch_playwright_browser,
     resolve_browser_runtime,
 )
 from .stealth_enhanced import StealthLevel
@@ -121,8 +121,17 @@ class PlaywrightPool:
                 runtime_spec = resolve_browser_runtime(self.config, headless=headless)
                 if not runtime_spec.verify_tls:
                     LOGGER.warning("Playwright 路径 verify_tls=false：TLS 校验已关闭（仅限受控内网站点）")
-                browser_engine = getattr(playwright, runtime_spec.engine_family, playwright.chromium)
-                browser = browser_engine.launch(**launch_kwargs(runtime_spec))
+                # ★ 2026-11-29：这一段此前是 ``getattr(playwright, spec.engine_family,
+                #   playwright.chromium).launch(**launch_kwargs(spec))`` 的**手写副本**，
+                #   而 ``browser_launch.launch_playwright_browser`` 里写着一模一样的两行，
+                #   **零调用者**（全仓 1 处引用 = 它自己的 def）。
+                #
+                #   两份「按 spec 拉起引擎」的实现并存，是典型的「改一处忘另一处」种子：
+                #   将来给 ``launch_kwargs`` 加参数、或给某个引擎族加特殊处理，
+                #   只有一份会被改。
+                #
+                #   合成一份：调用那个已有函数（它本来就是为这个用途写的）。
+                browser = launch_playwright_browser(playwright, runtime_spec)
                 contexts: dict[str, Any] = {}
                 try:
                     while True:
