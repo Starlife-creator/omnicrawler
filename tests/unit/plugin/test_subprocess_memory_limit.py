@@ -109,6 +109,43 @@ def probe_plugin(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def _rlimit_as_is_enforceable() -> bool:
+    """本环境能否真的把 RLIMIT_AS 降下来？
+
+    ★ 为什么需要这个 canary（2026-11-29 CI 连续三轮红的教训）：
+    有些容器 / CI runner 的 RLIMIT_AS **降不动**（seccomp、cgroup 或内核配置），
+    ``setrlimit`` 要么 EINVAL 要么静默无效。那种环境下「断言软上限等于目标值」
+    测的是**宿主能不能设限**，不是**代码有没有把该设的值设上去** ——
+    前者不是本仓能控制的，把它当判据只会让 CI 长期红。
+
+    真正守「代码逻辑」的是 ``test_rlimit_soft_only.py`（假 resource 模块，
+    任何平台都能跑）。这里保留 OS 层实测，但**环境不支持时明确 skip**，
+    并在 skip 原因里写清楚「这不是本仓的缺陷」。
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        import resource
+    except ImportError:
+        return False
+    try:
+        original = resource.getrlimit(resource.RLIMIT_AS)
+        # 试着把软上限降到一个很小的值，看能不能读回来
+        probe = 256 * 1024 * 1024
+        if original[1] != resource.RLIM_INFINITY and original[1] < probe:
+            probe = original[1]
+        resource.setrlimit(resource.RLIMIT_AS, (probe, original[1]))
+        applied = resource.getrlimit(resource.RLIMIT_AS)[0]
+        resource.setrlimit(resource.RLIMIT_AS, original)  # 还原，别影响其他测试
+        return applied == probe
+    except (ValueError, OSError):
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, original)  # type: ignore[possibly-undefined]
+        except (ValueError, OSError):
+            pass
+        return False
+
+
 def test_spawned_child_sees_configured_limit(probe_plugin: Path) -> None:
     """真 spawn 一个子进程，确认它看到的上限是**配置里那个值**而不是默认值。"""
     limit_mb = 640  # 特意选一个不是默认 512 的值
@@ -137,6 +174,11 @@ def test_spawned_child_sees_configured_limit(probe_plugin: Path) -> None:
     #   于是 setrlimit 整体失败、被 ``except: continue`` 静默吞掉 ——
     #   CI 日志里子进程读到 ``2^63-1``（无限），证明**上限根本没生效**。
     #   现在只降软上限（降硬上限没必要，超限分配同样会失败）并读回校验。
+    if not _rlimit_as_is_enforceable():
+        pytest.skip(
+            "本环境无法真正下调 RLIMIT_AS（容器/内核限制）—— 这测的是宿主能力，"
+            "不是本仓代码；代码逻辑由 test_rlimit_soft_only.py 用假 resource 模块覆盖"
+        )
     status = info.get("limit_status") or {}
     assert not status.get("failures"), (
         f"子进程施加资源上限时失败了：{status.get('failures')} —— "
@@ -157,8 +199,8 @@ def test_spawned_child_sees_configured_limit(probe_plugin: Path) -> None:
 
 def test_spawned_child_uses_default_when_unset(probe_plugin: Path) -> None:
     """不传 ``_memory_limit_mb`` 时子进程仍用默认 512 MB（既有行为不回归）。"""
-    if sys.platform == "win32":
-        pytest.skip("Windows 无 resource 模块，默认值由 Job Object 分支承担")
+    if not _rlimit_as_is_enforceable():
+        pytest.skip("本环境无法真正下调 RLIMIT_AS（同 test_spawned_child_sees_configured_limit）")
     session = PluginSubprocessSession(probe_plugin, "mem_probe", timeout_seconds=30)
     try:
         session.start()
