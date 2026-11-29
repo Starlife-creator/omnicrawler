@@ -60,7 +60,6 @@ _NOT_YET_CONSUMED = {
     ),
     "tuning.adaptive_window": "自适应限流的统计窗口；限流实现改读 tuning 的其他键，此键未接线。",
     "tuning.adaptive_audit_limit": "同上（自适应审计条数上限），未接线。",
-    "browser.kernel_family": "浏览器内核族选择；按平台自动判定，此键未接线（模板里有引用）。",
     "ai.fallback": "AI 回退链；AI 模块只读 mode/default_provider，回退顺序写死在代码里。",
     "plugins.subprocess_max_concurrent": (
         "全局并发会话上限。唯一的读取点是 plugin_keepalive.KeepaliveSessionPool ——"

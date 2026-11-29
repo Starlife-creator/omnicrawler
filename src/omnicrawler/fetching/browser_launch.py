@@ -130,8 +130,21 @@ def resolve_browser_runtime(
         if bslot is not None and getattr(bslot, "preferred_id", None):
             active_preferred = str(bslot.preferred_id)
 
+    # ★ 2026-11-29：``browser.kernel_family`` 此前**零读取点**。
+    #
+    # 它在 ``config_defaults`` 里被注释成「用户选的『当前内核』持久化在这里」，
+    # 而 GUI 的「浏览器内核」页把选择写进 **QSettings**（``browser/kernel_family``）
+    # 并 ``emit kernel_selected`` —— 但那个信号**没有任何最终消费者**，
+    # 而本函数（真正决定 launch 哪个引擎的地方）只看 ``provider_id`` / ``engine``。
+    #
+    # 结果：用户在界面上「换了内核」，没有任何一次抓取会用它。
+    #
+    # 这里把 ``kernel_family`` 接进**优先级链**（显式 preferred_id 最高，
+    # 其次配置的 kernel_family，最后 engine）。空串 = auto，行为与修前一致。
+    _kernel_family = str(browser_sec.get("kernel_family") or "").strip().lower()
     target_id = (
         active_preferred
+        or _kernel_family
         or str(browser_sec.get("provider_id") or browser_sec.get("engine") or "playwright")
     ).strip().lower()
 
