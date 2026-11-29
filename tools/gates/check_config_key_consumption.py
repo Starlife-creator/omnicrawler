@@ -56,9 +56,12 @@ _NOT_YET_CONSUMED = {
     ),
     "tuning.adaptive_window": (
         "自适应闭环的信号历史窗口。唯一的消费者是 runtime/auto_pilot.py 的 "
-        "SignalHistory —— 而 AutoPilot **在生产代码里零调用**（只在模块 docstring "
-        "里作为用法示例）。真正在跑的自适应是 live_concurrency.DomainAdmission，"
-        "它用自己的 live_history_window。要接这个键，先决定 AutoPilot 是否还要保留。"
+        "SignalHistory。★ AutoPilot **类**在生产代码里零调用（模块只被 "
+        "omnicrawler/__init__.py 的兼容别名表登记为公开 API，docstring 里的 "
+        "pilot = AutoPilot(config) 是唯一「用法」）。真正在跑的自适应是 "
+        "live_concurrency.DomainAdmission，它用自己的 live_history_window。"
+        "所以这个键**现在没有生效路径**；要先决定 AutoPilot 是否还要保留，"
+        "再谈接不接。"
     ),
     "tuning.adaptive_cooldown_seconds": (
         "自适应降档后的冷却时间。DomainAdmission 里没有「冷却」概念 ——"
