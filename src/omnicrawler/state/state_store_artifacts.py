@@ -23,6 +23,9 @@ class ArtifactsMixin:
     # ---- 宿主契约 ----
     conn: sqlite3.Connection
     _lock: Any
+    #: 审计哈希链（``security.audit_chain.AuditChain``）；None = 只写 SQLite。
+    #: 由 ``attach_audit_chain()`` 注入，见下方说明。
+    _audit_chain: Any
 
     if TYPE_CHECKING:
         @staticmethod
@@ -43,6 +46,19 @@ class ArtifactsMixin:
             headers["If-Modified-Since"] = str(row["last_modified"])
         return headers
 
+    def attach_audit_chain(self, chain: Any) -> None:
+        """挂上审计哈希链（``audit.strict_chain`` 语义的落地点）。
+
+        ★ 为什么是在这里而不是在 ``AuditChain.__init__` 里自己找 StateStore：
+        链是**消费者注入**的，它不认识任务库；否则两个对象相互持有会把
+        ``state`` 的初始化顺序绑死（实测：StateStore 在 Pipeline 构造期创建，
+        而链要读配置，配置在更外层）。
+
+        不挂链时行为与修前**逐字节一致**（只写 SQLite，三个链列留 NULL）——
+        这样既有测试与旧工作区不需要迁移。
+        """
+        self._audit_chain = chain
+
     def add_audit_event(
         self,
         action: str,
@@ -54,11 +70,34 @@ class ArtifactsMixin:
         self._require_run_id(run_id)
         if not action.strip():
             raise ValueError("Audit action cannot be empty")
+        chain = getattr(self, "_audit_chain", None)
+        if chain is None:
+            with self._lock, self.conn:
+                self.conn.execute(
+                    "INSERT INTO audit_events(run_id, action, actor, details_json, created_at) "
+                    "VALUES(?,?,?,?,?)",
+                    (run_id, action, actor, json_text(details or {}), utcnow()),
+                )
+            return
+
+        # 有链：JSONL 追加与 SQLite 插入同源（seq / prev_hash / record_hash 一并落库）。
+        # ★ 用 next_link 而不是 append：append 自己也会 INSERT 一行，那会把每条
+        #   审计写两遍（2026-11-29 拆出 next_link 的直接理由）。
+        link = chain.next_link(
+            run_id=run_id,
+            action=action,
+            actor=actor,
+            event=details or {},
+        )
         with self._lock, self.conn:
             self.conn.execute(
-                "INSERT INTO audit_events(run_id, action, actor, details_json, created_at) "
-                "VALUES(?,?,?,?,?)",
-                (run_id, action, actor, json_text(details or {}), utcnow()),
+                "INSERT INTO audit_events("
+                "run_id, action, actor, details_json, created_at, chain_seq, prev_hash, record_hash"
+                ") VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    run_id, action, actor, json_text(details or {}),
+                    link["timestamp"], link["seq"], link["prev_hash"], link["record_hash"],
+                ),
             )
 
     def save_artifact(self, run_id: str, result: FetchResult, path: Path) -> None:

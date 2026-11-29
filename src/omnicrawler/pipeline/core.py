@@ -4,6 +4,7 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig
@@ -28,6 +29,31 @@ from ._run import _PipelineRun
 from .registry import build_registry
 
 LOGGER = logging.getLogger("omnicrawler")
+
+
+def _attach_audit_chain(state: Any, config: AppConfig) -> None:
+    """按 ``audit.*`` 配置给 StateStore 挂上审计哈希链；失败不阻断采集。"""
+    audit = config.section("audit")
+    if not bool(audit.get("chain_enabled", True)):
+        return
+    attach = getattr(state, "attach_audit_chain", None)
+    if attach is None:
+        return
+    try:
+        from ..security.audit_chain import AuditChain
+
+        chain_path = Path(str(audit.get("chain_path") or "logs/audit-chain.jsonl"))
+        if not chain_path.is_absolute():
+            chain_path = config.root / chain_path
+        chain = AuditChain(
+            chain_path,
+            strict=bool(audit.get("strict_chain", False)),
+        )
+        attach(chain)
+        LOGGER.debug("审计哈希链已挂载: %s", chain_path)
+    except Exception as exc:  # noqa: BLE001 - 链不可用不阻断采集，但必须可见
+        LOGGER.warning("审计哈希链不可用（采集继续，审计只写 SQLite）: %s", exc)
+
 
 
 @dataclass(slots=True)
@@ -105,6 +131,18 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
                 else StateStore(self.workspace / "state.sqlite3")
             )
             self.state = track(state) if self._manage_state else state
+            # ---- A-P2-2：审计哈希链接线（2026-11-29）----
+            #
+            # 此前：``audit.chain_enabled``（默认 True）、``audit.strict_chain``、
+            # ``audit.chain_path`` 三个配置项都在 ``config_defaults`` 里、
+            # 也在 ``validate_config` 里做类型校验，但**代码从未实例化 AuditChain** ——
+            # SQLite 的 chain_seq / prev_hash / record_hash 三列永远是 NULL，
+            # ``logs/audit-chain.jsonl`` 从未生成。配置项存在但无效果，比缺这个功能更糟。
+            #
+            # 失败策略：链不可用 **不阻断采集**（与 ``strict_chain`` 无关 ——
+            # 那个开关管的是「重放校验失败时 fail-closed」，不是「链建不起来要不要停」）。
+            # 链建不起来时保持无链状态并显著告警，行为退回修前。
+            _attach_audit_chain(self.state, config)
             self.registry.bind_plugin_runtime(config=config, state_store=self.state)
             object_store_injected = dependencies.object_store is not None
             object_store = (

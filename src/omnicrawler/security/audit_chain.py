@@ -63,15 +63,25 @@ class AuditChain:
 
     # ── 写入 ────────────────────────────────────────────────────────
 
-    def append(
+    def next_link(
         self,
-        event: dict[str, Any],
         *,
         run_id: str | None = None,
         action: str = "audit",
         actor: str = "audit-chain",
+        event: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """追加一条审计记录，返回落库记录（含 ``seq`` / ``prev_hash`` / ``record_hash``）。"""
+        """把一段审计载荷接到链上，返回 seq / prev_hash / record_hash / timestamp。
+
+        **只推进链头并追加 JSONL，不写 SQLite** —— 给「自己管
+        audit_events 表」的调用方（StateStore.add_audit_event）用：它插入时
+        一并带上这三个链字段，于是 SQLite 与 JSONL 同源，但**不会**重复插入一行。
+
+        ★ 为什么要拆出这个方法（2026-11-29）：AuditChain 此前只有
+        append()，而它自己也往 audit_events 插一行。任何已有写入
+        路径（StateStore.add_audit_event 是唯一漏斗）直接复用 append() 都会
+        **把每条审计写两遍**。拆出 next_link 后，两种消费方式各取所需。
+        """
         with self._lock:
             seq = self._last_seq + 1
             payload: dict[str, Any] = {
@@ -80,7 +90,7 @@ class AuditChain:
                 "run_id": run_id,
                 "action": action,
                 "actor": actor,
-                "event": event,
+                "event": event or {},
                 "prev_hash": self._last_hash,
             }
             digest = record_hash(payload)
@@ -90,24 +100,45 @@ class AuditChain:
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
 
-            if self._state is not None:
-                with self._state._lock, self._state.conn:
-                    self._state.conn.execute(
-                        """
-                        INSERT INTO audit_events(
-                            run_id, action, actor, details_json, created_at,
-                            chain_seq, prev_hash, record_hash
-                        ) VALUES(?,?,?,?,?,?,?,?)
-                        """,
-                        (
-                            run_id, action, actor, json_text(payload),
-                            payload["timestamp"], seq, self._last_hash, digest,
-                        ),
-                    )
-
             self._last_seq = seq
             self._last_hash = digest
-            return record
+            return {
+                "seq": seq,
+                "prev_hash": record["prev_hash"],
+                "record_hash": digest,
+                "timestamp": payload["timestamp"],
+                "payload": payload,
+            }
+
+    def append(
+        self,
+        event: dict[str, Any],
+        *,
+        run_id: str | None = None,
+        action: str = "audit",
+        actor: str = "audit-chain",
+    ) -> dict[str, Any]:
+        """追加一条审计记录（JSONL + SQLite 各一份），返回落库记录。"""
+        link = self.next_link(run_id=run_id, action=action, actor=actor, event=event)
+        payload = link["payload"]
+        digest = link["record_hash"]
+
+        if self._state is not None:
+            with self._state._lock, self._state.conn:
+                self._state.conn.execute(
+                    """
+                    INSERT INTO audit_events(
+                        run_id, action, actor, details_json, created_at,
+                        chain_seq, prev_hash, record_hash
+                    ) VALUES(?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        run_id, action, actor, json_text(payload),
+                        payload["timestamp"], link["seq"], link["prev_hash"], digest,
+                    ),
+                )
+
+        return {**payload, "record_hash": digest}
 
     # ── 重放校验 ──────────────────────────────────────────────────────
 
