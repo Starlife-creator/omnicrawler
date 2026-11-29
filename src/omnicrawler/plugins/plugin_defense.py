@@ -30,6 +30,25 @@ def redact_subprocess_output(text: str) -> str:
     return redact_diagnostic_text(text)
 
 
+def safe_metric(key: str, amount: int = 1) -> None:
+    """累加一条安全指标；**任何异常都吞掉**（遥测绝不影响主流程）。
+
+    ★ 为什么要有这个 facade：打点分布在加载器、沙箱、broker 三处，
+    如果每处都写 ``try/except`` + 已知键白名单，那就是三份重复逻辑，
+    而且任何一处忘了包一层就会让「指标拼写错」变成「插件加载失败」。
+    遥测的价值远低于加载可用性，所以这里是**单向失败**的。
+
+    ★ 键必须来自 ``METRIC_KEYS``：``increment`` 对未知键抛 KeyError，
+    这里捕获后静默 —— 不要在调用点拼字符串猜键名。
+    """
+    try:
+        from .security_metrics import metrics as _metrics
+
+        _metrics().increment(key, amount)
+    except Exception:  # noqa: BLE001 - 遥测失败绝不影响主流程
+        return
+
+
 def assert_no_config_leak(env: dict[str, str]) -> list[str]:
     """配置零透传校验（D4.3）：返回泄漏的 OMNICRAWL_* 键列表（应为空）。"""
     return [key for key in env if key.upper().startswith("OMNICRAWL_") and key != "OMNICRAWL_PLUGIN_SANDBOX"]

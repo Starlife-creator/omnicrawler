@@ -90,3 +90,26 @@ class SecurityMetrics:
     def iter_items(self) -> Iterator[tuple[str, int]]:
         snapshot = self.snapshot()
         return iter(sorted(snapshot.items()))
+
+
+# ---- 进程级单例（H1 接线，2026-11-29）----
+#
+# ★ 为什么需要这一段：``SecurityMetrics`` 从 2026-09 起就有完整实现与 7 条单测，
+# 但**没有任何生产代码实例化它** —— 于是「隔离率」「E_QUOTA 计数」「沙箱失败率」
+# 这些指标永远是 0，而 docs 与 CHANGELOG 都声称它们存在。
+#
+# 单例放在模块级而不是塞进 broker：计数要在**路由裁决**处（``plugin_loader``）
+# 与**沙箱启动**处都打点，而这两处拿不到同一个 broker 实例。模块级单例是唯一
+# 能同时被两处访问的点，且无锁开销（``SecurityMetrics` 自带锁）。
+_METRICS = SecurityMetrics()
+
+
+def metrics() -> SecurityMetrics:
+    """取进程级安全指标单例（诊断/CLI/GUI 共用同一份计数）。"""
+    return _METRICS
+
+
+def reset_metrics() -> None:
+    """重置单例（仅供测试；生产代码不要调用）。"""
+    global _METRICS
+    _METRICS = SecurityMetrics()

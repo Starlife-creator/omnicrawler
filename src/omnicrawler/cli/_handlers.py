@@ -323,10 +323,18 @@ def _run_plugins(args: argparse.Namespace) -> None:
 
         sandbox = probe_sandbox_backend()
         sandbox_ok = bool(sandbox.get("ok"))
+        # ★ 2026-11-29：H1 安全指标此前**零出口** —— ``SecurityMetrics`` 有完整
+        #   实现与 7 条单测，但没有任何生产代码实例化它，``isolation_ratio()``
+        #   恒为 None。这里把本次进程的计数快照挂到 audit 输出上：它正是
+        #   「为什么插件没被隔离」的第一个可查事实。
+        from ..plugins.security_metrics import metrics as _security_metrics
+
         payload = {
             "ok": all(r.ok for r in results) and sandbox_ok,
             "audited": [r.to_dict() for r in results],
             "sandbox": sandbox,
+            "security_metrics": _security_metrics().snapshot(),
+            "isolation_ratio": _security_metrics().isolation_ratio(),
         }
         _json(payload)
         raise SystemExit(0 if payload["ok"] else 1)

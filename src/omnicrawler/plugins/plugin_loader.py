@@ -384,6 +384,17 @@ def _load_local_plugin(
             route.tier,
         )
 
+    # ---- H1：隔离率打点（2026-11-29 接线）----
+    #
+    # ``security_metrics.SecurityMetrics`` 此前零实例化：``isolation_ratio()``
+    # 恒为 None，而文档把它当作「沙箱健康度」的判据。这里在**裁决终态**处计数
+    # （而不是在某个中间分支），保证「一个插件一次加载只算一次」。
+    from .plugin_defense import safe_metric  # noqa: PLC0415 - 叶子模块
+
+    safe_metric(
+        "isolation_subprocess_total" if route.backend == "subprocess" else "isolation_in_process_total"
+    )
+
     # A-P2-4：逃生开关（legacy_in_process 全局回退）命中时落显著审计台账 + 横幅告警。
     if "legacy_in_process" in route.reason:
         registry.escape_hatch_events.append({
