@@ -214,6 +214,10 @@ class _SubprocessSessionHost:
         # （线程安全的一次投递，通常是 Qt 信号的 emit）；None 表示面板缺席。
         self._progress_relay: Any | None = None
         self._session: PluginSubprocessSession | None = None
+        #: ``plugins.session_restart_on_error``（默认 False）：会话崩溃后是否重 spawn 一次。
+        #: 在 ``_ensure`` 里按配置刷新；这里给初值，避免 ``_should_restart_after_failure`
+        #: 在首次 ``call`` 之前被引用时抛 AttributeError。
+        self._restart_on_error = False
         self._broker: CapabilityBroker | None = None
         self._call_lock = threading.RLock()
 
@@ -247,6 +251,8 @@ class _SubprocessSessionHost:
                     self._session._memory_limit_mb = int(plugins_cfg["subprocess_memory_mb"])
                 except (TypeError, ValueError):
                     self._session._memory_limit_mb = None
+            # plugins.session_restart_on_error（默认 False = 不重启，保持确定性）
+            self._restart_on_error = bool(plugins_cfg.get("session_restart_on_error", False))
             self._session.start()
             self._broker = None  # 新建会话必重建 broker（run 依赖可能变化）
         if self._broker is None:
@@ -282,7 +288,49 @@ class _SubprocessSessionHost:
         payload = self._with_run_id(operation, payload)
         with self._call_lock:
             session, broker = self._ensure()
-            return drive_loop(session, broker, operation, payload, timeout_seconds=0)
+            try:
+                return drive_loop(session, broker, operation, payload, timeout_seconds=0)
+            except RuntimeError as exc:
+                if not self._should_restart_after_failure(exc):
+                    raise
+                # ★ 2026-11-29：``plugins.session_restart_on_error`` 此前**零读取点**。
+                #   它在 config_defaults 里声明为「会话崩溃后是否自动重 spawn
+                #   （默认否，保持确定性）」，但适配器从不重启 —— 于是这个键
+                #   其实**无法开启**，注释与实现不一致。
+                #
+                #   现在它在显式配置为 true 时真的会重启**一次**：
+                #   - 只重试一次（不是无限重试，否则崩溃会变成慢循环）；
+                #   - 只对**会话已死**的 E_RESOURCE 重试（协议错误/插件内部异常
+                #     重来一次结果一样，重试只会掩盖根因）；
+                #   - 默认 false ⇒ 行为与修前逐字一致（既有测试不受影响）。
+                self._discard_dead_session()
+                session, broker = self._ensure()
+                return drive_loop(session, broker, operation, payload, timeout_seconds=0)
+
+    def _should_restart_after_failure(self, exc: RuntimeError) -> bool:
+        """是否应该丢掉死会话重来一次。"""
+        if not self._restart_on_error:
+            return False
+        # 只认「会话已经死了」这一类：协议错误 / 插件内部异常重来一次结果一样。
+        message = str(exc)
+        return message.startswith("E_RESOURCE:") and (
+            "意外退出" in message or "会话已终止" in message or "通信失败" in message
+        )
+
+    def _discard_dead_session(self) -> None:
+        """丢掉已死的会话（不调用 ``session.end`` —— 它已经死了，再发帧只会抛）。"""
+        if self._session is not None:
+            try:
+                self._session._kill()  # noqa: SLF001 - 会话已死，直接回收
+            except Exception:  # noqa: BLE001 - 回收失败不该阻断重试
+                pass
+            self._session = None
+        if self._broker is not None:
+            try:
+                self._broker.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._broker = None
 
     def _with_run_id(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         """给**运行期操作**补上本次 run 的标识（issue #74 §6）。

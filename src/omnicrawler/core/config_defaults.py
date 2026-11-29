@@ -304,12 +304,13 @@ DEFAULTS: dict[str, Any] = {
         "subprocess_memory_mb": 512,
         # 全局并发会话上限（N×512MB 资源总和控制；作用于会话）。
         "subprocess_max_concurrent": 4,
-        # ★ 2026-11-29 更正：**当前不生效** —— 适配器**刻意**从不自动重启。
+        # 会话崩溃后是否自动重 spawn（默认否，保持确定性）。
         #
-        # 语义上的「会话崩溃后是否自动重 spawn」与实现相反：任何调用
-        # 超时/崩溃都会 kill 会话，后续调用直接抛 E_RESOURCE，不重 spawn
-        # （plugin_subprocess_adapter 的选择：错误不因重试变不可复现）。
-        # 保留键名是因为「将来是否允许重启」仍是有效问题，只是现在答案是「否，且不可配」。
+        # ★ 2026-11-29 接线：此前这个键**零读取点** —— 适配器从不重启，
+        #   于是它在实现上其实**无法开启**（注释与行为不一致）。
+        #   现在显式配 true 时会真的重启**一次**：只对「会话已死」的
+        #   E_RESOURCE 重试；协议错 / 插件内部异常重来一次结果一样，
+        #   重试只会掩盖根因。
         "session_restart_on_error": False,
         # 插件每日请求/字节配额（E_QUOTA 来源；与 maximum_requests 构成双层量约束）。
         "network_daily_quota": {},

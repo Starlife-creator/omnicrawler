@@ -54,10 +54,6 @@ _NOT_YET_CONSUMED = {
         "含墓碑），缺的是**启动期对已装插件的回扫** —— 已装插件在目录被吊销后"
         "不会在下次启动时被拦下。接线要引入启动期 IO 与缓存失败模式，需单独决策。"
     ),
-    "plugins.session_restart_on_error": (
-        "「会话崩溃后是否自动重 spawn」。当前适配器**刻意**不重启（保持确定性，"
-        "错误不因重试而变得不可复现）。这个键存在会让人以为可以开启。"
-    ),
     "tuning.adaptive_window": "自适应限流的统计窗口；限流实现改读 tuning 的其他键，此键未接线。",
     "tuning.adaptive_audit_limit": "同上（自适应审计条数上限），未接线。",
     "plugins.subprocess_max_concurrent": (
