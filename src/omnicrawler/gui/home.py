@@ -561,13 +561,6 @@ class HomePage(QWidget):
         self.natural_task_ready.emit(compiled)
         self._try_ai_enrich(compiled)
 
-    # 兼容旧快捷入口；统一转入单一创建流程。
-    def _draft_quick(self) -> None:
-        self._create_task()
-
-    def _draft_natural_language(self) -> None:
-        self._create_task()
-
     def _show_mode_dialog(self, request: str) -> None:
         """弹出二选一对话框，让用户选择爬虫还是 PDF 模式。"""
         msg = QMessageBox(self)

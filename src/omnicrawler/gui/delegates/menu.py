@@ -11,6 +11,37 @@ from ._base import _BaseDelegate
 class MenuBuilder(_BaseDelegate):
     """Builds and manages the main window menu bar."""
 
+    def _inspect_current_site(self) -> None:
+        """菜单入口：用当前任务画布里的网址做站点智能识别。
+
+        ★ 2026-11-29：整条识别链路（``main._inspect_site`` →
+        ``config_manager.inspect_site`` → ``SiteInspectionWorker`` →
+        ``on_site_inspected`` 的「套用推荐模板」对话框）**没有任何 GUI 入口** ——
+        ``_inspect_site`` 零调用方。用户只能在 CLI 用
+        ``omnicrawler templates inspect <URL>`` 拿到同样的信息。
+
+        放在 delegate 而不是 MainWindow：主窗口有行数/方法数预算
+        （`check_main_window_size` 会判红），而这段逻辑与菜单职责同层。
+
+        没有网址时给出**可操作的**提示 —— 「点了没反应」会让用户以为功能坏了。
+        """
+        from PySide6.QtWidgets import QMessageBox
+
+        mw = self._mw
+        url = ""
+        canvas = getattr(mw, "_task_canvas", None)
+        edit = getattr(canvas, "_url_edit", None) if canvas is not None else None
+        if edit is not None:
+            url = str(edit.text()).strip()
+        if not url:
+            QMessageBox.information(
+                mw,
+                _("智能识别站点"),
+                _("请先在任务画布的网址框里填入一个完整网址（含 https:// ）。"),
+            )
+            return
+        mw._inspect_site(url)
+
     def setup(self) -> None:
         """Set up the menu bar with all menus and actions."""
         mw = self._mw
@@ -117,6 +148,22 @@ class MenuBuilder(_BaseDelegate):
         recorder_action.setToolTip(_("打开浏览器，正常点击和输入；关闭窗口后自动写入当前配置"))
         recorder_action.triggered.connect(mw._record_browser_actions)
         settings_menu.addAction(recorder_action)
+
+        # ★ 2026-11-29：站点智能识别此前**没有任何 GUI 入口**。
+        #
+        # 整条链路是完整的（``main._inspect_site`` → ``config_manager.inspect_site``
+        # → ``SiteInspectionWorker`` → ``on_site_inspected`` 弹出「页面类型 / CMS /
+        # 分页 / 推荐模板 + 是否套用」的对话框），但**没有任何菜单项、按钮或
+        # 快捷键触发它** ⇒ 用户只能走 CLI 的 ``templates inspect`` 拿到同样的信息。
+        #
+        # 判据：这是「能力齐了、缺一个入口」，接线上比删掉有价值 ——
+        # 删掉等于把「识别页面类型并一键套用推荐模板」这个能力从桌面端拿走。
+        inspect_action = QAction(_("智能识别站点并套用模板..."), mw)
+        inspect_action.setToolTip(
+            _("安全探测当前任务的网址：识别页面类型、CMS、分页线索，并推荐可套用的模板。")
+        )
+        inspect_action.triggered.connect(self._inspect_current_site)
+        settings_menu.addAction(inspect_action)
 
         settings_menu.addSeparator()
         ai_center_action = QAction(_("AI 服务中心..."), mw)
