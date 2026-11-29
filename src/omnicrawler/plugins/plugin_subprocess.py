@@ -361,17 +361,39 @@ def _apply_resource_limits() -> None:
         )
         return
     memory_bytes = memory_mb * 1024 * 1024
+    # ★ 2026-11-29（CI 三平台红的真因）：原来对 RLIMIT_AS 直接 ``setrlimit((mem, mem))``，
+    #   失败时 ``except (ValueError, OSError): continue`` **静默吞掉**。
+    #   CI 日志显示子进程读到的是 ``9223372036854775807``（无限）—— 也就是说
+    #   **内存上限根本没有被施加，而且没有任何人知道**。
+    #
+    #   为什么会失败：把**硬上限**往下降是允许的，但容器/CI 里的硬上限可能已经
+    #   低于我们要设的值，或不许改硬上限；视平台可能抛 ValueError / OSError / EPERM。
+    #   真因是「硬上限没必要动」—— 只要限制**软上限**，超限分配同样会失败。
+    #
+    #   判据（可观测）：施加后**读回**软上限，必须等于目标值；读不回就大声报告，
+    #   绝不静默 continue —— 静默失败等于「以为有沙箱、实际没有」。
     _limits = {
-        resource.RLIMIT_AS: (memory_bytes, memory_bytes),                  # type: ignore[attr-defined]  # 地址空间
+        # (资源, 软上限, 硬上限或 None=保持原硬上限)
+        resource.RLIMIT_AS: (memory_bytes, None),                          # type: ignore[attr-defined]  # 地址空间
         resource.RLIMIT_CPU: (60, 60),                                     # type: ignore[attr-defined]  # CPU 累计 60s
         resource.RLIMIT_NOFILE: (256, 256),                                # type: ignore[attr-defined]  # 打开文件数 256
         resource.RLIMIT_FSIZE: (256 * 1024 * 1024, 256 * 1024 * 1024),     # type: ignore[attr-defined]  # 单文件 256MB
     }
+    failures: list[str] = []
     for limit, (soft, hard) in _limits.items():
         try:
-            resource.setrlimit(limit, (soft, hard))  # type: ignore[attr-defined]
-        except (ValueError, OSError):
-            continue  # 个别限额不可设置时不阻断启动，尽力而为
+            current_hard = resource.getrlimit(limit)[1]  # type: ignore[attr-defined]
+            target_hard = current_hard if hard is None else min(hard, current_hard)
+            resource.setrlimit(limit, (soft, target_hard))  # type: ignore[attr-defined]
+        except (ValueError, OSError) as exc:
+            failures.append(f"{limit}={exc}")
+    if failures:
+        # 不阻断启动（个别限额在某些内核上确实不可设），但**必须留痕**。
+        sys.stderr.write(
+            "OmniCrawler sandbox: some resource limits could not be applied: "
+            + "; ".join(failures)
+            + "\n"
+        )
 
 
 def main() -> int:

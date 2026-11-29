@@ -53,12 +53,19 @@ def _crash_once(session: PluginSubprocessSession) -> str:
 
 
 def test_crash_message_carries_error_code(crashing_plugin: Path) -> None:
-    """必须带 E_RESOURCE 前缀 —— 否则重试判据识别不到这一类。"""
+    """必须带 E_RESOURCE 前缀 —— 否则重试判据识别不到这一类。
+
+    ★ 2026-11-29 CI 三平台红过一次：第一版还断言了 ``"意外退出" in message``，
+    而**读到空行**与**读时抛 OSError** 是两条不同的路径（前者 "意外退出"、
+    后者 "通信失败"），哪一条先发生取决于平台与管道时序。判据不该钉在措辞上 ——
+    真正的不变量是「带 E_RESOURCE 前缀、且不是裸 OSError」。
+    """
     session = PluginSubprocessSession(crashing_plugin, "crasher", timeout_seconds=10)
     try:
         message = _crash_once(session)
         assert message.startswith("E_RESOURCE:"), message[:200]
-        assert "意外退出" in message, message[:200]
+        # 措辞随路径而变（"意外退出" / "通信失败"），两者都是合法崩溃语义。
+        assert "意外退出" in message or "通信失败" in message, message[:200]
     finally:
         session._kill()
 

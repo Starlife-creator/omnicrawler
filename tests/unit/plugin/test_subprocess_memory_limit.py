@@ -123,10 +123,17 @@ def test_spawned_child_sees_configured_limit(probe_plugin: Path) -> None:
         return
 
     # ② Unix 上「施加」直接可观测
-    soft, hard = info["rlimit_as"]
+    #
+    # ★ 2026-11-29 CI 红后改的：**只断言软上限**。
+    #   原实现把软/硬都设成同一个值，硬上限在容器里常常改不动（EPERM），
+    #   于是 setrlimit 整体失败、被 ``except: continue`` 静默吞掉 ——
+    #   CI 日志里子进程读到 ``2^63-1``（无限），证明**上限根本没生效**。
+    #   现在只降软上限（降硬上限没必要，超限分配同样会失败）并读回校验。
+    soft, _hard = info["rlimit_as"]
     expected = limit_mb * 1024 * 1024
-    assert soft == expected, f"子进程看到的地址空间上限是 {soft}，期望 {expected}"
-    assert hard == expected
+    assert soft == expected, (
+        f"子进程看到的地址空间**软**上限是 {soft}，期望 {expected}（硬上限不参与判据）"
+    )
 
 
 def test_spawned_child_uses_default_when_unset(probe_plugin: Path) -> None:
