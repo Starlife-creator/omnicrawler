@@ -299,6 +299,9 @@ jobs:
       # 2026-11-29 一次找出 7 个这类模块（plugin_defense / audit_chain / …），
       # 它们的单测全绿，而文档已经把这些能力当成承诺写给用户了。
       - run: python tools/gates/check_source_wiring.py
+      # 配置键消费：DEFAULTS 里声明的每个键必须有读取点，或登记为「尚未消费」。
+      # 防「配置项存在、校验通过、运行时毫无效果」——那让用户以为安全承诺已生效。
+      - run: python tools/gates/check_config_key_consumption.py
       # 跨仓副本：市场仓内联复制的工具必须与主仓判据等价（防只改一边）
       - run: python tools/gates/check_cross_repo_copies.py
       # install 声明里的 extra 名必须真实存在（补 profiles.toml 管辖范围之外的部分）
@@ -329,7 +332,10 @@ jobs:
       - run: python tools/gates/check_agent_surface_help.py
       # 本地开发工具版本必须与 constraints 一致（防「本地绿、CI 红」）
       - run: python tools/gates/check_local_toolchain_sync.py
-      - run: python -m mypy src/omnicrawler
+      # 走 tools/mypy_runner.py 而不是 -m mypy：缓存目录不可写时（受限沙箱 /
+      # 只读工作区）mypy 报的是 sqlite3.OperationalError 的 INTERNAL ERROR，
+      # 完全看不出根因。包装器真写探针文件探测，不可写就换临时目录并说明。
+      - run: python tools/mypy_runner.py src/omnicrawler
       # 走 tools/builders/build_wheel.py：它先清 build/ 再构建（裸 pip wheel 在同一工作树里
       # 第二次会因 setuptools 复用 build/ 而失败，见 §5.7 / W6.7-⑥）
       - run: python tools/builders/build_wheel.py -w dist

@@ -456,6 +456,19 @@ GATES: tuple[Gate, ...] = (
         ),
     ),
     Gate(
+        name="check_config_key_consumption",
+        args=("tools/gates/check_config_key_consumption.py",),
+        sets=_STATIC,
+        description="config_defaults 的每个键都有读取点，或登记为「尚未消费」",
+        script="tools/gates/check_config_key_consumption.py",
+        ci_note=(
+            "与 check_source_wiring 同族：那条管「模块有没有调用者」，这条管"
+            "「配置键有没有消费者」。2026-11-29 实测 audit.chain_enabled 默认 True、"
+            "在 validate_config 里做类型校验，而 AuditChain 从未被实例化 ——"
+            "配置项存在但无效果，让用户以为某个安全承诺已经生效。"
+        ),
+    ),
+    Gate(
         name="check_source_wiring",
         args=("tools/gates/check_source_wiring.py",),
         sets=_STATIC,
