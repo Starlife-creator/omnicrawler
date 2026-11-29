@@ -341,6 +341,105 @@ def _validate_field_regexes(fields: dict[str, Any]) -> list[str]:
             problems.append(f"extract.fields.{name}: 正则语法错误 {raw!r}（{exc}）")
     return problems
 
+
+def _validate_policy_sections(config: AppConfig, errors: list[str]) -> None:
+    """egress / audit / tuning / browser 四个「策略段」的区间与枚举校验。
+
+    ★ 为什么单独抽出来（2026-11-29）：`validate_config` 一度是 **610 行**的单个函数，
+    同时管顶层段白名单、子键白名单、项目段类型、种子入口、正则是非、egress 预算、
+    审计开关、tuning 阈值、浏览器枚举、分页契约、跨字段判据…每次新增一条校验
+    都要在同一个函数里改，而它的回归只能靠「整函数跑一遍」—— 定位与改动成本最高的一块。
+
+    本函数只承担其中**最独立**的一组：这些校验全部满足三个条件，因此可以无损搬出：
+
+    1. 只**追加** `errors`，不读写 `warnings` / `flag` / `strict`；
+    2. 只读 `config.section(...)`，不依赖任何先前的局部变量；
+    3. 彼此之间无先后依赖（四条段各校验各的）。
+
+    ★ 反过来，**没有**搬走的是有真实耦合的部分：顶层段白名单要先算 `known_sections`
+    再给 `flag` 用；分页与 body 判据要共享 `_source_section`；路径校验要读 `project.root`。
+    把那些也拆开会把「一处判据」变成「三处需要同步的判据」—— 那不是重构，是制造漂移。
+    """
+    egress = config.section("egress")
+    if not isinstance(egress.get("allowed_schemes", []), list):
+        errors.append("egress.allowed_schemes必须是数组")
+    elif not set(map(str, egress.get("allowed_schemes", []))).issubset({"http", "https", "ws", "wss"}):
+        errors.append("egress.allowed_schemes包含不支持的协议")
+    for key in ("allowed_ports", "allowed_domains", "credential_domains", "credential_purposes"):
+        if not isinstance(egress.get(key, []), list):
+            errors.append(f"egress.{key}必须是数组")
+    try:
+        for key in ("maximum_requests", "maximum_bytes", "maximum_concurrency"):
+            if int(egress.get(key, 0)) < 0:
+                errors.append(f"egress.{key}不能为负数")
+        for key in ("maximum_runtime_seconds", "maximum_cost"):
+            if float(egress.get(key, 0)) < 0:
+                errors.append(f"egress.{key}不能为负数")
+    except (TypeError, ValueError):
+        errors.append("egress预算必须是数值")
+    try:
+        if int(egress.get("circuit_failure_threshold", 5)) < 1:
+            errors.append("egress.circuit_failure_threshold必须至少为1")
+        if float(egress.get("circuit_recovery_seconds", 30)) < 0:
+            errors.append("egress.circuit_recovery_seconds不能为负数")
+    except (TypeError, ValueError):
+        errors.append("egress熔断配置必须是数值")
+    if not isinstance(egress.get("allow_unintercepted_selenium", False), bool):
+        errors.append("egress.allow_unintercepted_selenium必须是true或false")
+    if not isinstance(egress.get("experimental_selenium_bidi_guard", False), bool):
+        errors.append("egress.experimental_selenium_bidi_guard必须是true或false")
+    # A-P2-2：审计哈希链开关与严格模式类型校验（严格模式校验失败 fail-closed）。
+    audit = config.section("audit")
+    for _audit_key in ("chain_enabled", "strict_chain"):
+        if not isinstance(audit.get(_audit_key, DEFAULTS["audit"][_audit_key]), bool):
+            errors.append(f"audit.{_audit_key}必须是true或false")
+    if not isinstance(audit.get("chain_path", ""), str) or not str(audit.get("chain_path", "")).strip():
+        errors.append("audit.chain_path不能为空字符串")
+    # A-P3-5：集中阈值 / 权重区间校验（非负数值；轮询上下限 min <= max；窗口 / 容量 >= 1）。
+    tuning = config.section("tuning")
+    weights = tuning.get("review_weights", DEFAULTS["tuning"]["review_weights"])
+    if not isinstance(weights, dict):
+        errors.append("tuning.review_weights必须是映射表")
+    else:
+        for _wkey, _wdefault in DEFAULTS["tuning"]["review_weights"].items():
+            try:
+                if float(weights.get(_wkey, _wdefault)) < 0:
+                    errors.append(f"tuning.review_weights.{_wkey}不能为负数")
+            except (TypeError, ValueError):
+                errors.append(f"tuning.review_weights.{_wkey}必须是非负数")
+    for _tkey, _minimum in (
+        ("adaptive_window", 1), ("adaptive_audit_limit", 1), ("live_history_window", 1),
+        ("live_audit_limit", 1), ("live_domain_capacity", 1),
+    ):
+        try:
+            if int(tuning.get(_tkey, DEFAULTS["tuning"][_tkey])) < _minimum:
+                errors.append(f"tuning.{_tkey}不能小于{_minimum}")
+        except (TypeError, ValueError):
+            errors.append(f"tuning.{_tkey}必须是整数")
+    try:
+        if float(tuning.get("adaptive_cooldown_seconds", DEFAULTS["tuning"]["adaptive_cooldown_seconds"])) < 0:
+            errors.append("tuning.adaptive_cooldown_seconds不能为负数")
+    except (TypeError, ValueError):
+        errors.append("tuning.adaptive_cooldown_seconds必须是数值")
+    try:
+        poll_min = float(tuning.get("run_control_poll_min_seconds", DEFAULTS["tuning"]["run_control_poll_min_seconds"]))
+        poll_max = float(tuning.get("run_control_poll_max_seconds", DEFAULTS["tuning"]["run_control_poll_max_seconds"]))
+        if poll_min < 0 or poll_max < poll_min:
+            errors.append("tuning.run_control_poll 区间非法（min >= 0 且 min <= max）")
+    except (TypeError, ValueError):
+        errors.append("tuning.run_control_poll 必须是数值")
+    if config.section("browser").get("selenium_fallback_engine") not in {"none", "playwright"}:
+        errors.append("browser.selenium_fallback_engine只能是none或playwright")
+    if config.source_kind == "browser" and not config.section("browser").get("engine"):
+        errors.append("browser.engine不能为空")
+    # B5：隐身分级契约——非法值直接报错（确定性判据），运行期不做静默回退
+    _stealth_raw = str(config.section("browser").get("stealth_level", "low")).strip().lower()
+    if _stealth_raw not in {"off", "low", "medium", "high"}:
+        errors.append(
+            f"browser.stealth_level 非法: {_stealth_raw!r}（允许 off/low/medium/high）"
+        )
+
+
 def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[str], list[str]]:
     """校验配置。
 
@@ -607,84 +706,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         errors.append("http.engine只能是urllib或httpx_async")
     if "change-me@" in str(http.get("user_agent", "")):
         warnings.append("请把User-Agent中的联系邮箱改为真实维护者邮箱")
-    egress = config.section("egress")
-    if not isinstance(egress.get("allowed_schemes", []), list):
-        errors.append("egress.allowed_schemes必须是数组")
-    elif not set(map(str, egress.get("allowed_schemes", []))).issubset({"http", "https", "ws", "wss"}):
-        errors.append("egress.allowed_schemes包含不支持的协议")
-    for key in ("allowed_ports", "allowed_domains", "credential_domains", "credential_purposes"):
-        if not isinstance(egress.get(key, []), list):
-            errors.append(f"egress.{key}必须是数组")
-    try:
-        for key in ("maximum_requests", "maximum_bytes", "maximum_concurrency"):
-            if int(egress.get(key, 0)) < 0:
-                errors.append(f"egress.{key}不能为负数")
-        for key in ("maximum_runtime_seconds", "maximum_cost"):
-            if float(egress.get(key, 0)) < 0:
-                errors.append(f"egress.{key}不能为负数")
-    except (TypeError, ValueError):
-        errors.append("egress预算必须是数值")
-    try:
-        if int(egress.get("circuit_failure_threshold", 5)) < 1:
-            errors.append("egress.circuit_failure_threshold必须至少为1")
-        if float(egress.get("circuit_recovery_seconds", 30)) < 0:
-            errors.append("egress.circuit_recovery_seconds不能为负数")
-    except (TypeError, ValueError):
-        errors.append("egress熔断配置必须是数值")
-    if not isinstance(egress.get("allow_unintercepted_selenium", False), bool):
-        errors.append("egress.allow_unintercepted_selenium必须是true或false")
-    if not isinstance(egress.get("experimental_selenium_bidi_guard", False), bool):
-        errors.append("egress.experimental_selenium_bidi_guard必须是true或false")
-    # A-P2-2：审计哈希链开关与严格模式类型校验（严格模式校验失败 fail-closed）。
-    audit = config.section("audit")
-    for _audit_key in ("chain_enabled", "strict_chain"):
-        if not isinstance(audit.get(_audit_key, DEFAULTS["audit"][_audit_key]), bool):
-            errors.append(f"audit.{_audit_key}必须是true或false")
-    if not isinstance(audit.get("chain_path", ""), str) or not str(audit.get("chain_path", "")).strip():
-        errors.append("audit.chain_path不能为空字符串")
-    # A-P3-5：集中阈值 / 权重区间校验（非负数值；轮询上下限 min <= max；窗口 / 容量 >= 1）。
-    tuning = config.section("tuning")
-    weights = tuning.get("review_weights", DEFAULTS["tuning"]["review_weights"])
-    if not isinstance(weights, dict):
-        errors.append("tuning.review_weights必须是映射表")
-    else:
-        for _wkey, _wdefault in DEFAULTS["tuning"]["review_weights"].items():
-            try:
-                if float(weights.get(_wkey, _wdefault)) < 0:
-                    errors.append(f"tuning.review_weights.{_wkey}不能为负数")
-            except (TypeError, ValueError):
-                errors.append(f"tuning.review_weights.{_wkey}必须是非负数")
-    for _tkey, _minimum in (
-        ("adaptive_window", 1), ("adaptive_audit_limit", 1), ("live_history_window", 1),
-        ("live_audit_limit", 1), ("live_domain_capacity", 1),
-    ):
-        try:
-            if int(tuning.get(_tkey, DEFAULTS["tuning"][_tkey])) < _minimum:
-                errors.append(f"tuning.{_tkey}不能小于{_minimum}")
-        except (TypeError, ValueError):
-            errors.append(f"tuning.{_tkey}必须是整数")
-    try:
-        if float(tuning.get("adaptive_cooldown_seconds", DEFAULTS["tuning"]["adaptive_cooldown_seconds"])) < 0:
-            errors.append("tuning.adaptive_cooldown_seconds不能为负数")
-    except (TypeError, ValueError):
-        errors.append("tuning.adaptive_cooldown_seconds必须是数值")
-    try:
-        poll_min = float(tuning.get("run_control_poll_min_seconds", DEFAULTS["tuning"]["run_control_poll_min_seconds"]))
-        poll_max = float(tuning.get("run_control_poll_max_seconds", DEFAULTS["tuning"]["run_control_poll_max_seconds"]))
-        if poll_min < 0 or poll_max < poll_min:
-            errors.append("tuning.run_control_poll 区间非法（min >= 0 且 min <= max）")
-    except (TypeError, ValueError):
-        errors.append("tuning.run_control_poll 必须是数值")
-    if config.section("browser").get("selenium_fallback_engine") not in {"none", "playwright"}:
-        errors.append("browser.selenium_fallback_engine只能是none或playwright")
-    if config.source_kind == "browser" and not config.section("browser").get("engine"):
-        errors.append("browser.engine不能为空")
-    # B5：隐身分级契约——非法值直接报错（确定性判据），运行期不做静默回退
-    _stealth_raw = str(config.section("browser").get("stealth_level", "low")).strip().lower()
-    if _stealth_raw not in {"off", "low", "medium", "high"}:
-        errors.append(
-            f"browser.stealth_level 非法: {_stealth_raw!r}（允许 off/low/medium/high）"
-        )
+    _validate_policy_sections(config, errors)
     # 分页形状由 core.pagination 的契约统一判定与校验（唯一真源）；
     # 这里只负责把结果并入 errors —— 此前核心只校验 type=page，
     # 游标配置缺 next_path 时既不报错也不翻页（静默少采几页）。
