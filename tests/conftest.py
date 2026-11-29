@@ -196,3 +196,67 @@ def _restore_i18n_language():
     finally:
         if isinstance(previous, str) and previous:
             i18n.set_language(previous)
+
+
+#: 会话收尾的「孤儿 worker」守卫。
+#:
+#: 为什么需要（2026-11-29 实测）：本机有 6 个 ``omnicrawler.runtime.worker_main` 进程
+#: 从 2026-11-25 一直活到 11-29，每个仍阻塞在 ``accept()``，而它们的
+#: ``worker-session.json`` 早已随测试临时目录被删。根因是 worker 以
+#: ``DETACHED_PROCESS`` 故意脱钩（GUI 关掉后任务要继续），却没有任何一方
+#: 告诉它「宿主已经不认识你了」。
+#:
+#: 生产侧已修（``worker_main._start_orphan_watchdog``）；这里是**测试侧的反向守卫**：
+#: 整轮跑完之后，本机不应留着**会话文件已消失**的 worker —— 那正是「孤儿」的
+#: 确定性判据（用户手动开着的 worker 有会话文件，不会误伤）。
+#:
+#: 只打印、不判红：进程残留的真实归属（用户 vs 测试）无法在收尾时确定，
+#: 而「测试因为机器上另有一个进程而失败」是更糟的判据。要判红请用
+#: ``OMNICRAWLER_STRICT_PROCESS_LEAK_CHECK=1``。
+def pytest_sessionfinish(session, exitstatus) -> None:
+    import subprocess
+
+    if os.environ.get("OMNICRAWLER_SKIP_PROCESS_LEAK_CHECK") == "1":
+        return
+    try:
+        if os.name == "nt":
+            completed = subprocess.run(
+                [
+                    "powershell", "-NoProfile", "-Command",
+                    "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+                    "Where-Object { $_.CommandLine -like '*worker_main*' } | "
+                    "ForEach-Object { $_.CommandLine }",
+                ],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            )
+        else:
+            completed = subprocess.run(
+                ["pgrep", "-af", "omnicrawler.runtime.worker_main"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            )
+    except (OSError, subprocess.SubprocessError):
+        return  # 探测失败不阻断测试套件
+
+    orphans: list[str] = []
+    for line in (completed.stdout or "").splitlines():
+        if "worker_main" not in line or "--session" not in line:
+            continue
+        session_file = line.rsplit("--session", 1)[-1].strip().strip('"')
+        if session_file and not Path(session_file).exists():
+            orphans.append(session_file)
+    if not orphans:
+        return
+    message = (
+        "运行期残留 worker（会话文件已消失，但它们仍在跑）：\n  "
+        + "\n  ".join(orphans[:5])
+        + "\n  生产侧的会话文件看门狗最多需要 30s 让它们退出；"
+        "若长期存在说明看门狗没生效（见 tests/unit/runtime/test_worker_orphan_watchdog.py）。"
+    )
+    if os.environ.get("OMNICRAWLER_STRICT_PROCESS_LEAK_CHECK") == "1":
+        import pytest as _pytest
+
+        _pytest.fail(message)
+    else:
+        print("\n[worker 孤儿] " + message)
