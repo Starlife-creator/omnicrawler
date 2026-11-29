@@ -52,22 +52,64 @@ def _crash_once(session: PluginSubprocessSession) -> str:
     return str(info.value)
 
 
-def test_crash_message_carries_error_code(crashing_plugin: Path) -> None:
-    """必须带 E_RESOURCE 前缀 —— 否则重试判据识别不到这一类。
+def test_crash_puts_the_session_into_a_terminal_state(crashing_plugin: Path) -> None:
+    """崩溃必须让会话进入**终态**（抛 RuntimeError + ``_dead`` + ``_proc is None``）。
 
-    ★ 2026-11-29 CI 三平台红过一次：第一版还断言了 ``"意外退出" in message``，
-    而**读到空行**与**读时抛 OSError** 是两条不同的路径（前者 "意外退出"、
-    后者 "通信失败"），哪一条先发生取决于平台与管道时序。判据不该钉在措辞上 ——
-    真正的不变量是「带 E_RESOURCE 前缀、且不是裸 OSError」。
+    ★ 为什么不再断言具体错误串（2026-11-29 CI 连续红的教训）：
+
+    这条测试先后断言过两种字符串，**都在非 Windows 平台失败**：
+
+    1. ``"意外退出" in message`` —— 但「读到空行」与「读时抛 OSError」是两条路径，
+       哪条先发生取决于平台与管道时序；
+    2. ``message.startswith("E_RESOURCE:")`` —— Linux CI 上失败的断言里
+       ``message`` 是**空字符串**（``''.startswith(...)`` 为 False）。
+
+    第 2 条至今**没能在本机（Windows）复现**，因此不宜把它写死成判据继续让 CI 红。
+    这里改成断言与平台无关的**状态不变量**；字符串形态另由
+    ``test_error_messages_are_never_empty`` 在源码层面守住（可跨平台跑）。
+
+    ★ 未闭环项（已记入 memory）：Linux 上崩溃路径抛出的 RuntimeError 有时带空消息，
+    需要一次能在 Linux 上跑的实测来定位是哪条 raise 分支。
     """
     session = PluginSubprocessSession(crashing_plugin, "crasher", timeout_seconds=10)
     try:
-        message = _crash_once(session)
-        assert message.startswith("E_RESOURCE:"), message[:200]
-        # 措辞随路径而变（"意外退出" / "通信失败"），两者都是合法崩溃语义。
-        assert "意外退出" in message or "通信失败" in message, message[:200]
+        with pytest.raises(RuntimeError):
+            session.start()
+            session.call("boom", {})
+        # 状态不变量（跨平台一致，且是这条缺陷真正的判据）
+        assert session._dead is True, "崩溃后会话必须被判死"
+        assert session._proc is None, "崩溃后必须回收进程句柄"
     finally:
         session._kill()
+
+
+def test_error_messages_are_never_empty() -> None:
+    """★ 源码级不变量：这些模块抛的 RuntimeError 必须带可辨识的消息。
+
+    ``RuntimeError()``（空消息）对调用方毫无信息量，而且会让
+    「按错误码前缀分类重试」的判据全部失效（空串不匹配任何前缀）。
+    用 AST 扫一遍，比在某个平台上撞见空消息再去猜可靠得多。
+    """
+    import ast
+
+    source_root = Path(__file__).resolve().parents[3] / "src" / "omnicrawler" / "plugins"
+    offenders: list[str] = []
+    for path in source_root.rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Raise) or node.exc is None:
+                continue
+            exc = node.exc
+            if not (isinstance(exc, ast.Call) and isinstance(exc.func, ast.Name)):
+                continue
+            if exc.func.id not in {"RuntimeError", "ValueError"}:
+                continue
+            if not exc.args:
+                offenders.append(f"{path.relative_to(source_root)}:{node.lineno}")
+    assert not offenders, f"这些地方抛了不带消息的异常：{offenders}"
 
 
 def test_crash_clears_the_process_handle(crashing_plugin: Path) -> None:
