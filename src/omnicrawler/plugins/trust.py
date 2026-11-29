@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -260,6 +261,7 @@ def verify_plugin_trust(
     trusted: TrustedUserList,
     *,
     plugin_bytes: bytes | None = None,
+    extra_trust_sources: Sequence[str] = (),
 ) -> TrustDecision:
     """评估插件目录的信任等级（fail-closed：任何签名验证失败都降级）。
 
@@ -270,6 +272,17 @@ def verify_plugin_trust(
     信任根未配置时跳过维护者层级，但仍评估创作者层级——创作者公钥在
     ``creator.identity`` 内自带，不依赖信任根，因此本地插件在无信任根
     环境下也能完成身份验证与作者展示。
+
+    ``extra_trust_sources``（对应配置 ``plugins.trust_roots``）：**额外**的
+    维护者信任根，用于「企业私有市场 / 自建根」场景。语义是**并集**而不是
+    替换 —— 主信任根始终参与评估，额外根只会**增加**可被信任的维护者。
+
+    ★ 2026-11-29 接线：这个配置键此前零读取点（声明了「额外信任根公钥列表」，
+    但没有任何代码消费它）。把它接上而不是删掉，是因为它对应的场景真实存在
+    （自建市场用自己的根签名），而删键会让用户以为「本应用不支持私有市场」。
+    额外根解析失败时**逐条告警并跳过**，不 fail-closed —— 与主根不同：主根
+    失败意味着「整个市场层级不可用」，而额外根只是「某个自建源不可用」，
+    不应该因此拒载主根签名的插件。
     """
     plugin_path = plugin_dir / "plugin.py"
     if not plugin_path.is_file():
@@ -317,6 +330,31 @@ def verify_plugin_trust(
             LOGGER.info("维护者签名文件不存在，检查创作者签名: %s", plugin_dir)
         else:
             LOGGER.warning("维护者签名验签失败，检查创作者签名: %s", plugin_dir)
+
+    # 层级 1b：**额外**信任根（plugins.trust_roots；企业私有市场 / 自建根）
+    #
+    # 与主根的区别只在失败策略：主根加载失败 ⇒ 整个维护者层级不可用（告警 +
+    # trust_root_available=False，市场来源会被拒）；额外根失败 ⇒ **逐条跳过**，
+    # 因为那只是某一个自建源不可用，不该拖垮主根签名插件的加载。
+    if extra_trust_sources:
+        sig_path = plugin_dir / "plugin.py.sig"
+        for extra_source in extra_trust_sources:
+            if not extra_source:
+                continue
+            try:
+                extra_root = signing.load_public_key(extra_source)
+            except (ValueError, TypeError, OSError) as exc:
+                LOGGER.warning(
+                    "额外信任根加载失败，跳过: %s（%s）", extra_source, exc
+                )
+                continue
+            if _verify_sig_file(plugin_bytes, sig_path, extra_root):
+                return TrustDecision(
+                    TrustLevel.MaintainerSigned,
+                    f"plugin.py.sig 通过额外信任根验签（{extra_source}）",
+                    verified_bytes=plugin_bytes,
+                    trust_root_available=True,
+                )
 
     # 层级 2：创作者签名 + 信任列表（不依赖信任根）
     creator = _load_creator_identity(plugin_dir)

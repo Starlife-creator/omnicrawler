@@ -49,10 +49,6 @@ if str(_ROOT) not in sys.path:
 #: 已声明但**尚未被消费**的键：值是「它现在到底是干什么的」。
 #: 每一条都必须能让读者判断「这算不算缺陷」。不写原因的登记等于没登记。
 _NOT_YET_CONSUMED = {
-    "plugins.trust_roots": (
-        "企业自建市场的额外信任根。签名校验目前只读 plugins.trust_public_key "
-        "（单根）；多根合成需要先定义「多根时的信任语义」，属规则变更，未做。"
-    ),
     "plugins.revocation_check": (
         "启动时拉 catalog 检查已装插件是否被吊销。吊销判定在 catalog 层已实现，"
         "但**启动期**自动检查没有接线（当前只在显式刷新目录时判）。"

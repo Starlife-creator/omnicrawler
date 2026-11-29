@@ -68,6 +68,20 @@ def _verify_plugin_signature(
     trust_source = ""
     if config is not None and config.plugin_trust_public_key:
         trust_source = _resolve_trust_root(config, config.plugin_trust_public_key)
+    # plugins.trust_roots（企业私有市场 / 自建根）：逐条解析成 PEM 文本。
+    # ★ 2026-11-29：这个键此前**零读取点** —— 声明了「额外信任根公钥列表」，
+    #   但没有任何代码消费它。解析失败的条目在这里就被跳过并告警，交由
+    #   ``verify_plugin_trust` 只评估能加载的那几条。
+    extra_trust_sources: tuple[str, ...] = ()
+    if config is not None:
+        plugins_section = config.section("plugins")
+        declared_roots = plugins_section.get("trust_roots", [])
+        if isinstance(declared_roots, list):
+            extra_trust_sources = tuple(
+                _resolve_trust_root(config, str(item))
+                for item in declared_roots
+                if str(item).strip()
+            )
     if path.name != "plugin.py":
         # 单文件形态（开发期工具）：仅支持信任根对 <file>.sig 的验签（旧行为）。
         ok, reason = signing.verify_plugin(path, trust_source)
@@ -88,6 +102,7 @@ def _verify_plugin_signature(
         trust_source,
         trust_model.TrustedUserList(),
         plugin_bytes=plugin_bytes,
+        extra_trust_sources=extra_trust_sources,
     )
     level = decision.level
     if is_market:
