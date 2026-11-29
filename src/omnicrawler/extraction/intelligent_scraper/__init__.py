@@ -1425,46 +1425,18 @@ def _analysis_browser_reason(result: Any) -> str:
     return ""
 
 
-def _build_probe_config(url: str) -> Any:
-    """为自动分析构造一份最小可用的 AppConfig（不写盘、只读）。"""
-    from omnicrawler.core.config import AppConfig
-
-    root = Path.cwd()
-    raw: dict[str, Any] = {
-        "project": {"name": "auto_analyze", "workspace": "work/auto_analyze"},
-        "source": {"kind": "browser", "seeds": [url]},
-        "crawl": {"max_pages": 1},
-        "http": {"user_agent": user_agent("+bot"), "respect_robots": True, "delay_seconds": 0.2},
-        "browser": {"engine": "playwright", "headless": True},
-        "extract": {"mode": "html", "fields": {}},
-        "outputs": {"jsonl": False, "csv": False, "xlsx": False},
-    }
-    return AppConfig(root / ".omnicrawler-auto-analyze.yaml", root, raw, root / "work" / "auto_analyze")
-
-
-def _fetch_html(url: str) -> tuple[str, str]:
-    """抓取单页供自动分析，返回 ``(文本, content_type)``。
-
-    抓取顺序（2026-09-12 改造：自有栈优先）：
-      1. 产品自有 HTTP 栈（``HTTPFetcher``）——快，静态页与 API 首选
-      2. 产品自有浏览器栈（``BrowserFetcher`` + Playwright）——渲染 JS
-
-    旧实现**只**依赖可选的第三方 crawl4ai 抓取。它在本机对
-    news.ycombinator.com、scrapethissite.com、the-internet.herokuapp.com、
-    webscraper.io、demo.opencart.com、pixelscan.net、browserscan.net 等
-    站点稳定抛 ACS-GOTO 导航错误，而错误被吞掉：命令退出码 0、不产出任何文件、
-    用户只看到一屏第三方库的源码堆栈。自有栈是产品承诺的"本地自主"路径，
-    理应是一等公民而非依赖外部库。
-    """
-    from omnicrawler.extraction.extractors import decode_body
-    from omnicrawler.fetching.page_probe import fetch_analysis_page
-
-    result, _rendered, error = fetch_analysis_page(url, browser_reason=_analysis_browser_reason)
-    if error:
-        raise RuntimeError(error)
-    if result.status >= 400:
-        raise RuntimeError(f"页面获取失败：HTTP {result.status}")
-    return decode_body(result), result.content_type
+# ★ 2026-11-29 删除了两个零调用方函数，保留它们的结论：
+#
+# 1) _build_probe_config(url)：为自动分析构造最小 AppConfig。真正的构造
+#    在 sources/site_inspector.py 与 GUI worker 里各自完成，这里那份是重复实现。
+#
+# 2) _fetch_html(url)：抓单页供自动分析。旧实现只依赖可选第三方
+#    crawl4ai，在本机对 news.ycombinator.com / scrapethissite.com /
+#    webscraper.io / demo.opencart.com / pixelscan.net 等站点稳定抛
+#    ACS-GOTO 导航错误，而错误被吞掉：命令退出码 0、不产出任何文件、
+#    用户只看到一屏第三方库源码堆栈。改造后被 sources/site_inspector.py
+#    的 fetch_analysis_page 取代 —— 自有 HTTP/浏览器栈是一等公民，这条结论仍然成立
+#    （见 fetching/page_probe.py 的模块说明）。
 
 
 def _fetch_rendered(url: str) -> str:
