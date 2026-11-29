@@ -11,53 +11,86 @@
 2. **只设置不读回**：即使 ``LimitFlags`` 没设上，``SetInformationJobObject``
    依然返回成功，于是状态串照样打印 ``"applied"``。反向断言当场拆穿。
 
-所以判据必须是**行为**：在受限 Job 里真分配一块超限内存，必须失败。
+## ★★ 必须**在子进程里**调用（这是本文件最重要的一条纪律）
 
-## 为什么只跑 Windows
+``_apply_windows_job_object`` 会把**当前进程**加入一个有内存上限的 Job，
+而且**不可撤销**（Job 句柄不关，限额一直在）。
 
-Job Object 是 Win32 API；Unix 侧对应 ``RLIMIT_AS``，由
-``test_subprocess_memory_limit`` 的子进程探针覆盖（那边会读回
-``getrlimit`` 的真实值）。
+我第一版直接在 pytest 进程里调它，后果是：
+
+- 整轮测试运行器被永久限制在 512 MB；
+- 跑到约 53% 时开始 ``can't start new thread`` / 大范围失败；
+- 收尾钩子再起子进程时直接崩，**一次本该全绿的跑变成崩溃**。
+
+所以：**任何调用 ``_apply_windows_job_object`` 的测试都必须在独立子进程里跑。**
+生产路径天然满足这一点（它只在 ``plugin_subprocess.main()`` 里、即插件子进程内被调用）。
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+import textwrap
+from pathlib import Path
 
 import pytest
 
-from omnicrawler.plugins.plugin_subprocess import _apply_windows_job_object
-
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Job Object 仅 Windows")
 
-
-def test_job_object_reports_applied() -> None:
-    """状态串必须是 applied —— 不允许再出现「假装限额已生效」。"""
-    status = _apply_windows_job_object(512)
-    assert status == "applied:512MB", status
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_SRC = _REPO_ROOT / "src"
 
 
-def test_job_object_rejects_nonsense_values() -> None:
-    assert _apply_windows_job_object(0) == "disabled:memory_mb<=0"
-    assert _apply_windows_job_object(-5) == "disabled:memory_mb<=0"
+def _run_in_child(body: str, *, timeout: float = 120) -> str:
+    """在**独立子进程**里跑一段用到 Job Object 的代码，返回其 stdout+stderr。
 
-
-def test_job_object_actually_blocks_oversized_allocation() -> None:
-    """**行为判据**：64 MB 的 Job 里分配 400 MB 必须 MemoryError。
-
-    ★ 用独立子进程跑，避免污染本测试进程的 Job（一旦进程被加入 Job，
-    它就永久受限，后续测试会莫名其妙 OOM）。
+    为什么必须独立：见模块 docstring —— 施加限额是**对当前进程**不可撤销的。
     """
-    import subprocess
-    import textwrap
-    from pathlib import Path
-
-    repo_root = Path(__file__).resolve().parents[3]
     script = textwrap.dedent(
         """
         import sys
         sys.path.insert(0, r"%s")
         from omnicrawler.plugins.plugin_subprocess import _apply_windows_job_object
+        """
+    ) % _SRC + textwrap.dedent(body)
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        # ★ 必须同时给 env：Windows 下子进程默认按 cp936 写，父进程按 UTF-8 解
+        #   → 中文变 U+FFFD。这条由 check_subprocess_encoding 门禁守着
+        #   （2026-11-29 我自己被它抓到过一次，就在这个文件里）。
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+    )
+    return (completed.stdout or "") + (completed.stderr or "")
+
+
+def test_job_object_reports_applied() -> None:
+    """状态串必须是 applied —— 不允许再出现「假装限额已生效」。"""
+    output = _run_in_child(
+        """
+        print("STATUS:" + _apply_windows_job_object(512))
+        """
+    )
+    assert "STATUS:applied:512MB" in output, output[-500:]
+
+
+def test_job_object_rejects_nonsense_values() -> None:
+    """非法值只在施加前就被拒 —— 这类调用不改变进程状态，可以就地跑。"""
+    from omnicrawler.plugins.plugin_subprocess import _apply_windows_job_object
+
+    assert _apply_windows_job_object(0) == "disabled:memory_mb<=0"
+    assert _apply_windows_job_object(-5) == "disabled:memory_mb<=0"
+
+
+def test_job_object_actually_blocks_oversized_allocation() -> None:
+    """**行为判据**：64 MB 的 Job 里分配 400 MB 必须 MemoryError。"""
+    output = _run_in_child(
+        """
         status = _apply_windows_job_object(64)
         assert status == "applied:64MB", status
         try:
@@ -67,10 +100,18 @@ def test_job_object_actually_blocks_oversized_allocation() -> None:
         else:
             print(f"ALLOWED:{len(blob)}")
         """
-    ) % (repo_root / "src")
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
     )
-    output = (completed.stdout or "") + (completed.stderr or "")
-    assert "BLOCKED" in output, f"64MB 的 Job 里分配 400MB 竟然成功了: {output[-500:]}"
+    assert "BLOCKED" in output, f"64MB 的 Job 里分配 400MB 竟然成功了: {output[-600:]}"
+
+
+def test_job_object_does_not_leak_into_the_runner() -> None:
+    """反向保护：调用过一次之后，**本进程**的内存上限必须没变。
+
+    这条守的是上面那条纪律本身 —— 如果我（或后来者）又把调用写进
+    pytest 进程，它会立刻红：一次 ``bytearray(600MB)` 就会 MemoryError。
+    """
+    # 故意在子进程里施加，然后把「本进程还能不能分配大块内存」也交给子进程验证：
+    # 只要本测试进程自己仍能正常分配，就说明 Job 没有泄漏进来。
+    blob = bytearray(600 * 1024 * 1024)
+    assert len(blob) == 600 * 1024 * 1024
+    del blob

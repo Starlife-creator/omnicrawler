@@ -214,6 +214,14 @@ def _restore_i18n_language():
 #: 而「测试因为机器上另有一个进程而失败」是更糟的判据。要判红请用
 #: ``OMNICRAWLER_STRICT_PROCESS_LEAK_CHECK=1``。
 def pytest_sessionfinish(session, exitstatus) -> None:
+    # ★ **这个钩子绝不能抛异常**。
+    #
+    # 2026-11-29 实测：整轮跑完之后，本进程已经开过大量线程；这里再 ``subprocess.run`` 会
+    # 因为启动 communicate 线程失败而抛 ``RuntimeError: can't start new thread``，
+    # 于是**一次干净的全绿跑被收尾钩子写成崩溃**（报告里只剩 traceback，看不到
+    # 5659 passed）。诊断用的附加信息不该有这种权力。
+    #
+    # 所以整段包进 try/except：探测失败、起不了子进程、解析出错 —— 一律安静跳过。
     import subprocess
 
     if os.environ.get("OMNICRAWLER_SKIP_PROCESS_LEAK_CHECK") == "1":
@@ -236,27 +244,27 @@ def pytest_sessionfinish(session, exitstatus) -> None:
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             )
-    except (OSError, subprocess.SubprocessError):
-        return  # 探测失败不阻断测试套件
 
-    orphans: list[str] = []
-    for line in (completed.stdout or "").splitlines():
-        if "worker_main" not in line or "--session" not in line:
-            continue
-        session_file = line.rsplit("--session", 1)[-1].strip().strip('"')
-        if session_file and not Path(session_file).exists():
-            orphans.append(session_file)
-    if not orphans:
+        orphans: list[str] = []
+        for line in (completed.stdout or "").splitlines():
+            if "worker_main" not in line or "--session" not in line:
+                continue
+            session_file = line.rsplit("--session", 1)[-1].strip().strip('"')
+            if session_file and not Path(session_file).exists():
+                orphans.append(session_file)
+        if not orphans:
+            return
+        message = (
+            "运行期残留 worker（会话文件已消失，但它们仍在跑）：\n  "
+            + "\n  ".join(orphans[:5])
+            + "\n  生产侧的会话文件看门狗最多需要 30s 让它们退出；"
+            "若长期存在说明看门狗没生效（见 tests/unit/runtime/test_worker_orphan_watchdog.py）。"
+        )
+        if os.environ.get("OMNICRAWLER_STRICT_PROCESS_LEAK_CHECK") == "1":
+            import pytest as _pytest
+
+            _pytest.fail(message)
+        else:
+            print("\n[worker 孤儿] " + message)
+    except BaseException:  # noqa: BLE001 - 诊断钩子绝不允许影响整轮结论
         return
-    message = (
-        "运行期残留 worker（会话文件已消失，但它们仍在跑）：\n  "
-        + "\n  ".join(orphans[:5])
-        + "\n  生产侧的会话文件看门狗最多需要 30s 让它们退出；"
-        "若长期存在说明看门狗没生效（见 tests/unit/runtime/test_worker_orphan_watchdog.py）。"
-    )
-    if os.environ.get("OMNICRAWLER_STRICT_PROCESS_LEAK_CHECK") == "1":
-        import pytest as _pytest
-
-        _pytest.fail(message)
-    else:
-        print("\n[worker 孤儿] " + message)

@@ -1,6 +1,7 @@
 """A-P2-4：子进程 sys.modules 裁剪纯函数与 in_process 信任目录裁决回归测试。"""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -95,13 +96,27 @@ def test_windows_job_object_guard_returns_unsupported_on_non_windows() -> None:
     要求它**要么真的施加成功、要么明确说明为什么失败** —— 不允许再出现
     「假装限额已生效」。
     """
+    import subprocess
     import sys
 
-    status = _apply_windows_job_object(512)
     if sys.platform != "win32":
-        assert status == "unsupported_platform"
+        assert _apply_windows_job_object(512) == "unsupported_platform"
         return
-    # ★ 必须真的施加成功。第一版这里写的是「applied 或 failed 都算通过」——
-    #   那是一条**假守卫**：ctypes 默认把 HANDLE 当 32 位而静默截断，
-    #   AssignProcessToJobObject 报 error=6 时它仍然绿。真正的判据是 applied。
-    assert status == "applied:512MB", f"Job Object 未生效: {status}"
+    # ★★ 必须**在子进程里**调用：``_apply_windows_job_object`` 把**当前进程**加入
+    #   一个有上限、且不可撤销的 Job。直接在这里调会让整个 pytest 运行被限制在
+    #   512 MB —— 2026-11-29 实测后果：跑到 53% 开始 ``can't start new thread``、
+    #   大面积失败、收尾崩溃。生产路径天然安全（只在插件子进程内调用）。
+    completed = subprocess.run(
+        [
+            sys.executable, "-c",
+            "import sys; sys.path.insert(0, r'"
+            + str(Path(__file__).resolve().parents[3] / "src")
+            + "'); from omnicrawler.plugins.plugin_subprocess import "
+            "_apply_windows_job_object; print(_apply_windows_job_object(512))",
+        ],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+    )
+    status = (completed.stdout or "").strip()
+    # 必须真的施加成功：第一版写的是「applied 或 failed 都算通过」—— 假守卫。
+    assert status == "applied:512MB", f"Job Object 未生效: {status} / {completed.stderr[-300:]}"
