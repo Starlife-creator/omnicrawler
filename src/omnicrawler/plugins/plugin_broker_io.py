@@ -87,6 +87,8 @@ class BrokerFilesMixin:
     _input_files: tuple[str, ...]
     _temp_dir: Path | None
     _temp_root: Path
+    #: 会话 temp 总量配额（``plugin_defense.TempQuota``）；None = 不设限。
+    _temp_quota: Any
     temp_files_written: list[str]
 
     # ---- 宿主契约：方法（broker 级别的共享守卫）----
@@ -104,9 +106,32 @@ class BrokerFilesMixin:
         if payload.get("content_b64") is not None:
             import base64
 
-            target.write_bytes(base64.b64decode(str(payload["content_b64"])))
+            data = base64.b64decode(str(payload["content_b64"]))
+            # ---- D4.5：会话 temp 总量配额（方案 Phase 2a）----
+            #
+            # 单个文件名有校验、单个工件流有 1 MiB/会话上限，但 ``temp.open``
+            # 此前**没有总量口径**：一个插件可以开 100 万个不同文件名把宿主的
+            # temp 分区写满，而每一步都「合法」。
+            #
+            # ★ 此前 ``plugin_defense.TempQuota`` 只有单测、零调用。
+            self._account_temp_bytes(len(data))
+            target.write_bytes(data)
             self.temp_files_written.append(name)
         return {"path": str(target)}
+
+    def _account_temp_bytes(self, nbytes: int) -> None:
+        """把本次写入计入会话 temp 配额；超限抛 E_QUOTA（不写盘）。"""
+        quota = self._temp_quota
+        if quota is None:
+            return
+        try:
+            quota.account(nbytes)
+        except Exception as exc:  # 配额异常 → 协议错误码，不泄漏异常类型
+            from .plugin_defense import QuotaExceededError
+
+            if isinstance(exc, QuotaExceededError):
+                raise CapabilityError(E_QUOTA, str(exc)) from exc
+            raise
 
     def _cap_files_read(self, payload: dict[str, Any]) -> dict[str, Any]:
         """files:read（Phase 2b 正式化）：manifest input_files 白名单 + 逃逸拒绝。

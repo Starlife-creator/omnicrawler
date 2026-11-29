@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import plugin_backend
+from .plugin_broker_contracts import E_INTERNAL, E_RESOURCE
 from .plugin_os_sandbox import E_UNSUPPORTED_ENV, resolve_sandbox_mode
 
 LOGGER = logging.getLogger(__name__)
@@ -33,6 +34,10 @@ LOGGER = logging.getLogger(__name__)
 
 def _redact_child_output(text: str) -> str:
     """子进程输出在进入异常/审计文本前脱敏（D4.2）。
+
+    ★ 实现放在 :func:`plugin_defense.redact_subprocess_output` —— 那是 D4.2 的
+    单一真源，本函数只是它的调用点。**不要**在这里再写一遍规则：两份脱敏规则
+    漂移过一次（``security.redaction`` 声称做高熵 token 检测但没做）。
 
     ★ 为什么是**函数内导入**：``quality.diagnostics`` 实测约 81 ms，而本模块位于
     GUI 启动链的插件加载入口上。只有「插件进程意外退出」这一条异常路径会走到这里，
@@ -44,9 +49,9 @@ def _redact_child_output(text: str) -> str:
     错误对话框与诊断报告的数据源，**不是** 经 ``LOGGER`` 的那条（那条另有
     ``redact_url`` 兜着）。插件可以往 stderr 打任意内容，包括它自己收到的凭据。
     """
-    from ..quality.diagnostics import redact_diagnostic_text
+    from .plugin_defense import redact_subprocess_output
 
-    return redact_diagnostic_text(text)
+    return redact_subprocess_output(text)
 
 
 ALLOWED_PERMISSIONS = {
@@ -154,6 +159,19 @@ class PluginSubprocessSession:
         # A-P1-2：spawn 前置 OS 沙箱裁决——不可用 fail-closed 拒载，降级档须显式开关，
         # 逃生开关仅关闭 OS 层并在日志横幅显式告警。实际 Landlock/seccomp/AppContainer/
         # Job Object/Seatbelt 按平台启动路径安装；Windows AppContainer 仍未接线。
+        # ---- D4.5：宿主磁盘余量（方案 Phase 2a）----
+        #
+        # 沙箱子进程会写 temp / 工件；磁盘几乎写满时 spawn 一个会话，结果是
+        # 插件在半途失败、错误信息离根因很远。这里在 spawn **之前** fail-closed。
+        #
+        # ★ 此前 ``plugin_defense.check_host_disk_free`` 只有单测、零调用。
+        from .plugin_defense import check_host_disk_free  # noqa: PLC0415 - 异常路径才需要
+
+        if not check_host_disk_free(self.plugin_root):
+            raise RuntimeError(
+                f"{E_RESOURCE}: 宿主磁盘剩余空间不足（插件 {self.entry_module} 无法启动会话）"
+            )
+
         mode, reason = resolve_sandbox_mode(
             sandbox_escape=self._sandbox_escape,
             allow_restricted_token_fallback=self._allow_degraded_sandbox,
@@ -181,6 +199,23 @@ class PluginSubprocessSession:
                 self._verified_bytes
             )
             command.append(str(self._verified_entry_dir))
+        child_env = _subprocess_env()
+        # ---- D4.3：配置零透传（方案 Phase 2a）----
+        #
+        # ``_subprocess_env`` 是**白名单**（只留 SystemRoot/TEMP 四个），所以
+        # 这里本该恒为空。断言的价值在于：将来有人给白名单加一条 ``OMNICRAWL_*``
+        # （例如为了传 runtime roots）时，**立刻**在这里炸，而不是等审计发现
+        # 「插件进程能读到宿主的凭据**配置**」。
+        #
+        # ★ 此前 ``plugin_defense.assert_no_config_leak`` 只有单测、零调用。
+        from .plugin_defense import assert_no_config_leak  # noqa: PLC0415
+
+        leaked = assert_no_config_leak(child_env)
+        if leaked:
+            raise RuntimeError(
+                f"{E_INTERNAL}: 子进程环境泄漏宿主配置键 {sorted(leaked)}"
+            )
+
         kwargs: dict[str, Any] = dict(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -188,7 +223,7 @@ class PluginSubprocessSession:
             text=True,
             encoding="utf-8",
             cwd=self.plugin_root,
-            env=_subprocess_env(),
+            env=child_env,
         )
         if mode == "os":
             kwargs["env"]["OMNICRAWL_PLUGIN_SANDBOX"] = "1"

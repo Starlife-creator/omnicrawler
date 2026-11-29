@@ -290,6 +290,25 @@ def _load_local_plugin(
             f"{', '.join(sorted(dangerous_patterns))}；如确属需要，请在配置 "
             "plugins.ast_allowed_patterns 中显式声明豁免"
         )
+    # ---- D4.1：入口 AST 的「逃逸原语」面（方案 Phase 2a，OS 沙箱之外的第二道）----
+    #
+    # 上面的 `_preflight_forbidden_patterns` 管的是**危险调用**（subprocess /
+    # network / eval 族）；这一条只管**逃逸原语**：`__class__` / `__subclasses__`
+    # 这类魔法属性链，以及 `__import__(动态)` / `importlib.import_module(动态)`。
+    # 两者互补：前者答「这段代码会不会干坏事」，后者答「这段代码能不能爬出沙箱」。
+    #
+    # ★ 实测（2026-11-29）：`plugin_defense.validate_entry_ast` 从 2026-09 起
+    # 就写好并有 3 条单测，但**全仓零调用** —— 单测测的是「函数算得对不对」，
+    # 测不到「有没有人用它」。这一段就是把那条防线真正接到加载路径上。
+    from .plugin_defense import validate_entry_ast  # noqa: PLC0415 - 叶子模块，避免加载链常驻
+
+    escape_violations = validate_entry_ast(source)
+    if escape_violations:
+        raise PermissionError(
+            f"插件入口含沙箱逃逸原语（{plugin_id}）: "
+            + "；".join(escape_violations)
+        )
+
     decision = _verify_plugin_signature(
         path,
         config,

@@ -174,6 +174,11 @@ class CapabilityBroker(
         self._foreground_service = foreground_service
         # U6（2026-09-24）：运行进度投递桥（线程安全的一次投递，可为 None）
         self._progress_relay = progress_relay
+        # Phase 2a D4.5：会话 temp 总量配额（``temp.open`` 的写入计入这里）。
+        # 惰性导入保持 broker 模块本身不依赖 quality 链。
+        from .plugin_defense import TempQuota
+
+        self._temp_quota = TempQuota()
         # 调用轨迹降采样（C3 第 41 轮）：操作类型计数 + 会话首尾时间
         self.op_counts: dict[str, int] = {}
         self.temp_files_written: list[str] = []
