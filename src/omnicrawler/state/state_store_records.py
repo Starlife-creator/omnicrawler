@@ -415,7 +415,7 @@ class RecordsMixin:
         self, run_id: str, result: FetchResult, records: list[ExtractedRecord],
         *, fields: dict[str, Any] | None = None, quality_threshold: float = 0.8,
         unique_by: list[str] | None = None, force: bool = False,
-        review_policy: str = "contract",
+        review_policy: str = "contract", review_low_confidence: bool = True,
     ) -> bool:
         """Keep reviewed source records; expose new extraction without positional remapping."""
         with self._lock, self.conn:
@@ -429,7 +429,10 @@ class RecordsMixin:
             if fields:
                 from ..quality.quality import assess_records
 
-                assess_records(records, fields, quality_threshold, unique_by, review_policy=review_policy)
+                assess_records(
+                    records, fields, quality_threshold, unique_by,
+                    review_policy=review_policy, review_low_confidence=review_low_confidence,
+                )
             else:
                 for record in records:
                     record.evidence.setdefault("_quality", {}).update(review_required=True, assessment="unassessed")

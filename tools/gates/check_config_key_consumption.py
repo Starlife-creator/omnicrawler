@@ -71,7 +71,6 @@ _NOT_YET_CONSUMED = {
 
 #: 这些键只在 GUI 序列化 / 模板 / 文档里出现，`src` 运行路径不读 —— 属已知形态。
 _SERIALIZER_ONLY = {
-    "extract.review_low_confidence",
     "updates.detect_same_url_changes",
     "updates.keep_versions",
 }

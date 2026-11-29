@@ -229,6 +229,11 @@ class _PipelineExtract(_PipelineBase):
                     fields=fields if isinstance(fields, dict) else None,
                     quality_threshold=float(extract_config.get("quality_threshold", 0.8)),
                     review_policy=str(extract_config.get("review_policy", "recall")),
+                    # ★ 2026-11-29：``extract.review_low_confidence`` 此前**零读取点**。
+                    #   它被 40+ 个模板引用（``review_low_confidence: true``），
+                    #   而「分数低于阈值就进复核」那一支是**无条件**生效的，
+                    #   于是把它设成 false 不会有任何效果。
+                    review_low_confidence=bool(extract_config.get("review_low_confidence", True)),
                     unique_by=[str(item) for item in extract_config.get("unique_by", [])],
                     force=result.request.meta.get("review_candidates_only") is True,
                 ):
@@ -574,6 +579,7 @@ class _PipelineExtract(_PipelineBase):
             float(extract_config.get("quality_threshold", 0.8)),
             [str(item) for item in extract_config.get("unique_by", [])],
             review_policy=str(extract_config.get("review_policy", "recall")),
+            review_low_confidence=bool(extract_config.get("review_low_confidence", True)),
         )
         self.metrics.increment("omnicrawler_review_required_total", quality_summary["review_required"])
         self.metrics.increment("omnicrawler_duplicate_records_total", quality_summary["duplicates"])

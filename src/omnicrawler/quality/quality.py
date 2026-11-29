@@ -141,7 +141,20 @@ def assess_record(
     threshold: float = 0.8,
     *, review_policy: str = "contract",
     confidence_thresholds: dict[str, float] | None = None,
+    review_low_confidence: bool = True,
 ) -> dict[str, Any]:
+    """给单条记录打分并判定是否需要人工复核。
+
+    ``review_low_confidence``（默认 True）：分数低于阈值时是否自动进复核队列。
+
+    ★ 2026-11-29 接线：这个键此前**零读取点** —— 它在 ``config_defaults`` 里声明、
+    被 40+ 个模板引用（``review_low_confidence: true``），却没有任何代码读它。
+    分数阈值那一支是**无条件生效**的，所以把它设成 ``false`` 不会有任何效果。
+
+    语义边界（刻意保守）：它只影响「**分数不够**」这一支。缺必填、校验错、
+    证据不足仍然**一律**进复核 —— 那些是「数据不对」，不是「置信度不高」，
+    不该因为关掉一个阈值开关而被静默放行。
+    """
     if review_policy not in {"recall", "contract"}:
         raise ValueError("review_policy 必须是 recall 或 contract")
     # B-P3-1：min_confidence 阈值一次性解析校验；批量路径由调用方传入编译结果。
@@ -283,8 +296,15 @@ def assess_record(
         "dimensions": {"contract": "failed" if missing or errors else "passed",
                        "evidence": "failed" if evidence_issues else "unassessed" if any(value == "unassessed" for value in evidence_status.values()) else "assessed",
                        "conflicts": "present" if any(value == "conflict" for value in evidence_status.values()) else "none_observed"},
-        "review_required": bool(missing or errors or evidence_issues or score < threshold
-                                or (review_policy == "recall" and missing_fields)),
+        "review_required": bool(
+            missing
+            or errors
+            or evidence_issues
+            # ★ 只有这一支受 review_low_confidence 控制：其余三条都是
+            #   「数据不对」而不是「置信度不高」，不该被一个阈值开关放行。
+            or (review_low_confidence and score < threshold)
+            or (review_policy == "recall" and missing_fields)
+        ),
     }
 
 
@@ -339,7 +359,7 @@ def assess_records(
     fields: dict[str, Any],
     threshold: float = 0.8,
     unique_by: list[str] | None = None,
-    *, review_policy: str = "contract",
+    *, review_policy: str = "contract", review_low_confidence: bool = True,
 ) -> dict[str, Any]:
     duplicates = 0
     seen: set[tuple[str, ...]] = set()
@@ -349,6 +369,7 @@ def assess_records(
         quality = assess_record(
             record, fields, threshold,
             review_policy=review_policy, confidence_thresholds=confidence_thresholds,
+            review_low_confidence=review_low_confidence,
         )
         prior_quality = record.evidence.get("_quality", {})
         if isinstance(prior_quality, dict):
