@@ -38,6 +38,13 @@ _MAX_OUTPUT_BYTES = 8 * 1024 * 1024  # stdout 单条上限 8MB（C4/N2 硬化同
 #: 环境变量是单向的，且 ``assert_no_config_leak`` 对这个键显式豁免。
 _MEMORY_LIMIT_ENV = "OMNICRAWL_PLUGIN_MEMORY_MB"
 
+#: 本次进程施加资源上限时**失败的那些**（空列表 = 全部成功）。
+#:
+#: ★ 为什么要做成模块级可读状态：宿主的 stderr 是 PIPE，只在「插件崩溃」
+#: 那条路径才被读走。光 ``sys.stderr.write`` 等于把失败塞进另一个没人看的通道 ——
+#: 2026-11-29 CI 三平台红就是因为这个：limit 没设上，而**没有任何可断言的地方**。
+_LIMIT_FAILURES: list[str] = []
+
 #: 默认内存上限（MB）：与 ``config_defaults.plugins.subprocess_memory_mb`` 一致。
 _DEFAULT_MEMORY_MB = 512
 
@@ -382,18 +389,49 @@ def _apply_resource_limits() -> None:
     failures: list[str] = []
     for limit, (soft, hard) in _limits.items():
         try:
-            current_hard = resource.getrlimit(limit)[1]  # type: ignore[attr-defined]
+            current_soft, current_hard = resource.getrlimit(limit)  # type: ignore[attr-defined]
+            # ★ 关键：**软上限不得超过硬上限**。容器里硬上限可能已经比目标小
+            #   （CI 就见过），此时直接 ``setrlimit((target, hard))`` 抛 EINVAL ——
+            #   整条失败。正确做法是把软上限压到硬上限之内：那已经是最紧的了。
+            target_soft = min(soft, current_hard)
             target_hard = current_hard if hard is None else min(hard, current_hard)
-            resource.setrlimit(limit, (soft, target_hard))  # type: ignore[attr-defined]
+            resource.setrlimit(limit, (target_soft, target_hard))  # type: ignore[attr-defined]
         except (ValueError, OSError) as exc:
-            failures.append(f"{limit}={exc}")
+            failures.append(f"limit={limit}: {type(exc).__name__}: {exc}")
+    _LIMIT_FAILURES[:] = failures
     if failures:
         # 不阻断启动（个别限额在某些内核上确实不可设），但**必须留痕**。
+        #
+        # ★ 2026-11-29：写 stderr 还不够 —— 宿主的 stderr 是 PIPE，只有在
+        #   「插件崩溃」那条路径才会被读。所以这里**同时**记进 _LIMIT_FAILURES，
+        #   由 _resource_limit_status() 暴露给调用方/测试，别让留痕变成新的静默。
         sys.stderr.write(
             "OmniCrawler sandbox: some resource limits could not be applied: "
             + "; ".join(failures)
             + "\n"
         )
+
+
+def _resource_limit_status() -> dict[str, Any]:
+    """报告本进程**实际**施加到的资源上限（供测试与诊断读取）。
+
+    为什么需要：宿主的 stderr 是 PIPE 且只在崩溃路径被读，
+    光写 stderr 等于「另一个静默通道」。把它做成可查询的返回值，
+    才能被断言、被日志、被支持人员看到。
+    """
+    status: dict[str, Any] = {"failures": list(_LIMIT_FAILURES), "platform": sys.platform}
+    try:
+        import resource
+    except ImportError:
+        status["rlimit_as"] = None
+        return status
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_AS)  # type: ignore[attr-defined]
+        status["rlimit_as"] = [soft, hard]
+    except (ValueError, OSError) as exc:
+        status["rlimit_as"] = None
+        status["failures"] = [*status["failures"], f"getrlimit: {exc}"]
+    return status
 
 
 def main() -> int:

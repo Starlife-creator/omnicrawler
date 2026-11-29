@@ -101,6 +101,28 @@ def test_soft_limit_is_applied_even_when_hard_limit_is_locked(monkeypatch) -> No
     soft, hard = fake._state[0]
     assert soft == 640 * 1024 * 1024, f"软上限没有设上：{soft}"
     assert hard == 2**63 - 1, f"硬上限不该被试改：{hard}"
+    assert not plugin_subprocess._LIMIT_FAILURES, plugin_subprocess._LIMIT_FAILURES
+
+
+def test_soft_limit_is_clamped_when_hard_limit_is_lower(monkeypatch) -> None:
+    """★ CI 真正的失败原因：**硬上限比目标更小**时，直设目标会 EINVAL。
+
+    正确行为是把软上限压到硬上限之内（那已经是最紧的了），
+    而不是整条 ``setrlimit`` 失败、留下「无上限」。
+    """
+    from omnicrawler.plugins import plugin_subprocess
+
+    fake = _fake_resource(hard_is_locked=False)
+    fake._state[0] = [2**63 - 1, 400 * 1024 * 1024]  # 硬上限只有 400MB
+    monkeypatch.setitem(__import__("sys").modules, "resource", fake)
+    monkeypatch.setenv(plugin_subprocess._MEMORY_LIMIT_ENV, "640")  # 目标 640MB
+
+    plugin_subprocess._apply_resource_limits()
+
+    soft, hard = fake._state[0]
+    assert soft == 400 * 1024 * 1024, f"软上限应被压到硬上限：soft={soft}"
+    assert hard == 400 * 1024 * 1024
+    assert not plugin_subprocess._LIMIT_FAILURES, plugin_subprocess._LIMIT_FAILURES
 
 
 def test_failure_is_reported_not_silently_swallowed(monkeypatch, capsys) -> None:

@@ -91,6 +91,14 @@ def handle(operation, payload):
         info["rlimit_as"] = [soft, hard]
     except (ImportError, ValueError, OSError):
         info["rlimit_as"] = None
+    # ★ 直接问子进程「你施加时失败了吗」—— 失败原因写 stderr 没人读，
+    #   必须走可断言的数据通道（2026-11-29 CI 红的教训）。
+    try:
+        from omnicrawler.plugins.plugin_subprocess import _resource_limit_status
+
+        info["limit_status"] = _resource_limit_status()
+    except Exception as exc:  # noqa: BLE001
+        info["limit_status"] = {"error": f"{type(exc).__name__}: {exc}"}
     return info
 """
 
@@ -129,11 +137,22 @@ def test_spawned_child_sees_configured_limit(probe_plugin: Path) -> None:
     #   于是 setrlimit 整体失败、被 ``except: continue`` 静默吞掉 ——
     #   CI 日志里子进程读到 ``2^63-1``（无限），证明**上限根本没生效**。
     #   现在只降软上限（降硬上限没必要，超限分配同样会失败）并读回校验。
-    soft, _hard = info["rlimit_as"]
-    expected = limit_mb * 1024 * 1024
-    assert soft == expected, (
-        f"子进程看到的地址空间**软**上限是 {soft}，期望 {expected}（硬上限不参与判据）"
+    status = info.get("limit_status") or {}
+    assert not status.get("failures"), (
+        f"子进程施加资源上限时失败了：{status.get('failures')} —— "
+        "这意味着**内存沙箱根本没生效**"
     )
+    soft, hard = info["rlimit_as"]
+    expected = limit_mb * 1024 * 1024
+    # ★ 软上限被**压到硬上限之内**是正确行为：容器里硬上限可能本来就更小，
+    #   强行设成 expected 会 EINVAL 并让整条 setrlimit 失败（CI 就是这么红的）。
+    #   判据：软上限必须是「目标」或「被硬上限夹住后的值」——
+    #   两者都意味着**上限已经尽实际可能收紧**。
+    assert soft == min(expected, hard), (
+        f"子进程看到的地址空间**软**上限是 {soft}，期望 min({expected}, hard={hard})；"
+        f"平台={info.get('platform')}、施加失败={status.get('failures')}"
+    )
+    assert soft <= expected, f"软上限比目标更松：{soft} > {expected}"
 
 
 def test_spawned_child_uses_default_when_unset(probe_plugin: Path) -> None:
@@ -146,5 +165,7 @@ def test_spawned_child_uses_default_when_unset(probe_plugin: Path) -> None:
         info = session.call("probe", {})
     finally:
         session._kill()
-    soft, _hard = info["rlimit_as"]
-    assert soft == 512 * 1024 * 1024, soft
+    soft, hard = info["rlimit_as"]
+    expected = 512 * 1024 * 1024
+    # 同 test_spawned_child_sees_configured_limit：被硬上限夹住是合法收紧。
+    assert soft == min(expected, hard), f"soft={soft} hard={hard} expected<={expected}"
