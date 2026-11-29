@@ -267,15 +267,35 @@ DEFAULTS: dict[str, Any] = {
         "sandbox_escape": False,
         # 额外信任根公钥列表（企业私有市场/自建根场景，G1 联动 catalog 签名）。
         "trust_roots": [],
-        # 启动时（有网）拉 catalog 检查已装插件版本是否被吊销（G2）。
+        # ★ 2026-11-29 更正：**当前不生效**（不是「启动时检查」）。
+        #
+        # 吊销裁决本身已实现且有效——``catalog_trust.check_revocation`` 在
+        # **安装/更新时**（market_client 的四处调用点）fail-closed 拒装，
+        # 包括顶层墓碑。缺的是**启动期**对「已装插件」的回扫：
+        # 已装的插件在目录被吊销后不会在下次启动时被拦下。
+        #
+        # 保留这个键而不是删掉，是因为它描述的语义是对的、只差接线；
+        # 接线需要「启动期读本地缓存 catalog + 比对已装版本」这条链路，
+        # 而它会引入启动时的 IO 与失败模式（缓存缺失/损坏时怎么办），
+        # 属需要单独决策的改动。登记在 check_config_key_consumption 里。
         "revocation_check": True,
         # 会话调用超时；冻结冷启动握手单独放宽 60s（onefile 自解压，C1）。
         "subprocess_timeout_seconds": 30,
-        # Job Object / rlimit 内存上限（MB）。
+        # ★ 2026-11-29 更正：**当前不生效**（插件子进程没有内存上限）。
+        #
+        # Windows 的 AppContainer/Job Object 资源限额注入尚未实现
+        # （plugin_os_sandbox 自述「AppContainer 资源限额注入仍待实现」），
+        # Linux 侧也没有 rlimit。这个键的注释此前写的是「Job Object / rlimit
+        # 内存上限」，会让人以为已经有限制。
         "subprocess_memory_mb": 512,
         # 全局并发会话上限（N×512MB 资源总和控制；作用于会话）。
         "subprocess_max_concurrent": 4,
-        # 会话崩溃后是否自动重 spawn（默认否，保持确定性）。
+        # ★ 2026-11-29 更正：**当前不生效** —— 适配器**刻意**从不自动重启。
+        #
+        # 语义上的「会话崩溃后是否自动重 spawn」与实现相反：任何调用
+        # 超时/崩溃都会 kill 会话，后续调用直接抛 E_RESOURCE，不重 spawn
+        # （plugin_subprocess_adapter 的选择：错误不因重试变不可复现）。
+        # 保留键名是因为「将来是否允许重启」仍是有效问题，只是现在答案是「否，且不可配」。
         "session_restart_on_error": False,
         # 插件每日请求/字节配额（E_QUOTA 来源；与 maximum_requests 构成双层量约束）。
         "network_daily_quota": {},

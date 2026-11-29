@@ -50,8 +50,9 @@ if str(_ROOT) not in sys.path:
 #: 每一条都必须能让读者判断「这算不算缺陷」。不写原因的登记等于没登记。
 _NOT_YET_CONSUMED = {
     "plugins.revocation_check": (
-        "启动时拉 catalog 检查已装插件是否被吊销。吊销判定在 catalog 层已实现，"
-        "但**启动期**自动检查没有接线（当前只在显式刷新目录时判）。"
+        "「启动时检查已装插件是否被吊销」。吊销裁决本身有效（安装/更新时 fail-closed，"
+        "含墓碑），缺的是**启动期对已装插件的回扫** —— 已装插件在目录被吊销后"
+        "不会在下次启动时被拦下。接线要引入启动期 IO 与缓存失败模式，需单独决策。"
     ),
     "plugins.subprocess_memory_mb": (
         "注释写的是「Job Object / rlimit 内存上限」，但 plugin_os_sandbox 自述"
