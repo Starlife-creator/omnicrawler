@@ -56,6 +56,11 @@ _NOT_YET_CONSUMED = {
     ),
     "tuning.adaptive_window": "自适应限流的统计窗口；限流实现改读 tuning 的其他键，此键未接线。",
     "tuning.adaptive_audit_limit": "同上（自适应审计条数上限），未接线。",
+    "tuning.adaptive_cooldown_seconds": (
+        "自适应降档后的冷却时间。DomainAdmission 里没有「冷却」概念 ——"
+        "它每次 observe 都重新按延迟/错误率算，降档可以立刻回升。"
+        "接线要先定义冷却语义（多久内不允许回升），属行为变更，需单独决策。"
+    ),
     "plugins.subprocess_max_concurrent": (
         "全局并发会话上限。唯一的读取点是 plugin_keepalive.KeepaliveSessionPool ——"
         "而那个模块本身**还没有接线**（登记在 check_source_wiring 的 _FRAMEWORK_PRECEDENT）。"
@@ -82,10 +87,29 @@ def _flatten(defaults: dict, prefix: str = "") -> list[str]:
     return keys
 
 
+#: 只做**校验**、不做**消费**的模块。
+#:
+#: ★ 2026-11-29 补的一个洞：本门禁第一版把 **所有** 读取都算成消费，
+#: 于是 validate_config 里那条 tuning.get("adaptive_cooldown_seconds") < 0
+#: 让这个键看起来「已被消费」—— 实际上除了校验器没有第二个读者，
+#: 改它的值不会有任何效果。**校验通过 ≠ 生效**。
+#:
+#: 排除这两个文件后再查，立刻暴露出三个真缺陷：
+#: adaptive_cooldown_seconds / run_control_poll_min_seconds /
+#: run_control_poll_max_seconds（都只被校验器读过）。
+_VALIDATION_ONLY_MODULES = frozenset({"config.py", "config_defaults.py"})
+
+
 def _read_keys(source_root: Path) -> set[str]:
-    """收集 src 里所有「读配置键」的字符串常量。"""
+    """收集 src 里所有「读配置键」的字符串常量。
+
+    **不包含**只做校验的模块（见 _VALIDATION_ONLY_MODULES）——
+    校验器读它只是为了判「类型/区间合法」，不代表运行时真的用它。
+    """
     read: set[str] = set()
     for path in (source_root / "omnicrawler").rglob("*.py"):
+        if path.name in _VALIDATION_ONLY_MODULES:
+            continue
         try:
             tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
         except SyntaxError:
@@ -102,7 +126,54 @@ def _read_keys(source_root: Path) -> set[str]:
                 key = node.slice
                 if isinstance(key, ast.Constant) and isinstance(key.value, str):
                     read.add(key.value)
+    # ★ 间接读取：配置键名可能被存成常量再间接使用。
+    #   例：security/tls_scope.py 的 SCOPE_KEY = "tls_insecure_domains"
+    #   而真正读配置的地方是 scope.get(SCOPE_KEY)。
+    #   不认这一层会把它误报成「零读取点」。
+    #
+    #   判据：只要某个模块里有一个常量等于该键名，
+    #   且那个常量名在别处被引用，就算「有消费者」。
+    read |= _read_keys_via_constants(source_root)
     return read
+
+
+def _read_keys_via_constants(source_root: Path) -> set[str]:
+    """配置键名先存成常量、再被间接使用的情形。"""
+    found: set[str] = set()
+    sources = [
+        p for p in (source_root / "omnicrawler").rglob("*.py")
+        if p.name not in _VALIDATION_ONLY_MODULES
+    ]
+    texts = {}
+    for path in sources:
+        try:
+            texts[path] = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    for _path, text in texts.items():
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if not isinstance(node, ast.Assign):
+                continue
+            if not (isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+                continue
+            for target in node.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                name = target.id
+                # 这个常量名必须在别处**真的被用过**。
+                # ★ 不能只看其他模块：tls_scope.py 自己定义 SCOPE_KEY
+                # 并在同一个文件里 scope.get(SCOPE_KEY) 使用它。
+                # 判据：除了那行赋值，这个名字还出现过吗。
+                occurrences = sum(
+                    other_text.count(name) for other_text in texts.values()
+                )
+                if occurrences > 1:
+                    found.add(str(node.value.value))
+    return found
 
 
 def find_unconsumed(source_root: Path) -> list[str]:

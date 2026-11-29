@@ -48,6 +48,36 @@ class RunControl:
     def request_stop(self) -> dict[str, Any]:
         return self.update(stop_requested=True, paused=False)
 
+    #: 轮询间隔的下限/上限（秒）。
+    #:
+    #: ★ 2026-11-29：这两个值此前是**硬编码的 0.05 / 1.0**，而
+    #: ``config_defaults.tuning.run_control_poll_{min,max}_seconds`` 声明了同名的
+    #: 两个键（``validate_config` 还在校验「min >= 0 且 min <= max」）——
+    #: ``validate_config` 是它们**唯一的读者**，改配置不会有任何效果。
+    #: 现在由 ``configure_poll_bounds()` 从配置写入（缺省仍是同一组值）。
+    _poll_min: float = 0.05
+    _poll_max: float = 1.0
+
+    def configure_poll_bounds(self, minimum: float, maximum: float) -> None:
+        """按配置设置轮询区间；非法值**保持当前值不变**。
+
+        ★ 为什么是「保持」而不是「回退默认」：配置写错时，当前值要么是默认
+        （首次调用），要么是上一次**合法**的配置。两种都比硬塞一个默认值更接近
+        用户意图，也不会让「改错一个数」把已经调好的间隔重置掉。
+
+        两条硬边界：
+        - 负数下限裁到 0（``sleep(0)`` 是让出时间片，不是忙等）；
+        - 上限不得小于下限（否则 ``min(max, x)`` 会把所有间隔压到上限）。
+        """
+        try:
+            low = max(0.0, float(minimum))
+            high = max(low, float(maximum))
+        except (TypeError, ValueError):
+            return
+        self._poll_min = low
+        self._poll_max = high
+
+
     def wait_if_paused(
         self,
         *,
@@ -66,4 +96,4 @@ class RunControl:
             if not announced and notify:
                 notify("paused", state)
                 announced = True
-            time.sleep(max(0.05, min(1.0, poll_seconds)))
+            time.sleep(max(self._poll_min, min(self._poll_max, poll_seconds)))

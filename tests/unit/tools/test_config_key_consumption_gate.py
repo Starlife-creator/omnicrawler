@@ -60,3 +60,40 @@ def test_read_keys_finds_get_and_subscript(tmp_path: Path) -> None:
 def test_missing_source_root_is_failure(tmp_path: Path) -> None:
     code = gate.main(["--source-root", str(tmp_path / "nope")])
     assert code != 0, "扫描不到源码时必须判红（空集合不是通过）"
+
+
+def test_validation_only_reads_do_not_count_as_consumption(tmp_path: Path) -> None:
+    """★ 关键判据：**校验器读它 ≠ 运行时用它**。
+
+    第一版把 config.py / config_defaults.py 里的读取也算成消费，于是
+    ``tuning.adaptive_cooldown_seconds`` 里那条「不能为负数」的校验
+    让这个键看起来已被消费 —— 实际除了校验器没有第二个读者。
+    这条测试钉住「只校验不算消费」。
+    """
+    package = tmp_path / "omnicrawler"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    # 只在「校验器」里读过一次
+    (package / "config.py").write_text(
+        "def validate(cfg):\n    return cfg.get('only_validated')\n", encoding="utf-8"
+    )
+    read = gate._read_keys(tmp_path)
+    assert "only_validated" not in read, "校验器里的读取不得算作消费"
+
+
+def test_indirect_constant_access_counts_as_consumption(tmp_path: Path) -> None:
+    """配置键名存成常量、再被间接使用的，必须认（否则会误报零读取点）。
+
+    ``security/tls_scope.py`` 里 ``SCOPE_KEY = "tls_insecure_domains"``，
+    真正读配置的是 ``section.get(SCOPE_KEY)``。
+    """
+    package = tmp_path / "omnicrawler"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "scope.py").write_text(
+        'SCOPE_KEY = "indirect_key"\n\n'
+        "def read(sec):\n    return sec.get(SCOPE_KEY, ())\n",
+        encoding="utf-8",
+    )
+    read = gate._read_keys(tmp_path)
+    assert "indirect_key" in read, "通过常量间接读取也必须算消费"

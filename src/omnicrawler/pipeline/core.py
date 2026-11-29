@@ -186,6 +186,15 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
             self.template_monitor = TemplateMonitor(config)
             self._api_discoveries: list[dict[str, Any]] = []
             self.run_control = RunControl(self.workspace)
+            # ★ 2026-11-29：``tuning.run_control_poll_{min,max}_seconds``
+            #   此前唯一的读者是 ``validate_config``（它在校验 min<=max），
+            #   而真正的轮询间隔在 ``run_control.wait_if_paused`` 里硬编码 0.05/1.0。
+            #   改配置不会有任何效果。这里把两个值真正传进去。
+            _tuning = config.section("tuning")
+            self.run_control.configure_poll_bounds(
+                float(_tuning.get("run_control_poll_min_seconds", 0.05)),
+                float(_tuning.get("run_control_poll_max_seconds", 1.0)),
+            )
             self.regression_library = RegressionLibrary(config)
         except Exception:
             self._close_stack.close()  # S1.5.2：构造中途失败，回滚已建资源
