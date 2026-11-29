@@ -321,3 +321,51 @@ def _find_bash() -> str | None:
     if found and "System32" not in found:
         return found
     return None
+
+def test_private_key_file_is_cleaned_up_on_every_exit_path() -> None:
+    """★ 私钥落盘后必须保证**任何退出路径**都清理。
+
+    `set -euo pipefail` 下，import 失败会直接退出 —— 末尾那句 `rm -f`
+    根本执行不到，私钥文件就留在 runner 磁盘上。
+
+    虽然 CI runner 是一次性的，但「失败时留痕」恰恰是最不该发生的时候。
+    用 `trap ... EXIT` 而不是依赖顺序执行。
+    """
+    script = _step_by_name("GPG 签名")["run"]
+    assert "gpg-import.key" in script, "这一步不再落盘私钥，判据需要更新"
+    assert "trap" in script and "EXIT" in script, (
+        "没有 trap EXIT —— 提前失败时私钥文件不会被清理"
+    )
+
+
+def test_secret_is_never_echoed_to_stdout() -> None:
+    """★ 绝不能把 secret 的值回显到日志。
+
+    GitHub 会尽力遮蔽已知 secret，但那是**兜底**，不是许可。
+    回显一次就多一次泄露机会（日志被下载、被第三方 action 读到）。
+    """
+    import re as _re
+
+    for step in _steps():
+        script = step.get("run") or ""
+        for line in script.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith(("echo ", "printf ")):
+                continue
+            # 允许「未配置…」这类只说存在性的提示
+            if "未配置" in stripped:
+                continue
+            # ★ 判据要区分「送到 stdout」与「送到程序」。
+            #   下面两种都是**正确的**用法，把它们的算作泄露会让判据失真：
+            #   - `printf '%s' "$GPG_PRIVATE_KEY" > gpg-import.key`（落成文件给 gpg 读）；
+            #   - `printf '%s\n' "$GPG_PASSPHRASE" | gpg --passphrase-fd 0`（经管道给 gpg）。
+            #   只有既没重定向、也没把输出交给 gpg 的，才是真的回显到日志。
+            consumed = (
+                _re.search(r">\s*[^&\s]", stripped) is not None
+                or "| gpg" in stripped
+            )
+            if consumed:
+                continue
+            assert not _re.search(r"\$\{?GPG_(PRIVATE_KEY|PASSPHRASE)\}?(?!:)", stripped), (
+                f"步骤 {step.get('name')!r} 疑似把 secret 值回显到日志：{stripped}"
+            )

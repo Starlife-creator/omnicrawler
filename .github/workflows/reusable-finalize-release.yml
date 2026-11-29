@@ -183,6 +183,11 @@ jobs:
         run: |
           set -euo pipefail
           ARTIFACTS="$RUNNER_TEMP/artifacts"
+          # ★ 2026-11-29：`set -euo pipefail` 下任何一步提前失败，下面那句
+          #   `rm -f gpg-import.key` 都执行不到 —— 私钥文件会留在 runner 磁盘上。
+          #   虽然 CI runner 是一次性的，但这与「私钥不进工作区」的纪律冲突，
+          #   而且失败时恰恰是最不该留痕的时候。用 trap 保证任何退出路径都清理。
+          trap 'rm -f gpg-import.key' EXIT
           if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
             # 多行 secret 经环境变量传递，用 printf 落文件避免 heredoc 展开问题
             printf '%s' "$GPG_PRIVATE_KEY" > gpg-import.key
