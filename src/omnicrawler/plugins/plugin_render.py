@@ -24,6 +24,27 @@ MAX_ASSET_COUNT = 256
 MAX_ASSET_TOTAL_BYTES = 64 * 1024 * 1024
 AssetLoader = Callable[[str], tuple[bytes, str]]
 
+#: 插件渲染的浏览器启动参数（**单一来源**）。
+#:
+#: ★ 2026-11-29：``snapshot`` 与 ``stream`` 里原本各有一份**逐字相同**的
+#: ``playwright.chromium.launch(headless=True, args=[...], channel=launch_channel())``。
+#: 两份同源实现并存时，改一处忘另一处不会有任何测试红 ——
+#: 而这里的两份恰好是**安全策略**（禁扩展、禁后台网络），
+#: 漏改一份就是「一个入口守住了、另一个没守住」。
+PLUGIN_RENDER_LAUNCH_ARGS: tuple[str, ...] = (
+    "--disable-extensions",
+    "--disable-background-networking",
+)
+
+
+def _launch_render_browser(playwright: Any) -> Any:
+    """按统一策略拉起插件渲染用的无头浏览器。"""
+    return playwright.chromium.launch(
+        headless=True,
+        args=list(PLUGIN_RENDER_LAUNCH_ARGS),
+        channel=launch_channel(),
+    )
+
 
 class BrowserRuntimeManager:
     """Apply one conservative policy to every plugin-owned browser render."""
@@ -44,11 +65,7 @@ class BrowserRuntimeManager:
             raise RuntimeError("当前安装不包含浏览器渲染运行时") from exc
 
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                headless=True,
-                args=["--disable-extensions", "--disable-background-networking"],
-                channel=launch_channel(),
-            )
+            browser = _launch_render_browser(playwright)
             try:
                 context = browser.new_context(
                     viewport={"width": width, "height": height},
@@ -89,11 +106,7 @@ class BrowserRuntimeManager:
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                headless=True,
-                args=["--disable-extensions", "--disable-background-networking"],
-                channel=launch_channel(),
-            )
+            browser = _launch_render_browser(playwright)
             try:
                 context = browser.new_context(
                     viewport={"width": width, "height": height},
