@@ -230,6 +230,39 @@ SQLite 始终是本地恢复权威；外部后端是记录镜像。`max_errors` 
 - `adaptive_concurrency`：默认 `true`，根据实际延迟、失败/429 和资源压力调节新请求认领量，始终处于 1 与 `crawl.concurrency` 之间；关闭后使用固定上限。不会取消已在途请求，也不会改变 robots、延迟、任务范围或出口预算。
 - `maximum_process_tree_bytes`：默认 `0`，不设置进程树 RSS 压力阈值；正整数提供自适应认领的内存压力参考，不能视为操作系统硬内存上限。缺少资源采样依赖时不伪报零占用。
 
+## tuning（内部调优阈值）
+
+这些参数影响**调度节奏**，不影响任务范围、robots、出口预算或数据契约。
+一般无需修改；改错的代价是「停止按钮变慢」这类体验问题，不会导致数据错误。
+
+```yaml
+tuning:
+  # 现场并发控制的样本窗口（默认 16）：窗口内样本参与延迟/错误率计算。
+  live_history_window: 16
+  # 现场并发控制的审计条数上限（默认 200）：记录每次降/升档及其理由。
+  live_audit_limit: 200
+  # 按域容量的上限（默认 1000）：超过后按插入顺序淘汰最旧的域状态。
+  live_domain_capacity: 1000
+  # 停止/暂停的轮询间隔区间（秒，默认 0.05 / 1.0）。
+  # 下限太小会变成忙等，上限太大则停止按钮反应迟钝。
+  run_control_poll_min_seconds: 0.05
+  run_control_poll_max_seconds: 1.0
+```
+
+★ 这些键在 2026-11-29 之前**只有校验器在读**（`validate_config` 检查类型与区间），
+而运行时用的是硬编码常量 —— 改配置不会有任何效果。现在都已接线，
+由 `tools/gates/check_config_key_consumption.py` 守着「声明了就必须有读者」。
+
+`tuning.review_weights`（复核风险评分权重）见「专业复核」相关文档；
+`tuning.adaptive_*` 属仍在预览阶段的自适应限流，暂无消费点。
+
+## browser 的内核选择
+
+`browser.kernel_family`（`chromium` / `firefox` / `webkit`，空串＝auto）决定
+**同一驱动下的引擎**，与 `browser.engine`（驱动：`playwright` / `selenium`）是两件事。
+在「市场 → 组件 → 浏览器内核」页切换时，选择会写进**当前项目配置**并落盘 ——
+这样同一条命令在另一台机器上也能复现同一次抓取（写进本机偏好则不能）。
+
 ## egress（1.2.1统一网络出口）
 
 ```yaml
