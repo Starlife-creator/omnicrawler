@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -58,7 +57,7 @@ def test_temp_quota_blocks_oversized_session_writes() -> None:
     import base64
 
     from omnicrawler.plugins.plugin_broker import CapabilityBroker
-    from omnicrawler.plugins.plugin_broker_contracts import CapabilityError, E_QUOTA
+    from omnicrawler.plugins.plugin_broker_contracts import E_QUOTA, CapabilityError
 
     broker = CapabilityBroker(
         permissions={"temp:write"},

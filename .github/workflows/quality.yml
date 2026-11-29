@@ -295,6 +295,10 @@ jobs:
       # 工具接线：tools/ 下的可执行脚本必须至少被一处引用（门禁/CI/文档/被 import），
       # 防「写了就忘」——本会话新增两个工具却零引用，就是这条要防的。
       - run: python tools/gates/check_tool_wiring.py
+      # 源码接线：src 下每个模块必须有生产调用者（否则「有实现有测试但没人用」）。
+      # 2026-11-29 一次找出 7 个这类模块（plugin_defense / audit_chain / …），
+      # 它们的单测全绿，而文档已经把这些能力当成承诺写给用户了。
+      - run: python tools/gates/check_source_wiring.py
       # 跨仓副本：市场仓内联复制的工具必须与主仓判据等价（防只改一边）
       - run: python tools/gates/check_cross_repo_copies.py
       # install 声明里的 extra 名必须真实存在（补 profiles.toml 管辖范围之外的部分）

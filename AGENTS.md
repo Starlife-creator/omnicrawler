@@ -118,6 +118,18 @@
 - **新增组件一条龙**：`python tools/market/new_component.py --package <包> --id <id> --module <模块> --also-platforms linux`
   自动串「配方 → 闭包快照 → 校验」，跑完打印签名与提交的精确命令
   （签名需创作者密码，**刻意不自动化**）。
+- **源码接线反向索引**：`python tools/gates/check_source_wiring.py`
+  要求 `src/omnicrawler` 下每个模块至少有一个生产调用者 —— 静态 import、
+  可解析的动态 import、`__init__.py` 兼容别名表、打包 hiddenimports，
+  四者任一即可；都没有就必须登记进 `_FRAMEWORK_PRECEDENT` 并写清「缺的是
+  哪一步接线」。
+
+  **为什么需要**：2026-11-29 一次找出 **7 个**「有实现、有单测、生产零调用」
+  的模块（`plugin_defense` / `security_metrics` / `audit_chain` /
+  `download_channels` / `form_feedback` / `proxy_pool` / `plugin_keepalive`）。
+  它们的单测全绿，因为测试问的是「这个函数算得对不对」，不是「有没有人用它」；
+  而 `docs` 与 `CHANGELOG` 已经把能力当承诺写给用户了。**只绿不调用是最贵的一种幻觉。**
+
 - **组件发现的唯一真源**：`tools/market/component_discovery.py`。
   需要遍历组件配方时**必须**用 `iter_component_recipes()`，不要自己写 `glob`/`iterdir` ——
   目录形状是 `components/<分类>/<id>/`，一层 glob 会扫到空且报错伪装成「未找到任何组件配方」。

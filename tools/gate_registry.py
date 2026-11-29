@@ -443,6 +443,19 @@ GATES: tuple[Gate, ...] = (
             "本会话新增两个工具却零引用，就是这条要防的。"
         ),
     ),
+    Gate(
+        name="check_source_wiring",
+        args=("tools/gates/check_source_wiring.py",),
+        sets=_STATIC,
+        description="src 模块必须有生产调用者（防「有实现有测试但没人用」）",
+        script="tools/gates/check_source_wiring.py",
+        ci_note=(
+            "与 check_tool_wiring 同族，管的是源码侧。判据：每个 src 模块"
+            "要么被静态 import / 动态 import 命中 / 在兼容别名表 / 在打包 hiddenimports，"
+            "要么登记进 _FRAMEWORK_PRECEDENT 并写清缺哪一步接线。"
+            "2026-11-29 就是从这条缺口里一次找出 7 个「有实现、有单测、零调用」的模块。"
+        ),
+    ),
     # **跨平台模拟**：本机用别的平台身份跑测试。
     #
     # 这一条替代了「只能等 CI」的历史。2026-11-22 实测：模拟 macos/aarch64
