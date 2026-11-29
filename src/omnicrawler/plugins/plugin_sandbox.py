@@ -155,10 +155,21 @@ class PluginSubprocessSession:
         self.sandbox_mode = ""
         self.sandbox_reason = ""
         self._owned_temp_root: Path | None = None
+        #: 会话是否已因崩溃/通信失败被判死。
+        #:
+        #: ★ 2026-11-29：``_request`` 在 ``_proc is None`` 时**会自动 start()**。
+        #: 这与 ``plugins.session_restart_on_error=False``（默认：崩溃后不重启，
+        #: 保持确定性）**冲突** —— 崩溃被 kill 之后，下一次调用会静默重 spawn，
+        #: 于是「崩溃」变成「透明重试」，错误不再可复现。
+        #: 置位后 ``_request`` 直接报「会话已终止」，让调用方决定要不要换新会话。
+        self._dead = False
 
     # ---- 生命周期 ----
 
     def start(self) -> None:
+        # 显式 start() 是「开一个新会话」的意图 ⇒ 清掉上一次的死亡标记。
+        # （`_request` 里的自动 start 只在 `_dead` 为假时才走得到。）
+        self._dead = False
         # A-P1-2：spawn 前置 OS 沙箱裁决——不可用 fail-closed 拒载，降级档须显式开关，
         # 逃生开关仅关闭 OS 层并在日志横幅显式告警。实际 Landlock/seccomp/AppContainer/
         # Job Object/Seatbelt 按平台启动路径安装；Windows AppContainer 仍未接线。
@@ -348,6 +359,10 @@ class PluginSubprocessSession:
         return self._request(operation, payload)
 
     def _request(self, operation: str, payload: dict[str, Any], expect_response: bool = True) -> dict[str, Any]:
+        if self._dead:
+            # 崩溃后**不静默重 spawn**：那会把「崩溃」变成「透明重试」，
+            # 错误不再可复现。换新会话是调用方（适配器）的决定。
+            raise RuntimeError("E_RESOURCE: 插件会话已终止（崩溃后不再自动重启）")
         if self._proc is None:
             self.start()
         proc = self._proc
@@ -410,7 +425,16 @@ class PluginSubprocessSession:
                 raise RuntimeError("E_RESOURCE: 插件 IPC 读线程未在超时后退出")
             raise TimeoutError("响应超时")
         if "error" in holder:
-            raise holder["error"]
+            # ★ 2026-11-29：这里原来直接 raise holder["error"] —— 抛出的是裸
+            # OSError，**不带 E_RESOURCE 前缀、也不 kill 会话**。
+            # 后果（实测）：崩溃后的下一次调用拿到 [Errno 22] Invalid argument
+            # 这种语焉不详的错误，而不是「会话已终止」；而且 _proc 仍非 None，
+            # 适配器的 _ensure 以为会话还活着，于是不会重 spawn。
+            self._kill()
+            self._dead = True
+            raise RuntimeError(
+                f"E_RESOURCE: 插件进程通信失败: {holder['error']}"
+            ) from holder["error"]
         line = holder.get("line", "")
         if not line:
             stderr_tail = ""
@@ -419,8 +443,16 @@ class PluginSubprocessSession:
                     stderr_tail = proc.stderr.read()[-500:]
                 except OSError:
                     pass
+            # ★ 同上：进程已经死了就必须 kill 掉会话（把 _proc 置 None），
+            # 否则「意外退出」之后 _ensure 仍认为会话可用 —— 实测下一次调用
+            # 会给出 [Errno 22] Invalid argument，而不是重 spawn 或明确的
+            # 「会话已终止」。带 E_RESOURCE 前缀也让
+            # plugins.session_restart_on_error 的重试判据能识别这一类。
+            self._kill()
+            self._dead = True
             raise RuntimeError(
-                f"插件进程意外退出{f': {_redact_child_output(stderr_tail)}' if stderr_tail else ''}"
+                "E_RESOURCE: 插件进程意外退出"
+                f": {_redact_child_output(stderr_tail)}" if stderr_tail else ""
             )
         value = json.loads(line)
         if not isinstance(value, dict):
