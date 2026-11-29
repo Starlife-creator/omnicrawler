@@ -215,6 +215,39 @@ class MarketView(
             self._catalog_sources = []
         self.refresh()
 
+    def _on_kernel_selected(self, family: str) -> None:
+        """把用户在「浏览器内核」页选的引擎族写进**项目配置**并落盘。
+
+        ★ 为什么需要这一步：内核页只把选择写进 QSettings（那是**本机偏好**），
+        而 ``resolve_browser_runtime()` 读的是项目配置的 ``browser.kernel_family`。
+        不写进项目配置，用户在界面上「换了内核」对抓取**从未生效**。
+
+        ★ 为什么写项目配置而不是让抓取去读 QSettings：同一份项目配置要能在
+        CLI / 另一台机器上复现同一次抓取；把「渲染引擎」这种影响产物的选择
+        留在本机偏好里，会让同一条命令在两台机器上跑出不同结果。
+        """
+        config = self._app_config
+        if config is None:
+            ToastManager.instance().info(_("未加载项目配置，内核选择只在本次会话生效"))
+            return
+        config_path = getattr(config, "path", None)
+        browser = config.passthrough.setdefault("browser", {})
+        if not isinstance(browser, dict):
+            browser = config.passthrough["browser"] = {}
+        browser["kernel_family"] = str(family or "")
+        if config_path is None:
+            # 新建项目尚未保存：内存里已经生效（本轮抓取用得上），落盘等用户保存。
+            ToastManager.instance().info(_("内核已切换（项目尚未保存，保存后持久化）"))
+            return
+        try:
+            from ..core.config_serializer import save_yaml
+
+            save_yaml(config, Path(config_path))
+        except Exception as exc:  # noqa: BLE001 - 保存失败不该打断切换
+            ToastManager.instance().warning(_("内核已切换，但配置保存失败：{error}").format(error=exc))
+            return
+        ToastManager.instance().success(_("内核已切换并写入项目配置"))
+
     @property
     def installed_root(self) -> Path:
         """Directory containing installed market plugins for this project."""
@@ -266,6 +299,15 @@ class MarketView(
             trust_source=self._trust_source,
             app_config=self._app_config,
         )
+        # ★ 2026-11-29：``kernel_selected`` 此前**没有任何最终消费者** ——
+        #   用户在「浏览器内核」页选了 firefox 之后，选择只写进 QSettings
+        #   （``browser/kernel_family``），而真正决定 launch 引擎的
+        #   ``resolve_browser_runtime()` 读的是**项目配置** ``browser.kernel_family`。
+        #   两者是不同的存储，于是「换了内核」对抓取从未生效。
+        #
+        #   这里把信号接到「写进当前项目配置并落盘」。与 ``_manage_sources`` 的
+        #   处理方式一致：**必须有点落盘的配置路径**，否则给出可操作提示而不是静默。
+        self._component_manager.kernel_selected.connect(self._on_kernel_selected)
         market_tabs.addTab(self._component_manager, _("组件"))
         market_layout.addWidget(market_tabs)
         self._tabs.addTab(market_pane, _("市场"))
