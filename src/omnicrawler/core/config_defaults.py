@@ -281,12 +281,15 @@ DEFAULTS: dict[str, Any] = {
         "revocation_check": True,
         # 会话调用超时；冻结冷启动握手单独放宽 60s（onefile 自解压，C1）。
         "subprocess_timeout_seconds": 30,
-        # ★ 2026-11-29 更正：**当前不生效**（插件子进程没有内存上限）。
+        # 插件子进程内存上限（MB）：Windows 走 Job Object（JOB_OBJECT_LIMIT_PROCESS_MEMORY），
+        # Unix 走 resource.setrlimit(RLIMIT_AS)。
         #
-        # Windows 的 AppContainer/Job Object 资源限额注入尚未实现
-        # （plugin_os_sandbox 自述「AppContainer 资源限额注入仍待实现」），
-        # Linux 侧也没有 rlimit。这个键的注释此前写的是「Job Object / rlimit
-        # 内存上限」，会让人以为已经有限制。
+        # ★ 2026-11-29 接线：此前这个键**零读取点**，而 Windows 侧的
+        # _apply_windows_job_object() 只返回骨架状态串 —— 等于 Windows 上插件
+        # 子进程**没有任何内存上限**，一个失控插件可以把宿主机器吃光。
+        # 现在宿主经 OMNICRAWL_PLUGIN_MEMORY_MB 传进子进程，由它施加。
+        # 超限的表现是子进程 OOM / 分配失败（而不是宿主杀会话）—— 这一点与
+        # 「会话内多次调用复用同一进程」的确定性约定一致。
         "subprocess_memory_mb": 512,
         # 全局并发会话上限（N×512MB 资源总和控制；作用于会话）。
         "subprocess_max_concurrent": 4,

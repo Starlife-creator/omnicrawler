@@ -1,0 +1,143 @@
+"""``plugins.subprocess_memory_mb`` 必须真的限制子进程内存（配置键接线守卫）。
+
+## 接线前的状态（真实缺口）
+
+- ``config_defaults`` 把 ``subprocess_memory_mb: 512`` 注释成
+  「Job Object / rlimit 内存上限」；
+- 但**零读取点**；
+- 而 Windows 侧的 ``_apply_windows_job_object()`` 只是个返回
+  ``"skeleton_pending_windows_ci"`` 的空函数；
+- Unix 侧 ``RLIMIT_AS`` 写死 512 MB，也不读配置。
+
+⇒ **改这个配置的值不会有任何效果**，而 Windows 上插件子进程根本没有内存上限。
+
+## ★ 第一版是假守卫（反向断言拆穿）
+
+第一版只测 ``_memory_limit_mb()` 读环境、``assert_no_config_leak`` 不误报 ——
+全是「函数自己算得对」。把**宿主传递那一行**删掉，测试仍然全绿：
+因为传递链根本没被覆盖。
+
+真正的判据是**端到端**：真的 spawn 一个子进程，让它自己报告
+``resource.getrlimit(RLIMIT_AS)``（Unix）或 Job Object 状态（Windows），
+确认它看到的是配置里那个值 —— 而不是默认值。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from omnicrawler.plugins import plugin_defense, plugin_subprocess
+from omnicrawler.plugins.plugin_sandbox import PluginSubprocessSession
+
+
+def test_default_memory_limit_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未配置时必须退回 512 MB —— 接线不能顺手改掉既有行为。"""
+    monkeypatch.delenv(plugin_subprocess._MEMORY_LIMIT_ENV, raising=False)
+    assert plugin_subprocess._memory_limit_mb() == 512
+
+
+def test_memory_limit_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(plugin_subprocess._MEMORY_LIMIT_ENV, "1024")
+    assert plugin_subprocess._memory_limit_mb() == 1024
+
+
+def test_invalid_memory_limit_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """非法值不能抛异常（否则配错一个数字插件就全炸）。"""
+    monkeypatch.setenv(plugin_subprocess._MEMORY_LIMIT_ENV, "not-a-number")
+    assert plugin_subprocess._memory_limit_mb() == 512
+
+
+def test_memory_limit_env_is_not_treated_as_config_leak() -> None:
+    """``OMNICRAWL_PLUGIN_MEMORY_MB`` 是运行期参数，不是宿主配置。"""
+    leaked = plugin_defense.assert_no_config_leak(
+        {plugin_subprocess._MEMORY_LIMIT_ENV: "512", "OMNICRAWL_SECRET": "x"}
+    )
+    assert leaked == ["OMNICRAWL_SECRET"], leaked
+
+
+def test_other_omnicrawler_keys_still_rejected() -> None:
+    """反向保护：真正的配置键仍然必须被拒（别把白名单开成万能放行）。"""
+    leaked = plugin_defense.assert_no_config_leak(
+        {"OMNICRAWL_MASTER_PASSWORD": "p", "OMNICRAWL_ALLOW_UNSANDBOXED_PLUGIN": "1"}
+    )
+    assert "OMNICRAWL_MASTER_PASSWORD" in leaked
+    assert "OMNICRAWL_ALLOW_UNSANDBOXED_PLUGIN" in leaked
+
+
+# ── 端到端：宿主传递 → 子进程真的看到那个上限 ─────────────────────────────
+
+#: 探针插件：同时报告「宿主传进来的配置值」与「子进程**实际**施加的上限」。
+#:
+#: ★ 为什么两者都要报：只报 ``RLIMIT_AS``` 在 Windows 上什么都测不到
+#: （那里没有 ``resource`` 模块），于是「宿主传递」那一行被删掉时测试仍然绿 ——
+#: 这正是反向断言拆穿的**第二次假守卫**。env 值本身就是被接线的那一环，
+#: 在两个平台都能观察到，所以它才是这条判据的主轴。
+_PROBE_PLUGIN = """\
+def handle(operation, payload):
+    import os
+    import sys
+
+    info = {
+        "platform": sys.platform,
+        "passed_memory_mb": os.environ.get("OMNICRAWL_PLUGIN_MEMORY_MB"),
+    }
+    try:
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+        info["rlimit_as"] = [soft, hard]
+    except (ImportError, ValueError, OSError):
+        info["rlimit_as"] = None
+    return info
+"""
+
+
+@pytest.fixture()
+def probe_plugin(tmp_path: Path) -> Path:
+    (tmp_path / "mem_probe.py").write_text(_PROBE_PLUGIN, encoding="utf-8")
+    return tmp_path
+
+
+def test_spawned_child_sees_configured_limit(probe_plugin: Path) -> None:
+    """真 spawn 一个子进程，确认它看到的上限是**配置里那个值**而不是默认值。"""
+    limit_mb = 640  # 特意选一个不是默认 512 的值
+    session = PluginSubprocessSession(probe_plugin, "mem_probe", timeout_seconds=30)
+    session._memory_limit_mb = limit_mb
+    try:
+        session.start()
+        info = session.call("probe", {})
+    finally:
+        session._kill()
+
+    # ① 宿主 → 子进程的**传递**（两平台都成立，这才是接线本身）
+    assert info["passed_memory_mb"] == str(limit_mb), (
+        f"配置值没有传进子进程：子进程看到 {info['passed_memory_mb']!r}，期望 {str(limit_mb)!r}"
+    )
+
+    if sys.platform == "win32":
+        # ② Windows 上「施加」由子进程内的 Job Object 完成，父进程无法直接读限额；
+        #    这部分由 test_subprocess_module_stripping 的 applied:512MB 断言覆盖。
+        return
+
+    # ② Unix 上「施加」直接可观测
+    soft, hard = info["rlimit_as"]
+    expected = limit_mb * 1024 * 1024
+    assert soft == expected, f"子进程看到的地址空间上限是 {soft}，期望 {expected}"
+    assert hard == expected
+
+
+def test_spawned_child_uses_default_when_unset(probe_plugin: Path) -> None:
+    """不传 ``_memory_limit_mb`` 时子进程仍用默认 512 MB（既有行为不回归）。"""
+    if sys.platform == "win32":
+        pytest.skip("Windows 无 resource 模块，默认值由 Job Object 分支承担")
+    session = PluginSubprocessSession(probe_plugin, "mem_probe", timeout_seconds=30)
+    try:
+        session.start()
+        info = session.call("probe", {})
+    finally:
+        session._kill()
+    soft, _hard = info["rlimit_as"]
+    assert soft == 512 * 1024 * 1024, soft

@@ -239,6 +239,14 @@ class _SubprocessSessionHost:
                 sandbox_escape=bool(plugins_cfg.get("sandbox_escape", False)),
                 allow_degraded_sandbox=bool(plugins_cfg.get("allow_degraded_sandbox", False)),
             )
+            # ★ 2026-11-29：plugins.subprocess_memory_mb（默认 512）此前**零读取点**。
+            #   接线后它真的会限制子进程内存 —— Windows 走 Job Object，
+            #   Unix 走 resource.setrlimit(RLIMIT_AS)。
+            if "subprocess_memory_mb" in plugins_cfg:
+                try:
+                    self._session._memory_limit_mb = int(plugins_cfg["subprocess_memory_mb"])
+                except (TypeError, ValueError):
+                    self._session._memory_limit_mb = None
             self._session.start()
             self._broker = None  # 新建会话必重建 broker（run 依赖可能变化）
         if self._broker is None:

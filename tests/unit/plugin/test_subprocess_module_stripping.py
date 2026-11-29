@@ -87,11 +87,21 @@ def test_decide_route_legacy_escape_hatch_returns_in_process_with_audit_reason()
 
 
 def test_windows_job_object_guard_returns_unsupported_on_non_windows() -> None:
-    # A-P3-14：非 Windows 平台不导入 ctypes、不触碰 Win32 API；真实 Job Object 待 Windows CI。
+    """A-P3-14：非 Windows 平台不导入 ctypes、不触碰 Win32 API。
+
+    ★ 2026-11-29 起 Windows 上**真的施加** Job Object 内存限额（此前只返回
+    ``"skeleton_pending_windows_ci"`` 骨架串，等于插件子进程没有任何内存上限）。
+    所以这里的断言从「返回骨架串」改成「返回一个可读的状态串」，并在 Windows 上
+    要求它**要么真的施加成功、要么明确说明为什么失败** —— 不允许再出现
+    「假装限额已生效」。
+    """
     import sys
 
-    status = _apply_windows_job_object()
-    if sys.platform == "win32":
-        assert status == "skeleton_pending_windows_ci"
-    else:
+    status = _apply_windows_job_object(512)
+    if sys.platform != "win32":
         assert status == "unsupported_platform"
+        return
+    # ★ 必须真的施加成功。第一版这里写的是「applied 或 failed 都算通过」——
+    #   那是一条**假守卫**：ctypes 默认把 HANDLE 当 32 位而静默截断，
+    #   AssignProcessToJobObject 报 error=6 时它仍然绿。真正的判据是 applied。
+    assert status == "applied:512MB", f"Job Object 未生效: {status}"

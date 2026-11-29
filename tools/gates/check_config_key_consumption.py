@@ -54,12 +54,6 @@ _NOT_YET_CONSUMED = {
         "含墓碑），缺的是**启动期对已装插件的回扫** —— 已装插件在目录被吊销后"
         "不会在下次启动时被拦下。接线要引入启动期 IO 与缓存失败模式，需单独决策。"
     ),
-    "plugins.subprocess_memory_mb": (
-        "注释写的是「Job Object / rlimit 内存上限」，但 plugin_os_sandbox 自述"
-        "「AppContainer 资源限额注入仍待实现」—— **这个键目前不生效**。"
-        "保留是因为它已在 examples 的企业配置里出现（用户照抄会以为有限制）。"
-        "接线前应先明确：超限时是 kill 会话还是拒绝加载。"
-    ),
     "plugins.session_restart_on_error": (
         "「会话崩溃后是否自动重 spawn」。当前适配器**刻意**不重启（保持确定性，"
         "错误不因重试而变得不可复现）。这个键存在会让人以为可以开启。"

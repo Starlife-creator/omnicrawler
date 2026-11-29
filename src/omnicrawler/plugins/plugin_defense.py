@@ -24,6 +24,18 @@ from ..quality.diagnostics import redact_diagnostic_text
 TEMP_QUOTA_BYTES_DEFAULT = 2 * 1024 * 1024 * 1024  # 2GB，对齐 N1 commit 上限
 HOST_DISK_MIN_FREE_BYTES = 1024 * 1024 * 1024  # 1GB，低于拒载新会话
 
+#: 允许传给子进程的 ``OMNICRAWL_*`` 键：都是**运行期参数**，不是宿主配置。
+#:
+#: ★ 新增时必须在这里显式登记 —— 默认拒绝，才不会让「配置零透传」悄悄退化。
+ALLOWED_CHILD_ENV_KEYS = frozenset({
+    "OMNICRAWL_PLUGIN_SANDBOX",             # 哨兵：标记子进程运行在 OS 沙箱内
+    "OMNICRAWL_PLUGIN_MEMORY_MB",           # 子进程内存上限（plugins.subprocess_memory_mb）
+    "OMNICRAWL_LANDLOCK_HELPER",            # Landlock shim 路径（Linux）
+    "OMNICRAWL_PLUGIN_RUNTIME_ROOTS",       # 插件可写根（Linux ARM）
+    "OMNICRAWL_PLUGIN_RUNTIME_READ_ROOTS",  # 插件只读根（Linux ARM）
+    "OMNICRAWL_TEMP_ROOT",                  # 会话临时根
+})
+
 
 def redact_subprocess_output(text: str) -> str:
     """子进程 stdout/stderr 入日志/审计前的凭据脱敏（D4.2）。"""
@@ -51,7 +63,10 @@ def safe_metric(key: str, amount: int = 1) -> None:
 
 def assert_no_config_leak(env: dict[str, str]) -> list[str]:
     """配置零透传校验（D4.3）：返回泄漏的 OMNICRAWL_* 键列表（应为空）。"""
-    return [key for key in env if key.upper().startswith("OMNICRAWL_") and key != "OMNICRAWL_PLUGIN_SANDBOX"]
+    return [
+        key for key in env
+        if key.upper().startswith("OMNICRAWL_") and key not in ALLOWED_CHILD_ENV_KEYS
+    ]
 
 
 def check_host_disk_free(path: Path, min_free_bytes: int = HOST_DISK_MIN_FREE_BYTES) -> bool:

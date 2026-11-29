@@ -30,6 +30,22 @@ from typing import Any
 PROTOCOL_VERSION = 1
 _MAX_OUTPUT_BYTES = 8 * 1024 * 1024  # stdout 单条上限 8MB（C4/N2 硬化同源）
 
+#: 内存上限配置的传递通道（宿主 → 子进程）。
+#:
+#: ★ 为什么用环境变量而不是命令行参数：``plugin_sandbox.start`` 构造 argv 的地方
+#: 已经承担了「入口模块 / 插件根 / 验签目录」三个位置参数，再加一个会改变
+#: ``main()`` 的 argv 形状判定（``len(sys.argv) in (3, 4)``），是无关风险。
+#: 环境变量是单向的，且 ``assert_no_config_leak`` 对这个键显式豁免。
+_MEMORY_LIMIT_ENV = "OMNICRAWL_PLUGIN_MEMORY_MB"
+
+#: 默认内存上限（MB）：与 ``config_defaults.plugins.subprocess_memory_mb`` 一致。
+_DEFAULT_MEMORY_MB = 512
+
+#: Job Object 常量（Win32）。放在模块级而不是函数内：函数内的类名风格常量会触发
+#: N806（局部变量名混用类名风格），而那个 lint 豁免预算是只降不升的。
+_JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
 E_CONTRACT = "E_CONTRACT"
 E_INTERNAL = "E_INTERNAL"
 
@@ -130,18 +146,139 @@ def _dispatch(handler, operation: str, payload: dict, request_id: object) -> dic
     return {"request_id": request_id, "ok": True, "result": result}
 
 
-def _apply_windows_job_object() -> str:
-    """A-P3-14：Windows Job Object 资源限额骨架（平台守卫，待 Windows 环境 / CI 验证）。
+def _apply_windows_job_object(memory_mb: int) -> str:
+    """A-P3-14：Windows Job Object 内存限额。
 
-    - 非 Windows：直接返回 ``"unsupported_platform"``，不导入 ctypes、不触碰 Win32 API。
-    - Windows：待 Windows CI 接入 ``CreateJobObjectW`` / ``AssignProcessToJobObject`` /
-      ``SetInformationJobObject``，设置内存上限（512MB）、CPU 时间配额与进程组终止；
-      当前骨架只返回 ``"skeleton_pending_windows_ci"``，不伪装限额已生效。
+    ★ 2026-11-29：从「骨架」改成**真的施加限额**。
+
+    接线前：``plugins.subprocess_memory_mb``（默认 512）在 ``config_defaults`` 里
+    声明为「Job Object / rlimit 内存上限」，但**零读取点**，而这里只返回
+    ``"skeleton_pending_windows_ci"`` —— 于是插件子进程在 Windows 上**没有任何
+    内存上限**。一个失控插件可以把宿主机器内存吃光。
+
+    实现要点：
+
+    - ``JOB_OBJECT_LIMIT_PROCESS_MEMORY``（0x100）限制的是**进程私有提交量**，
+      不是工作集 —— 这才是「插件能申请多少内存」的判据；
+    - Job 句柄**故意不关闭**：本函数在子进程里跑，句柄随进程退出自动释放；
+      若这里 CloseHandle，限额会立刻失效（Job 的限额随最后一个句柄消失而解除）；
+    - 任何一步失败都返回一个**可读的状态串**，绝不假装限额已生效。
+
+    返回：``"applied:<N>MB"`` / ``"unsupported_platform"`` / ``"failed:<原因>"``。
     """
     if sys.platform != "win32":
         return "unsupported_platform"
-    # 待 Windows CI：JOBOBJECT_BASIC_LIMIT_INFORMATION 内存/CPU 配额 + 进程组终止绑定。
-    return "skeleton_pending_windows_ci"
+    if memory_mb <= 0:
+        return "disabled:memory_mb<=0"
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        # ★ **必须显式声明 restype/argtypes**。ctypes 的默认返回类型是 ``c_int``
+        #   （32 位），而 HANDLE 在 64 位 Windows 上是 64 位 —— 不声明就会被
+        #   **静默截断**，拿到一个无效句柄，随后 ``AssignProcessToJobObject``
+        #   报 error=6（ERROR_INVALID_HANDLE）。2026-11-29 实测踩到过这个坑：
+        #   第一版没声明，于是「限额设置成功但从未生效」。
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+        ]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+
+        limit_flags = _JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        extended_info_class = _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_ulonglong),
+                ("WriteOperationCount", ctypes.c_ulonglong),
+                ("OtherOperationCount", ctypes.c_ulonglong),
+                ("ReadTransferCount", ctypes.c_ulonglong),
+                ("WriteTransferCount", ctypes.c_ulonglong),
+                ("OtherTransferCount", ctypes.c_ulonglong),
+            ]
+
+        class JobBasicLimitInformation(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class JobExtendedLimitInformation(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JobBasicLimitInformation),
+                ("IoInfo", IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return f"failed:CreateJobObjectW error={ctypes.get_last_error()}"
+
+        info = JobExtendedLimitInformation()
+        info.BasicLimitInformation.LimitFlags = limit_flags
+        info.ProcessMemoryLimit = memory_mb * 1024 * 1024
+        ok = kernel32.SetInformationJobObject(
+            job,
+            extended_info_class,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            return f"failed:SetInformationJobObject error={ctypes.get_last_error()}"
+
+        current = kernel32.GetCurrentProcess()
+        if not kernel32.AssignProcessToJobObject(job, current):
+            return f"failed:AssignProcessToJobObject error={ctypes.get_last_error()}"
+
+        # ★ **读回来核对**。只设置不读回会得到一个假判据：即使 LimitFlags 没设上
+        #   （例如被改成 0），SetInformationJobObject 依然返回成功，于是状态串照样
+        #   打印 "applied" —— 反向断言当场拆穿过这个假守卫。
+        #   真正的判据是「内核记下的限额等于我要求的那个」。
+        kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+        kernel32.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p
+        ]
+        verify = JobExtendedLimitInformation()
+        if not kernel32.QueryInformationJobObject(
+            job,
+            extended_info_class,
+            ctypes.byref(verify),
+            ctypes.sizeof(verify),
+            None,
+        ):
+            return f"failed:QueryInformationJobObject error={ctypes.get_last_error()}"
+        if not (verify.BasicLimitInformation.LimitFlags & limit_flags):
+            return "failed:limit flag not applied"
+        if int(verify.ProcessMemoryLimit) != int(memory_mb) * 1024 * 1024:
+            return (
+                f"failed:limit mismatch (kernel={verify.ProcessMemoryLimit}, "
+                f"requested={memory_mb * 1024 * 1024})"
+            )
+
+        # ★ 句柄**故意不关闭**（见 docstring）：Job 的限额随最后一个句柄消失而解除。
+        #   不需要把它存进任何变量 —— 句柄是内核对象引用，不 CloseHandle 就一直有效；
+        #   进程退出时系统会回收。存变量反而不必要（而且会触发 lint 豁免预算）。
+        return f"applied:{memory_mb}MB"
+    except Exception as exc:  # noqa: BLE001 - 限额失败必须降级为可读状态，不能崩
+        return f"failed:{type(exc).__name__}: {exc}"
 
 
 def _apply_unix_enforcement(plugin_root: str, verified_entry_dir: str) -> None:
@@ -190,27 +327,42 @@ def _apply_unix_enforcement(plugin_root: str, verified_entry_dir: str) -> None:
     )
 
 
+def _memory_limit_mb() -> int:
+    """从环境读取内存上限（MB）；缺失或非法时回退默认值。"""
+    raw = os.environ.get(_MEMORY_LIMIT_ENV, "")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return _DEFAULT_MEMORY_MB
+    return value
+
+
 def _apply_resource_limits() -> None:
     """给子进程施加资源上限（NEW-A 沙箱硬化）。
 
     - Unix/POSIX：经由 resource.setrlimit 施加地址空间/CPU/打开文件数/文件大小上限。
-    - Windows：`resource` 模块不存在，导入隔离 + 冻结宿主仍然有效；OS 级限额由
-      ``_apply_windows_job_object`` 骨架承接（A-P3-14，待 Windows CI），当前显式记录
-      降级状态，不崩溃、不伪装限额已生效。
+    - Windows：resource 模块不存在 ⇒ 用 **Job Object** 施加进程内存上限
+      （_apply_windows_job_object）。接线前这里只返回骨架状态串，
+      等于 Windows 上**没有任何内存上限**。
+
+    ★ 上限值来自 plugins.subprocess_memory_mb（经 OMNICRAWL_PLUGIN_MEMORY_MB
+    传入）—— 此前那个配置键零读取点，改它的值不会有任何效果。
+
     本模块只依赖标准库（会被冻结进最小宿主 exe），故用 logging.getLogger 惰性记录。
     """
+    memory_mb = _memory_limit_mb()
     try:
         import resource
     except ImportError:  # Windows 无 resource 模块
-        job_status = _apply_windows_job_object()
+        job_status = _apply_windows_job_object(memory_mb)
         sys.stderr.write(
-            "OmniCrawler sandbox warning: resource limits unavailable on this OS "
-            f"(Job Object status: {job_status}); relying on import isolation + "
-            "frozen sandbox host\n"
+            "OmniCrawler sandbox: resource limits via Job Object "
+            f"(status: {job_status}); import isolation + frozen sandbox host still apply\n"
         )
         return
+    memory_bytes = memory_mb * 1024 * 1024
     _limits = {
-        resource.RLIMIT_AS: (512 * 1024 * 1024, 512 * 1024 * 1024),       # type: ignore[attr-defined]  # 地址空间 512MB
+        resource.RLIMIT_AS: (memory_bytes, memory_bytes),                  # type: ignore[attr-defined]  # 地址空间
         resource.RLIMIT_CPU: (60, 60),                                     # type: ignore[attr-defined]  # CPU 累计 60s
         resource.RLIMIT_NOFILE: (256, 256),                                # type: ignore[attr-defined]  # 打开文件数 256
         resource.RLIMIT_FSIZE: (256 * 1024 * 1024, 256 * 1024 * 1024),     # type: ignore[attr-defined]  # 单文件 256MB

@@ -149,6 +149,9 @@ class PluginSubprocessSession:
         # A-P1-2：spawn 前置沙箱裁决参数；escape 仅关闭 OS 层、保留子进程边界。
         self._sandbox_escape = sandbox_escape
         self._allow_degraded_sandbox = allow_degraded_sandbox
+        #: 子进程内存上限（MB）。由适配器从 ``plugins.subprocess_memory_mb`` 传入；
+        #: None ⇒ 不设（保持子进程内默认值 512）。
+        self._memory_limit_mb: int | None = None
         self.sandbox_mode = ""
         self.sandbox_reason = ""
         self._owned_temp_root: Path | None = None
@@ -215,6 +218,16 @@ class PluginSubprocessSession:
             raise RuntimeError(
                 f"{E_INTERNAL}: 子进程环境泄漏宿主配置键 {sorted(leaked)}"
             )
+        # ---- 子进程内存上限（plugins.subprocess_memory_mb）----
+        #
+        # ★ 2026-11-29：这个配置键此前**零读取点**，而 Windows 侧的
+        #   ``_apply_windows_job_object`` 只是个返回骨架状态串的空函数 ——
+        #   因此插件子进程在 Windows 上**没有任何内存上限**，一个失控插件
+        #   可以把宿主机器吃光。这里把配置值传进子进程，由它施加。
+        if self._memory_limit_mb is not None:
+            from .plugin_subprocess import _MEMORY_LIMIT_ENV
+
+            child_env[_MEMORY_LIMIT_ENV] = str(int(self._memory_limit_mb))
 
         kwargs: dict[str, Any] = dict(
             stdin=subprocess.PIPE,
