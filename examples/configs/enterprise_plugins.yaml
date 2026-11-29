@@ -33,6 +33,14 @@ plugins:
     # example_news: {requests: 1000, bytes: 104857600}
     {}
   # 会话资源上限
+  #   subprocess_memory_mb  —— **真的生效**（2026-11-29 接线）：
+  #       Windows 走 Job Object（JOB_OBJECT_LIMIT_PROCESS_MEMORY），
+  #       Linux/macOS 走 resource.setrlimit(RLIMIT_AS)。超限的表现是子进程
+  #       OOM / 分配失败（不会由宿主杀会话）。
+  #   subprocess_timeout_seconds —— 生效（会话调用超时；冻结包首帧握手另放宽 60s）。
+  #   subprocess_max_concurrent —— **当前不生效**：唯一读取点在 plugin_keepalive
+  #       的会话池，而那个模块还没接线；真正的并发控制走 resource_broker。
+  #       登记在 tools/gates/check_config_key_consumption.py 的 _NOT_YET_CONSUMED。
   subprocess_max_concurrent: 2
   subprocess_memory_mb: 512
   subprocess_timeout_seconds: 30
