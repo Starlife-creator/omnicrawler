@@ -2445,3 +2445,198 @@ msgstr "Please fix: {0}"
 
 msgid "<b>试跑概览</b><br>状态：{0}<br>处理页面：{1}<br>提取记录：{2}<br>平均每页：{3:.1f} 条"
 msgstr "<b>Trial Summary</b><br>Status: {0}<br>Pages processed: {1}<br>Records extracted: {2}<br>Average per page: {3:.1f}"
+
+msgid "'project' 必须是映射"
+msgstr "'project' must be a mapping"
+
+msgid "'project.name' 是必填项"
+msgstr "'project.name' is required"
+
+msgid "'source' 必须是映射"
+msgstr "'source' must be a mapping"
+
+msgid "'source.kind' 是必填项"
+msgstr "'source.kind' is required"
+
+msgid "'source.seeds' 不能为空数组"
+msgstr "'source.seeds' must not be an empty array"
+
+msgid "'source.seeds' 必须是数组"
+msgstr "'source.seeds' must be an array"
+
+msgid "'source.seeds' 是必填项"
+msgstr "'source.seeds' is required"
+
+msgid "(无)"
+msgstr "(none)"
+
+msgid "(无法解析)"
+msgstr "(cannot parse)"
+
+msgid "- 无"
+msgstr "- none"
+
+msgid "1 分钟"
+msgstr "1 minute"
+
+msgid "1 小时"
+msgstr "1 hour"
+
+msgid "10 分钟"
+msgstr "10 minutes"
+
+msgid "12 小时"
+msgstr "12 hours"
+
+msgid "2 小时"
+msgstr "2 hours"
+
+msgid "24 小时"
+msgstr "24 hours"
+
+msgid "30 分钟"
+msgstr "30 minutes"
+
+msgid "5 分钟"
+msgstr "5 minutes"
+
+msgid "5分钟离线演示"
+msgstr "5-minute offline demo"
+
+msgid "6 小时"
+msgstr "6 hours"
+
+msgid "AI 推荐"
+msgstr "AI recommendation"
+
+msgid "AI 服务中心..."
+msgstr "AI service center..."
+
+msgid "AI 服务设置"
+msgstr "AI service settings"
+
+msgid "AI 服务设置，可滚动"
+msgstr "AI service settings (scrollable)"
+
+msgid "AI 未启用：请在「AI 服务中心」配置后重试"
+msgstr "AI is not enabled. Configure it in the AI service center and retry."
+
+msgid "AI 模式无效"
+msgstr "Invalid AI mode"
+
+msgid "AI 生成 · 建议仅供参考"
+msgstr "AI-generated · suggestions only"
+
+msgid "AI 计划已生成：可采纳或忽略"
+msgstr "AI plan ready: accept or ignore"
+
+msgid "AI 页面文本外发已按隐私设置禁用，已使用本地解析"
+msgstr "Sending page text to AI is disabled by the privacy setting; local parsing was used instead."
+
+msgid "API / JSON"
+msgstr "API / JSON"
+
+msgid "AST 豁免模式"
+msgstr "AST exemption mode"
+
+msgid "AudioContext 指纹噪声"
+msgstr "AudioContext fingerprint noise"
+
+msgid "CSS 选择器"
+msgstr "CSS selector"
+
+msgid "CSS 选择器:"
+msgstr "CSS selector:"
+
+msgid "CSV"
+msgstr "CSV"
+
+msgid "CSV 文件 (*.csv)"
+msgstr "CSV files (*.csv)"
+
+msgid "Canvas 指纹随机化"
+msgstr "Canvas fingerprint randomisation"
+
+msgid "Excel"
+msgstr "Excel"
+
+msgid "GitHub 原始文件"
+msgstr "GitHub raw file"
+
+msgid "GitHub 发布页"
+msgstr "GitHub releases page"
+
+msgid "GitHub 对象存储"
+msgstr "GitHub object storage"
+
+msgid "HTML 解析后端"
+msgstr "HTML parsing backend"
+
+msgid "HTTP 引擎"
+msgstr "HTTP engine"
+
+msgid "HuggingFace LFS 存储"
+msgstr "HuggingFace LFS storage"
+
+msgid "HuggingFace 模型仓"
+msgstr "HuggingFace model hub"
+
+msgid "JSON 记录路径"
+msgstr "JSON record path"
+
+msgid "JSON 记录路径，例如 $.data[*]"
+msgstr "JSON record path, e.g. $.data[*]"
+
+msgid "JSONL"
+msgstr "JSONL"
+
+msgid "Markdown 文件 (*.md)"
+msgstr "Markdown files (*.md)"
+
+msgid "ModelScope 模型仓"
+msgstr "ModelScope model hub"
+
+msgid "OCR / AI 模型上游"
+msgstr "OCR / AI model upstream"
+
+msgid "OCR质量低"
+msgstr "Low OCR quality"
+
+msgid "OmniCrawler 工作台主窗口"
+msgstr "OmniCrawler workbench main window"
+
+msgid "OmniCrawler 市场"
+msgstr "OmniCrawler market"
+
+msgid "OmniCrawler 首页"
+msgstr "OmniCrawler home"
+
+msgid "P2P 导入"
+msgstr "P2P import"
+
+msgid "PDF 处理"
+msgstr "PDF processing"
+
+msgid "PDF 页面框选字段..."
+msgstr "Select PDF region fields..."
+
+msgid "Playwright CDN（新版）"
+msgstr "Playwright CDN (new version)"
+
+msgid "[就绪]"
+msgstr "[ready]"
+
+msgid "[已安装]"
+msgstr "[installed]"
+
+msgid "[未安装]"
+msgstr "[not installed]"
+
+msgid "[缺失·可安装]"
+msgstr "[missing · installable]"
+
+msgid "[缺失·需手动]"
+msgstr "[missing · manual setup]"
+
+msgid "cookie 数"
+msgstr "cookie count"

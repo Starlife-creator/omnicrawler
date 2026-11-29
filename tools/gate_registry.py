@@ -325,6 +325,20 @@ GATES: tuple[Gate, ...] = (
         ),
     ),
     Gate(
+        name="check_i18n_coverage",
+        args=("tools/i18n/i18n_stats.py", "--check", "--min-coverage", "0.20"),
+        sets=_STATIC,
+        description="GUI 翻译覆盖率不得低于阈值（与 CI 同一命令、同一阈值）",
+        script="tools/i18n/i18n_stats.py",
+        ci_note=(
+            "★ 2026-11-29 补进 static：这条门禁**只在 CI 里**，本地 `--set static` 不跑 —— "
+            "于是有一批提交在本地全绿、CI 三平台全红。根因是我重新生成 .pot 时条目从 "
+            "2239 涨到 2348，覆盖率 20.19% → 19.25%，正好掉到阈值下。"
+            "门禁本身没问题，问题在「本地不跑它」。现在同命令同阈值进 static，"
+            "本地改 .pot / .po 会立刻红，不必等 CI 一轮 10 分钟。"
+        ),
+    ),
+    Gate(
         name="check_subprocess_encoding",
         args=("tools/gates/check_subprocess_encoding.py",),
         sets=_STATIC,

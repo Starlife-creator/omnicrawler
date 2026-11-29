@@ -57,6 +57,10 @@ _NON_CHECK_GATE_SCRIPTS = (
     # mypy 门禁的包装器（不是 `check_*` 命名）：缓存目录不可写时换临时目录，
     # 避免 mypy 报「INTERNAL ERROR + sqlite3.OperationalError」这种看不出根因的红。
     "mypy_runner.py",
+    # 翻译覆盖率门禁（不是 `check_*` 命名）：它同时充当「统计工具」，
+    # 名字落在 tools/i18n/ 下。2026-11-29 补进 static ——
+    # 此前只在 CI 里跑，本地 40 个提交全绿而 CI 三平台全红。
+    "i18n/i18n_stats.py",
 )
 _SCRIPT_RE = re.compile(
     r"tools/(gates/check_[a-z0-9_]+\.py|"
