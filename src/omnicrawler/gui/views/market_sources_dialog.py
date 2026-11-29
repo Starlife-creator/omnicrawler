@@ -112,6 +112,29 @@ class MarketSourcesDialog(QDialog):
         hint.setWordWrap(True)
         root.addWidget(hint)
 
+        # ★ 2026-11-29：``gui/views/download_channels.py``（四类下载通道的声明化真源）
+        # 此前零调用方 —— 而 ``docs/MARKET_ECOSYSTEM.md`` 承诺了「源与下载镜像设置」
+        # 统一管理这四条通道。这里的对话框正是用户改源的实际入口，把说明卡接进来：
+        # 用户看到的不再只是「索引怎么配」，而是「这四条通道的防篡改能力是否相同」。
+        #
+        # 用声明式渲染（``describe_channels()``），不在视图里重写通道知识 ——
+        # 否则「通道有几条、各带什么哈希」会出现第二份真源。
+        from .download_channels import OFFICIAL_VS_MIRROR_NOTES, describe_channels
+
+        channel_box = QComboBox()
+        channel_box.setAccessibleName(_("下载通道说明"))
+        for channel in describe_channels():
+            channel_box.addItem(
+                f"{channel['title']}（{channel['integrity']}）", channel["id"]
+            )
+        root.addWidget(channel_box)
+
+        for title, body in OFFICIAL_VS_MIRROR_NOTES:
+            note = QLabel(f"{title}：{body}")
+            note.setWordWrap(True)
+            note.setObjectName("muted")
+            root.addWidget(note)
+
     # ── 行为 ──────────────────────────────────────────────
     def reload(self) -> None:
         payload, _code = catalogs_list(config_path=self._config_path)

@@ -197,7 +197,24 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         url = self._url_edit.text().strip()
         if not self._is_valid_url(url):
             self._url_badge.setText(_("⚠ 网址格式不完整"))
+            # ★ 2026-11-29：``gui/widgets/form_feedback.py``（抖动 + 错误边框）
+            # 此前零调用方 —— 有 QSS 选择器 ``[validation="error"]``、有单测，
+            # 但真实表单从不使用它。校验失败只改一行徽标文字，用户视线若在
+            # 按钮上就完全看不到反馈。这里把两个通道都接上：
+            #   · ``shake_widget``：注目的位移信号（不依赖颜色）
+            #   · ``set_error_style``：红框 + tooltip（与既有 QSS 同源）
+            # 刻意**不**在成功路径写 ``clear_error_style`` 之外的东西 ——
+            # 输入有效时立刻清掉错误态，避免它粘在控件上。
+            from ..widgets.form_feedback import set_error_style, shake_widget
+
+            set_error_style(self._url_edit, self._url_badge.text())
+            shake_widget(self._url_edit, self)
+            self._url_edit.setFocus()
             return
+        # 输入已合法：清掉上一次的错误态（否则红框会一直留着）
+        from ..widgets.form_feedback import clear_error_style
+
+        clear_error_style(self._url_edit)
         from ...services.ux_service import draft_quick_task
 
         intent = _intent_from_text(self._desc_edit.text())
