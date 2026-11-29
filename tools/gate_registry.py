@@ -261,7 +261,7 @@ GATES: tuple[Gate, ...] = (
         name="check_lockfile_consistency",
         args=("tools/gates/check_lockfile_consistency.py",),
         sets=_STATIC,
-        description="依赖锁一致性（pyproject ↔ uv.lock，无需安装 uv）",
+        description="依赖锁一致性（pyproject 与 uv.lock，无需安装 uv）",
         script="tools/gates/check_lockfile_consistency.py",
         ci_note="权威复现由专门的 lockfile CI job 负责（uv lock --check + uv sync --locked）；本门禁在无 uv 环境下也能跑。",
     ),
@@ -456,6 +456,19 @@ GATES: tuple[Gate, ...] = (
         ),
     ),
     Gate(
+        name="check_console_output_encoding",
+        args=("tools/gates/check_console_output_encoding.py",),
+        sets=_STATIC,
+        description="argparse 帮助文案必须能被 cp936 编码（否则 --help 在中文 Windows 上崩）",
+        script="tools/gates/check_console_output_encoding.py",
+        ci_note=(
+            "CI 跑在 UTF-8 上**永远发现不了**这类缺陷（那里根本不崩）；"
+            "只有本地中文 Windows 会撞上。2026-11-29 实测两处："
+            "portable_archive_smoke 的 --help 含 ↔ 直接抛 UnicodeEncodeError，"
+            "fast_check 报 ruff 问题时含 ⇒ 也抛。"
+        ),
+    ),
+    Gate(
         name="check_config_key_consumption",
         args=("tools/gates/check_config_key_consumption.py",),
         sets=_STATIC,
@@ -599,7 +612,7 @@ GATES: tuple[Gate, ...] = (
         name="check_capability_docs",
         args=("tools/gates/check_capability_docs.py",),
         sets=_STATIC,
-        description="能力表 ⇄ 代码 双向一致（含声明式能力的显式登记）",
+        description="能力表与代码双向一致（含声明式能力的显式登记）",
         script="tools/gates/check_capability_docs.py",
         ci_note=(
             "零网络、纯导入+正则。修前实测：代码里有 17 条能力文档没写 ——"

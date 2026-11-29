@@ -117,7 +117,7 @@ def _tail(text: str, limit: int = 400) -> str:
 def main(argv: list[str] | None = None) -> int:
     _enable_utf8_stdout()
     parser = argparse.ArgumentParser(
-        description="反向断言：破坏源码 ⇒ 测试必须红 ⇒ 还原 ⇒ 必须绿",
+        description="反向断言：破坏源码变红、还原后必须绿",
     )
     parser.add_argument("--file", required=True, help="要破坏的源文件")
     parser.add_argument("--find", required=True, help="原文片段（必须恰好出现一次）")

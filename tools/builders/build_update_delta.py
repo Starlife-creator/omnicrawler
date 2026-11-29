@@ -241,7 +241,7 @@ def main() -> int:
         "--edition",
         default="",
         choices=("", "standard", "full"),
-        help="本包所属版本（命名用；Standard/Full 的载荷不同 ⇒ 变更包也不同）",
+        help="本包所属版本（命名用；Standard/Full 的载荷不同，所以变更包也不同）",
     )
     parser.add_argument(
         "--baseline-manifest",
@@ -256,7 +256,7 @@ def main() -> int:
         help=(
             "逗号分隔的旧版本号（如 `0.15.2,0.15.1,0.15.0`）。工具自己去发布页把它们的"
             "已签名清单取回来（按 版本级 → 平台级 → 通用 逐级回退）；取不到就**跳过**。"
-            "配合 --baseline-url-base。K＝这里给几个 ⇒ 产出几个变更包。"
+            "配合 --baseline-url-base。这里给几个，就产出几个变更包。"
         ),
     )
     parser.add_argument(
@@ -283,7 +283,7 @@ def main() -> int:
         default="",
         help=(
             "把基线写成 `<旧版本>=<清单路径>` 行（供 build_update_manifest.py "
-            "--previous-manifest-file 读取 ⇒ 累积算「本版已移除」）。"
+            "--previous-manifest-file 读取，累积算「本版已移除」）。"
         ),
     )
     parser.add_argument(

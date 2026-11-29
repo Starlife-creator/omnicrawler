@@ -300,7 +300,7 @@ def main() -> int:
         "--no-payload",
         action="store_true",
         help=(
-            "不产出逐文件清单（只声明 assets/notes）⇒ 该平台走**全量更新**。"
+            "不产出逐文件清单（只声明 assets/notes），该平台走**全量更新**。"
             "用于载荷不便解压的平台（如 macOS 的 .dmg），或本版不做增量时。"
         ),
     )
@@ -321,7 +321,7 @@ def main() -> int:
         help=(
             "本清单描述的**版本**（Standard/Full，写入 edition 字段；客户端会校验）。给了它时 "
             "--out 缺省为 update-<platform>-<edition>.json，且 --asset 的键必须是 "
-            "<platform>-<edition>。两版的 runtime/OCR 载荷不同 ⇒ 逐文件清单也不同，"
+            "<platform>-<edition>。两版的 runtime/OCR 载荷不同，所以逐文件清单也不同，"
             "所以一份清单只可能描述一个 (平台, 版本)。"
         ),
     )
@@ -355,7 +355,7 @@ def main() -> int:
         metavar="<旧版本>=<文件路径|URL>",
         help=(
             "上一版**已签名清单**（可重复；本机路径或 URL）。用它算 `payload.deleted`："
-            "`(上一版 files ∪ 上一版 deleted) − 本版 files` —— 取并集是**累积**语义，"
+            "`(上一版 files ∪ 上一版 deleted) 减去 本版 files` —— 取并集是**累积**语义，"
             "否则从更老版本跳上来的用户会留下早已删过的残留。"
         ),
     )
