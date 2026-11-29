@@ -83,11 +83,22 @@ class _PipelineExtract(_PipelineBase):
                 )
                 result.meta["api_discovery"] = discovery
                 self._api_discoveries.append(discovery)
-        changed = (
-            self.state.save_response(run_id, result, str(raw_path) if raw_path else None)
-            if persist_response
-            else True
-        )
+        # ★ 2026-11-29：``updates.detect_same_url_changes`` / ``updates.keep_versions``
+        #   此前**零读取点** —— save_response 无条件比对同 URL 上一条、无条件记账，
+        #   于是把这两个键设成 false 不会有任何效果。
+        #
+        # ★ 配置只在**真的要落盘**时才读：``persist_response=False`` 的路径
+        #   （以及只做质量评估的轻量调用方）没有 ``self.config``，
+        #   无条件读配置会 AttributeError —— 测试当场抓到过一次。
+        if persist_response:
+            _updates = self.config.section("updates")
+            changed = self.state.save_response(
+                run_id, result, str(raw_path) if raw_path else None,
+                detect_same_url_changes=bool(_updates.get("detect_same_url_changes", True)),
+                keep_versions=bool(_updates.get("keep_versions", True)),
+            )
+        else:
+            changed = True
 
         if result.status == 304:
             # A 304 only validates bytes, not extraction rules or quality settings.

@@ -70,10 +70,16 @@ _NOT_YET_CONSUMED = {
 }
 
 #: 这些键只在 GUI 序列化 / 模板 / 文档里出现，`src` 运行路径不读 —— 属已知形态。
-_SERIALIZER_ONLY = {
-    "updates.detect_same_url_changes",
-    "updates.keep_versions",
-}
+#:
+#: ★ 2026-11-29：**清零了**。此前这里有三个键
+#: （``extract.review_low_confidence`` / ``updates.detect_same_url_changes`` /
+#: ``updates.keep_versions``），当时认为它们「只在模板/序列化里出现，运行路径不读」
+#: 是**已知形态**。实际上那不是「已知形态」，是**三个缺陷**：
+#: 模板里写了 true/false，用户以为能控制行为，而运行路径根本没读它们。
+#:
+#: 三个都已接线（见 MEMORY.md 第 53 轮）。保留这个空集合是为了给下一个人
+#: 一个明确的位置：**如果你要往这里加东西，先确认它不是又一个缺陷。**
+_SERIALIZER_ONLY: set[str] = set()
 
 
 def _flatten(defaults: dict, prefix: str = "") -> list[str]:

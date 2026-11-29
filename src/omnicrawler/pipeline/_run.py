@@ -778,7 +778,14 @@ class _PipelineRun(_PipelineBase):
                         if time.monotonic() - started >= duration:
                             break
                         result = self._fetch_checked(run_id, request)
-                        self.state.save_response(run_id, result, None)
+                        _updates_stream = self.config.section("updates")
+                        self.state.save_response(
+                            run_id, result, None,
+                            detect_same_url_changes=bool(
+                                _updates_stream.get("detect_same_url_changes", True)
+                            ),
+                            keep_versions=bool(_updates_stream.get("keep_versions", True)),
+                        )
                         processor_name = extractors.choose_processor(result)
                         collected = []
                         if processor_name in self.registry.processors:

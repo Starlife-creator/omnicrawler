@@ -103,15 +103,40 @@ class RecordsMixin:
         self.save_checkpoint(run_id, "record_observation", result.request.fingerprint, payload)
         return True
 
-    def save_response(self, run_id: str, result: FetchResult, raw_path: str | None) -> bool:
+    def save_response(
+        self, run_id: str, result: FetchResult, raw_path: str | None,
+        *, detect_same_url_changes: bool = True, keep_versions: bool = True,
+    ) -> bool:
+        """Persist one response; return whether its content changed.
+
+        ``detect_same_url_changes``（默认 True）：是否与**同 URL 的上一条**响应比对内容。
+
+        ``keep_versions``（默认 True）：是否把每次看到的内容记进 ``content_versions``。
+
+        ★ 2026-11-29 接线：这两个键此前**零读取点** —— 它们在 ``config_defaults``
+        与两个模板里声明，而这里是**无条件**比对、无条件记账的。于是：
+
+        - ``detect_same_url_changes: false`` 不会有任何效果（仍逐条比对上一条）；
+        - ``keep_versions: false`` 也不会有任何效果（仍写 content_versions）。
+
+        语义边界：
+        - 关掉比对 ⇒ ``changed`` 一律为 True（「每次抓到的都是新内容」，
+          下游的变更通知会因此变吵 —— 这是用户显式选择的取舍）；
+        - 关掉记账 ⇒ 不再写 ``content_versions``（省库），但**不影响**
+          ``record_versions`` 的语义版本链（那是另一张表，见 ``save_records``）。
+        """
         self._require_run_id(run_id)
         now = utcnow()
         with self._lock, self.conn:
-            latest = self.conn.execute(
-                "SELECT content_sha256, content_type, size_bytes, etag, last_modified FROM responses "
-                "WHERE final_url=? OR url=? ORDER BY id DESC LIMIT 1",
-                (result.final_url, result.request.url),
-            ).fetchone()
+            latest = (
+                self.conn.execute(
+                    "SELECT content_sha256, content_type, size_bytes, etag, last_modified FROM responses "
+                    "WHERE final_url=? OR url=? ORDER BY id DESC LIMIT 1",
+                    (result.final_url, result.request.url),
+                ).fetchone()
+                if detect_same_url_changes
+                else None
+            )
             not_modified = result.status == 304 or bool(result.meta.get("not_modified"))
             digest = latest["content_sha256"] if not_modified and latest else result.content_hash
             content_type = latest["content_type"] if not_modified and latest else result.content_type
@@ -136,20 +161,21 @@ class RecordsMixin:
                     int(changed), result.elapsed_seconds, now,
                 ),
             )
-            existing = self.conn.execute(
-                "SELECT 1 FROM content_versions WHERE url=? AND content_sha256=?",
-                (result.final_url, digest),
-            ).fetchone()
-            if existing:
-                self.conn.execute(
-                    "UPDATE content_versions SET last_seen_at=?, seen_count=seen_count+1 WHERE url=? AND content_sha256=?",
-                    (now, result.final_url, digest),
-                )
-            else:
-                self.conn.execute(
-                    "INSERT INTO content_versions(url, content_sha256, first_seen_at, last_seen_at) VALUES(?,?,?,?)",
-                    (result.final_url, digest, now, now),
-                )
+            if keep_versions:
+                existing = self.conn.execute(
+                    "SELECT 1 FROM content_versions WHERE url=? AND content_sha256=?",
+                    (result.final_url, digest),
+                ).fetchone()
+                if existing:
+                    self.conn.execute(
+                        "UPDATE content_versions SET last_seen_at=?, seen_count=seen_count+1 WHERE url=? AND content_sha256=?",
+                        (now, result.final_url, digest),
+                    )
+                else:
+                    self.conn.execute(
+                        "INSERT INTO content_versions(url, content_sha256, first_seen_at, last_seen_at) VALUES(?,?,?,?)",
+                        (result.final_url, digest, now, now),
+                    )
         return changed
 
     def save_records(
