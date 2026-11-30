@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只下载图片/视频等媒体文件；不做转码与去重缩略图。受 download 体积与并发上限约束。
+
 project: {name: media_gallery, workspace: work/media_gallery}
 
 source: {kind: media, seeds: ['{{seed_url}}']}

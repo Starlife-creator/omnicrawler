@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "id": "roman",
+  "name": "roman",
+  "version": "1.0.0",
+  "description": "'阿拉伯数字与罗马数字互转'",
+  "kind": "wheel-pack",
+  "provides": [
+    "convert.roman"
+  ],
+  "platforms": [
+    "windows",
+    "linux"
+  ],
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ],
+  "python_abi": [
+    "cp313"
+  ],
+  "requires": [
+    "roman"
+  ],
+  "artifacts": [
+    {
+      "url": "https://files.pythonhosted.org/packages/10/14/ea3cdd7276fcd731a9003fe4abeb6b395a38110ddff6a6a509f4ee00f741/roman-5.2-py3-none-any.whl",
+      "sha256": "89d3b47400388806d06ff77ea77c79ab080bc127820dea6bf34e1f1c1b8e676e",
+      "size": 6041,
+      "format": "whl",
+      "extract_to": "site-packages",
+      "platforms": [
+        "linux",
+        "windows"
+      ]
+    }
+  ],
+  "entry": {
+    "path": "entry.json",
+    "protocol": "ocr-file-v1",
+    "engine": "generic",
+    "runner": "worker-wheelpack",
+    "module": "site-packages/roman/__init__.py"
+  },
+  "smoke": {
+    "expect": [
+      "ok",
+      "engine",
+      "module"
+    ],
+    "timeout_seconds": 600,
+    "description": "import roman，确认原生扩展可加载"
+  }
+}

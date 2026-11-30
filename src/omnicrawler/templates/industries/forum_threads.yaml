@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只抓公开版块；楼中楼结构差异大，楼层顺序需按目标站点校验。需要登录才能看的版块不支持。
+
 project: {name: forum_threads, workspace: work/forum_threads}
 
 source: {kind: incremental, seeds: ['{{forum_url}}']}

@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 依赖用户先手动登录一次并把 storage_state 落到本机；不绕过验证码、短信或人机校验。会话过期后需要重新登录，模板不自动重放登录动作。
+
 project: {name: cookie_session, workspace: work/cookie_session}
 
 source: {kind: browser, seeds: ['{{seed_url}}']}

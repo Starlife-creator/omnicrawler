@@ -17,6 +17,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只处理 sitemap.xml 与其索引；不保证站点 sitemap 覆盖全部内容（很多站点只列一部分）。
+
 project: {name: sitemap, workspace: work/sitemap}
 
 source: {kind: sitemap, seeds: ['{{sitemap_url}}']}

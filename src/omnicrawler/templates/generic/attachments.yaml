@@ -22,6 +22,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只按后缀识别附件；站点用动态下载链接（如带一次性 token）时需另配 source。不归档超过体积上限的附件。
+
 project: {name: attachments, workspace: work/attachments}
 
 source: {kind: focused, seeds: ['{{seed_url}}']}

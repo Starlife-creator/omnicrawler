@@ -1,0 +1,34 @@
+template_version: 1
+
+template:
+  id: sites/github-releases
+  name: GitHub Releases 发布记录
+  category: sites/developer
+  description: 通过 GitHub 公开 API 拉取仓库的 Release 列表（版本、时间、资产、下载量）
+  version: 1.0.0
+  tags: [GitHub, releases, API, 版本, 公开数据]
+  capabilities: [rest, json, public-data, api-key]
+  intents: [developer, monitoring]
+  recommended_when: 需要跟踪某个开源项目的版本发布与资产变化
+  why: GitHub 的 releases API 公开且稳定，匿名每小时 60 次；比抓 HTML 页面可靠
+  workflow:
+    - 填写 owner/repo
+    - 未配 token 时走匿名额度
+    - 首次跑完确认 tag_name 与 published_at 都非空
+  placeholders:
+    owner_repo: {label: 仓库（owner/repo）, required: true}
+  url_patterns: ['*/releases*']
+  json_keys: [tag_name, assets, published_at]
+  verified_at: '2026-11-30'
+  limitations: 匿名请求每小时 60 次，超出会被限流（模板不自动等待）。不递归抓取 release 正文里的外链；私有仓库需要 token。
+
+project: {name: github_releases, workspace: work/github_releases}
+source: {kind: rest, seeds: ['https://api.github.com/repos/{{owner_repo}}/releases'], params: {per_page: 100}}
+crawl: {max_pages: 20, concurrency: 1}
+http:
+  respect_robots: true
+  delay_seconds: 1.0
+  headers: {Accept: application/vnd.github+json, User-Agent: "OmniCrawler/1.2.1 (+contact: change-me@example.com)"}
+extract: {mode: json, fields: {}, quality_threshold: 0.8, review_low_confidence: true}
+updates: {enabled: true, detect_same_url_changes: true, keep_versions: true}
+outputs: {jsonl: true, csv: true, xlsx: true}

@@ -10,6 +10,7 @@ template:
   placeholders:
     channel_url: {label: 企业公告栏目目标地址, required: true}
   verified_at: '2026-07-17'
+  limitations: 只面向公开信息披露栏目；附件多为 PDF，需本地具备解析能力。不保证覆盖需要登录的披露平台。
 project: {name: company_announcements, workspace: work/company_announcements}
 source: {kind: focused, seeds: ['{{channel_url}}']}
 crawl: {strategy: priority, focus_keywords: [公告, 信息披露, 报告, 投资, announcement, report], max_pages: 3000, max_depth: 4, same_host: true, concurrency: 4}

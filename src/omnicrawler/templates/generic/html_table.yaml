@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只处理静态 HTML 表格；表格由 JS 渲染时请改用 browser 类模板。跨行合并（rowspan/colspan）会被展平成重复值。
+
 project: {name: html_table, workspace: work/html_table}
 
 source: {kind: static_html, seeds: ['{{seed_url}}']}

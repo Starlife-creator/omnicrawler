@@ -26,6 +26,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 依赖浏览器滚动触发加载；滚动到底的判断基于高度不再增长，站点若用虚拟列表可能提前停止。不保证取全量。
+
 project: {name: infinite_scroll, workspace: work/infinite_scroll}
 
 source: {kind: browser, seeds: ['{{seed_url}}']}

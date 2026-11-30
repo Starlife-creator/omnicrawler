@@ -16,6 +16,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只下载与解析 .docx/.xlsx/.pptx；老式 .doc/.xls 需先自行转换。不执行文档里的宏。
+
 project: {name: office_collection, workspace: work/office_collection}
 
 source: {kind: focused, seeds: ['{{seed_url}}']}

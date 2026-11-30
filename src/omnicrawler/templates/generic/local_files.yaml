@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-11-28'
 
+  limitations: 只读本机 source.local_files 列出的文件，不出网；不解析需要外部网络资源的页面。
+
 project: {name: local_files, workspace: work/local_files}
 
 source:

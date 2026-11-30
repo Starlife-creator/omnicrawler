@@ -22,6 +22,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 默认 BFS 深度 3、上限 500 页；更深的站点需显式调大。会按 deny_patterns 跳过登录/购物车类 URL，站点若用别的路径需补充。
+
 project: {name: list_detail, workspace: work/list_detail}
 
 source: {kind: crawl, seeds: ['{{seed_url}}']}

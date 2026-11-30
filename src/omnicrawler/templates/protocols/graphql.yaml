@@ -18,6 +18,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只发单条 query；不自动处理分页 cursor（需按站点补）与 schema 自省。错误体在 errors 里，模板不自动重试。
+
 project: {name: graphql_query, workspace: work/graphql_query}
 
 source: {kind: graphql, seeds: ['{{api_url}}'], query: '{{graphql_query}}', variables: {}}

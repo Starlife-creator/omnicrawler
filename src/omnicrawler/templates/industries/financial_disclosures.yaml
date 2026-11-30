@@ -22,6 +22,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只面向公开披露文件；不做财务指标换算与审计判断。PDF 数字版可直接解析，扫描件需 OCR 后端。
+
 project: {name: financial_disclosures, workspace: work/financial_disclosures}
 
 source: {kind: focused, seeds: ['{{disclosure_url}}']}

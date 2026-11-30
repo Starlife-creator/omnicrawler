@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只抓公开新闻栏目；正文抽取对强模板站点效果好，对富媒体/交互式报道需自定义 fields。
+
 project: {name: news_articles, workspace: work/news_articles}
 
 source: {kind: incremental, seeds: ['{{channel_url}}']}

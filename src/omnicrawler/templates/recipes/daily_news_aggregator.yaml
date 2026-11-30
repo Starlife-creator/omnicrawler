@@ -1,53 +1,47 @@
 template_version: 1
 
-# Recipe: Daily News Aggregator
-
-# Use case: aggregate news from multiple RSS/Atom feeds daily
-
-# Schedule: daily (86400 seconds)
+template:
+  id: recipes/daily-news-aggregator
+  name: 每日新闻聚合
+  category: recipes
+  version: 1.1.0
+  description: 从多个 RSS/Atom 源每日聚合新闻，跨域抓取并按链接去重
+  tags: [recipe, rss, atom, feed, daily, aggregation]
+  capabilities: [feed, multi-source, deduplication, scheduling]
+  intents: [news, monitoring]
+  recommended_when: 手上有几个 RSS/Atom 订阅源，想每天拉一次并合并成一张表
+  why: RSS/Atom 自带结构化字段，不需要写选择器；跨源合并的关键是去重与时间归一
+  workflow:
+    - 把要订阅的 RSS/Atom 地址填进 seeds
+    - 设置 schedule.interval_seconds 为期望周期
+    - 首次跑完检查 title/link/pubDate 三列是否都非空
+  placeholders:
+    feed_url_1: {label: 第一个 RSS/Atom 源, required: true}
+    feed_url_2: {label: 第二个 RSS/Atom 源, required: false}
+  verified_at: '2026-11-30'
+  limitations: 只解析标准 RSS 2.0 / Atom；需要登录或按账号分页的「伪 RSS」不支持。跨源去重按链接，不按标题（同题不同源会各留一条）。
 
 project: {name: daily_news, workspace: work/daily_news}
-
 source:
-
   kind: feed
-
   seeds:
-
-    - https://example.com/rss/news
-
-    - https://example2.com/rss/latest
-
-crawl: {max_pages: 500, same_host: false}  # allow cross-domain for multiple feeds
-
+    - '{{feed_url_1}}'
+    - '{{feed_url_2}}'
+crawl: {max_pages: 500, same_host: false}
 http:
-
   user_agent: "OmniCrawler/1.2.1 (+contact: change-me@example.com)"
-
   respect_robots: true
-
   delay_seconds: 1.0
-
 extract:
-
   mode: auto
-
-  fields:
-
-    title: {selector: title}
-
-    author: {selector: author}
-
-    published: {selector: pubDate}
-
-    link: {selector: link}
-
-    summary: {selector: description}
-
-outputs: {jsonl: true, csv: true, xlsx: true}
-
-schedule:
-
+  fields: {}
+  quality_threshold: 0.8
+  review_low_confidence: true
+updates:
   enabled: true
-
-  interval_seconds: 86400  # 24 hours
+  detect_same_url_changes: true
+  keep_versions: true
+outputs: {jsonl: true, csv: true, xlsx: true}
+schedule:
+  enabled: true
+  interval_seconds: 86400

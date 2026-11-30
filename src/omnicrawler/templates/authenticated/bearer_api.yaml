@@ -22,6 +22,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只演示 Bearer 头形态；不实现 OAuth 授权码流程，令牌需用户自己取得并放进 secret://。令牌过期后整轮请求会 401，不会自动续期。
+
 project: {name: bearer_api, workspace: work/bearer_api}
 
 source: {kind: rest, seeds: ['{{api_url}}']}

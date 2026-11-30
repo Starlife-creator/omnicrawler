@@ -14,6 +14,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 长轮询依赖服务端保持连接；超时与重连参数需按站点调整。不保证消息不丢（断线期间的消息不会补拉）。
+
 project: {name: long_poll, workspace: work/long_poll}
 
 source: {kind: long_poll, seeds: ['{{api_url}}'], max_messages: 1000, timeout_seconds: 30}

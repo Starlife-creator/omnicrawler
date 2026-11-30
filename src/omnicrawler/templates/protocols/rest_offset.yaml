@@ -19,6 +19,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 依赖 offset/limit 参数；参数名需按 API 调整。服务端对深 offset 有上限时会提前结束。
+
 project: {name: rest_offset, workspace: work/rest_offset}
 
 source:

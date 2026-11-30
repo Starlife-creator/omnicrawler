@@ -16,6 +16,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: SSE 是单向流；断线重连由宿主控制，重连期间的事件不会补发。事件体格式需按站点调整解析。
+
 project: {name: sse_stream, workspace: work/sse_stream}
 
 source: {kind: sse, seeds: ['{{stream_url}}'], max_messages: 1000, timeout_seconds: 60}

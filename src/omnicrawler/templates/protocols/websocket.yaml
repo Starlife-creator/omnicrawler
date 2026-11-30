@@ -16,6 +16,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: WebSocket 需要按站点自定义订阅消息；本模板只演示连接与收帧。不处理鉴权握手复杂的站点。
+
 project: {name: websocket_stream, workspace: work/websocket_stream}
 
 source: {kind: websocket, seeds: ['{{websocket_url}}'], max_messages: 1000, timeout_seconds: 60}

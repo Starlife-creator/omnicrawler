@@ -28,6 +28,8 @@ template:
 
   verified_at: '2026-07-18'
 
+  limitations: 只支持用户名/密码表单登录；不支持双因子、短信验证码与第三方 OAuth。登录失败会如实报错，不重试爆破。
+
 project: {name: form_login, workspace: work/form_login}
 
 source:

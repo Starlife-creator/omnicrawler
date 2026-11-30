@@ -1,0 +1,36 @@
+template_version: 1
+
+template:
+  id: protocols/jsonrpc-batch
+  name: JSON-RPC 批量调用
+  category: protocols/api
+  description: 按 JSON-RPC 2.0 规范批量调用接口并抽取 result 数组
+  version: 1.0.0
+  tags: [JSON-RPC, 批量, API, POST]
+  capabilities: [json, post, batch]
+  intents: [api]
+  recommended_when: 目标接口只接受 JSON-RPC 信封（jsonrpc/method/params）
+  why: JSON-RPC 响应体是 result/error 二选一，用 json 模式 + item_selector 直接取最稳
+  workflow:
+    - 填写端点与 method 名
+    - params 按目标接口文档填写
+    - 首次跑完确认 result 是数组，否则改 item_selector
+  placeholders:
+    api_url: {label: JSON-RPC 端点, required: true}
+    method: {label: 方法名, required: true}
+  url_patterns: ['*/rpc*', '*/jsonrpc*']
+  json_keys: [jsonrpc, result, error]
+  verified_at: '2026-11-30'
+  limitations: 只发单条请求；不自建 batch 数组（需要真正的批处理请写插件）。服务端返回 error 时不自动重试。
+
+project: {name: jsonrpc_batch, workspace: work/jsonrpc_batch}
+source:
+  kind: rest
+  seeds: ['{{api_url}}']
+  method: POST
+  content_type: application/json
+  payload: {"jsonrpc": "2.0", "id": 1, "method": "{{method}}", "params": {}}
+crawl: {max_pages: 50, concurrency: 2}
+http: {respect_robots: true, delay_seconds: 0.5, headers: {Accept: application/json}}
+extract: {mode: json, item_path: $.result, fields: {}, review_low_confidence: true}
+outputs: {jsonl: true, csv: true, xlsx: true}

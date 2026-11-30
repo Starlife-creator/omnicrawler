@@ -1,0 +1,31 @@
+template_version: 1
+
+template:
+  id: documents/table-ocr
+  name: 扫描件表格 OCR
+  category: documents
+  description: 对扫描版 PDF/图片做 OCR 并把表格还原成结构化记录
+  version: 1.0.0
+  tags: [OCR, 表格, 扫描件, PDF, 图片]
+  capabilities: [pdf, ocr, table-extraction]
+  intents: [documents]
+  recommended_when: 附件是扫描件（无文本层），且内容主要是表格
+  why: 有文本层的 PDF 不该走 OCR（慢且更不准）；这张模板把 OCR 限定在无文本层的页
+  workflow:
+    - 填写包含 PDF/图片的列表页，或把文件放进 source.local_files
+    - 确认本机已装 OCR 后端（paddle 或 tesseract）
+    - 首次跑完抽查两条记录的列对齐
+  placeholders:
+    seed_url: {label: 附件列表页, required: false}
+  verified_at: '2026-11-30'
+  limitations: 依赖本地已安装的 OCR 后端，缺失时整轮失败而非静默跳过。复杂合并单元格可能错位；手写体不保证可识别。
+
+project: {name: table_ocr, workspace: work/table_ocr}
+source: {kind: crawl, seeds: ['{{seed_url}}']}
+crawl: {strategy: bfs, max_pages: 50, max_depth: 2, same_host: true, concurrency: 1}
+http: {respect_robots: true, delay_seconds: 2.0}
+download: {enabled: true, extensions: [.pdf, .png, .jpg, .jpeg, .tif, .tiff], media: true}
+extract: {mode: auto, fields: {}, quality_threshold: 0.8, review_low_confidence: true}
+processors:
+  pdf: {enabled: true, ocr: always}
+outputs: {jsonl: true, csv: true, xlsx: true}

@@ -22,6 +22,8 @@ template:
 
   verified_at: '2026-07-21'
 
+  limitations: 只验证自造样本；接口发现需人工审核后再批量跑。不绕过登录，也不保证站点改版后仍能自动学习分页。
+
 project: {name: dynamic_topic_pdf_monitor, workspace: work/dynamic_topic_pdf_monitor, intent: documents}
 source: {kind: browser, seeds: ['{{seed_url}}']}
 

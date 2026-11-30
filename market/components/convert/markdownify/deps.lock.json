@@ -1,0 +1,11 @@
+{
+  "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
+  "recipe_digest": "c31a6f7f49e2398264697852a7ea083d4eae3224a37436a721371271fcbebbe8",
+  "python_version": "3.13",
+  "packages": [
+    "beautifulsoup4",
+    "markdownify",
+    "soupsieve",
+    "typing-extensions"
+  ]
+}

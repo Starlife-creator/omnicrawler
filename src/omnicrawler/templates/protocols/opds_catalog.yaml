@@ -1,0 +1,34 @@
+template_version: 1
+
+template:
+  id: protocols/opds
+  name: OPDS 电子书目录
+  category: protocols/feed
+  description: 解析 OPDS（Atom 派生的图书目录）并列出条目、作者、下载链接与格式
+  version: 1.0.0
+  tags: [OPDS, Atom, 电子书, 目录, 下载]
+  capabilities: [feed, attachment-download, provenance]
+  intents: [documents, library]
+  recommended_when: 目标是图书馆/发行商的 OPDS 目录（URL 常以 /opds 或 /catalog 结尾）
+  why: OPDS 是标准 Atom 方言，用 feed 解析即可拿到结构化条目，比抓 HTML 目录稳定得多
+  workflow:
+    - 填写 OPDS 根地址（通常是 /opds 或 /opds/v1.2/catalog）
+    - 首次跑完确认 acquisition 链接都指向 epub/pdf
+    - 需要分页时用 rel="next" 的链接地址再跑一轮
+  placeholders:
+    opds_url: {label: OPDS 目录地址, required: true}
+  url_patterns: ['*/opds*', '*catalog*']
+  verified_at: '2026-11-30'
+  limitations: 只解析 OPDS 1.x / 2.0 的 Atom 形态；带 DRM 的条目只能拿到元数据，文件本身无法解密。不处理需要读者证的目录。
+
+project: {name: opds_catalog, workspace: work/opds_catalog}
+source: {kind: feed, seeds: ['{{opds_url}}']}
+crawl: {max_pages: 200, same_host: true, concurrency: 2}
+http: {respect_robots: true, delay_seconds: 1.0, headers: {Accept: application/atom+xml}}
+extract:
+  mode: json
+  quality_threshold: 0.8
+  review_low_confidence: true
+  fields: {}
+updates: {enabled: true, detect_same_url_changes: true, keep_versions: true}
+outputs: {jsonl: true, csv: true, xlsx: true}

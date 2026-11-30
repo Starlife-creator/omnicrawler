@@ -17,6 +17,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只解析标准 RSS 2.0 / Atom；非标准「伪 RSS」会被当成 HTML。不带登录态，私密 feed 需自行加鉴权。
+
 project: {name: rss_atom, workspace: work/rss_atom}
 
 source: {kind: feed, seeds: ['{{feed_url}}']}

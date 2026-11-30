@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只提取公开商品页；价格/库存随地区与登录态变化时不保证一致。不绕过反爬，遇到风控请降并发放慢。
+
 project: {name: ecommerce_products, workspace: work/ecommerce_products}
 
 source: {kind: incremental, seeds: ['{{category_url}}']}

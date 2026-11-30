@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-27T14:39:01+00:00",
-  "sequence": 1791080257,
+  "generated_at": "2026-11-30T01:16:08+00:00",
+  "sequence": 1791080261,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -263,6 +263,72 @@
       }
     },
     {
+      "id": "csv-to-records",
+      "name": "CSV 转记录",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "processor",
+      "summary": "稳健解析 CSV/TSV（引号内换行、BOM、分隔符嗅探），转成记录并给出逐行问题清单。",
+      "description_file": "plugins/csv-to-records/listing.md",
+      "plugin_file": "plugins/csv-to-records/plugin.py",
+      "signature_file": "plugins/csv-to-records/plugin.py.sig",
+      "signature_algorithm": "ed25519",
+      "permissions": [],
+      "compatible_core": ">=0.7.0",
+      "license": "MIT",
+      "tags": [
+        "processor",
+        "csv",
+        "tsv",
+        "parsing",
+        "ingestion"
+      ],
+      "updated_at": "2026-11-30",
+      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/csv-to-records",
+      "creator_signature_file": "plugins/csv-to-records/creator.sig",
+      "creator_identity_file": "plugins/csv-to-records/creator.identity",
+      "execution_mode": "subprocess",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
+      "versions": {
+        "1.0.0": {
+          "sha256": "b6aeb1b5d01aebb60046f8884cfa54c3c3faeebb670b8364ba09c86efcc118f0"
+        }
+      }
+    },
+    {
+      "id": "date-normalizer",
+      "name": "日期时间归一",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "processor",
+      "summary": "把中文/英文/相对时间统一成 ISO 8601（含时区），无法确定时如实标 unparsed 而不猜。",
+      "description_file": "plugins/date-normalizer/listing.md",
+      "plugin_file": "plugins/date-normalizer/plugin.py",
+      "signature_file": "plugins/date-normalizer/plugin.py.sig",
+      "signature_algorithm": "ed25519",
+      "permissions": [],
+      "compatible_core": ">=0.7.0",
+      "license": "MIT",
+      "tags": [
+        "processor",
+        "date",
+        "datetime",
+        "normalization",
+        "timezone"
+      ],
+      "updated_at": "2026-11-30",
+      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/date-normalizer",
+      "creator_signature_file": "plugins/date-normalizer/creator.sig",
+      "creator_identity_file": "plugins/date-normalizer/creator.identity",
+      "execution_mode": "subprocess",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
+      "versions": {
+        "1.0.0": {
+          "sha256": "69ec749225e68819e1f820bd87aa0166b0d05112c2e30c07b44fba8868972bd5"
+        }
+      }
+    },
+    {
       "id": "diff-report",
       "name": "diff-report",
       "version": "1.1.0",
@@ -496,6 +562,38 @@
       }
     },
     {
+      "id": "html-to-text",
+      "name": "HTML 转纯文本",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "processor",
+      "summary": "把 HTML 片段转成可读纯文本：去脚本/样式、保留段落与列表结构、解码实体、压缩空白。",
+      "description_file": "plugins/html-to-text/listing.md",
+      "plugin_file": "plugins/html-to-text/plugin.py",
+      "signature_file": "plugins/html-to-text/plugin.py.sig",
+      "signature_algorithm": "ed25519",
+      "permissions": [],
+      "compatible_core": ">=0.7.0",
+      "license": "MIT",
+      "tags": [
+        "processor",
+        "html",
+        "text",
+        "cleanup"
+      ],
+      "updated_at": "2026-11-30",
+      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/html-to-text",
+      "creator_signature_file": "plugins/html-to-text/creator.sig",
+      "creator_identity_file": "plugins/html-to-text/creator.identity",
+      "execution_mode": "subprocess",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
+      "versions": {
+        "1.0.0": {
+          "sha256": "fe0c396a6d6db89843ef3a352cb78f191f6c7d62f2639752a645dc0915514389"
+        }
+      }
+    },
+    {
       "id": "issue-wishlist",
       "name": "issue-wishlist",
       "version": "1.2.0",
@@ -696,6 +794,38 @@
       }
     },
     {
+      "id": "robots-preflight",
+      "name": "robots 预检",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "fetcher",
+      "summary": "在批量抓取前批量核对 robots.txt 的 Allow/Disallow 与 Crawl-delay，逐条给出可抓/禁抓及依据。",
+      "description_file": "plugins/robots-preflight/listing.md",
+      "plugin_file": "plugins/robots-preflight/plugin.py",
+      "signature_file": "plugins/robots-preflight/plugin.py.sig",
+      "signature_algorithm": "ed25519",
+      "permissions": [],
+      "compatible_core": ">=0.7.0",
+      "license": "MIT",
+      "tags": [
+        "fetcher",
+        "robots",
+        "compliance",
+        "preflight"
+      ],
+      "updated_at": "2026-11-30",
+      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/robots-preflight",
+      "creator_signature_file": "plugins/robots-preflight/creator.sig",
+      "creator_identity_file": "plugins/robots-preflight/creator.identity",
+      "execution_mode": "subprocess",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
+      "versions": {
+        "1.0.0": {
+          "sha256": "fbaf68cfa50fdf59b95a1f6d4a2daf9fa439cf7f249ce5369646a5bf065e5d5e"
+        }
+      }
+    },
+    {
       "id": "signal-sieve",
       "name": "signal-sieve",
       "version": "0.4.1",
@@ -736,6 +866,39 @@
       "versions": {
         "0.4.1": {
           "sha256": "6b748513f09e31138bc98e76ec99481ed3251aa5d43fb1e4d09485c8d7dc2e34"
+        }
+      }
+    },
+    {
+      "id": "text-dedupe",
+      "name": "文本近似去重",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "processor",
+      "summary": "按 SimHash 指纹找出近似重复记录（转载/镜像/带水印），保留首条并把重复去向写清。",
+      "description_file": "plugins/text-dedupe/listing.md",
+      "plugin_file": "plugins/text-dedupe/plugin.py",
+      "signature_file": "plugins/text-dedupe/plugin.py.sig",
+      "signature_algorithm": "ed25519",
+      "permissions": [],
+      "compatible_core": ">=0.7.0",
+      "license": "MIT",
+      "tags": [
+        "processor",
+        "dedupe",
+        "simhash",
+        "similarity",
+        "news"
+      ],
+      "updated_at": "2026-11-30",
+      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/text-dedupe",
+      "creator_signature_file": "plugins/text-dedupe/creator.sig",
+      "creator_identity_file": "plugins/text-dedupe/creator.identity",
+      "execution_mode": "subprocess",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
+      "versions": {
+        "1.0.0": {
+          "sha256": "4d816371f3a19d3386c4cdc4305455ac3704a5e162fd852cfc5f230b3c5a8e27"
         }
       }
     },
@@ -883,6 +1046,38 @@
       "versions": {
         "0.3.1": {
           "sha256": "d98fe0606c100d65560c60594b2bb5b21f839aacc7b1b9c2f838b4f40288bc2f"
+        }
+      }
+    },
+    {
+      "id": "url-canonicalizer",
+      "name": "URL 规范化",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "processor",
+      "summary": "把同一页面的不同 URL 写法归一（去 fragment/排序 query/统一大小写/去默认端口），产出稳定去重键。",
+      "description_file": "plugins/url-canonicalizer/listing.md",
+      "plugin_file": "plugins/url-canonicalizer/plugin.py",
+      "signature_file": "plugins/url-canonicalizer/plugin.py.sig",
+      "signature_algorithm": "ed25519",
+      "permissions": [],
+      "compatible_core": ">=0.7.0",
+      "license": "MIT",
+      "tags": [
+        "processor",
+        "url",
+        "dedup",
+        "canonicalization"
+      ],
+      "updated_at": "2026-11-30",
+      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/url-canonicalizer",
+      "creator_signature_file": "plugins/url-canonicalizer/creator.sig",
+      "creator_identity_file": "plugins/url-canonicalizer/creator.identity",
+      "execution_mode": "subprocess",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
+      "versions": {
+        "1.0.0": {
+          "sha256": "9681c5090b45bdadee4bca8709c6da955df4d4bdebbac06f6aa5ffb2983d66fc"
         }
       }
     },
@@ -1127,6 +1322,29 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
+      "id": "sites/market/dblp-publications",
+      "name": "DBLP 论文检索",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "sites/academic",
+      "summary": "使用 DBLP 公开检索 API 按关键词采集计算机领域论文（标题、作者、会议、年份、DOI）",
+      "description_file": "templates/sites--market--dblp-publications/listing.md",
+      "template_file": "templates/sites--market--dblp-publications/template.yaml",
+      "signature_file": "templates/sites--market--dblp-publications/template.yaml.sig",
+      "signature_algorithm": "ed25519",
+      "compatible_core": ">=0.15.0",
+      "license": "OmniCrawler-MIT; API 行为依据 DBLP 文档; 书目数据以 CC0 为主",
+      "tags": [
+        "DBLP",
+        "论文",
+        "学术",
+        "API",
+        "公开数据"
+      ],
+      "updated_at": "2026-11-30",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
+    },
+    {
       "id": "sites/market/github-public-issues",
       "name": "GitHub 公开仓库 Issues",
       "version": "1.0.0",
@@ -1155,6 +1373,74 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
+      "id": "sites/market/hackernews",
+      "name": "Hacker News 榜单",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "sites/tech",
+      "summary": "通过 Hacker News 官方 Firebase API 采集榜单条目（标题、分数、作者、时间、评论数）",
+      "description_file": "templates/sites--market--hackernews/listing.md",
+      "template_file": "templates/sites--market--hackernews/template.yaml",
+      "signature_file": "templates/sites--market--hackernews/template.yaml.sig",
+      "signature_algorithm": "ed25519",
+      "compatible_core": ">=0.15.0",
+      "license": "OmniCrawler-MIT; API 行为依据 HackerNews/API 官方文档; 内容版权归各自作者",
+      "tags": [
+        "Hacker News",
+        "API",
+        "榜单",
+        "公开数据"
+      ],
+      "updated_at": "2026-11-30",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
+    },
+    {
+      "id": "sites/market/ietf-datatracker",
+      "name": "IETF 文档与 RFC",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "sites/standards",
+      "summary": "使用 IETF Datatracker 公开 API 采集 RFC 与草案的编号、标题、状态、工作组与发布日",
+      "description_file": "templates/sites--market--ietf-datatracker/listing.md",
+      "template_file": "templates/sites--market--ietf-datatracker/template.yaml",
+      "signature_file": "templates/sites--market--ietf-datatracker/template.yaml.sig",
+      "signature_algorithm": "ed25519",
+      "compatible_core": ">=0.15.0",
+      "license": "OmniCrawler-MIT; API 行为依据 IETF Datatracker 文档; RFC 文本版权归 IETF Trust",
+      "tags": [
+        "IETF",
+        "RFC",
+        "标准",
+        "API",
+        "公开数据"
+      ],
+      "updated_at": "2026-11-30",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
+    },
+    {
+      "id": "sites/market/npm-registry",
+      "name": "npm 包元数据",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "sites/developer",
+      "summary": "使用 npm Registry 公开 API 采集包的版本、依赖、许可证、维护者与发布时间",
+      "description_file": "templates/sites--market--npm-registry/listing.md",
+      "template_file": "templates/sites--market--npm-registry/template.yaml",
+      "signature_file": "templates/sites--market--npm-registry/template.yaml.sig",
+      "signature_algorithm": "ed25519",
+      "compatible_core": ">=0.15.0",
+      "license": "OmniCrawler-MIT; API 行为依据 npm Registry 文档; 包元数据版权归各自作者",
+      "tags": [
+        "npm",
+        "Registry",
+        "API",
+        "依赖",
+        "公开数据"
+      ],
+      "updated_at": "2026-11-30",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
+    },
+    {
       "id": "sites/market/openalex-works",
       "name": "OpenAlex 学术目录",
       "version": "1.0.0",
@@ -1180,6 +1466,52 @@
       "creator_package_signature_file": "templates/sites--market--openalex-works/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/sites--market--openalex-works/package.manifest.maintainer.sig",
       "package_manifest_sha256": "3c48e64a5b805472c99d4be789aeb8067fd0bd880cfc4de992fac27d30c10e7c",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
+    },
+    {
+      "id": "sites/market/openlibrary-books",
+      "name": "Open Library 图书",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "sites/library",
+      "summary": "使用 Open Library 公开 API 按主题检索图书，采集书名、作者、出版年、ISBN 与封面链接",
+      "description_file": "templates/sites--market--openlibrary-books/listing.md",
+      "template_file": "templates/sites--market--openlibrary-books/template.yaml",
+      "signature_file": "templates/sites--market--openlibrary-books/template.yaml.sig",
+      "signature_algorithm": "ed25519",
+      "compatible_core": ">=0.15.0",
+      "license": "OmniCrawler-MIT; API 行为依据 Open Library 文档; 书目数据以 CC0 为主",
+      "tags": [
+        "Open Library",
+        "图书",
+        "ISBN",
+        "API",
+        "公开数据"
+      ],
+      "updated_at": "2026-11-30",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
+    },
+    {
+      "id": "sites/market/pypi-packages",
+      "name": "PyPI 包元数据",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "sites/developer",
+      "summary": "使用 PyPI JSON API 采集包的版本、依赖、许可证、作者与发布历史",
+      "description_file": "templates/sites--market--pypi-packages/listing.md",
+      "template_file": "templates/sites--market--pypi-packages/template.yaml",
+      "signature_file": "templates/sites--market--pypi-packages/template.yaml.sig",
+      "signature_algorithm": "ed25519",
+      "compatible_core": ">=0.15.0",
+      "license": "OmniCrawler-MIT; API 行为依据 PyPI JSON API 文档; 包元数据版权归各自作者",
+      "tags": [
+        "PyPI",
+        "Python",
+        "API",
+        "依赖",
+        "公开数据"
+      ],
+      "updated_at": "2026-11-30",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1362,6 +1694,68 @@
     }
   ],
   "components": [
+    {
+      "id": "chardet",
+      "name": "'检测字节流编码（乱码排查）'",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "recipe_file": "components/convert/chardet/recipe.json",
+      "recipe_digest": "65905487d55d6c8ce7e792361e5e508744ae9509a36be08881f20cf0a4f57951",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "architectures": [
+        "x86_64",
+        "aarch64"
+      ],
+      "python_abi": [
+        "cp313"
+      ],
+      "kind": "wheel-pack",
+      "provides": [
+        "text.detect-encoding"
+      ],
+      "platform_architectures": {},
+      "entry": {
+        "path": "entry.json",
+        "protocol": "ocr-file-v1",
+        "engine": "generic",
+        "runner": "worker-wheelpack",
+        "module": "site-packages/chardet/__init__.py"
+      },
+      "artifacts": [
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/30/ee/53147716ced6d43837682a2acfb09dd45add8bc496107f21051c5aeae1f6/chardet-7.7.0-cp313-cp313-win_amd64.whl",
+          "sha256": "113bbd3ab85835e3e99499ae66829915ed3b4cf5c69525ab1742260f77638449",
+          "size": 1308030
+        },
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/cc/75/88a3eb36264375ff951bd2f9397c409727ab6aa6a18e1bd933851571d421/chardet-7.7.0-py3-none-any.whl",
+          "sha256": "11cf9b719ea3675a2a7d8a3071bbe4d7ea24b26bfe39a51588d515ddd05cacad",
+          "size": 706680
+        },
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/ca/04/0b5fd38375ae182cec6446dd3121aaff5ae18fd12b98b10161a58b720db9/chardet-7.7.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+          "sha256": "c519c10c315a675bcfd4b55c0e0de1859ca5a39881d8f69750500102c2fc5d2f",
+          "size": 1658830
+        },
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/70/ff/889cf390db3748918789818d93ba9a7d712b326030199698432fc50bf8cd/chardet-7.7.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+          "sha256": "a76f4d1f769b4ae8888cefd46e604cf1f5769f1176b55e78b90eaeefa888ce92",
+          "size": 1616968
+        }
+      ],
+      "declared_total_bytes": 5290508,
+      "package_manifest_file": "components/convert/chardet/package.manifest.json",
+      "creator_package_signature_file": "components/convert/chardet/package.manifest.creator.sig",
+      "creator_identity_file": "components/convert/chardet/creator.identity",
+      "creator_signature_file": "components/convert/chardet/creator.sig"
+    },
     {
       "id": "convert-markdown",
       "name": "HTML 转 Markdown（正文交付形态）",
@@ -1976,6 +2370,112 @@
       "creator_package_signature_file": "components/convert/format-table/package.manifest.creator.sig",
       "creator_identity_file": "components/convert/format-table/creator.identity",
       "creator_signature_file": "components/convert/format-table/creator.sig"
+    },
+    {
+      "id": "isodate",
+      "name": "ISO 8601 时长/日期解析",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "recipe_file": "components/extract/isodate/recipe.json",
+      "recipe_digest": "ce7a84c340eeccd9bb586f1a3c908d9d4de8447a8155d3ecbb3a584ece015720",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "architectures": [
+        "x86_64",
+        "aarch64"
+      ],
+      "python_abi": [
+        "cp313"
+      ],
+      "kind": "wheel-pack",
+      "provides": [
+        "parse.isodate"
+      ],
+      "platform_architectures": {},
+      "entry": {
+        "path": "entry.json",
+        "protocol": "ocr-file-v1",
+        "engine": "generic",
+        "runner": "worker-wheelpack",
+        "module": "site-packages/isodate/__init__.py"
+      },
+      "artifacts": [
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/15/aa/0aca39a37d3c7eb941ba736ede56d689e7be91cab5d9ca846bde3999eba6/isodate-0.7.2-py3-none-any.whl",
+          "sha256": "28009937d8031054830160fce6d409ed342816b543597cece116d966c6d99e15",
+          "size": 22320
+        }
+      ],
+      "declared_total_bytes": 22320,
+      "package_manifest_file": "components/extract/isodate/package.manifest.json",
+      "creator_package_signature_file": "components/extract/isodate/package.manifest.creator.sig",
+      "creator_identity_file": "components/extract/isodate/creator.identity",
+      "creator_signature_file": "components/extract/isodate/creator.sig"
+    },
+    {
+      "id": "markdownify",
+      "name": "HTML 转 Markdown（保留结构）",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "recipe_file": "components/convert/markdownify/recipe.json",
+      "recipe_digest": "c31a6f7f49e2398264697852a7ea083d4eae3224a37436a721371271fcbebbe8",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "architectures": [
+        "x86_64",
+        "aarch64"
+      ],
+      "python_abi": [
+        "cp313"
+      ],
+      "kind": "wheel-pack",
+      "provides": [
+        "convert.html-to-markdown"
+      ],
+      "platform_architectures": {},
+      "entry": {
+        "path": "entry.json",
+        "protocol": "ocr-file-v1",
+        "engine": "generic",
+        "runner": "worker-wheelpack",
+        "module": "site-packages/markdownify/__init__.py"
+      },
+      "artifacts": [
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/88/c6/92fcd42f1ba33e1184263f25bfabf3d27c383410470f169e4b8163bf9c17/beautifulsoup4-4.15.0-py3-none-any.whl",
+          "sha256": "d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9",
+          "size": 109924
+        },
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/df/37/9905803c2df99e10c69df1b0ecaad16a559d51cec20e2929006975d1bedc/markdownify-1.2.4-py3-none-any.whl",
+          "sha256": "e0375484fdd2bb007e86779fe34c59673d0011b14f8299953aaf0bf092269220",
+          "size": 15852
+        },
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/f6/f7/be207468cac6ad79389f36cf1fce4f2836960df91659979ec486c727bb2e/soupsieve-4.1.3-py3-none-any.whl",
+          "sha256": "7a390d1a57d1ab7bb228531e9b8a750a5ebf87db774e0ef6faeeac057d22a5bf",
+          "size": 59792
+        },
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+          "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+          "size": 45571
+        }
+      ],
+      "declared_total_bytes": 231139,
+      "package_manifest_file": "components/convert/markdownify/package.manifest.json",
+      "creator_package_signature_file": "components/convert/markdownify/package.manifest.creator.sig",
+      "creator_identity_file": "components/convert/markdownify/creator.identity",
+      "creator_signature_file": "components/convert/markdownify/creator.sig"
     },
     {
       "id": "ocr-doctr",
@@ -3640,6 +4140,94 @@
       "creator_signature_file": "components/extract/parse-feed/creator.sig"
     },
     {
+      "id": "phonenumbers",
+      "name": "'电话号码解析与规范化（E.164）'",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "recipe_file": "components/extract/phonenumbers/recipe.json",
+      "recipe_digest": "a376abf60038122a072419e23bcbcbac5bfdf316cf7fa09138a59f8146d5497f",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "architectures": [
+        "x86_64",
+        "aarch64"
+      ],
+      "python_abi": [
+        "cp313"
+      ],
+      "kind": "wheel-pack",
+      "provides": [
+        "parse.phone"
+      ],
+      "platform_architectures": {},
+      "entry": {
+        "path": "entry.json",
+        "protocol": "ocr-file-v1",
+        "engine": "generic",
+        "runner": "worker-wheelpack",
+        "module": "site-packages/phonenumbers/__init__.py"
+      },
+      "artifacts": [
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/d2/90/84558cf9f1be59a04f3e76788d65e2c68c980ac0895ec9438fae2ebf2c6c/phonenumbers-9.0.44-py2.py3-none-any.whl",
+          "sha256": "8fddbbf98e6b7c4be02f96c132df6b9b1ff6a6976e6a338155bc79c04e5a509e",
+          "size": 2596212
+        }
+      ],
+      "declared_total_bytes": 2596212,
+      "package_manifest_file": "components/extract/phonenumbers/package.manifest.json",
+      "creator_package_signature_file": "components/extract/phonenumbers/package.manifest.creator.sig",
+      "creator_identity_file": "components/extract/phonenumbers/creator.identity",
+      "creator_signature_file": "components/extract/phonenumbers/creator.sig"
+    },
+    {
+      "id": "roman",
+      "name": "'阿拉伯数字与罗马数字互转'",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "recipe_file": "components/convert/roman/recipe.json",
+      "recipe_digest": "54e06c3fb7ce7fe1c9ecbdef9aff85a8375051531121e10c602174112657d0d9",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "architectures": [
+        "x86_64",
+        "aarch64"
+      ],
+      "python_abi": [
+        "cp313"
+      ],
+      "kind": "wheel-pack",
+      "provides": [
+        "convert.roman"
+      ],
+      "platform_architectures": {},
+      "entry": {
+        "path": "entry.json",
+        "protocol": "ocr-file-v1",
+        "engine": "generic",
+        "runner": "worker-wheelpack",
+        "module": "site-packages/roman/__init__.py"
+      },
+      "artifacts": [
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/10/14/ea3cdd7276fcd731a9003fe4abeb6b395a38110ddff6a6a509f4ee00f741/roman-5.2-py3-none-any.whl",
+          "sha256": "89d3b47400388806d06ff77ea77c79ab080bc127820dea6bf34e1f1c1b8e676e",
+          "size": 6041
+        }
+      ],
+      "declared_total_bytes": 6041,
+      "package_manifest_file": "components/convert/roman/package.manifest.json",
+      "creator_package_signature_file": "components/convert/roman/package.manifest.creator.sig",
+      "creator_identity_file": "components/convert/roman/creator.identity",
+      "creator_signature_file": "components/convert/roman/creator.sig"
+    },
+    {
       "id": "schedule-cron",
       "name": "Cron 表达式解析（定时抓取的基础能力）",
       "version": "1.0.0",
@@ -3695,6 +4283,56 @@
       "creator_package_signature_file": "components/schedule/schedule-cron/package.manifest.creator.sig",
       "creator_identity_file": "components/schedule/schedule-cron/creator.identity",
       "creator_signature_file": "components/schedule/schedule-cron/creator.sig"
+    },
+    {
+      "id": "slugify",
+      "name": "文本转 URL 友好 slug（多语言音译）",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "recipe_file": "components/convert/slugify/recipe.json",
+      "recipe_digest": "2a926543b461b21f9bee96d9829f062bed7882fa165e562e767275368c4ad2b1",
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "architectures": [
+        "x86_64",
+        "aarch64"
+      ],
+      "python_abi": [
+        "cp313"
+      ],
+      "kind": "wheel-pack",
+      "provides": [
+        "text.slug"
+      ],
+      "platform_architectures": {},
+      "entry": {
+        "path": "entry.json",
+        "protocol": "ocr-file-v1",
+        "engine": "generic",
+        "runner": "worker-wheelpack",
+        "module": "site-packages/slugify/__init__.py"
+      },
+      "artifacts": [
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/fe/ef/ba954e68262a1f658d0e127ecb0282c737ad18b215baf686e6a0e60a9bf8/python_slugify-9.2.0-py3-none-any.whl",
+          "sha256": "7298dcfc65e9ccdf834b3c398f163af0d09a9a8fc1ee6a7b2dffd8d38bfb756e",
+          "size": 17169
+        },
+        {
+          "source": "remote",
+          "url": "https://files.pythonhosted.org/packages/a6/a5/c0b6468d3824fe3fde30dbb5e1f687b291608f9473681bbf7dabbf5a87d7/text_unidecode-1.3-py2.py3-none-any.whl",
+          "sha256": "1311f10e8b895935241623731c2ba64f4c455287888b18189350b67134a822e8",
+          "size": 78154
+        }
+      ],
+      "declared_total_bytes": 95323,
+      "package_manifest_file": "components/convert/slugify/package.manifest.json",
+      "creator_package_signature_file": "components/convert/slugify/package.manifest.creator.sig",
+      "creator_identity_file": "components/convert/slugify/creator.identity",
+      "creator_signature_file": "components/convert/slugify/creator.sig"
     },
     {
       "id": "tesseract-chi-sim",

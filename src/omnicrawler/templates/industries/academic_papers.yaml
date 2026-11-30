@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只处理公开可访问的论文页面与 PDF；不绕过出版商付费墙，也不使用机构账号代下载。
+
 project: {name: academic_papers, workspace: work/academic_papers}
 
 source: {kind: focused, seeds: ['{{listing_url}}']}

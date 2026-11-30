@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只抓公开房源；价格与面积单位差异大，需按站点校验。需要登录或App的房源不支持。
+
 project: {name: real_estate, workspace: work/real_estate}
 
 source: {kind: incremental, seeds: ['{{listing_url}}']}

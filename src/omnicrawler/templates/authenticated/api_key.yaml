@@ -26,6 +26,8 @@ template:
 
   verified_at: '2026-07-18'
 
+  limitations: 只演示把密钥放 header 的形态；密钥必须在 configs 里用 secret:// 引用，不要写明文。不处理令牌刷新与过期重取，需要时用自定义插件。
+
 project: {name: api_key, workspace: work/api_key}
 
 source:

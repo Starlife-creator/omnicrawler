@@ -24,6 +24,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只抓公开招聘信息；不处理需要登录的投递流程。薪资字段格式差异大，需按站点调整解析。
+
 project: {name: jobs, workspace: work/jobs}
 
 source: {kind: incremental, seeds: ['{{listing_url}}']}

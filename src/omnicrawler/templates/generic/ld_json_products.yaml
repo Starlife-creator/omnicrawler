@@ -1,0 +1,33 @@
+template_version: 1
+
+template:
+  id: generic/ld-json-products
+  name: Schema.org 商品结构化数据
+  category: generic
+  description: 从页面内嵌的 JSON-LD（schema.org/Product）抽取商品名、价格、库存与评分
+  version: 1.0.0
+  tags: [JSON-LD, schema.org, 商品, 结构化数据]
+  capabilities: [json, ssr-embedded-data, auto-extraction]
+  intents: [ecommerce]
+  recommended_when: 商品页带 schema.org 标记（多数电商与比价站都有）
+  why: JSON-LD 是搜索引擎要求的结构化数据，字段语义稳定，比抓 CSS 选择器抗改版
+  workflow:
+    - 填写任一商品详情页地址
+    - 首次跑完确认 price 是数值、offers 被展平
+    - 列表页需自行改为 crawl 模式
+  placeholders:
+    seed_url: {label: 商品详情页, required: true}
+  html_contains: ['application/ld+json', '"@type":"Product"']
+  verified_at: '2026-11-30'
+  limitations: 只在页面真的带 JSON-LD 时有效；纯 JS 渲染后才注入的 JSON-LD 需要 browser 类模板。价格不自动做货币换算。
+
+project: {name: ld_json_products, workspace: work/ld_json_products}
+source: {kind: static_html, seeds: ['{{seed_url}}']}
+crawl: {max_pages: 20, concurrency: 2}
+http: {respect_robots: true, delay_seconds: 1.0, auto_browser_fallback: true}
+extract:
+  mode: auto
+  quality_threshold: 0.8
+  review_low_confidence: true
+  fields: {}
+outputs: {jsonl: true, csv: true, xlsx: true}

@@ -16,6 +16,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: OCR 依赖本地已安装的后端（paddle / tesseract）；后端缺失时整轮失败而非静默跳过。识别质量受扫描分辨率影响，不保证对低清图片可用。
+
 project: {name: image_ocr, workspace: work/image_ocr}
 
 source: {kind: media, seeds: ['{{seed_url}}']}

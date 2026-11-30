@@ -1,0 +1,35 @@
+template_version: 1
+
+template:
+  id: industries/scholar-preprints
+  name: 预印本平台检索
+  category: industries/academic
+  description: 从 arXiv 类预印本 API 检索论文，抽取标题、作者、摘要、DOI 与 PDF 链接
+  version: 1.0.0
+  tags: [预印本, arXiv, 学术, API, PDF, 公开数据]
+  capabilities: [rest, json, public-data, attachment-download, provenance]
+  intents: [academic, research]
+  recommended_when: 需要按关键词持续跟踪某个方向的预印本
+  why: 预印本平台都有公开 API 且返回结构化元数据；抓 HTML 列表反而不稳
+  workflow:
+    - 填写检索词
+    - 首次跑完确认 id 与 pdf_url 对应
+    - 需要全文时把 download.enabled 改为 true
+  placeholders:
+    query: {label: 检索词, required: true}
+  url_patterns: ['*/api/query*', '*arxiv*']
+  json_keys: [feed, entry]
+  verified_at: '2026-11-30'
+  limitations: 只调用 arXiv 公开 API（Atom 形态）；不下载付费全文，不绕过出版商限制。摘要是平台提供版本，非最终发表版。
+
+project: {name: scholar_preprints, workspace: work/scholar_preprints}
+source:
+  kind: rest
+  seeds: ['http://export.arxiv.org/api/query']
+  params: {search_query: 'all:{{query}}', max_results: 100, sortBy: submittedDate}
+crawl: {max_pages: 10, concurrency: 1}
+http: {respect_robots: true, delay_seconds: 3.0, headers: {Accept: application/atom+xml}}
+download: {enabled: false, extensions: [.pdf]}
+extract: {mode: json, fields: {}, quality_threshold: 0.8, review_low_confidence: true}
+updates: {enabled: true, detect_same_url_changes: true, keep_versions: true}
+outputs: {jsonl: true, csv: true, xlsx: true}

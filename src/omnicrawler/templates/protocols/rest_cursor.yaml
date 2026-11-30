@@ -18,6 +18,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 游标字段名与下一页判据需按目标 API 调整；游标失效即停止。不处理需要签名（HMAC）的接口。
+
 project: {name: rest_cursor, workspace: work/rest_cursor}
 
 source:

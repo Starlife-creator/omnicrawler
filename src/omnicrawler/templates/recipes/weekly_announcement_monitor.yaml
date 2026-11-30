@@ -1,75 +1,59 @@
 template_version: 1
 
-# Recipe: Weekly Government Announcement Monitor
-
-# Use case: monitor a government announcements page weekly, detect new/updated PDFs
-
-# Schedule: weekly (604800 seconds)
+template:
+  id: recipes/weekly-announcement-monitor
+  name: 政府公告周度监控
+  category: recipes
+  version: 1.1.0
+  description: 每周巡检公告栏目，发现新增或更新的 PDF/DOCX 附件并归档
+  tags: [recipe, government, announcement, attachment, pdf, scheduling]
+  capabilities: [crawl, attachment-download, pdf, change-tracking, scheduling]
+  intents: [government, documents, monitoring]
+  recommended_when: 需要定期盯一个公告栏目，重点是附件有没有新增/更新
+  why: 公告栏目结构通常稳定，真正的价值在附件与更新判定；每周一次足够且对站点压力小
+  workflow:
+    - 填写公告栏目地址
+    - 按实际结构调整 title/date 选择器
+    - 首次跑完后检查 downloads 目录里是否落下 PDF
+  placeholders:
+    seed_url: {label: 公告栏目网址, required: true}
+  verified_at: '2026-11-30'
+  limitations: 只验证自造样本。需要登录/验证码的政务站点不支持；附件过大时会受 download 体积上限约束。不自动做公告正文的语义摘要。
 
 project: {name: weekly_announcements, workspace: work/weekly_announcements}
-
-source: {kind: crawl, seeds: [https://example.gov/announcements]}
-
+source: {kind: crawl, seeds: ['{{seed_url}}']}
 crawl:
-
-  strategy: bfs            # breadth-first: collect all sibling links first
-
-  max_pages: 200           # enough for a typical government section
-
-  max_depth: 2             # list page + detail pages
-
-  same_host: true          # stay on the government domain
-
-  concurrency: 2           # conservative for government servers
-
+  strategy: bfs
+  max_pages: 200
+  max_depth: 2
+  same_host: true
+  concurrency: 2
 http:
-
   user_agent: "OmniCrawler/1.2.1 (+contact: change-me@example.com)"
-
   respect_robots: true
-
-  delay_seconds: 2.0       # be polite to government servers
-
+  delay_seconds: 2.0
 download:
-
   enabled: true
-
   extensions: [.pdf, .docx, .xlsx]
-
   media: false
-
 extract:
-
   mode: auto
-
+  quality_threshold: 0.8
+  review_low_confidence: true
   fields:
-
     title: {selector: a, attribute: text}
-
     link: {selector: a, attribute: href}
-
     date: {selector: span.date}
-
 updates:
-
   enabled: true
-
   revisit_completed: true
-
-  detect_content_changes: true
-
+  detect_same_url_changes: true
+  keep_versions: true
 processors:
-
   pdf:
-
     enabled: true
-
-    ocr: auto              # OCR when needed, skip when text layer exists
-
+    ocr: auto
 outputs: {jsonl: true, csv: true, xlsx: true}
-
 schedule:
-
   enabled: true
-
-  interval_seconds: 604800  # 7 days
+  interval_seconds: 604800

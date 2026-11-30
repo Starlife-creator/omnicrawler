@@ -26,6 +26,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 依赖页码参数（page/offset）；参数名与起始页需按目标站点调整。站点对深页码有上限时无法取全。
+
 project: {name: numbered_pagination, workspace: work/numbered_pagination}
 
 source:

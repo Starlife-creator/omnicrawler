@@ -22,6 +22,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只抓公开招标公告；附件多为 PDF/压缩包，需本地解析能力。不处理需要 CA 证书的平台。
+
 project: {name: tender_notices, workspace: work/tender_notices}
 
 source: {kind: focused, seeds: ['{{channel_url}}']}

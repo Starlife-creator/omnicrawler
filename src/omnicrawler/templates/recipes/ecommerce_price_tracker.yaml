@@ -1,79 +1,60 @@
 template_version: 1
 
-# Recipe: Ecommerce Price Tracker
-
-# Use case: track product prices daily, detect price changes
-
-# Schedule: daily (86400 seconds)
+template:
+  id: recipes/ecommerce-price-tracker
+  name: 电商价格追踪
+  category: recipes
+  version: 1.1.0
+  description: 每日抓取商品列表与详情，只追踪价格字段的变动并保留同址历史版本
+  tags: [recipe, ecommerce, price, browser, change-tracking]
+  capabilities: [browser, render, change-tracking, versioning, scheduling]
+  intents: [ecommerce, monitoring]
+  recommended_when: 目标站点是 JS 渲染的商品列表，且只关心价格有没有变
+  why: 价格变化常发生在「同一 URL 内容变化」上，所以关键是把更新判据收窄到 price 字段，而不是整页哈希
+  workflow:
+    - 填写商品列表页地址
+    - 按实际 DOM 调整 .product-name / .price 等选择器
+    - 首次运行后核对 price 列是否被识别为数值
+  placeholders:
+    seed_url: {label: 商品列表页网址, required: true}
+  verified_at: '2026-11-30'
+  limitations: 只验证自造样本；选择器需按目标站点调整。会触发风控的站点应进一步降并发/加延时，本模板不保证不被封。价格不自动做货币换算。
 
 project: {name: price_tracker, workspace: work/price_tracker}
-
-source: {kind: browser, seeds: [https://example-shop.com/products]}
-
+source: {kind: browser, seeds: ['{{seed_url}}']}
 crawl:
-
   strategy: bfs
-
-  max_pages: 50            # focused on product pages only
-
+  max_pages: 50
   max_depth: 2
-
   same_host: true
-
-  concurrency: 1           # single-threaded to avoid triggering anti-bot
-
+  concurrency: 1
 http:
-
   user_agent: "OmniCrawler/1.2.1 (+contact: change-me@example.com)"
-
   respect_robots: true
-
-  delay_seconds: 3.0       # extra polite for ecommerce sites
-
+  delay_seconds: 3.0
 browser:
-
   engine: playwright
-
   headless: true
-
-  wait_until: networkidle
-
   actions:
-
     - {action: wait_for, selector: .product-card, timeout_ms: 15000}
-
-    - {action: scroll_bottom}            # trigger lazy-loaded products
-
-    - {action: wait_ms, value: 1000}     # wait for render
-
+    - {action: scroll_bottom}
+    - {action: wait_ms, value: 1000}
 extract:
-
   mode: html
-
+  quality_threshold: 0.8
+  review_low_confidence: true
   fields:
-
     name: {selector: .product-name}
-
     price: {selector: .price, attribute: text}
-
     old_price: {selector: .old-price, attribute: text}
-
     currency: {selector: .price-currency}
-
     link: {selector: a.product-link, attribute: href}
-
 updates:
-
   enabled: true
-
-  detect_content_changes: true
-
-  fields_to_track: [price]  # only track price field for changes
-
+  detect_same_url_changes: true
+  keep_versions: true
+  fields_to_track: [price]
 outputs: {jsonl: true, csv: true, xlsx: true}
-
 schedule:
-
   enabled: true
-
-  interval_seconds: 86400   # 24 hours
+  interval_seconds: 86400

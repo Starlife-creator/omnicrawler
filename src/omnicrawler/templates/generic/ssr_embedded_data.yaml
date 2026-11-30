@@ -28,6 +28,8 @@ template:
 
   verified_at: '2026-11-27'
 
+  limitations: 只读页面内嵌的 JSON（__NEXT_DATA__ / __NUXT__ 等）；变量名不符时需自行改 selector。不做二次请求。
+
 project: {name: ssr_embedded_data, workspace: work/ssr_embedded_data}
 
 source: {kind: static_html, seeds: ['{{seed_url}}']}

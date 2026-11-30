@@ -22,6 +22,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只抓公开政务页面；不绕过验证码。政策文件常为 PDF/OFD，后者需自行转换。
+
 project: {name: government_policy, workspace: work/government_policy}
 
 source: {kind: focused, seeds: ['{{channel_url}}']}

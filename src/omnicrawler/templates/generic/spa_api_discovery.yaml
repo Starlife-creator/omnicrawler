@@ -15,6 +15,7 @@ template:
 
   html_contains: [__NEXT_DATA__, __NUXT__, webpack]
   verified_at: '2026-07-18'
+  limitations: 接口发现依赖观测浏览器的真实网络请求；页面无 XHR/fetch 时无从发现。发现的接口需人工审核后再批量跑。
 
 project: {name: spa_api_discovery, workspace: work/spa_api_discovery}
 source: {kind: browser, seeds: ['{{seed_url}}']}

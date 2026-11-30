@@ -13,6 +13,7 @@ template:
 
   html_contains: [dataset, distribution, downloadURL]
   verified_at: '2026-07-17'
+  limitations: 只面向公开开放数据目录；数据集本体可能很大，受 download 体积上限约束。不处理需申请 API key 的目录。
 
 project: {name: open_data, workspace: work/open_data}
 source: {kind: incremental, seeds: ['{{catalog_url}}']}

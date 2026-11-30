@@ -22,6 +22,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只抓一个公开页面，不做站内发现；正文抽取基于通用启发式，站点结构特殊时需自定义 fields。
+
 project: {name: single_page, workspace: work/single_page}
 
 source:

@@ -26,6 +26,8 @@ template:
 
   verified_at: '2026-07-17'
 
+  limitations: 只提交一次搜索表单；翻页需另配 pagination。遇到验证码或限流会如实失败，不尝试绕过。
+
 project: {name: search_form, workspace: work/search_form}
 
 source:
