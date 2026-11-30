@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-30T03:40:19+00:00",
-  "sequence": 1791080271,
+  "generated_at": "2026-11-30T03:53:57+00:00",
+  "sequence": 1791080272,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -1149,7 +1149,7 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
         "1.0.0": {
-          "sha256": "6276c83cad0e7931e4d9e82930e97961281f7c25962656ce3846cfe04d3e122a"
+          "sha256": "a75eecc09e5cc2e105980c4c4bdf313e5ce0bb83d093a85fadde3acc7d3d7476"
         }
       }
     },
