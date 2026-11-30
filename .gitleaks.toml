@@ -6,9 +6,8 @@
 #
 #     market/components/<分类>/<id>/creator.identity   第 4 行
 #
-# 而被命中的内容是这一行：
-#
-#     "key_fingerprint": "4c3014804d85de2568f85e62a3048429"
+# 而被命中的内容是这一行：`creator.identity` 的 `key_fingerprint` 字段
+# （值是 32 位小写 hex，形态与 API key 撞车）。
 #
 # ## 为什么这是**误报**
 #
