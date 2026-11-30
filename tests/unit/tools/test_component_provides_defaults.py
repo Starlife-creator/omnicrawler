@@ -41,6 +41,7 @@ _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from tools.child_env import utf8_env  # noqa: E402
 from tools.market.gen_component_recipe import build_recipe  # noqa: E402
 
 _PY = _ROOT / ".venv" / "Scripts" / "python.exe"
@@ -102,6 +103,7 @@ def test_generator_cli_requires_provides(tmp_path: Path) -> None:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=utf8_env(),
     )
     assert result.returncode != 0, result.stdout + result.stderr
     assert "--provides" in (result.stdout + result.stderr)
@@ -123,6 +125,7 @@ def test_new_component_category_is_required() -> None:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=utf8_env(),
     )
     assert result.returncode != 0
     assert "--category" in (result.stdout + result.stderr)
@@ -146,6 +149,7 @@ def test_new_component_rejects_ocr_prefix_for_non_ocr_engine() -> None:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=utf8_env(),
     )
     assert result.returncode != 0
     combined = result.stdout + result.stderr
@@ -171,5 +175,6 @@ def test_real_ocr_engine_may_still_declare_ocr_prefix() -> None:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=utf8_env(),
     )
     assert result.returncode == 0, result.stdout + result.stderr
