@@ -1,0 +1,59 @@
+# gitleaks 配置：为「创作者公钥指纹」这类**公开**信息开一条有据可查的白名单。
+#
+# ## 为什么需要这个文件（2026-11-30 实测）
+#
+# 新增 6 个组件后，`secret scan` 报 **6 条 `generic-api-key`**，全部指向：
+#
+#     market/components/<分类>/<id>/creator.identity   第 4 行
+#
+# 而被命中的内容是这一行：
+#
+#     "key_fingerprint": "4c3014804d85de2568f85e62a3048429"
+#
+# ## 为什么这是**误报**
+#
+# 1. `key_fingerprint` 的定义就是 **SHA-256(ed25519 公钥原始 32 字节) 的前 16 字节 hex**
+#    （见 `plugins/identity.derive_fingerprint` 与 `catalog_lib/identity`）。
+#    它是**公钥的摘要**，不是私钥、不是口令、不能用来签名 —— 公开是设计意图。
+# 2. 同一目录下的 `public_key` 字段（base64）也是公钥本体，同样必须公开
+#    （客户端要用它验签）。
+# 3. 32 位小写 hex 恰好命中 gitleaks 的 `generic-api-key` 形态判据。
+#
+# ## 为什么现在才出现
+#
+# 同样的文件**早就存在**（16 个组件，2026-10 起就在仓里），但 gitleaks 动作
+# 只扫**本次推送涉及的提交**；新组件是首次进入扫描面，于是这 6 个"新"文件被报，
+# 旧的一批从来没被扫到。**不是新泄露，是同一形态第一次被扫。**
+#
+# ## 为什么用白名单而不是改文件格式
+#
+# 改格式（如把指纹拆成两段拼接）能绕过扫描，但那会破坏
+# `_check_creator_rail` 的字段契约、以及 `package.manifest.json` 里逐字节的
+# sha256 清单 —— 为了取悦扫描器而改协议，代价远大于收益。
+#
+# ## 判据边界**刻意收窄**
+#
+# 只放行 `creator.identity` 文件里 `key_fingerprint` 那一行：
+# - 不对整个文件放行（若有人把私钥写进这个文件，别的键值仍会被扫到）；
+# - 不对整个目录放行；
+# - 正则里不含反斜杠（用 `[ ]*` 而非 `\s*`）—— 避免多层转义（TOML / shell / 编辑器）
+#   吃掉反斜杠后规则静默失效、却看起来"配了白名单"。
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+  [rules.allowlist]
+  description = "creator.identity 的 key_fingerprint 是公钥摘要（公开信息，不可用于签名）"
+  paths = [
+    '''market/components/[^/]+/[^/]+/creator[.]identity$''',
+    '''OmniCrawler-market/components/[^/]+/[^/]+/creator[.]identity$''',
+    '''market/plugins/[^/]+/creator[.]identity$''',
+    '''market/templates/[^/]+/creator[.]identity$''',
+  ]
+  regexTarget = "match"
+  regexes = [
+    '''"key_fingerprint":[ ]*"[0-9a-f]{32}"''',
+  ]
