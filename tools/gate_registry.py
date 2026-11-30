@@ -648,6 +648,20 @@ GATES: tuple[Gate, ...] = (
         ),
     ),
     Gate(
+        name="check_scaffold_no_guessed_provides",
+        args=("tools/gates/check_scaffold_no_guessed_provides.py",),
+        sets=_STATIC,
+        description="脚手架不得替调用方猜组件 provides / category（错的默认值比没有危险）",
+        script="tools/gates/check_scaffold_no_guessed_provides.py",
+        ci_note=(
+            "零网络、纯 AST。2026-11-30 追查：gen_component_recipe 把 provides 硬编码成 "
+            "ocr.<id>，new_component 的 --category 默认 ocr，且没有 --provides 参数 —— "
+            "三层互相印证，于是任何新组件都声明 ocr.*、都落进 components/ocr/。"
+            "主仓按域前缀建能力槽位，CI 上 slot(ocr).active() 真的选中过 convert-markdown。"
+            "既有门禁查的是**产物**，这条查的是**生成它的代码**，缺一层就会重演。"
+        ),
+    ),
+    Gate(
         name="check_schema_derived_whitelists",
         args=("tools/gates/check_schema_derived_whitelists.py",),
         sets=_STATIC,

@@ -35,16 +35,15 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+#: 真 OCR 引擎的组件 id —— 从**单一真源**取，不再各写一份。
+#:
+#: 市场仓 `tools/check_component_recipes.py` 仍保留内联副本（CI 只 checkout
+#: 市场仓，不能 import 主仓代码，那是刻意的隔离），由
+#: `check_cross_repo_copies.py` 的结构比对守着不漂移。
+from tools.market.component_capability_domains import (  # noqa: E402
+    OCR_COMPONENT_IDS as _OCR_COMPONENT_IDS,
+)
 from tools.market.component_discovery import iter_component_recipes  # noqa: E402
-
-#: 真 OCR 引擎的组件 id；与市场仓 `_OCR_COMPONENT_IDS` **同集合**。
-_OCR_COMPONENT_IDS = frozenset({
-    "ocr-paddle",
-    "ocr-rapidocr",
-    "ocr-easyocr",
-    "ocr-doctr",
-    "tesseract-chi-sim",
-})
 
 
 def market_root() -> Path:

@@ -26,11 +26,18 @@
 
 ```powershell
 # 只看会拉什么，不下载（默认）
-python tools/market/gen_component_recipe.py rapidocr --id ocr-rapidocr --kind wheel-pack
+python tools/market/gen_component_recipe.py rapidocr --id ocr-rapidocr \
+    --module rapidocr --provides ocr.paddle --out components/ocr/ocr-rapidocr
 
 # 真的下载并算哈希（需要联网，只在建组件时跑一次）
-python tools/market/gen_component_recipe.py rapidocr --id ocr-rapidocr --download
+python tools/market/gen_component_recipe.py rapidocr --id ocr-rapidocr \
+    --module rapidocr --provides ocr.paddle --download --out ...
 ```
+
+★ `--provides` **必填且没有默认值**。历史版本把它硬编码成 `ocr.<id>`，
+于是**每一个**新组件（包括「解析 RSS」「转 Markdown」这类）都声明了 `ocr.*`，
+与真 OCR 引擎抢同一个能力槽位（主仓按域前缀建槽，CI 上真实选中过错组件）。
+错的默认值比没有默认值危险 —— 现在缺参数就报错退出。
 """
 from __future__ import annotations
 
@@ -366,9 +373,29 @@ def build_recipe(
     engine: str,
     module: str,
     description: str,
+    provides: list[str],
     platforms_scope: str = "",
 ) -> dict:
-    """产出一份 recipe（构件表由调用方随后填入）。"""
+    """产出一份 recipe（构件表由调用方随后填入）。
+
+    ★ 2026-11-30 修：`provides` 此前**硬编码**成 `ocr.<id>`。
+
+    后果不是名字难看 —— 主仓 `capability_slots` 按**域前缀**建槽位，
+    所以每个新组件都跟真 OCR 引擎抢同一个 `ocr` 槽位。实测：
+    一年里新增的 30 个组件**全部**被这条默认值坑到（我只在本轮就踩了 14 次），
+    每次都要手工改 + 重算 deps.lock + 重签，而 `check_component_recipes`
+    会判红 —— 于是「脚手架产出的东西必须手改才能过门禁」成了常态。
+
+    **现在改为显式必填**：没有默认值，调用方必须先想清楚「这个组件提供什么能力」。
+    命令行上用 `--provides`（可多条），缺了直接报错退出，
+    而不是悄悄写一个错的进去 —— **错的默认值比没有默认值危险得多**。
+    """
+    if not provides:
+        raise SystemExit(
+            "必须显式给出 --provides（能力名，如 convert.table）。"
+            "本工具刻意不提供默认值：历史上默认值 ocr.<id> 让 30 个非 OCR 组件"
+            "全部占错了能力域。"
+        )
     return {
         "schema": 1,
         "id": component_id,
@@ -376,7 +403,7 @@ def build_recipe(
         "version": "",
         "description": description,
         "kind": kind,
-        "provides": [f"ocr.{component_id.replace('ocr-', '')}"],
+        "provides": list(provides),
         "platforms": platforms,
         "architectures": architectures,
         "python_abi": [TARGET_ABI],
@@ -431,6 +458,17 @@ def main(argv: list[str] | None = None) -> int:
             "（实测：5 个新组件在 CI 上全部报「此组件不支持当前平台」）。"
         ),
     )
+    parser.add_argument(
+        "--provides",
+        action="append",
+        default=[],
+        metavar="CAPABILITY",
+        help=(
+            "能力名（可重复，如 --provides convert.table --provides convert.roman）。"
+            "**必填，刻意无默认值** —— 历史默认值 `ocr.<id>` 让 30 个非 OCR 组件"
+            "全部占错能力域，每次都要手改 + 重锁 + 重签才过门禁。"
+        ),
+    )
     parser.add_argument("--out", required=True, help="输出目录（市场仓的组件目录）")
     parser.add_argument("--download", action="store_true", help="真的下载并算哈希")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
@@ -476,6 +514,7 @@ def main(argv: list[str] | None = None) -> int:
         engine=args.engine,
         module=args.module,
         description=args.description or f"{args.package}（{args.engine}）",
+        provides=args.provides,
     )
     recipe["version"] = "1.0.0"
     recipe["artifacts"] = [

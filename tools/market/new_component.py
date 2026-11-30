@@ -45,11 +45,28 @@ gen_component_recipe  →  deps_lock  →  check_component_recipes
 ```powershell
 python tools/market/new_component.py `
     --package rapidocr --id ocr-rapidocr --module rapidocr `
+    --category ocr --provides ocr.rapidocr `
     --description "RapidOCR：ONNX 运行时" --also-platforms linux
+
+# 非 OCR 组件（绝大多数）：分类与能力域都要显式给
+python tools/market/new_component.py `
+    --package tabulate --id format-table --module tabulate `
+    --category convert --provides convert.table --also-platforms linux
 
 # 只演算不落盘
 python tools/market/new_component.py ... --dry-run
 ```
+
+★ `--category` 与 `--provides` **都是必填，刻意没有默认值**。
+
+历史版本 `--category` 默认 `"ocr"`、`provides` 由生成器硬编码成 `ocr.<id>`，
+于是**所有**新组件都落进 `components/ocr/`、都声明 `ocr.*`。主仓按域前缀
+建能力槽位，它们于是和真 OCR 引擎抢同一个槽 —— CI 上内置引擎不可用时
+`slot("ocr").active()` 真的选中了 `convert-markdown`（一个不做 OCR 的东西）。
+
+错的默认值比没有默认值危险得多：它把「没想清楚」变成「悄悄写错」，
+而门禁只能在**事后**报红 —— 于是每建一个组件都要走一遍
+「生成 → 红 → 手改 → 重锁 → 重签」。本轮一个人就踩了 14 次。
 """
 from __future__ import annotations
 
@@ -110,8 +127,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--category",
-        default="ocr",
-        help="分类子目录名（组件路径为 components/<分类>/<id>）",
+        required=True,
+        help=(
+            "分类子目录名（组件路径为 components/<分类>/<id>）。"
+            "**必填，刻意无默认值** —— 历史默认值 `ocr` 让所有新组件都落进 "
+            "components/ocr/，连「解析 RSS」这种组件也被归成 OCR。"
+        ),
+    )
+    parser.add_argument(
+        "--provides",
+        action="append",
+        default=[],
+        metavar="CAPABILITY",
+        help=(
+            "能力名（可重复）。**必填** —— 与 --category 一起决定组件在市场里的定位。"
+            "典型取值：convert.table / extract.article / parse.feed / dedupe.simhash / "
+            "schedule.cron / ocr.paddle（仅真 OCR 引擎可用 ocr. 前缀）。"
+        ),
     )
     parser.add_argument(
         "--market",
@@ -124,6 +156,28 @@ def main(argv: list[str] | None = None) -> int:
     market = Path(args.market) if args.market else _ROOT.parent / "OmniCrawler-market"
     if not market.is_dir():
         print(f"{BAD_MARK} 市场仓不存在：{market}")
+        return 2
+
+    # ★ 2026-11-30：能力域与分类**必须一致**。
+    #
+    # 历史事故：`--category ocr` 与硬编码 `provides: [ocr.<id>]` 互相印证，
+    # 于是「解析 RSS」的组件也归到 OCR 域，和真 OCR 引擎抢同一个能力槽位
+    # （主仓 `capability_slots` 按域前缀建槽，CI 上真实选中过错组件）。
+    #
+    # 这里在**动手之前**就拦住：`convert/xxx` 只能提供 `convert.*`。
+    # 特例：组件的**实现分类**与**能力域**可以不同（如 components/extract/parse-feed
+    # 提供 parse.feed），所以只在「两者首段都能对上」时不报错，其余交由
+    # `check_component_recipes` 的 `ocr.` 保留前缀规则兜底。
+    from tools.market.component_capability_domains import violation as _domain_violation
+
+    bad_messages = [
+        message for message in (
+            _domain_violation(args.id, cap) for cap in args.provides
+        ) if message
+    ]
+    if bad_messages:
+        for message in bad_messages:
+            print(f"{BAD_MARK} {message}")
         return 2
 
     component_dir = market / "components" / args.category / args.id
@@ -151,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         gen_argv += ["--description", args.description]
     if args.also_platforms:
         gen_argv += ["--also-platforms", args.also_platforms]
+    for capability in args.provides:
+        gen_argv += ["--provides", capability]
     if _run(gen_argv, dry_run=args.dry_run) != 0:
         print(f"{BAD_MARK} 生成配方失败")
         return 1
