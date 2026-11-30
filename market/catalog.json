@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-30T02:10:41+00:00",
-  "sequence": 1791080264,
+  "generated_at": "2026-11-30T02:45:59+00:00",
+  "sequence": 1791080266,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -1152,7 +1152,7 @@
       "package_manifest_file": "templates/cms--market--discourse-topics/package.manifest.json",
       "creator_package_signature_file": "templates/cms--market--discourse-topics/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/cms--market--discourse-topics/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "dcd907175974351bf6623b987c2acd77c46b30c66e3bd624e4062d63c2409970",
+      "package_manifest_sha256": "1f454d7687b0867b0a3429bc17c007f65cc4895913c8cb4681c58c4657f2b88f",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1180,7 +1180,7 @@
       "package_manifest_file": "templates/cms--market--discuz-forum/package.manifest.json",
       "creator_package_signature_file": "templates/cms--market--discuz-forum/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/cms--market--discuz-forum/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "3d7b25ecabd4677423a587e3e2e392b62069fef485d3e3986877ff941b14216b",
+      "package_manifest_sha256": "05489f4b97705545baa72fc273f78fddfdf115961cd399c33707e0a7865ada4d",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1207,7 +1207,7 @@
       "package_manifest_file": "templates/cms--market--drupal-jsonapi/package.manifest.json",
       "creator_package_signature_file": "templates/cms--market--drupal-jsonapi/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/cms--market--drupal-jsonapi/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "751ab1d0670a1ae7342397d15b42231ffcedc481c1927c469eb31abc684f6c42",
+      "package_manifest_sha256": "b4e6e8fe16a62e75f00e49c9aa92e362960fd8204ff5efb9953127b488c7d2e9",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1235,7 +1235,7 @@
       "package_manifest_file": "templates/cms--market--mediawiki-category/package.manifest.json",
       "creator_package_signature_file": "templates/cms--market--mediawiki-category/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/cms--market--mediawiki-category/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "78f0fc62a1976ff33d5c0ebcb269656703b0f310ec89c26dccdefc81b5969d37",
+      "package_manifest_sha256": "98de8ac0a2b0abf3b71ceaa7b1526360cddf24006d6a1219caa8a22ae74d4cb2",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1262,7 +1262,7 @@
       "package_manifest_file": "templates/cms--market--shopify-public/package.manifest.json",
       "creator_package_signature_file": "templates/cms--market--shopify-public/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/cms--market--shopify-public/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "93cc2a677ce60d44c1e62114b5f8035e5d3e3f467ad5e781034fb14e0306de64",
+      "package_manifest_sha256": "b67bf266cbef8a79f02120dda5543382a54b6052c03a1d19ffbfcd2daf4308e5",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1290,7 +1290,7 @@
       "package_manifest_file": "templates/cms--market--wordpress-rest/package.manifest.json",
       "creator_package_signature_file": "templates/cms--market--wordpress-rest/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/cms--market--wordpress-rest/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "029e0e06d68f0aef31d723ca2d6ecb7669cdd11a41e92a0e646947164a0349a3",
+      "package_manifest_sha256": "0b5f826ab5d9332a5d1344bf4a133c0e6d4ee9955e401ca102d6438086bec2a4",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1342,6 +1342,7 @@
         "公开数据"
       ],
       "updated_at": "2026-11-30",
+      "package_manifest_sha256": "dd7a37b5be7e47633a660a82296b6e01de2bafe955977da02205ad864d3c9b4b",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1392,6 +1393,7 @@
         "公开数据"
       ],
       "updated_at": "2026-11-30",
+      "package_manifest_sha256": "1237ed26cb354f125d9aae617d47422681136f4a9bc1cebc1bc819e2c55094db",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1415,6 +1417,7 @@
         "公开数据"
       ],
       "updated_at": "2026-11-30",
+      "package_manifest_sha256": "c1e6a4e714b86e92a8984b42a25c1f9e009a1df51308c1c0e8f3a6833935e8f8",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1438,6 +1441,7 @@
         "公开数据"
       ],
       "updated_at": "2026-11-30",
+      "package_manifest_sha256": "e59f73643c22b2b64c142755d84a588f309fec03f1d715d7e9ab0166c030d5ca",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1489,6 +1493,7 @@
         "公开数据"
       ],
       "updated_at": "2026-11-30",
+      "package_manifest_sha256": "a9028ac4d47dc7c246a9249a5a70f1c0fe5cce88c8cbe67421c2d48f76d988eb",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1512,6 +1517,7 @@
         "公开数据"
       ],
       "updated_at": "2026-11-30",
+      "package_manifest_sha256": "34f5e5948876ac20747b12210bcfd6b71fcf04d0c9ffa92e2690f67b09dc7e46",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1539,7 +1545,7 @@
       "package_manifest_file": "templates/sites--market--wikipedia-category/package.manifest.json",
       "creator_package_signature_file": "templates/sites--market--wikipedia-category/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/sites--market--wikipedia-category/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "db41619d9a07167a9c954b0420c7bf8808d9cc4d686b99d0abea3e2b0196c3c4",
+      "package_manifest_sha256": "bd0cf3e972edeb643aee7a9474a62c4f1d4eab6eceb030d52827056c6e03cf00",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1569,7 +1575,7 @@
       "package_manifest_file": "templates/social--market--twitter-profile/package.manifest.json",
       "creator_package_signature_file": "templates/social--market--twitter-profile/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/social--market--twitter-profile/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "c9cfacca8bf102e4b1adea0c8c3843d2822a6fba29dce5fec0c3b2a7508253a1",
+      "package_manifest_sha256": "321b2ce913f47faac6341f11b2a70a41e57989a180a975365f2a2817c9bc295c",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1598,7 +1604,7 @@
       "package_manifest_file": "templates/social--market--twitter-search/package.manifest.json",
       "creator_package_signature_file": "templates/social--market--twitter-search/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/social--market--twitter-search/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "4d9073027ce3b422f01e2eb28fad72a1d410f2172eb937801a09a49456b900d1",
+      "package_manifest_sha256": "f8d04a7b26640c8074cfa20e2038ba70cfe4a8289cf53c2837263b446989ed8f",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1628,7 +1634,7 @@
       "package_manifest_file": "templates/social--market--weibo-search/package.manifest.json",
       "creator_package_signature_file": "templates/social--market--weibo-search/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/social--market--weibo-search/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "3ae2ab23b04fa4dc47e5dc8fe92db13d5290505b6dca602b1f10f5ea36cadb42",
+      "package_manifest_sha256": "c46692bfd860b1f1ce6399dd3a47881c0d774e13347eab710f025dd0fbaba07e",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1659,7 +1665,7 @@
       "package_manifest_file": "templates/social--market--xiaohongshu-note/package.manifest.json",
       "creator_package_signature_file": "templates/social--market--xiaohongshu-note/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/social--market--xiaohongshu-note/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "94fd2652510a28099b182b20a41f3e359863d2079366cc938834da3e7d1a86b0",
+      "package_manifest_sha256": "054cb177cd7419b8efc6ba570b50b69b33fbd9a3380dfd4f313493860eac2b7f",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1689,7 +1695,7 @@
       "package_manifest_file": "templates/social--market--zhihu-topic/package.manifest.json",
       "creator_package_signature_file": "templates/social--market--zhihu-topic/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/social--market--zhihu-topic/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "833e58c240bcca6b2b3f16e8ade9d72778e9cd3f0ee43b86938ee9d5dce76dfd",
+      "package_manifest_sha256": "791512e7cd94497e07498c60ed318723f2896dc956fe56219d793ed76dfe2827",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     }
   ],
@@ -1751,6 +1757,7 @@
         }
       ],
       "declared_total_bytes": 5290508,
+      "description_file": "components/convert/chardet/listing.md",
       "package_manifest_file": "components/convert/chardet/package.manifest.json",
       "creator_package_signature_file": "components/convert/chardet/package.manifest.creator.sig",
       "creator_identity_file": "components/convert/chardet/creator.identity",
@@ -1814,6 +1821,7 @@
         }
       ],
       "declared_total_bytes": 231139,
+      "description_file": "components/convert/convert-markdown/listing.md",
       "package_manifest_file": "components/convert/convert-markdown/package.manifest.json",
       "creator_package_signature_file": "components/convert/convert-markdown/package.manifest.creator.sig",
       "creator_identity_file": "components/convert/convert-markdown/creator.identity",
@@ -1919,6 +1927,7 @@
         }
       ],
       "declared_total_bytes": 234902929,
+      "description_file": "components/extract/dedup-simhash/listing.md",
       "package_manifest_file": "components/extract/dedup-simhash/package.manifest.json",
       "creator_package_signature_file": "components/extract/dedup-simhash/package.manifest.creator.sig",
       "creator_identity_file": "components/extract/dedup-simhash/creator.identity",
@@ -1987,6 +1996,7 @@
         }
       ],
       "declared_total_bytes": 14332159,
+      "description_file": "components/export/export-docx/listing.md",
       "package_manifest_file": "components/export/export-docx/package.manifest.json",
       "creator_package_signature_file": "components/export/export-docx/package.manifest.creator.sig",
       "creator_identity_file": "components/export/export-docx/creator.identity",
@@ -2032,6 +2042,7 @@
         }
       ],
       "declared_total_bytes": 192178,
+      "description_file": "components/export/export-xlsx-stream/listing.md",
       "package_manifest_file": "components/export/export-xlsx-stream/package.manifest.json",
       "creator_package_signature_file": "components/export/export-xlsx-stream/package.manifest.creator.sig",
       "creator_identity_file": "components/export/export-xlsx-stream/creator.identity",
@@ -2183,6 +2194,7 @@
         }
       ],
       "declared_total_bytes": 13345750,
+      "description_file": "components/extract/extract-article/listing.md",
       "package_manifest_file": "components/extract/extract-article/package.manifest.json",
       "creator_package_signature_file": "components/extract/extract-article/package.manifest.creator.sig",
       "creator_identity_file": "components/extract/extract-article/creator.identity",
@@ -2240,6 +2252,7 @@
         }
       ],
       "declared_total_bytes": 215287,
+      "description_file": "components/extract/extract-table/listing.md",
       "package_manifest_file": "components/extract/extract-table/package.manifest.json",
       "creator_package_signature_file": "components/extract/extract-table/package.manifest.creator.sig",
       "creator_identity_file": "components/extract/extract-table/creator.identity",
@@ -2321,6 +2334,7 @@
         }
       ],
       "declared_total_bytes": 3919025,
+      "description_file": "components/convert/fix-text-encoding/listing.md",
       "package_manifest_file": "components/convert/fix-text-encoding/package.manifest.json",
       "creator_package_signature_file": "components/convert/fix-text-encoding/package.manifest.creator.sig",
       "creator_identity_file": "components/convert/fix-text-encoding/creator.identity",
@@ -2366,6 +2380,7 @@
         }
       ],
       "declared_total_bytes": 39814,
+      "description_file": "components/convert/format-table/listing.md",
       "package_manifest_file": "components/convert/format-table/package.manifest.json",
       "creator_package_signature_file": "components/convert/format-table/package.manifest.creator.sig",
       "creator_identity_file": "components/convert/format-table/creator.identity",
@@ -2410,6 +2425,7 @@
         }
       ],
       "declared_total_bytes": 22320,
+      "description_file": "components/extract/isodate/listing.md",
       "package_manifest_file": "components/extract/isodate/package.manifest.json",
       "creator_package_signature_file": "components/extract/isodate/package.manifest.creator.sig",
       "creator_identity_file": "components/extract/isodate/creator.identity",
@@ -2472,6 +2488,7 @@
         }
       ],
       "declared_total_bytes": 231139,
+      "description_file": "components/convert/markdownify/listing.md",
       "package_manifest_file": "components/convert/markdownify/package.manifest.json",
       "creator_package_signature_file": "components/convert/markdownify/package.manifest.creator.sig",
       "creator_identity_file": "components/convert/markdownify/creator.identity",
@@ -2875,6 +2892,7 @@
         }
       ],
       "declared_total_bytes": 643130911,
+      "description_file": "components/ocr/ocr-doctr/listing.md",
       "package_manifest_file": "components/ocr/ocr-doctr/package.manifest.json",
       "creator_package_signature_file": "components/ocr/ocr-doctr/package.manifest.creator.sig",
       "creator_identity_file": "components/ocr/ocr-doctr/creator.identity",
@@ -3146,6 +3164,7 @@
         }
       ],
       "declared_total_bytes": 606246630,
+      "description_file": "components/ocr/ocr-easyocr/listing.md",
       "package_manifest_file": "components/ocr/ocr-easyocr/package.manifest.json",
       "creator_package_signature_file": "components/ocr/ocr-easyocr/package.manifest.creator.sig",
       "creator_identity_file": "components/ocr/ocr-easyocr/creator.identity",
@@ -3760,6 +3779,7 @@
         }
       ],
       "declared_total_bytes": 540710488,
+      "description_file": "components/ocr/ocr-paddle/listing.md",
       "package_manifest_file": "components/ocr/ocr-paddle/package.manifest.json",
       "creator_package_signature_file": "components/ocr/ocr-paddle/package.manifest.creator.sig",
       "creator_identity_file": "components/ocr/ocr-paddle/creator.identity",
@@ -3984,6 +4004,7 @@
         }
       ],
       "declared_total_bytes": 328997393,
+      "description_file": "components/ocr/ocr-rapidocr/listing.md",
       "package_manifest_file": "components/ocr/ocr-rapidocr/package.manifest.json",
       "creator_package_signature_file": "components/ocr/ocr-rapidocr/package.manifest.creator.sig",
       "creator_identity_file": "components/ocr/ocr-rapidocr/creator.identity",
@@ -4083,6 +4104,7 @@
         }
       ],
       "declared_total_bytes": 3832056,
+      "description_file": "components/extract/parse-datetime/listing.md",
       "package_manifest_file": "components/extract/parse-datetime/package.manifest.json",
       "creator_package_signature_file": "components/extract/parse-datetime/package.manifest.creator.sig",
       "creator_identity_file": "components/extract/parse-datetime/creator.identity",
@@ -4134,6 +4156,7 @@
         }
       ],
       "declared_total_bytes": 92320,
+      "description_file": "components/extract/parse-feed/listing.md",
       "package_manifest_file": "components/extract/parse-feed/package.manifest.json",
       "creator_package_signature_file": "components/extract/parse-feed/package.manifest.creator.sig",
       "creator_identity_file": "components/extract/parse-feed/creator.identity",
@@ -4178,6 +4201,7 @@
         }
       ],
       "declared_total_bytes": 2596212,
+      "description_file": "components/extract/phonenumbers/listing.md",
       "package_manifest_file": "components/extract/phonenumbers/package.manifest.json",
       "creator_package_signature_file": "components/extract/phonenumbers/package.manifest.creator.sig",
       "creator_identity_file": "components/extract/phonenumbers/creator.identity",
@@ -4222,6 +4246,7 @@
         }
       ],
       "declared_total_bytes": 6041,
+      "description_file": "components/convert/roman/listing.md",
       "package_manifest_file": "components/convert/roman/package.manifest.json",
       "creator_package_signature_file": "components/convert/roman/package.manifest.creator.sig",
       "creator_identity_file": "components/convert/roman/creator.identity",
@@ -4279,6 +4304,7 @@
         }
       ],
       "declared_total_bytes": 504288,
+      "description_file": "components/schedule/schedule-cron/listing.md",
       "package_manifest_file": "components/schedule/schedule-cron/package.manifest.json",
       "creator_package_signature_file": "components/schedule/schedule-cron/package.manifest.creator.sig",
       "creator_identity_file": "components/schedule/schedule-cron/creator.identity",
@@ -4329,6 +4355,7 @@
         }
       ],
       "declared_total_bytes": 95323,
+      "description_file": "components/convert/slugify/listing.md",
       "package_manifest_file": "components/convert/slugify/package.manifest.json",
       "creator_package_signature_file": "components/convert/slugify/package.manifest.creator.sig",
       "creator_identity_file": "components/convert/slugify/creator.identity",

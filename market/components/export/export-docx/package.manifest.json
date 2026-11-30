@@ -1,13 +1,1 @@
-{
-  "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
-  "files": {
-    "creator.identity": "sha256:37b6ea536be1f8122cddf475aee18d5d66bf4957deb8a5fc9da86126e9bb8b58",
-    "deps.lock.json": "sha256:c9028eb15d7d211cf3678eb650a5429268b20bfc826ae6e1db4cbb8219eedac2",
-    "recipe.json": "sha256:4ac462f79d20ce9f493e96a08df054df7405053cc42f98ae578ff53c771a0caa"
-  },
-  "package_id": "export-docx",
-  "package_type": "component",
-  "requested_username": "starlife",
-  "schema_version": 1,
-  "version": "1.0.0"
-}
+{"creator_fingerprint":"4c3014804d85de2568f85e62a3048429","files":{"creator.identity":"sha256:37b6ea536be1f8122cddf475aee18d5d66bf4957deb8a5fc9da86126e9bb8b58","listing.md":"sha256:75244f0e59dcaf8746f0b5cb371238d9d1ed93b0ba4a70ce447ded1beaa4eeb4","recipe.json":"sha256:4ac462f79d20ce9f493e96a08df054df7405053cc42f98ae578ff53c771a0caa"},"package_id":"export-docx","package_type":"component","requested_username":"starlife","schema_version":1,"version":"1.0.0"}
