@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-30T03:53:57+00:00",
-  "sequence": 1791080272,
+  "generated_at": "2026-11-30T04:11:01+00:00",
+  "sequence": 1791080274,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
