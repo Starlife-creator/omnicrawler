@@ -109,7 +109,7 @@ def test_generator_cli_requires_provides(tmp_path: Path) -> None:
     assert "--provides" in (result.stdout + result.stderr)
 
 
-def test_new_component_category_is_required() -> None:
+def test_new_component_category_is_required(tmp_path: Path) -> None:
     """`--category` 必须是必填 —— 历史默认值 "ocr" 让所有新组件都落进 ocr/。"""
     result = subprocess.run(
         [
@@ -119,6 +119,7 @@ def test_new_component_category_is_required() -> None:
             "--id", "probe-no-category",
             "--module", "urllib3",
             "--provides", "convert.table",
+            "--market", str(tmp_path),
         ],
         cwd=_ROOT,
         capture_output=True,
@@ -131,7 +132,7 @@ def test_new_component_category_is_required() -> None:
     assert "--category" in (result.stdout + result.stderr)
 
 
-def test_new_component_rejects_ocr_prefix_for_non_ocr_engine() -> None:
+def test_new_component_rejects_ocr_prefix_for_non_ocr_engine(tmp_path: Path) -> None:
     """非 OCR 引擎声明 ocr.* 要在**动手之前**被拦住（不是等门禁事后判红）。"""
     result = subprocess.run(
         [
@@ -142,6 +143,7 @@ def test_new_component_rejects_ocr_prefix_for_non_ocr_engine() -> None:
             "--module", "urllib3",
             "--category", "extract",
             "--provides", "ocr.urllib3",
+            "--market", str(tmp_path),
             "--dry-run",
         ],
         cwd=_ROOT,
@@ -157,7 +159,7 @@ def test_new_component_rejects_ocr_prefix_for_non_ocr_engine() -> None:
     assert "my-parser" in combined
 
 
-def test_real_ocr_engine_may_still_declare_ocr_prefix() -> None:
+def test_real_ocr_engine_may_still_declare_ocr_prefix(tmp_path: Path) -> None:
     """正方向：真 OCR 引擎**仍然**可以声明 ocr.*（守卫不能把正路也堵了）。"""
     result = subprocess.run(
         [
@@ -168,6 +170,7 @@ def test_real_ocr_engine_may_still_declare_ocr_prefix() -> None:
             "--module", "paddle",
             "--category", "ocr",
             "--provides", "ocr.paddle",
+            "--market", str(tmp_path),
             "--dry-run",
         ],
         cwd=_ROOT,
