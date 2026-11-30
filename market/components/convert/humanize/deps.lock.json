@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "8e8ec394f84aa69889423f358d1b1a3e06fe467736c9e7acddce464b228fee3b",
+  "recipe_digest": "93e01b114c3d707b762691d788dedbd6ebcad0e3a3bd63f5d17659383b789771",
   "python_version": "3.13",
   "packages": [
     "humanize"

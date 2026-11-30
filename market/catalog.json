@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-30T04:11:01+00:00",
-  "sequence": 1791080274,
+  "generated_at": "2026-11-30T05:14:37+00:00",
+  "sequence": 1791080277,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -548,7 +548,7 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
         "1.0.0": {
-          "sha256": "4b433a993b7c0f9daee683d1609e5b26a3032ada7e4e3d6f6acfb03206ce320a"
+          "sha256": "d6e340a9203d3e3a00f9834d0d7ee6ccd8b3e04d324c2559e8eee199ca561ffd"
         }
       }
     },
@@ -2475,10 +2475,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/babel/recipe.json",
-      "recipe_digest": "1e3397ab57e7eed51a21376ea5f38689bee86ec2e0620d0952697ffa7db521fe",
+      "recipe_digest": "bcaa41cc5de9aff7dabbdc80f00dd2a6590106dda988fb0e75fc3cf60745d32e",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -2520,10 +2521,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/bleach/recipe.json",
-      "recipe_digest": "9a83cb34541770ee720cc4a64a05fc64a9a96242e0039118811dc8f6755cdbad",
+      "recipe_digest": "a7f254f8e1cef09e778154534fc82c31e23fb0c27c3e322af35b1195c07b8c29",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -2873,10 +2875,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/extract/email-validator/recipe.json",
-      "recipe_digest": "29be52e16e5edecebb10ec1e12d92e561687d0babcbf64c0bf2408dc284058da",
+      "recipe_digest": "c9154c96834239e9122f41a6586b079ed815ff3130ea83e26fcea106bedc8054",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -3255,10 +3258,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/filetype/recipe.json",
-      "recipe_digest": "cb929e3580d31f351a2fb6160635fbdfdbf9d9f4d0e9da29721cc945d6b55bdf",
+      "recipe_digest": "ee71bb4b1edc3afa655cb3c2461329097b8bc9bfbd591089e43b6531ba9c0cbb",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -3428,10 +3432,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/extract/holidays/recipe.json",
-      "recipe_digest": "9e12a2c98b6e778b511e4401d64d62f856c9129efbaa39cf8cdee250338b1946",
+      "recipe_digest": "369366dc1dc128a171fb6ef1fbf9a8ef103ad0c2c8ba26534975008cd6d7a84a",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -3485,10 +3490,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/humanize/recipe.json",
-      "recipe_digest": "8e8ec394f84aa69889423f358d1b1a3e06fe467736c9e7acddce464b228fee3b",
+      "recipe_digest": "93e01b114c3d707b762691d788dedbd6ebcad0e3a3bd63f5d17659383b789771",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -3530,10 +3536,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/extract/isodate/recipe.json",
-      "recipe_digest": "ce7a84c340eeccd9bb586f1a3c908d9d4de8447a8155d3ecbb3a584ece015720",
+      "recipe_digest": "3091c97dc757a551192d03077fd627e272c5d4215d9e05c46bf4dd611dc1a875",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -3575,10 +3582,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/extract/jsonpath-ng/recipe.json",
-      "recipe_digest": "bfa5aebd4f27c1cf981344d0841bdd6176d310d595b2bce012ba8585823029ab",
+      "recipe_digest": "d70a77019a33788e9dea536b775eb0f3bdbe70f3a2f9a9bb4a9f5d3accb85029",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -3620,10 +3628,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/markdown/recipe.json",
-      "recipe_digest": "64e399f497ba2425a8df3f5c5dc2b09779c3d07711271ec026eb38456e25d184",
+      "recipe_digest": "2eb343e54cbb8a49cc3a834efd6b89e9edad133bf2ff211b816654430fdbb149",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -3665,10 +3674,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/markdownify/recipe.json",
-      "recipe_digest": "c31a6f7f49e2398264697852a7ea083d4eae3224a37436a721371271fcbebbe8",
+      "recipe_digest": "de63389e3caf39379b939b2de20306b2a88683f400f302aff63fa4485cc2b174",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -5396,10 +5406,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/extract/phonenumbers/recipe.json",
-      "recipe_digest": "a376abf60038122a072419e23bcbcbac5bfdf316cf7fa09138a59f8146d5497f",
+      "recipe_digest": "4bcd52b003a93e11fe50e2e8f297b88a5607ef4e82f7d9c5a89ec9c178cf8a81",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -5441,10 +5452,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/extract/pypdf/recipe.json",
-      "recipe_digest": "c007a524800f075b48091a026eba4e05bf06c0e018c5a10653ef5f86c1fffaa1",
+      "recipe_digest": "fae942e992176da613c1ca09136242f8032756207522ea50ef5b10ebe9bcf2cf",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -5492,10 +5504,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/text/pypinyin/recipe.json",
-      "recipe_digest": "e719ebdcf8a16710dc7cd4aa6ed3dd0dab5c786c8eaca007c186d2b6d284352a",
+      "recipe_digest": "dd7cd8f491b47d257fde510a72c94575fda5481d9eecd583d548e1fd80a164d9",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -5612,10 +5625,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/roman/recipe.json",
-      "recipe_digest": "54e06c3fb7ce7fe1c9ecbdef9aff85a8375051531121e10c602174112657d0d9",
+      "recipe_digest": "3ba33307e52eaf183d0b9d10e9d5ceb7c05b3d52f602718b8edd54adc734943a",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -5715,10 +5729,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/slugify/recipe.json",
-      "recipe_digest": "2a926543b461b21f9bee96d9829f062bed7882fa165e562e767275368c4ad2b1",
+      "recipe_digest": "553ed78336422c4a174395faaf1948e663322a02f624423550a1cc65898bd430",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -5808,10 +5823,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/validators/recipe.json",
-      "recipe_digest": "80624e9471499fb23edc19b8e3de0388b097f96c409266d2d79401888eea2622",
+      "recipe_digest": "0de7d9622c1fe2da9cec7ed7d67f8450e1df4fc6378e750ce915a9c5f929d260",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",
@@ -5853,10 +5869,11 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/extract/xmltodict/recipe.json",
-      "recipe_digest": "191ff970c4b22a8d2a4f9deaca6163125958c8398e4026f338691c6b3d5f360e",
+      "recipe_digest": "962f537378a1320f1e1634bfef5ee1347984961322203e84512942aaa9588d0e",
       "platforms": [
-        "windows",
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ],
       "architectures": [
         "x86_64",

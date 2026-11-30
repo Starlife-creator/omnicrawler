@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "29be52e16e5edecebb10ec1e12d92e561687d0babcbf64c0bf2408dc284058da",
+  "recipe_digest": "c9154c96834239e9122f41a6586b079ed815ff3130ea83e26fcea106bedc8054",
   "python_version": "3.13",
   "packages": [
     "dnspython",

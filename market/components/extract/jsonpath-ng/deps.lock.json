@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "bfa5aebd4f27c1cf981344d0841bdd6176d310d595b2bce012ba8585823029ab",
+  "recipe_digest": "d70a77019a33788e9dea536b775eb0f3bdbe70f3a2f9a9bb4a9f5d3accb85029",
   "python_version": "3.13",
   "packages": [
     "jsonpath-ng"

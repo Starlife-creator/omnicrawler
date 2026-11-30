@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "191ff970c4b22a8d2a4f9deaca6163125958c8398e4026f338691c6b3d5f360e",
+  "recipe_digest": "962f537378a1320f1e1634bfef5ee1347984961322203e84512942aaa9588d0e",
   "python_version": "3.13",
   "packages": [
     "xmltodict"

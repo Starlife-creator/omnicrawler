@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "2a926543b461b21f9bee96d9829f062bed7882fa165e562e767275368c4ad2b1",
+  "recipe_digest": "553ed78336422c4a174395faaf1948e663322a02f624423550a1cc65898bd430",
   "python_version": "3.13",
   "packages": [
     "python-slugify",

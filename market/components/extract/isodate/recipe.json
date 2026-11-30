@@ -9,8 +9,9 @@
     "parse.isodate"
   ],
   "platforms": [
-    "windows",
-    "linux"
+    "linux",
+    "macos",
+    "windows"
   ],
   "architectures": [
     "x86_64",
@@ -31,6 +32,7 @@
       "extract_to": "site-packages",
       "platforms": [
         "linux",
+        "macos",
         "windows"
       ]
     }

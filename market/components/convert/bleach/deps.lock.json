@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "9a83cb34541770ee720cc4a64a05fc64a9a96242e0039118811dc8f6755cdbad",
+  "recipe_digest": "a7f254f8e1cef09e778154534fc82c31e23fb0c27c3e322af35b1195c07b8c29",
   "python_version": "3.13",
   "packages": [
     "bleach",

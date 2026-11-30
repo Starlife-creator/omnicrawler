@@ -329,6 +329,10 @@ jobs:
       # 上一条查**产物**，这条查**生成它的代码** —— 缺一层就会重演：
       # 2026-11-30 追查发现三层断裂叠加，让 30 个非 OCR 组件全声明 ocr.*。
       - run: python tools/gates/check_scaffold_no_guessed_provides.py
+      # 组件 platforms 必须覆盖构件实际支持（纯 Python 轮子天然三平台）
+      # 既有判据只查「声明 ⊆ 构件」，这条补「构件 ⊆ 声明」——
+      # 2026-11-30 实测 17 个纯 Python 组件漏声明 macos，Mac 用户装不了。
+      - run: python tools/gates/check_component_platform_coverage.py
       # 能力表 ⇄ 代码 双向一致（插件作者只会看文档）
       - run: python tools/gates/check_capability_docs.py
       # 声明式视图副作用通道：「只有四条」是安全承诺，代码加第五条必须同步文档

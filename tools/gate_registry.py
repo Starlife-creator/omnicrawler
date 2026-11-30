@@ -648,6 +648,20 @@ GATES: tuple[Gate, ...] = (
         ),
     ),
     Gate(
+        name="check_component_platform_coverage",
+        args=("tools/gates/check_component_platform_coverage.py",),
+        sets=_STATIC,
+        description="组件 platforms 必须覆盖构件实际支持（纯 Python 轮子天然三平台）",
+        script="tools/gates/check_component_platform_coverage.py",
+        ci_note=(
+            "零网络、纯 JSON。既有判据只查**单向**：声明了就要有构件。"
+            "反方向「构件支持却没声明」没人查 —— 实测 36 个组件里 17 个是纯 Python 轮子"
+            "（-none-any.whl，任何平台都能装），但 platforms 只写 [linux, windows]。"
+            "后果：artifacts_for_platform(recipe, macos) 返回 0 个构件，"
+            "**Mac 用户在市场上装不了这些组件**，而它们明明能跑。"
+        ),
+    ),
+    Gate(
         name="check_scaffold_no_guessed_provides",
         args=("tools/gates/check_scaffold_no_guessed_provides.py",),
         sets=_STATIC,
