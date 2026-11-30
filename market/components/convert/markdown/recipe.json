@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "id": "markdown",
+  "name": "markdown",
+  "version": "1.0.0",
+  "description": "Markdown 转 HTML",
+  "kind": "wheel-pack",
+  "provides": [
+    "convert.markdown-html"
+  ],
+  "platforms": [
+    "windows",
+    "linux"
+  ],
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ],
+  "python_abi": [
+    "cp313"
+  ],
+  "requires": [
+    "Markdown"
+  ],
+  "artifacts": [
+    {
+      "url": "https://files.pythonhosted.org/packages/61/54/188fcc228c71a4ae33244008af08c2e7b1945b657390f56d82dfbe4059f0/markdown-3.11.4-py3-none-any.whl",
+      "sha256": "2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075",
+      "size": 119551,
+      "format": "whl",
+      "extract_to": "site-packages",
+      "platforms": [
+        "linux",
+        "windows"
+      ]
+    }
+  ],
+  "entry": {
+    "path": "entry.json",
+    "protocol": "ocr-file-v1",
+    "engine": "generic",
+    "runner": "worker-wheelpack",
+    "module": "site-packages/Markdown/__init__.py"
+  },
+  "smoke": {
+    "expect": [
+      "ok",
+      "engine",
+      "module"
+    ],
+    "timeout_seconds": 600,
+    "description": "import Markdown，确认原生扩展可加载"
+  }
+}

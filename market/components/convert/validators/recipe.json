@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "id": "validators",
+  "name": "validators",
+  "version": "1.0.0",
+  "description": "URL/IP/域名/信用卡等格式校验",
+  "kind": "wheel-pack",
+  "provides": [
+    "validate.format"
+  ],
+  "platforms": [
+    "windows",
+    "linux"
+  ],
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ],
+  "python_abi": [
+    "cp313"
+  ],
+  "requires": [
+    "validators"
+  ],
+  "artifacts": [
+    {
+      "url": "https://files.pythonhosted.org/packages/d5/ce/fc5090ea3789bdfd22e90f2515b237194c5dacfc8f26d2082a0b50b2ca86/validators-0.36.0-py3-none-any.whl",
+      "sha256": "c52ad00435e385b95fa4d6dd3081cb20c0660e7fd07b214523c8584dd2edba34",
+      "size": 46040,
+      "format": "whl",
+      "extract_to": "site-packages",
+      "platforms": [
+        "linux",
+        "windows"
+      ]
+    }
+  ],
+  "entry": {
+    "path": "entry.json",
+    "protocol": "ocr-file-v1",
+    "engine": "generic",
+    "runner": "worker-wheelpack",
+    "module": "site-packages/validators/__init__.py"
+  },
+  "smoke": {
+    "expect": [
+      "ok",
+      "engine",
+      "module"
+    ],
+    "timeout_seconds": 600,
+    "description": "import validators，确认原生扩展可加载"
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "id": "humanize",
+  "name": "humanize",
+  "version": "1.0.0",
+  "description": "人可读的量：文件大小、时长、相对时间、数字",
+  "kind": "wheel-pack",
+  "provides": [
+    "convert.humanize"
+  ],
+  "platforms": [
+    "windows",
+    "linux"
+  ],
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ],
+  "python_abi": [
+    "cp313"
+  ],
+  "requires": [
+    "humanize"
+  ],
+  "artifacts": [
+    {
+      "url": "https://files.pythonhosted.org/packages/0c/74/bb970f876202aa0e8c4a1e9904f0b3482e73c752512962b7e957091d5acf/humanize-4.17.0-py3-none-any.whl",
+      "sha256": "02d0899527760efe18011944f882df4970943b4cdff7b5a0ba7fed43a576ef98",
+      "size": 133715,
+      "format": "whl",
+      "extract_to": "site-packages",
+      "platforms": [
+        "linux",
+        "windows"
+      ]
+    }
+  ],
+  "entry": {
+    "path": "entry.json",
+    "protocol": "ocr-file-v1",
+    "engine": "generic",
+    "runner": "worker-wheelpack",
+    "module": "site-packages/humanize/__init__.py"
+  },
+  "smoke": {
+    "expect": [
+      "ok",
+      "engine",
+      "module"
+    ],
+    "timeout_seconds": 600,
+    "description": "import humanize，确认原生扩展可加载"
+  }
+}

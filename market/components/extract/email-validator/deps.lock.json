@@ -1,0 +1,10 @@
+{
+  "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
+  "recipe_digest": "29be52e16e5edecebb10ec1e12d92e561687d0babcbf64c0bf2408dc284058da",
+  "python_version": "3.13",
+  "packages": [
+    "dnspython",
+    "email-validator",
+    "idna"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
+  "recipe_digest": "1abf02c7156b120d2e95c7ab095c9497e6a67b7c043b0d43ab9107075cbd4862",
+  "python_version": "3.13",
+  "packages": [
+    "cachebox",
+    "deepdiff",
+    "orderly-set"
+  ]
+}

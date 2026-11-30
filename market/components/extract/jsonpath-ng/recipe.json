@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "id": "jsonpath-ng",
+  "name": "jsonpath-ng",
+  "version": "1.0.0",
+  "description": "JSONPath 查询（比点号路径更强的筛选与投影）",
+  "kind": "wheel-pack",
+  "provides": [
+    "extract.jsonpath"
+  ],
+  "platforms": [
+    "windows",
+    "linux"
+  ],
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ],
+  "python_abi": [
+    "cp313"
+  ],
+  "requires": [
+    "jsonpath-ng"
+  ],
+  "artifacts": [
+    {
+      "url": "https://files.pythonhosted.org/packages/59/a7/189b9c567504a84670cac5375bac7a1a1e2e2de260caae4298bbfc9b3168/jsonpath_ng-1.16.0-py3-none-any.whl",
+      "sha256": "c5e28ddd70ebcaeba9af3c2b880933fbfeb108b5e68c9edb84e1b57803091218",
+      "size": 86201,
+      "format": "whl",
+      "extract_to": "site-packages",
+      "platforms": [
+        "linux",
+        "windows"
+      ]
+    }
+  ],
+  "entry": {
+    "path": "entry.json",
+    "protocol": "ocr-file-v1",
+    "engine": "generic",
+    "runner": "worker-wheelpack",
+    "module": "site-packages/jsonpath_ng/__init__.py"
+  },
+  "smoke": {
+    "expect": [
+      "ok",
+      "engine",
+      "module"
+    ],
+    "timeout_seconds": 600,
+    "description": "import jsonpath_ng，确认原生扩展可加载"
+  }
+}

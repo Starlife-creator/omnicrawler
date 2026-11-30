@@ -1,0 +1,8 @@
+{
+  "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
+  "recipe_digest": "bfa5aebd4f27c1cf981344d0841bdd6176d310d595b2bce012ba8585823029ab",
+  "python_version": "3.13",
+  "packages": [
+    "jsonpath-ng"
+  ]
+}

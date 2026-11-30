@@ -1,0 +1,9 @@
+{
+  "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
+  "recipe_digest": "c007a524800f075b48091a026eba4e05bf06c0e018c5a10653ef5f86c1fffaa1",
+  "python_version": "3.13",
+  "packages": [
+    "pypdf",
+    "typing-extensions"
+  ]
+}
