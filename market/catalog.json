@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-30T01:16:08+00:00",
-  "sequence": 1791080261,
+  "generated_at": "2026-11-30T01:44:38+00:00",
+  "sequence": 1791080262,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -291,7 +291,7 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
         "1.0.0": {
-          "sha256": "b6aeb1b5d01aebb60046f8884cfa54c3c3faeebb670b8364ba09c86efcc118f0"
+          "sha256": "31c184a05c2bbd45268e9c88a562e8e9d741424087770e339e222d5c6b76df2a"
         }
       }
     },
@@ -324,7 +324,7 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
         "1.0.0": {
-          "sha256": "69ec749225e68819e1f820bd87aa0166b0d05112c2e30c07b44fba8868972bd5"
+          "sha256": "35f7edf25c6727a625cf6a007a046b98523db547168c9944b787dcb59b1cbd23"
         }
       }
     },
@@ -589,7 +589,7 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
         "1.0.0": {
-          "sha256": "fe0c396a6d6db89843ef3a352cb78f191f6c7d62f2639752a645dc0915514389"
+          "sha256": "2fdaf3e29f697d9fd1ad89dec37c7e93f07872526ea037c0359775791aa1e591"
         }
       }
     },
@@ -821,7 +821,7 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
         "1.0.0": {
-          "sha256": "fbaf68cfa50fdf59b95a1f6d4a2daf9fa439cf7f249ce5369646a5bf065e5d5e"
+          "sha256": "8b4cfe846f27aa1868fe9d9af4144713acf6c8897e6b8a0f2aff6165eb6fc55c"
         }
       }
     },
@@ -898,7 +898,7 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
         "1.0.0": {
-          "sha256": "4d816371f3a19d3386c4cdc4305455ac3704a5e162fd852cfc5f230b3c5a8e27"
+          "sha256": "9c4b1901dcb0148b0a27037f5ebedc2f715c94dfdf89411ca735de6abd309cd8"
         }
       }
     },
@@ -1077,7 +1077,7 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
         "1.0.0": {
-          "sha256": "9681c5090b45bdadee4bca8709c6da955df4d4bdebbac06f6aa5ffb2983d66fc"
+          "sha256": "94afee9486560b57a538686006cdd60314047c942da3653e556f418a663e70ad"
         }
       }
     },
