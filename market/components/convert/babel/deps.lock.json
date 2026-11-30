@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "bcaa41cc5de9aff7dabbdc80f00dd2a6590106dda988fb0e75fc3cf60745d32e",
+  "recipe_digest": "665c6887e00ed83a0c7eddea2f809cbcb0a4db0814769294617dac88c7eca805",
   "python_version": "3.13",
   "packages": [
     "babel"

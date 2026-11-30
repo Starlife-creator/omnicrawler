@@ -42,7 +42,7 @@
     "protocol": "ocr-file-v1",
     "engine": "generic",
     "runner": "worker-wheelpack",
-    "module": "site-packages/Markdown/__init__.py"
+    "module": "site-packages/markdown/__init__.py"
   },
   "smoke": {
     "expect": [

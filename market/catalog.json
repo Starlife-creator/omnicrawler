@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-30T05:14:37+00:00",
-  "sequence": 1791080277,
+  "generated_at": "2026-11-30T07:36:12+00:00",
+  "sequence": 1791080278,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -2475,7 +2475,7 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/babel/recipe.json",
-      "recipe_digest": "bcaa41cc5de9aff7dabbdc80f00dd2a6590106dda988fb0e75fc3cf60745d32e",
+      "recipe_digest": "665c6887e00ed83a0c7eddea2f809cbcb0a4db0814769294617dac88c7eca805",
       "platforms": [
         "linux",
         "macos",
@@ -2498,7 +2498,7 @@
         "protocol": "ocr-file-v1",
         "engine": "generic",
         "runner": "worker-wheelpack",
-        "module": "site-packages/Babel/__init__.py"
+        "module": "site-packages/babel/__init__.py"
       },
       "artifacts": [
         {
@@ -3628,7 +3628,7 @@
       "version": "1.0.0",
       "publisher": "starlife",
       "recipe_file": "components/convert/markdown/recipe.json",
-      "recipe_digest": "2eb343e54cbb8a49cc3a834efd6b89e9edad133bf2ff211b816654430fdbb149",
+      "recipe_digest": "cf98b4a8b007ce10fe5338226b547d91d10430f80d85c6660e5393b3bfddfce8",
       "platforms": [
         "linux",
         "macos",
@@ -3651,7 +3651,7 @@
         "protocol": "ocr-file-v1",
         "engine": "generic",
         "runner": "worker-wheelpack",
-        "module": "site-packages/Markdown/__init__.py"
+        "module": "site-packages/markdown/__init__.py"
       },
       "artifacts": [
         {
