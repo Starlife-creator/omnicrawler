@@ -32,10 +32,58 @@ _VENV_PYTHON = _REPO_ROOT / ".venv" / "Scripts" / "python.exe"
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows 命名管道路径才有此历史形态")
 
 
+def _named_pipe_available() -> bool:
+    """能否**真的建一个命名管道**。受限沙箱里 `CreateNamedPipe` 会抛 WinError 5。
+
+    2026-11-30 实测：在只读 / 受限沙箱里 worker 一起步就
+    `PermissionError: [WinError 5]`（`multiprocessing.connection.Listener.accept`），
+    于是断言 `watchdog 生效前不应退出` 直接失败 —— 那是**环境禁止命名管道**，
+    不是 watchdog 坏了。生产环境（普通用户态）不存在这个限制，CI 上正常通过。
+    """
+    import multiprocessing.connection
+    import threading
+
+    address = rf"\\.\pipe\omnicrawler-probe-{os.getpid()}"
+    try:
+        listener = multiprocessing.connection.Listener(address, family="AF_PIPE")
+    except OSError:
+        return False
+
+    # ★ 只「建得出来」不够：受限沙箱里第一实例能建、**第二实例**（accept 内部
+    #   再 CreateNamedPipe 一个实例）才被拒，报 PermissionError WinError 5。
+    #   那正是 worker 启动时的现场。所以判据必须是 accept 也走得通。
+    outcome: dict[str, bool] = {}
+
+    def _try_accept() -> None:
+        try:
+            listener.accept()
+        except OSError:
+            outcome["ok"] = False
+        else:  # pragma: no cover - 没有对端时 accept 会阻塞到超时
+            outcome["ok"] = True
+
+    thread = threading.Thread(target=_try_accept, daemon=True)
+    thread.start()
+    thread.join(2.0)
+    try:
+        listener.close()
+    except OSError:
+        pass
+    # 线程仍阻塞 ⇒ 说明 accept 在等连接（管道可用），不是权限问题。
+    return outcome.get("ok", True)
+
+
+_named_pipe_missing = pytest.mark.skipif(
+    not _named_pipe_available(),
+    reason="环境禁止创建命名管道（受限沙箱）：worker 无法监听，孤儿判定无法验证",
+)
+
+
 def _python() -> str:
     return str(_VENV_PYTHON) if _VENV_PYTHON.is_file() else sys.executable
 
 
+@_named_pipe_missing
 def test_worker_exits_when_session_file_disappears(tmp_path: Path) -> None:
     """会话文件删除后，worker 必须在「宽限期 + 余量」内退出。"""
     workspace = tmp_path / "ws"

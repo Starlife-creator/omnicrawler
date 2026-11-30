@@ -189,10 +189,18 @@ def test_panel_shows_market_section_only_with_catalog() -> None:
         with_catalog.deleteLater()
 
 
-def test_panel_stops_on_signature_failure() -> None:
+def test_panel_stops_on_signature_failure(tmp_path: Path) -> None:
     """验签失败必须**停**，不得静默降级去读未验签的目录。
 
     这里用一个本地目录，但其 catalog.json.sig 与内容不匹配。
+
+    ★ 目录落在 `tmp_path`，**不落在仓库里**（原先写成
+    `Path(__file__).parent / "_signature_failure_case"`）。两个理由：
+
+    1. 只读工作区 / 受限沙箱里 `mkdir` 会抛 PermissionError，这条判据
+       根本跑不起来 —— 于是「验签失败必须停」在最需要它的环境里没有守卫；
+    2. 它在 `tests/` 下造目录，异常路径上会留下残留，正是
+       `check_test_cleanliness.py` 要抓的那类污染。
     """
     import json
 
@@ -203,7 +211,7 @@ def test_panel_stops_on_signature_failure() -> None:
 
     from omnicrawler.gui.views.component_manager import ComponentManagerPanel
 
-    tmp = Path(__file__).resolve().parent / "_signature_failure_case"
+    tmp = tmp_path / "_signature_failure_case"
     tmp.mkdir(exist_ok=True)
     try:
         (tmp / "catalog.json").write_text(

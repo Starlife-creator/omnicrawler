@@ -305,21 +305,47 @@ def test_zero_produced_branch_actually_exits_nonzero(tmp_path: Path) -> None:
 
 
 def _find_bash() -> str | None:
-    """找一个能跑的 bash（Windows 上 Git for Windows 自带）。"""
-    import shutil
+    """找一个**真能执行**的 bash（Windows 上 Git for Windows 自带）。
 
-    for candidate in (
+    ★ 2026-11-30：原实现只判断**路径存在**，于是受限沙箱里 `bash.exe` 在、
+    但一跑就崩（`couldn't create signal pipe, Win32 error 5`，退出码
+    3221225794）—— 测试以 `AssertionError: empty 场景退出码 3221225794`
+    报红，看起来像「那段发布脚本的零产出分支坏了」，实际是**环境禁止命名管道**。
+
+    判据必须是「真的跑起来」：跑一次 `true`，退出码 0 才算可用。
+    这与 `tests/unit/env_markers.bash_usable()` 同一条纪律（WSL 入口永远存在）。
+    """
+    import shutil
+    import subprocess
+
+    from tools.child_env import utf8_env
+
+    def usable(candidate: str) -> bool:
+        try:
+            done = subprocess.run(
+                [candidate, "-c", "exit 0"],
+                capture_output=True,
+                timeout=30,
+                env=utf8_env(),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return done.returncode == 0
+
+    candidates = [
         r"E:\tool\biancheng\Git\bin\bash.exe",
         r"C:\Program Files\Git\bin\bash.exe",
         "/bin/bash",
         "/usr/bin/bash",
-    ):
-        if Path(candidate).is_file():
-            return candidate
+    ]
     found = shutil.which("bash")
     # WSL 的 C:\Windows\System32\bash.exe 在无发行版时不可用，不采用
     if found and "System32" not in found:
-        return found
+        candidates.append(found)
+    for candidate in candidates:
+        if Path(candidate).is_file() and usable(candidate):
+            return candidate
     return None
 
 def test_private_key_file_is_cleaned_up_on_every_exit_path() -> None:

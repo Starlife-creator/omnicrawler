@@ -41,6 +41,7 @@ def _load_tool() -> ModuleType:
         "src/omnicrawler/plugins/omnicrawler-landlock-never-seen-before",
         "tmp087u0q74",
         "tmps1eiti01",
+        ".omnicrawler_monitor",
     ],
 )
 def test_ignored_leak_shapes_are_caught_without_a_whitelist(monkeypatch: pytest.MonkeyPatch, entry: str) -> None:
@@ -55,6 +56,7 @@ def test_ignored_leak_shapes_are_caught_without_a_whitelist(monkeypatch: pytest.
     [
         ".venv/",
         ".pytest_cache/",
+        ".omnicrawler/",
         ".runtime/",
         "build_cache/",
         "cov_html/",

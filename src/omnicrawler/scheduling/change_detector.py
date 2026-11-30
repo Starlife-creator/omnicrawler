@@ -43,7 +43,7 @@ from uuid import uuid4
 
 from ..core.safe_data import safe_regex_search
 from ..core.utils import atomic_write
-from .monitor_store import BaselineConflictError
+from .monitor_store import BaselineConflictError, default_monitor_dir
 
 LOGGER = logging.getLogger(__name__)
 
@@ -208,7 +208,7 @@ class ChangeDetector:
     ) -> None:
         self._rules: dict[str, MonitorRule] = {}
         self._history: dict[str, list[ChangeEvent]] = {}
-        self._data_dir = data_dir or Path(".omnicrawler_monitor")
+        self._data_dir = data_dir or default_monitor_dir()
         from .monitor_store import MonitorStore
 
         self._store = MonitorStore(self._data_dir)

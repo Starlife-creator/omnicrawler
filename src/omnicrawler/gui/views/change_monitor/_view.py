@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer, Signal, Slot
@@ -532,8 +531,8 @@ class ChangeMonitorView(QWidget):
             self._refresh_list()
             self._refresh_overview(events_list)
             # Receipt means the view submitted the event, never that a user read it.
-            from omnicrawler.scheduling.monitor_store import MonitorStore
-            store = MonitorStore(Path(".omnicrawler_monitor"))
+            from omnicrawler.scheduling.monitor_store import MonitorStore, default_monitor_dir
+            store = MonitorStore(default_monitor_dir())
             for event in events_list:
                 if event.notification_eligible:
                     store.acknowledge(event.event_id)

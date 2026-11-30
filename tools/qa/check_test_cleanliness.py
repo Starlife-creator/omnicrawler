@@ -31,13 +31,14 @@
 `src/omnicrawler/plugins/omnicrawler-landlock-*/` 与 37 个根目录 `tmp*/` 空目录，
 `git status` 一个都没报 —— 因为 `.gitignore` 为它们各写了一条规则。
 
-忽略规则的用意是「不入库」，不是「可以被生产代码不断制造」。所以本守卫另扫两条
+忽略规则的用意是「不入库」，不是「可以被生产代码不断制造」。所以本守卫另扫三条
 **被忽略的产物形态**（`--ignored=matching` 只列命中的那个目录、不递归，开销可忽略）：
 
 | 形态 | 由谁产生 | 为什么算污染 |
 |---|---|---|
 | `src/omnicrawler/plugins/omnicrawler-landlock-*` | `plugin_unix_enforcement` 编译原生 shim | 落在源码树里，且 `mypy` 扫 `src/` 时会 `PermissionError` 直接崩 |
 | 仓库根 `tmp*` | `tempfile.mkdtemp()` 在临时根不可用时回退到 `cwd` | 同属「跑一次就多一个」，且曾被误提交过 `evil.exe` |
+| 仓库根 `.omnicrawler_monitor/` | `ChangeDetector()` 的默认数据目录（曾写成 cwd 相对路径） | 实测已累积 4 MB 基线库；且用户换目录启动就"规则全没了" |
 
 ## 为什么放在 tests/ 下而不是 gates/
 
@@ -93,6 +94,10 @@ _IGNORED_LEAK_SHAPES: tuple[tuple[str, str], ...] = (
     (
         "tmp",
         "仓库根的 ad-hoc 临时目录（mkdtemp 在临时根不可用时回退到 cwd）",
+    ),
+    (
+        ".omnicrawler_monitor",
+        "变更监控的数据目录落在仓库根（ChangeDetector 默认值曾是 cwd 相对路径）",
     ),
 )
 

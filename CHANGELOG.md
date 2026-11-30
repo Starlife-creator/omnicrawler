@@ -1,6 +1,58 @@
 # Changelog
 
 ## Unreleased
+
+## 1.2.2 - 2026-11-30
+
+### 修复
+
+- **变更监控的数据目录跟着进程 cwd 走**（`ChangeDetector()` 的默认值）。
+  相对路径按 cwd 解析 ⇒ 从仓库里跑测试时会在**仓库根**攒出 `baselines.json`
+  （1.4 MB）+ `monitor.sqlite3`（2.9 MB），被 `.gitignore` 遮着没人发现；
+  从不同目录启动应用则各存一份 ⇒ **换个位置启动，用户的监控规则/基线就"没了"**。
+  默认值改为 `portable_data_root() / ".omnicrawler_monitor"`（与其它用户可写数据同一
+  判断：跟着安装根走，不跟着 cwd 走）；GUI 侧确认回执用的 `MonitorStore` 同步修正。
+  显式传 `data_dir=` 的调用方语义不变。
+- **`mypy` 门禁包装器的兜底目录从不验证可写**。缓存目录不可写时它 `mkdtemp` 一个
+  临时目录就当兜底，但**从不检查兜底本身可写**；在只读工作区 / 受限沙箱里兜底
+  同样写不进去，mypy 仍抛 `sqlite3.OperationalError: unable to open database file`
+  的 INTERNAL ERROR。读报告的人会同时看到「已改用临时目录」和一段崩溃栈，
+  把环境限制误判成代码缺陷 —— 比不包装更误导。现两处都探，都不可写时按本仓
+  「门禁自述跳过」约定（退出码 77 + 末行原因）如实记为跳过。
+- **测试洁净度守卫看不见 `.omnicrawler_monitor/` 这类残留**。它只认「landlock 编译
+  目录」与「根目录 `tmp*`」两种被忽略形态；新增第三种形态，并把上面那个真实的
+  4 MB 残留纳入判据。
+- **发布收尾漏了 `schemas/sdk-public-api.json` 的 `application_version`**，
+  于是**每次发布都会留下一条红门禁**：`check_sdk_api`（static 集合内）报
+  `SDK contract drift for application_version: expected '1.2.1', got '1.2.2'`。
+  它让「发布后 static 全绿」这个交付前提不成立，而红的原因只是上一次发布少走一步。
+  `tools/releasing/post_bump_steps.py` 补上这一步（只改 `application_version`，
+  不碰与发布版本无关的 `sdk_version`），并把它加进 `--check-current` 的判据 ——
+  以后漂移会在门禁里直接可见，而不是等下一次发布才暴露。
+
+
+### 测试
+
+- 新增 `tests/unit/tools/test_mypy_runner_fallback.py`：把「兜底不可写必须自述跳过」
+  「兜底可写不得跳过、且必须把 `--cache-dir` 真的传给 mypy」做成行为级断言。
+- `tests/unit/test_change_detector.py` 新增装配层守卫：不 monkeypatch 任何东西，
+  直接构造 `ChangeDetector()` 并断言 `_data_dir` 是绝对路径（第一版只测叶子函数，
+  反向断言装回缺陷后仍然全绿 —— 已改成会真的红）。
+- 三条新守卫均做过反向断言（装回缺口 ⇒ 红 ⇒ 字节级还原 ⇒ 绿）。
+
+### 测试基础设施（环境问题不再伪装成代码缺陷）
+
+- `tests/unit/tools/test_component_market.py` 的验签失败用例把临时目录写在 `tests/` 下：
+  只读工作区里 `mkdir` 直接 PermissionError，这条判据在最需要它的环境里跑不起来，
+  且异常路径会在仓库里留残留。改落 `tmp_path`。
+- `tests/unit/tools/test_release_asset_pruning.py` 的 `_find_bash()` 只判断**路径存在**。
+  受限沙箱里 `bash.exe` 在、但一跑就崩（`couldn't create signal pipe, Win32 error 5`），
+  于是「零产出分支必须 exit 1」看起来像脚本坏了。改为**真跑一次** `exit 0` 才算可用。
+- `tests/unit/plugin/test_unix_os_sandbox.py` 与
+  `tests/unit/runtime/test_worker_orphan_watchdog.py` 补上环境能力前置判断
+  （可写临时根 / 能真的 `accept` 命名管道）；缺能力时 **skip 并写明原因**，
+  不再把宿主限制记成代码缺陷。
+
 ## 1.2.1 - 2026-11-29
 
 ### 新增

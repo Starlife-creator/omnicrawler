@@ -82,8 +82,47 @@ def test_darwin_profile_grants_only_declared_temp_scope(
 
 
 def test_native_landlock_requires_working_toolchain() -> None:
-    """A successful compile would sandbox the caller; isolate this probe in a child."""
+    """A successful compile would sandbox the caller; isolate this probe in a child.
+
+    ★ 2026-11-30：本用例要求「有一个**可写的临时根**」才能走到「编译器失败」
+    那一支 —— `_helper_build_dir()` 找不到可写临时目录时会先抛
+    `E_UNSUPPORTED_ENV`，于是断言 `"native Landlock shim compilation failed"`
+    必然落空。那是**环境缺能力**，不是代码缺陷（生产环境本就有可写临时目录，
+    CI 上此用例正常通过）。按本仓纪律 skip 而不是改断言。
+    """
     import subprocess
+
+    # 判据 = 「**在本用例那个子进程里**真的能建出 shim 的构建目录」。
+    #
+    # 为什么必须在同样的 `-I -S` 子进程里问，而不是在当前进程里调一次：
+    # 当前进程可能带着 `PYTHONPATH` / site 定制，建目录的行为会与 `-I -S` 子进程
+    # **不同**。2026-11-30 实测就是这种情况 —— 父进程建得成、子进程报
+    # `E_UNSUPPORTED_ENV`，于是「跳过」判断失误、用例仍然红。
+    readiness = """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1])))
+from plugin_unix_enforcement import _helper_build_dir
+try:
+    _helper_build_dir()
+except RuntimeError:
+    raise SystemExit(3)
+raise SystemExit(0)
+"""
+    probed = subprocess.run(
+        [enforcement.sys.executable, "-I", "-S", "-c", readiness,
+         str(Path(enforcement.__file__).resolve().parent)],
+        cwd=Path(enforcement.__file__).resolve().parent,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        env={key: value for key, value in os.environ.items()
+             if key not in {"PYTHONHOME", "PYTHONPATH", "OMNICRAWL_LANDLOCK_HELPER"}},
+    )
+    if probed.returncode == 3:
+        pytest.skip("没有可写的临时根：无法走到「编译器失败」分支（环境限制）")
+
     probe = """
 import subprocess, sys
 from pathlib import Path

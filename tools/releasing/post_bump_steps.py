@@ -40,6 +40,10 @@ _UV_LOCK = "uv.lock"
 #: 会**声明当前版本**、但 bump 工具不碰的门禁页（两处实测都会漂移）。
 _VERSION_STATEMENT_PAGES = ("docs/releases/README.md", "docs/archive/README.md")
 _REPORT_PATH = "docs/releases/RELEASE_REPORT_{version}.md"
+#: 公共 SDK 导出快照：它的 `application_version` 必须跟着发布版本走（见 fix_sdk_api_snapshot）。
+_SDK_API_SNAPSHOT = "schemas/sdk-public-api.json"
+#: 只命中 `application_version` 值的精确键名；`sdk_version` 必须以键名边界排除掉。
+_SDK_APP_VERSION = re.compile(r'"application_version"\s*:\s*"([^"]+)"')
 _VERSION_HEADER = "> 适用版本："
 _PROJECT_ANCHOR = 'name = "omnicrawler-platform"\n'
 
@@ -95,6 +99,59 @@ def fix_uv_lock(root: Path, old: str, new: str, *, dry_run: bool = False) -> Ste
         path.write_text(head + _PROJECT_ANCHOR + patched, encoding="utf-8")
     return StepResult(_STATUS_DONE, f"done   {_UV_LOCK}: project version {old} -> {new}")
 
+
+def fix_sdk_api_snapshot(root: Path, old: str, new: str, *, dry_run: bool = False) -> StepResult:
+    """``schemas/sdk-public-api.json`` 里的 ``application_version``。
+
+    ## 为什么这一步必须存在（2026-11-30 实测）
+
+    该快照登记了两个**独立**的版本字段：
+
+    * ``sdk_version``（SDK 契约稳定度，如 ``1.0-preview``）—— 与发布版本无关，**不能动**；
+    * ``application_version``（对应 ``__version__``）—— 必须跟着发布版本走。
+
+    ``bump_version.py`` 不碰这个文件，``check_docs_consistency`` 也不查它 ——
+    但 ``check_sdk_api``（static 集合内）会判红：
+
+    ```text
+    SDK contract drift for application_version: expected 1.2.1, got 1.2.2
+    ```
+
+    也就是说**每次发布都会留下一条红门禁**，而红的原因是「上一次发布漏了一步」。
+    这条比「少改一处文档」更值得修：它让「发布后 static 全绿」这个交付前提不成立。
+
+    只改 ``application_version`` 那一行，用精确的键名边界 —— 两个键都以
+    ``_version"`` 结尾，子串替换会把 ``sdk_version`` 一起改掉。
+    """
+    path = root / _SDK_API_SNAPSHOT
+    if not path.is_file():
+        return StepResult(_STATUS_ERROR, f"ERROR  {_SDK_API_SNAPSHOT} not found under {root}")
+    text = path.read_text(encoding="utf-8")
+    match = _SDK_APP_VERSION.search(text)
+    if match is None:
+        return StepResult(
+            _STATUS_ERROR,
+            f"ERROR  {_SDK_API_SNAPSHOT}: application_version key not found (schema changed?)",
+        )
+    current = match.group(1)
+    if current == new:
+        return StepResult(
+            _STATUS_SKIP, f"skip   {_SDK_API_SNAPSHOT}: application_version already {new}"
+        )
+    if current != old:
+        return StepResult(
+            _STATUS_ERROR,
+            f"ERROR  {_SDK_API_SNAPSHOT}: application_version is neither {old} nor {new} "
+            f"({current})",
+        )
+    if not dry_run:
+        path.write_text(
+            text[: match.start()] + f'"application_version": "{new}"' + text[match.end() :],
+            encoding="utf-8",
+        )
+    return StepResult(
+        _STATUS_DONE, f"done   {_SDK_API_SNAPSHOT}: application_version {old} -> {new}"
+    )
 
 def fix_version_statements(
     root: Path, old: str, new: str, *, dry_run: bool = False
@@ -226,6 +283,21 @@ def check_current(root: Path) -> list[str]:
     except (OSError, KeyError, ValueError) as exc:
         return [f"pyproject.toml: cannot read project.version ({exc})"]
 
+    # ★ SDK 公共 API 快照的 application_version 也属「声明当前版本」的位置，
+    #   但它的锚点不是「页面句式」而是一个 JSON 键，故单独走一步。
+    snapshot = root / _SDK_API_SNAPSHOT
+    if snapshot.is_file():
+        match = _SDK_APP_VERSION.search(snapshot.read_text(encoding="utf-8"))
+        if match is None:
+            problems.append(f"{_SDK_API_SNAPSHOT}: application_version key not found")
+        elif match.group(1) != version:
+            problems.append(
+                f"{_SDK_API_SNAPSHOT}: application_version is {match.group(1)} "
+                f"but project version is {version}"
+            )
+    else:
+        problems.append(f"{_SDK_API_SNAPSHOT}: file not found")
+
     for rel, pattern in _CURRENT_VERSION_ANCHORS:
         path = root / rel
         if not path.is_file():
@@ -255,6 +327,7 @@ def run_check_current(root: Path) -> int:
 
 def run(root: Path, old: str, new: str, draft: Path | None, *, dry_run: bool) -> int:
     results: list[StepResult] = [fix_uv_lock(root, old, new, dry_run=dry_run)]
+    results.append(fix_sdk_api_snapshot(root, old, new, dry_run=dry_run))
     results.extend(fix_version_statements(root, old, new, dry_run=dry_run))
     header_results, drift = fix_version_headers(root, old, new, dry_run=dry_run)
     results.extend(header_results)

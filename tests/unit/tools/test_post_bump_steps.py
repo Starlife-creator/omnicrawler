@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from tools import post_bump_steps as pbs
@@ -16,7 +17,12 @@ DRIFTED = "0.12.0"
 
 
 def _stage(root: Path) -> Path:
-    """搭一棵最小仓库：uv.lock + 两个版本声明的门禁页 + 带版本头的文档 + 已重命名的报告。"""
+    """搭一棵最小仓库：uv.lock + 两个版本声明的门禁页 + 带版本头的文档 + 已重命名的报告。
+
+    也包含 `schemas/sdk-public-api.json` —— 它是真实仓库的一部分，
+    且它的 `application_version` 是 `check_sdk_api` 的判据对象。不放进夹具，
+    这几条用例就会在「文件不存在」上失败，而那不是它们要守的东西。
+    """
     (root / "docs" / "releases").mkdir(parents=True)
     (root / "docs" / "archive").mkdir(parents=True)
     (root / "docs" / "archive" / "README.md").write_text(
@@ -38,6 +44,7 @@ def _stage(root: Path) -> Path:
     (root / "docs" / "releases" / f"RELEASE_REPORT_{NEW}.md").write_text(
         "placeholder\n", encoding="utf-8"
     )
+    _stage_sdk(root, app_version=OLD)
     for name, version in (
         ("INSTALLATION.md", OLD),
         ("LINUX_INSTALL.md", OLD),
@@ -236,12 +243,22 @@ def test_same_version_check_does_not_report_pending(tmp_path: Path) -> None:
     assert pbs.run(root, OLD, OLD, None, dry_run=True) == 0, "同版本时必须判完成"
 
 
+def _set_project_version(root: Path, version: str) -> None:
+    """把 '项目版本' 的三处真源一次写齐：pyproject + SDK 快照的 application_version。
+
+    '--check-current' 同时看这两处 —— 只改 pyproject 会让快照看起来漂移，
+    而那不是这些用例想验证的东西。
+    """
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "omnicrawler-platform"\nversion = "{version}"\n', encoding="utf-8"
+    )
+    _stage_sdk(root, app_version=version)
+
+
 def test_check_current_passes_when_anchors_match(tmp_path: Path) -> None:
     """`--check-current` 在版本自洽时通过（这就是它能挂门禁的形态）。"""
     root = _stage(tmp_path)
-    (root / "pyproject.toml").write_text(
-        '[project]\nname = "omnicrawler-platform"\nversion = "1.0.1"\n', encoding="utf-8"
-    )
+    _set_project_version(root, "1.0.1")
     (root / "docs" / "releases" / "README.md").write_text(
         "| `RELEASE_REPORT_1.0.1.md` | 当前版本 1.0.1 的发布报告 |\n", encoding="utf-8"
     )
@@ -256,9 +273,7 @@ def test_check_current_passes_when_anchors_match(tmp_path: Path) -> None:
 def test_check_current_reports_a_drifted_statement_page(tmp_path: Path) -> None:
     """★ 正向判据：门禁页还写着旧版本 ⇒ 必须报出来（这正是漏过两次的那类漂移）。"""
     root = _stage(tmp_path)
-    (root / "pyproject.toml").write_text(
-        '[project]\nname = "omnicrawler-platform"\nversion = "1.0.1"\n', encoding="utf-8"
-    )
+    _set_project_version(root, "1.0.1")
     (root / "docs" / "releases" / "README.md").write_text(
         "| `RELEASE_REPORT_1.0.1.md` | 当前版本 1.0.1 的发布报告 |\n", encoding="utf-8"
     )
@@ -278,9 +293,7 @@ def test_check_current_anchor_missing_is_an_error_not_a_silent_pass(tmp_path: Pa
     是两件事，不能让前者伪装成后者。
     """
     root = _stage(tmp_path)
-    (root / "pyproject.toml").write_text(
-        '[project]\nname = "omnicrawler-platform"\nversion = "1.0.1"\n', encoding="utf-8"
-    )
+    _set_project_version(root, "1.0.1")
     (root / "docs" / "releases" / "README.md").write_text(
         "| `RELEASE_REPORT_1.0.1.md` | 当前版本 1.0.1 的发布报告 |\n", encoding="utf-8"
     )
@@ -296,10 +309,75 @@ def test_check_current_anchor_missing_is_an_error_not_a_silent_pass(tmp_path: Pa
 def test_check_current_missing_page_is_an_error(tmp_path: Path) -> None:
     """门禁页整个不见了 ⇒ 报错（它是文档门禁要求存在的页面）。"""
     root = _stage(tmp_path)
-    (root / "pyproject.toml").write_text(
-        '[project]\nname = "omnicrawler-platform"\nversion = "1.0.1"\n', encoding="utf-8"
-    )
+    _set_project_version(root, "1.0.1")
     (root / "docs" / "releases" / "README.md").unlink()
 
     problems = pbs.check_current(root)
     assert any("releases/README.md: file not found" in line for line in problems), problems
+
+
+# ── SDK 公共 API 快照的 application_version ───────────────────────────
+
+def _stage_sdk(root: Path, app_version: str, sdk_version: str = "1.0-preview") -> Path:
+    """搭一份最小 ``schemas/sdk-public-api.json``。"""
+    (root / "schemas").mkdir(parents=True, exist_ok=True)
+    (root / "schemas" / "sdk-public-api.json").write_text(
+        "{\n"
+        f'  "sdk_version": "{sdk_version}",\n'
+        f'  "application_version": "{app_version}",\n'
+        '  "sdk_exports": []\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_sdk_snapshot_bumps_application_version_only(tmp_path: Path) -> None:
+    """**两个版本字段必须分开**：只改 application_version，不许碰 sdk_version。
+
+    为什么这条重要：二者都以 ``_version"`` 结尾，
+    子串替换会把契约版本一起改掉 —— 而契约版本与应用版本是**两个独立口径**。
+    """
+    root = _stage_sdk(tmp_path, app_version=OLD)
+    result = pbs.fix_sdk_api_snapshot(root, OLD, NEW)
+    assert result.status == pbs._STATUS_DONE, result.message
+
+    payload = json.loads((root / "schemas" / "sdk-public-api.json").read_text(encoding="utf-8"))
+    assert payload["application_version"] == NEW
+    assert payload["sdk_version"] == "1.0-preview", "SDK 契约版本不该跟着发布版本走"
+
+
+def test_sdk_snapshot_is_idempotent_and_dry_run_is_read_only(tmp_path: Path) -> None:
+    root = _stage_sdk(tmp_path, app_version=OLD)
+    assert pbs.fix_sdk_api_snapshot(root, OLD, NEW, dry_run=True).status == pbs._STATUS_DONE
+    payload = json.loads((root / "schemas" / "sdk-public-api.json").read_text(encoding="utf-8"))
+    assert payload["application_version"] == OLD, "dry-run 不许写盘"
+
+    assert pbs.fix_sdk_api_snapshot(root, OLD, NEW).status == pbs._STATUS_DONE
+    assert pbs.fix_sdk_api_snapshot(root, OLD, NEW).status == pbs._STATUS_SKIP
+
+
+def test_sdk_snapshot_unknown_version_is_an_error_not_a_silent_pass(tmp_path: Path) -> None:
+    """既不是旧版也不是新版 ⇒ **必须报错**。静默通过等于把漂移藏起来。"""
+    root = _stage_sdk(tmp_path, app_version="9.9.9")
+    assert pbs.fix_sdk_api_snapshot(root, OLD, NEW).status == pbs._STATUS_ERROR
+
+
+def test_sdk_snapshot_missing_key_is_an_error(tmp_path: Path) -> None:
+    """键名被改写（schema 变更）⇒ 报错，而不是当成「无需处理」。"""
+    (tmp_path / "schemas").mkdir(parents=True)
+    (tmp_path / "schemas" / "sdk-public-api.json").write_text(
+        '{"sdk_version": "1.0-preview"}\n', encoding="utf-8"
+    )
+    assert pbs.fix_sdk_api_snapshot(tmp_path, OLD, NEW).status == pbs._STATUS_ERROR
+
+
+def test_run_covers_sdk_snapshot(tmp_path: Path) -> None:
+    """装配层判据：``run()`` 必须真的调用这一步。
+
+    只测叶子函数是**假守卫**：把 ``run()`` 里那行删掉，叶子测试仍然全绿。
+    """
+    root = _stage_sdk(_stage(tmp_path), app_version=OLD)
+    assert pbs.run(root, OLD, NEW, None, dry_run=False) == 0
+    payload = json.loads((root / "schemas" / "sdk-public-api.json").read_text(encoding="utf-8"))
+    assert payload["application_version"] == NEW, "run() 没有覆盖 SDK 快照，发布后 check_sdk_api 必红"

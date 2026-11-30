@@ -506,3 +506,53 @@ class TestSaveLoad:
         data = json.loads(custom.read_text(encoding="utf-8"))
         assert len(data) == 1
         assert data[0]["url"] == "https://example.com"
+
+
+# ── 默认数据目录：不得跟着进程 cwd 走 ─────────────────────────────────
+
+class TestDefaultMonitorDir:
+    """监控数据目录必须落在**应用数据根**下，不能落在进程当前目录。
+
+    回归的事故（2026-11-30 实测）：`ChangeDetector()` 原先默认
+    `Path(".omnicrawler_monitor")`，而相对路径按 cwd 解析 ⇒ 从仓库里跑测试
+    就会在**仓库根**攒出一份 `baselines.json`(1.4 MB) + `monitor.sqlite3`(2.9 MB)，
+    还被 `.gitignore` 遮着没人发现；换个目录启动，用户的监控规则又是另一份。
+    """
+
+    def test_default_is_under_portable_data_root(self) -> None:
+        from omnicrawler.core.runtime_paths import portable_data_root
+        from omnicrawler.scheduling.monitor_store import MONITOR_DIRNAME, default_monitor_dir
+
+        resolved = default_monitor_dir()
+        assert resolved.is_absolute(), f"默认监控目录必须是绝对路径，实际：{resolved}"
+        assert resolved == portable_data_root() / MONITOR_DIRNAME
+
+    def test_default_does_not_depend_on_cwd(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """换个 cwd 不得改变解析结果 —— 否则「同一条规则」会随启动位置分裂。"""
+        from omnicrawler.scheduling.monitor_store import default_monitor_dir
+
+        before = default_monitor_dir()
+        monkeypatch.chdir(tmp_path)
+        assert default_monitor_dir() == before
+
+    def test_detector_default_dir_is_absolute(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """**装配层**判据：不做任何 monkeypatch，直接构造 `ChangeDetector()`。
+
+        这一条必须穿过构造函数的默认值 —— 只测 `default_monitor_dir()` 自身
+        是叶子测试：把 `__init__` 改回 `Path(".omnicrawler_monitor")` 它仍然绿。
+        实测（2026-11-30）第一版就是这么写的，反向断言装回缺口后 61 条全绿。
+        """
+        monkeypatch.chdir(tmp_path)
+        detector = ChangeDetector()
+        detector.add_rule(MonitorRule(url="https://example.com"))
+        detector.save_rules()
+
+        assert detector._data_dir.is_absolute(), (
+            f"默认监控目录是相对路径 {detector._data_dir!r} —— 它会随 cwd 漂移，"
+            "这正是仓库根攒出 4 MB 残留、且用户换目录启动就丢规则的成因"
+        )
+        assert not (tmp_path / ".omnicrawler_monitor").exists(), (
+            "监控数据落在了 cwd"
+        )

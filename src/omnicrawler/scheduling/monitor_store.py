@@ -9,9 +9,36 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from ..core.runtime_paths import portable_data_root
 from ..state.notification_queue import DELIVERY_SCHEMA, enqueue_event
 
 _UNSET = object()
+
+#: 变更监控默认数据目录名（在应用数据根之下）。
+MONITOR_DIRNAME = ".omnicrawler_monitor"
+
+
+def default_monitor_dir() -> Path:
+    """变更监控数据目录的默认位置 —— **应用数据根之下，不是进程 cwd**。
+
+    ## 为什么不能是 ``Path(".omnicrawler_monitor")``
+
+    相对路径按**进程当前工作目录**解析，而 cwd 取决于用户从哪里启动应用：
+
+    * 从桌面快捷方式启动 ⇒ 落在用户家目录或安装目录；
+    * 从项目目录用 CLI 启动 ⇒ 落在**当前任务的项目里**；
+    * 从我们的仓库里跑测试 ⇒ 落在**仓库根**（实测已累积 4 MB
+      ``baselines.json`` + ``monitor.sqlite3``，被 ``.gitignore`` 遮着没人发现）。
+
+    后果不只是「多一个目录」：同一个用户的监控规则/基线会随启动位置不同而
+    **各存一份** ⇒ 换个目录启动就「规则全没了」。这与
+    ``runtime_paths.portable_data_root()`` 的既有判断一致：**用户可写数据跟着
+    安装根走，不跟着 cwd 走**。
+
+    该目录仍可由 ``ChangeDetector(data_dir=...)`` 显式覆盖（测试一律显式传
+    ``tmp_path``），所以这里只做**默认值**的修正，不改任何调用方语义。
+    """
+    return portable_data_root() / MONITOR_DIRNAME
 
 
 class BaselineConflictError(RuntimeError):
