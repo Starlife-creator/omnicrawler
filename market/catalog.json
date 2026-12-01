@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-01T12:14:22+00:00",
-  "sequence": 1791080280,
+  "generated_at": "2026-12-01T12:33:48+00:00",
+  "sequence": 1791080281,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -420,7 +420,7 @@
       "package_manifest_file": "plugins/document-workbench/package.manifest.json",
       "creator_package_signature_file": "plugins/document-workbench/package.manifest.creator.sig",
       "maintainer_package_signature_file": "plugins/document-workbench/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "a12b4eb0d56b2d1f927e7934113eb86bb694527a528e80074e51ccf6e1dde416",
+      "package_manifest_sha256": "499df32ae50d8bddd1d729053b6bd71022117466cd3b2c87649f1c1b4c1ef979",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
         "1.0.0": {
