@@ -29,7 +29,7 @@ crawl:
   same_host: true
   concurrency: 1
 http:
-  user_agent: "OmniCrawler/1.2.2 (+contact: change-me@example.com)"
+  user_agent: "OmniCrawler/1.2.3 (+contact: change-me@example.com)"
   respect_robots: true
   delay_seconds: 3.0
 browser:

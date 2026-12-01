@@ -1,6 +1,57 @@
 # Changelog
 
 ## Unreleased
+## 1.2.3 - 2026-12-01
+
+### 修复（均来自 1.2.2 便携包的实测反馈）
+
+- **市场页空白、找不到市场**（两个叠加缺陷）
+  1. 随包离线快照 ``market/`` 只有 ``catalog.json``、**没有 ``catalog.json.sig``**。
+     ``fetch_catalog_verified()`` 取不到签名就 fail-closed 抛 ``PermissionError``，
+     于是 ``bundled_catalog_dir: "market"`` 这条兜底**从设计上就不可能成功**。
+     根因在 ``tools/market/sync_snapshot.py`` 的 ``SYNC_ITEMS`` 漏了这一项；
+     而 ``check_release_integrity`` 当时也只查 ``catalog.json``、不查签名，
+     两次机会都没拦住。
+  2. 聚合路径的兜底源只有 ``../OmniCrawler-market``（开发态同级目录）。
+     便携包用户机器上没有它 ⇒ 断网时「全部索引都不可用」。
+     现把随包内置快照也作为兜底源（优先级最低，绝不抢占用户显式配置）。
+
+- **登录会话页内容被压扁**
+  该页 ``sizeHint`` 高 932px，而主窗口默认 760px、最小 520px：三块 GroupBox
+  纵向堆叠后必然被压缩 —— 用户看到的就是「这个页面里非常挤」。整页包进
+  ``QScrollArea``，矮窗口里按自然高度呈现并可滚动。不靠缩间距/缩字号迁就，
+  那会把可读性往下压，与本仓无障碍方向相反。
+
+- **多个页面的标题和正文一样大（文字挤作一团）**
+  ``pageTitle`` / ``sectionSubtitle`` 这两个 objectName 被十余处页面使用，
+  但样式只定义在 ``task_canvas.py`` 的**页面局部**样式表里。局部样式不外溢，
+  于是除任务画布外每一页标题都退化成正文 14px。现提升到全局样式表，成为唯一真源 ——
+  同名 objectName 必须对应同一层级，否则下次新增页面还会再漏一次。
+
+- **点「管理源…」不弹窗，只提示「先保存配置」**
+  市场源此前只能写进**项目配置**，没保存过项目就直接拒开。但市场源决定
+  「去哪些仓库找插件」，与「某个任务抓什么站点」无关，属**应用级**配置。
+  新增 ``services/app_market_sources``（落到 ``portable_data_root()`` 下的
+  ``.omnicrawler/market-sources.yaml``），与项目级源合并：
+  同 URL 以应用级为准，项目独有的源保留（老用户升级后不会突然少源）。
+  没有项目配置时对话框照常打开、照常改源。
+
+### 测试
+
+- 新增 ``tests/unit/services/test_app_market_sources.py``：数据层（存/读/坏文件容错/
+  合并语义）+ **装配层**（没有项目配置时对话框必须能开、能加源）。
+  第一版只测叶子函数，把入口的「先保存项目」判断装回去仍然全绿 —— 已改成穿过真实对话框。
+- 新增 ``tests/unit/tools/test_market_snapshot_signature.py``：
+  ``SYNC_ITEMS`` 必须含签名，且仓库现存快照必须**真的验签通过**
+  （文件存在 ≠ 能验过）。反向断言：去掉签名 ⇒ 红。
+- ``test_plugin_market_sources`` 两条用例随行为反转（从「只提示」改为「必须开窗」）。
+- ``test_release_integrity`` 夹具补 ``market/catalog.json.sig``（新增的必需数据件）。
+
+### 维护者须知
+
+- ``portable_data_root()`` 带 ``lru_cache``，且本仓根有 ``PORTABLE.flag`` ⇒
+  真实运行态数据根**就是仓库根**。测试里只改环境变量会让用例写进仓库内真实数据根并
+  互相串味（实测前一条写入的源被后一条读到）。隔离必须**替换函数本身**。
 
 ## 1.2.2 - 2026-11-30
 
