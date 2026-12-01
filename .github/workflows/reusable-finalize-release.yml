@@ -321,7 +321,12 @@ jobs:
             echo "- **omnicrawler-sbom-<platform>.cdx.json**：各平台依赖物料清单（CycloneDX）"
             echo "- **omnicrawler-provenance.json**：构建来源证明（SLSA provenance）"
             echo "- **SIGNING-STATUS.json**：三平台签名状态（如实标注，不做任何伪称）"
-            echo "- **update-<platform>-standard.unsigned.json**：自更新清单（客户端自动更新用）"
+            # ★ 2026-12-01：此前这里写「update-*.unsigned.json：自更新清单（客户端自动更新用）」
+            #   —— **是错的**：客户端 verify_feed_document 是 fail-closed，无 signature 字段
+            #   一律拒绝（"更新源文档缺少 signature 字段"）。真正能用的是签名后的那份，
+            #   由维护者在本机签完再上传。两处都写清楚，避免让人以为 unsigned 就能更新。
+            echo "- **update-<platform>-standard.json**：**已签名**的自更新清单 —— 客户端「检查更新 / 一键更新」读的就是它"
+            echo "- **update-<platform>-standard.unsigned.json**：无签名版本，仅用于发布侧算变更包基线（客户端不接受未签名文档）"
             echo "- 可用 gh attestation verify 包名 --owner Starlife-creator 验证标准 SLSA 构建来源证明（无需导入任何密钥）"
             if [ "$SIG_SIGNED" = "yes" ]; then
               echo "- Windows Authenticode / macOS Developer ID 状态详见随附 SIGNING-STATUS.json"
