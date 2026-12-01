@@ -63,6 +63,10 @@
 | Excel/CSV 单元格安全化（公式注入防护 + 截断） | `core/utils.excel_safe(value, max_length=32700)` | pipeline/exporters.py、pdfx/exporter.py `safe_cell`（委托） | 任何自定义 `=`/`+`/`@` 前缀处理 |
 | 归档解包安全 | `core/archive_security.py` | component_manager、updater | fetching/archives.py（已标 deprecated） |
 | JSON 安全解析 | `core/safe_data.safe_json_loads` | pipeline、extraction、quality、pdfx | 裸 `json.loads` 处理外部数据 |
+> ★ 2026-12-01：上表里出现 `pdfx/...` 的几行是**历史路径** —— `pdfx` 已整体迁出宿主
+> （现为可选插件 document-workbench 的 `omnicrawler_docs.pdfx`），宿主 `src/` 下
+> **不存在** `pdfx` 目录。它们记的是「这条纪律当初在 pdfx 里落地过」，
+> 宿主侧现在由 `core/safe_data` / `core/utils` 承担。当历史沿革读，别按它找文件。
 | 正则安全编译/执行 | `core/safe_data.safe_regex_search`（通用）与 `pdfx/safe_regex.py`（pdfx 域） | extractors、pdfx validation.value_pattern | 直接 `re.search` 用户正则 |
 | 内容哈希 | `core/utils`/`pdfx/utils.sha256_file`（流式分块） | pdfx ingest（含 D45 命中补 SHA 校验） | `read_bytes()` 整读大文件算哈希 |
 | 破坏性操作 | `core/safe_action.py` | cli workspace/recovery/components handler | 无 `--apply` 的删除/覆盖 |
