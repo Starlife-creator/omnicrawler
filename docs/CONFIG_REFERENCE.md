@@ -1,6 +1,6 @@
-# OmniCrawler 1.2.4 配置参考
+# OmniCrawler 1.2.5 配置参考
 
-> 适用版本：1.2.4 · 配置协议：v5 · 维护状态：现行
+> 适用版本：1.2.5 · 配置协议：v5 · 维护状态：现行
 
 配置为 UTF-8 YAML。未知顶层字段会在迁移和 GUI 往返保存时保留。相对路径以配置文件所在项目根目录解析。
 
@@ -263,7 +263,7 @@ tuning:
 在「市场 → 组件 → 浏览器内核」页切换时，选择会写进**当前项目配置**并落盘 ——
 这样同一条命令在另一台机器上也能复现同一次抓取（写进本机偏好则不能）。
 
-## egress（1.2.4统一网络出口）
+## egress（1.2.5统一网络出口）
 
 ```yaml
 egress:
@@ -306,7 +306,7 @@ plugins:
   enabled_market_plugins: [site]
   permission_grants:
     site:
-      version: 1.2.4
+      version: 1.2.5
       artifact_sha256: "<64位SHA-256>"
       creator_fingerprint: "<有签名身份时填写>"
       permissions: [network:scoped]
