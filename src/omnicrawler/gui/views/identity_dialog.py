@@ -7,15 +7,18 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -44,7 +47,27 @@ class IdentityDialog(QDialog):
 
     # ── UI ───────────────────────────────────────────────
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        # ★ 2026-12-01：整块内容包进 QScrollArea。
+        #
+        # 实测：本对话框声明 resize(520, 480)，但内容 minimumSizeHint 高 **626px**
+        # ⇒ 打开时被 Qt 撑到 520x626，**比声明的深 146px**（小屏/高缩放下会超出屏幕）。
+        # 内容纵向是「身份区 + 信任区 + 说明」三块堆叠，本身没有可压缩的余地，
+        # 硬压只会把列表挤没。给滚动条是这类"设置型对话框"的正确做法。
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setAccessibleName(_("身份与信任，可滚动"))
+
+        content = QWidget()
+        outer.addWidget(scroll)
+        scroll.setWidget(content)
+
+        root = QVBoxLayout(content)
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(14)
 

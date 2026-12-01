@@ -50,11 +50,16 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.utils import excel_safe
-from ..core.workers import CsvIndexWorker, JsonlSearchWorker
+from ..core.workers import ROWS_PER_PAGE, CsvIndexWorker, JsonlSearchWorker
 from ..design_system import repolish_widget
 from ..i18n import _
 
-ROWS_PER_PAGE = 1000
+# ★ 2026-12-01：`ROWS_PER_PAGE` 原先在这里和 `gui/core/workers.py` **各定义一次**
+# （都是 1000），靠一行注释「保持一致」约束。这类"两个常量 + 一句注释"的写法
+# 正是最容易腐化的形态：改了一处、忘了另一处，分页宽度与索引步长从此不一致，
+# 而且**不会报错** —— 索引按 1000 建、展示按 1200 翻页，越界或空页随机出现。
+# 现在只保留 `core/workers.py` 一处定义（那里是索引侧，本来就该是下限层），
+# 这里改为导入，两边天然同源。
 
 _logger = logging.getLogger(__name__)
 

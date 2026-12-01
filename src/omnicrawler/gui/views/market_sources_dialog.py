@@ -123,9 +123,26 @@ class MarketSourcesDialog(QDialog):
 
         channel_box = QComboBox()
         channel_box.setAccessibleName(_("下载通道说明"))
+        # ★ 2026-12-01：这个下拉**是说明文字，不是选择器**，但 QComboBox 默认会按
+        # 最长条目的完整宽度撑开自己的 minimumSizeHint。实测：
+        #
+        #     对话框声明 720 宽，实际被撑到 **1000 宽**（combo 单项最小宽度 978）
+        #
+        # 原因是四条通道的文案很长（例如「OCR / AI 模型下载：不提供内容哈希…」）。
+        # 结果：窗口一打开就比声明的宽 280px，小屏上超出屏幕。
+        #
+        # 修法用 Qt 现成的机制：`AdjustToMinimumContentsLengthWithIcon` + 指定可视
+        # 字符数 ⇒ 最小宽度按「N 个字符」算而不是「最长那条的完整宽度」；
+        # 完整文案放进 tooltip，信息不丢。
+        channel_box.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        channel_box.setMinimumContentsLength(28)
         for channel in describe_channels():
-            channel_box.addItem(
-                f"{channel['title']}（{channel['integrity']}）", channel["id"]
+            label = f"{channel['title']}（{channel['integrity']}）"
+            channel_box.addItem(label, channel["id"])
+            channel_box.setItemData(
+                channel_box.count() - 1, label, Qt.ItemDataRole.ToolTipRole
             )
         root.addWidget(channel_box)
 

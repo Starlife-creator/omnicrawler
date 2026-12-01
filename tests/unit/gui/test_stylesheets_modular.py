@@ -167,3 +167,61 @@ def test_market_page_wraps_content_in_a_scroll_area() -> None:
     assert "QScrollArea()" in source, "市场页没有 QScrollArea —— 窄窗口 / 大字号下内容会被裁切"
     assert "scroll.setWidget(content)" in source, "QScrollArea 建了但没挂内容控件"
     assert "setWidgetResizable(True)" in source, "QScrollArea 未开启 setWidgetResizable"
+
+
+def _code_only(path) -> str:
+    """去掉 Python 注释后的源码。
+
+    ★ 必须剥注释：本文件的守卫已经**三次**踩到同一个坑 ——
+      「实测 QLabel#mutedLabel = 14px」「修法用 AdjustToMinimumContentsLengthWithIcon」
+      这类说明文字本身就是被断言的字符串，于是把实现改坏、守卫仍然绿。
+      判据要看**代码**，不看注释。
+    """
+    import re
+
+    text = path.read_text(encoding="utf-8")
+    # 去掉整行注释与行尾注释（不处理字符串内的 # —— 本用例断言的都是调用名，不含 #）
+    return re.sub(r"#.*$", "", text, flags=re.MULTILINE)
+
+
+def test_dialog_declared_size_fits_its_content() -> None:
+    """对话框声明尺寸不得小于内容自身尺寸（否则打开即被 Qt 撑大）。
+
+    2026-12-01 实测两处：
+
+    .. code-block:: text
+
+       IdentityDialog      声明 520x480   内容 minHint 415x626  => 打开即成 520x626
+       MarketSourcesDialog 声明 720x420   内容 minHint 1000x328 => 打开即成 1000x420
+
+    都不会报错，只是「一打开就比你设计的宽/深」：小屏上超出屏幕，
+    用户看不到底部按钮。
+
+    成因不同，修法也不同：
+    - IdentityDialog：三块纵向堆叠无压缩余地 ⇒ 加 QScrollArea；
+    - MarketSourcesDialog：QComboBox 按最长条目完整宽度撑开自身 minimumSizeHint
+      ⇒ 改 AdjustToMinimumContentsLengthWithIcon + 完整文案进 tooltip。
+
+    ★ 写成**源码静态判据**而不是真构造：这两个对话框构造期会做 IO（读配置 /
+      拉源列表），在 pytest 里会挂住会话（实测跑一半不动）。
+    """
+    from pathlib import Path
+
+    views = Path(__file__).resolve().parents[3] / "src" / "omnicrawler" / "gui" / "views"
+
+    identity = _code_only(views / "identity_dialog.py")
+    assert "resize(520, 480)" in identity, "IdentityDialog 声明尺寸变了，请同步本用例"
+    assert "QScrollArea()" in identity, (
+        "IdentityDialog 没有 QScrollArea —— 内容 minHint 高 626px 而声明只有 480px，"
+        "打开时会被 Qt 撑到 626px（小屏超出屏幕）。"
+    )
+
+    sources = _code_only(views / "market_sources_dialog.py")
+    assert "resize(720, 420)" in sources, "MarketSourcesDialog 声明尺寸变了，请同步本用例"
+    assert "SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon" in sources, (
+        "MarketSourcesDialog 的说明下拉没有限制最小内容长度 —— 它会按最长条目"
+        "（约 978px）撑开对话框，实际打开宽度 1000px 而声明只有 720px。"
+    )
+    assert "setMinimumContentsLength(" in sources, (
+        "只设 SizeAdjustPolicy 而不设 minimumContentsLength 不生效。"
+    )
