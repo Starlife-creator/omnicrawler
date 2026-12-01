@@ -48,6 +48,22 @@ examples/plugins/**/*.py   -text
 examples/plugins/**/*.sig  -text
 plugins_installed/**/*.py  -text
 plugins_installed/**/*.sig -text
+# 市场快照的签名：**任何** .sig 都是按字节比对的，一律 -text。
+#
+# ★ 2026-12-01（CI windows-latest 实测）：
+#
+#     FAILED ...test_market_snapshot_has_a_verifiable_signature
+#     PermissionError: catalog.json 签名校验失败（fail-closed）
+#
+# 根因**不是** .sig 被改写（那个文件本身是二进制样字节，恰好没变），
+# 而是被它签的 ``catalog.json`` 命中了 ``*.json text``：Windows 检出把 5913 个 LF
+# 转成 CRLF（262787 → 268700 字节）⇒ 签名对不上 ⇒ fail-closed。
+#
+# 所以签名**与**被签载荷都必须 -text。两个规则缺一不可 —— 实测（core.autocrlf=true 的
+# 临时仓）只加 .sig 那条时，catalog.json 仍然 268700 字节、签名仍然验不过。
+# 与 S45 那次是**同一个形状**：规则没点名 → 落兜底 → Windows 上恰好错。
+*.sig                -text
+market/catalog.json  -text
 # PyInstaller 构建规格
 *.spec     text
 # 占位文件

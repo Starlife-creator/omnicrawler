@@ -103,18 +103,52 @@ def network_available() -> bool:
     return ok
 
 
+def _bash_candidates() -> list[str]:
+    """按「更可能真的能跑」的顺序列出 bash 候选。
+
+    ★ 2026-12-01 修：原先只试 `shutil.which("bash")`。在 Windows 上它**优先**
+    返回 `C:\\Windows\\system32\\bash.EXE` —— 那是 **WSL 启动器**，没装 WSL
+    发行版时一跑就崩。于是「机器上明明装着 Git Bash」也会被判成不可用，
+    26 条脚本类用例**全部 skip**，而其中多数本来可以真跑。
+
+    这与本仓 `test_release_asset_pruning._find_bash()` 是同一件事：那里已经
+    按「Git Bash 路径优先」找过一遍，这里的判据应与它一致，否则同一台机器上
+    「某个测试能跑、另一批却被 skip」——判据自相矛盾。
+    """
+    candidates: list[str] = []
+    if os.name == "nt":
+        candidates += [
+            r"E:\tool\biancheng\Git\bin\bash.exe",
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files (x86)\Git\bin\bash.exe",
+        ]
+    found = shutil.which("bash")
+    if found and "System32" not in found:  # WSL 启动器放最后，且优先排除
+        candidates.append(found)
+    if found:
+        candidates.append(found)
+    seen: set[str] = set()
+    unique: list[str] = []
+    for candidate in candidates:
+        if candidate in seen or not os.path.isfile(candidate):
+            continue
+        seen.add(candidate)
+        unique.append(candidate)
+    return unique
+
+
 def bash_usable() -> bool:
     """bash 能否**真的执行一条命令**。
 
-    为什么不能只 `shutil.which`：Windows 上总会找到
-    `C:\\Windows\\system32\\bash.EXE`（WSL 入口），但在受限沙箱里执行会报
-    `NtCreateDirectoryObject(...): 0xC0000022`。必须实际跑一次才算数。
+    为什么不能只 `shutil.which`：Windows 上它优先返回
+    `C:\\Windows\\system32\\bash.EXE`（WSL 入口），没装发行版时执行会崩；
+    而 Git Bash 通常装得好好地。必须**逐个候选实际跑一次**才算数 ——
+    只试第一个候选，等于把「这台机器有没有 WSL」当成「这台机器有没有 bash」。
     """
     if "bash" in _cache:
         return _cache["bash"]
-    exe = shutil.which("bash")
     ok = False
-    if exe:
+    for exe in _bash_candidates():
         try:
             result = subprocess.run(
                 [exe, "-c", "echo ok"],
@@ -126,9 +160,11 @@ def bash_usable() -> bool:
                 env=utf8_env(),
                 check=False,
             )
-            ok = result.returncode == 0 and "ok" in (result.stdout or "")
         except (OSError, subprocess.SubprocessError):
-            ok = False
+            continue
+        if result.returncode == 0 and "ok" in (result.stdout or ""):
+            ok = True
+            break
     _cache["bash"] = ok
     return ok
 
