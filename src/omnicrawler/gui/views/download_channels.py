@@ -225,13 +225,45 @@ MIRROR_PROMPT_BOUNDARY = _(
 
 
 def describe_channels() -> list[dict[str, Any]]:
-    """把四类通道渲染成 GUI 可直接消费的结构。"""
+    """把四类通道渲染成 GUI 可直接消费的结构。
+
+    ★ 2026-12-01：**「不校验的资产」这件事这里不自己写死，而是去问
+    ``services.asset_trust``**。
+
+    起因：`asset_trust.unverified_assets()` 的 docstring 写着「用途：在下载/装配
+    界面上明确告知用户"这些不由我们校验"」——但那个函数**零调用方**，
+    且 GUI 侧对 `asset_trust` 的引用数为 0。也就是说承诺的"界面告知"从未发生。
+
+    本模块正好就是那个界面背后的数据源（四类下载通道），所以在这里接上：
+    用 `asset_trust` 判定每条通道的构件是否有内容哈希，把结果作为
+    ``has_content_hash`` 一并交给 GUI。这样"哪类不校验"始终只有一个真源。
+    """
+    # 用模块 + getattr 取表：直接 `import X as y` 会撞 N811（常量导入成非常量名），
+    # 而函数内全大写又会撞 N806 —— 本仓 lint 预算 0 余量，两条都过不去。
+    hash_responsibility: dict[str, Any] = {}
+    try:
+        from ...services import asset_trust as _asset_trust
+
+        hash_responsibility = dict(_asset_trust.HASH_RESPONSIBILITY)
+    except Exception:  # noqa: BLE001 - 诊断性质的数据，取不到就不给（不阻断界面）
+        hash_responsibility = {}
+
+    #: 通道 → asset_trust 里的资产类型。没有对应项的（市场索引走签名轨）不填。
+    channel_asset = {
+        "market": "application",
+        "pypi": "components",
+        "browser": "components",
+        "models": "paddle_models",
+    }
     return [
         {
             "id": item.channel_id,
             "title": item.title,
             "description": item.description,
             "integrity": item.integrity,
+            "has_content_hash": hash_responsibility.get(
+                channel_asset.get(item.channel_id, ""), {}
+            ).get("has_content_hash"),
             "config_key": item.config_key,
             "user_configurable": item.user_configurable,
             "official": [

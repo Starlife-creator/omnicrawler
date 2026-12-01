@@ -156,3 +156,37 @@ def test_describe_channels_is_json_safe() -> None:
 
 def test_channel_lookup_by_unknown_id_returns_none() -> None:
     assert channel("nope") is None
+
+
+def test_every_download_channel_reports_whether_it_has_content_hash() -> None:
+    """每条下载通道都必须带 `has_content_hash`，且取自 `asset_trust` 唯一真源。
+
+    2026-12-01 实测：`asset_trust.unverified_assets()` 的 docstring 写着
+    「用途：在下载/装配界面上明确告知用户"这些不由我们校验"」，但那个函数
+    **零调用方**，且 GUI 侧对 `asset_trust` 的引用数为 **0**。
+    也就是说：承诺的「界面告知」从未发生 —— 用户无从知道「OCR / AI 模型上游」
+    这条通道其实**不做内容校验**。
+
+    现在 `describe_channels()` 从 `asset_trust.HASH_RESPONSIBILITY` 取该字段，
+    对话框在标题上标「〔不校验〕」。这条守卫钉住两件事：
+    1. 每条通道都有这个字段（None 只允许出现在没有对应资产类型的通道上）；
+    2. 模型上游必须明确是 False —— 那是本项目**刻意不背书**的那一类。
+    """
+    from omnicrawler.gui.views.download_channels import describe_channels
+    from omnicrawler.services.asset_trust import HASH_RESPONSIBILITY
+
+    channels = describe_channels()
+    assert channels, "没有任何下载通道 —— 解析路径可能失效"
+    for item in channels:
+        assert "has_content_hash" in item, (
+            f"通道 {item.get('id')} 缺少 has_content_hash：界面无从告知用户是否校验"
+        )
+
+    by_id = {item["id"]: item for item in channels}
+    assert by_id["models"]["has_content_hash"] is False, (
+        "「OCR / AI 模型上游」必须被标为无内容哈希 —— 上游只提供缓存键，"
+        "把它说成已校验等于伪造完整性承诺（见 asset_trust 模块 docstring）。"
+    )
+    assert by_id["models"]["has_content_hash"] == HASH_RESPONSIBILITY["paddle_models"]["has_content_hash"], (
+        "通道的 has_content_hash 与 asset_trust 不一致 —— 出现了第二个真源"
+    )

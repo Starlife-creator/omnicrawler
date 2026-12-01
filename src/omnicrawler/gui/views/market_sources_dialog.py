@@ -139,7 +139,11 @@ class MarketSourcesDialog(QDialog):
         )
         channel_box.setMinimumContentsLength(28)
         for channel in describe_channels():
-            label = f"{channel['title']}（{channel['integrity']}）"
+            # ★ 2026-12-01：`has_content_hash` 来自 services.asset_trust（唯一真源）。
+            #   为 False 的通道（目前只有「OCR / AI 模型上游」）必须在标题上就看得出来，
+            #   不能靠用户去读一长句 integrity 说明才发现"这条其实不校验"。
+            mark = "" if channel.get("has_content_hash") in (True, None) else _("〔不校验〕")
+            label = f"{mark}{channel['title']}（{channel['integrity']}）"
             channel_box.addItem(label, channel["id"])
             channel_box.setItemData(
                 channel_box.count() - 1, label, Qt.ItemDataRole.ToolTipRole
