@@ -148,7 +148,23 @@ def test_table_io_degrades_when_optional_backend_missing(hide_modules) -> None:
         k: sys.modules.pop(k) for k in list(sys.modules)
         if k == "pyarrow" or k.startswith("pyarrow.")
     }
-    sys.modules.pop("omnicrawler.services.table_io", None)
+    # ★ 2026-12-01：**必须连子模块一起清**。
+    #
+    # 只 pop 包本体不够：``table_io`` 是包，``_parquet`` / ``_common`` 等子模块
+    # 仍留在 ``sys.modules`` 里，而 ``READERS`` 的注册是在**子模块导入期**完成的。
+    # 于是重导入拿到的是"已经注册过 .parquet 的旧子模块"，断言必然失败。
+    #
+    # 实测：本文件单独跑 3 passed，与其它 6 个文件一起跑就 1 failed —— 正是
+    # "先被别的用例导入过" 的顺序依赖。单独跑时为首次导入、子模块还没缓存，
+    # 所以恰好看不出问题。这是**典型的顺序敏感缺陷**，比真 bug 更难查。
+    # 只清理、不保存：需要的是「让包与子模块都消失」，恢复由下面
+    # `sys.modules.update(saved_pyarrow)` 重新导入来重建完整注册表。
+    for _name in [
+        k for k in list(sys.modules)
+        if k == "omnicrawler.services.table_io"
+        or k.startswith("omnicrawler.services.table_io.")
+    ]:
+        sys.modules.pop(_name, None)
     builtins.__import__ = _blocked
     try:
         table_io = importlib.import_module("omnicrawler.services.table_io")
@@ -159,7 +175,13 @@ def test_table_io_degrades_when_optional_backend_missing(hide_modules) -> None:
     assert ".csv" in table_io.READERS, "CSV 不该受 pyarrow 影响"
     assert ".jsonl" in table_io.READERS, "JSONL 不该受 pyarrow 影响"
 
-    # 恢复现场：放回 pyarrow，重新导入让后续测试看到完整注册表
+    # 恢复现场：放回 pyarrow，重新导入让后续测试看到完整注册表。
+    # 同样连子模块一起清 —— 否则恢复的仍是"缺 pyarrow 时构建的"那份注册表。
     sys.modules.update(saved_pyarrow)
-    sys.modules.pop("omnicrawler.services.table_io", None)
+    for key in [
+        k for k in list(sys.modules)
+        if k == "omnicrawler.services.table_io"
+        or k.startswith("omnicrawler.services.table_io.")
+    ]:
+        sys.modules.pop(key, None)
     importlib.import_module("omnicrawler.services.table_io")

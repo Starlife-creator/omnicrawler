@@ -533,3 +533,58 @@ def test_empty_arg_files_produce_a_manifest_without_delta(tmp_path: Path) -> Non
     # 清单本体仍然可验签（首发客户端的唯一依赖）
     assert "signature" not in document  # 无签名清单，签名由维护者本机做
     assert document["platform"] == "linux" and document["edition"] == "standard"
+
+# ── 基线清单的文件名回退（2026-12-01 增量更新整条失效） ────────────────
+
+def test_baseline_fetch_falls_back_to_unsigned_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """取基线时，签名名取不到必须回退到 ``.unsigned.json``。
+
+    事故（v1.2.3 构建日志，三平台一致）：
+
+    .. code-block:: text
+
+       [基线] 1.2.2: 该版本没有可用的更新清单 ⇒ 跳过
+       [错误] 没有任何可用的基线清单
+       WARNING: 变更包产出失败 ⇒ 本版只发布全量
+
+    而 Release 里**明明有** ``update-windows-standard.unsigned.json``。
+    差别只在文件名：CI 不持密钥，只产**无签名**清单；维护者签名后的
+    ``update-<平台>-<版本>.json`` 在上传之前并不存在。
+
+    后果不是「少一个资产」，而是 ``payload.delta`` 永远是空字典 ⇒
+    客户端每次都整包下载 500+ MB —— 用户反馈的「只想更新、不想全量覆盖」正是这条。
+    """
+    import importlib.util
+    import sys as _sys
+
+    tool = REPO_ROOT / "tools" / "builders" / "build_update_delta.py"
+    spec = importlib.util.spec_from_file_location("_delta_tool", tool)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    _sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+    seen: list[str] = []
+
+    def _fake_read_source(url: str) -> bytes:
+        seen.append(url)
+        if url.endswith(".unsigned.json"):
+            return b"{\"version\": \"1.2.3\"}"
+        raise SystemExit(f"404: {url}")
+
+    monkeypatch.setattr(module, "read_source", _fake_read_source, raising=False)
+    # read_source 在函数体内 import，故同时替换 manifest_common 上的那份
+    import manifest_common  # type: ignore[import-not-found]
+
+    monkeypatch.setattr(manifest_common, "read_source", _fake_read_source)
+
+    found = module._fetch_baseline(
+        url_base="https://example.invalid/dl",
+        version="1.2.3",
+        platform="windows",
+        edition="standard",
+        scratch=REPO_ROOT / ".tmp" / "delta-baseline-probe",
+    )
+    assert found is not None, f"没有回退到无签名清单；试过：{seen}"
+    assert found[0] == "1.2.3"
+    assert any(u.endswith(".unsigned.json") for u in seen), seen

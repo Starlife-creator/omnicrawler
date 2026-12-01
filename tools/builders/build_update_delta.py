@@ -162,11 +162,39 @@ def _fetch_baseline(
 
     base = url_base.rstrip("/")
     source_dir = f"{base}/v{version}"
-    # 与客户端同一套回退：版本级 → 平台级 → 通用
+    # 与客户端同一套回退：版本级 → 平台级 → 通用。
+    #
+    # ★ 2026-12-01 修：每个名字都要再试一次 **`.unsigned.json`** 变体。
+    #
+    # 事故现场（v1.2.3 构建日志，三平台一致）：
+    #
+    #     [基线] 1.2.2: 该版本没有可用的更新清单 ⇒ 跳过
+    #     [基线] 1.2.1: 该版本没有可用的更新清单 ⇒ 跳过
+    #     [基线] 1.2.0: 该版本没有可用的更新清单 ⇒ 跳过
+    #     [错误] 没有任何可用的基线清单
+    #     WARNING: 变更包产出失败 ⇒ 本版只发布全量
+    #
+    # 而 Release 里**明明有** ``update-windows-standard.unsigned.json`（47~55 万字节，
+    # 逐文件 3042 项）。差别只在**文件名**：CI 只产**无签名**清单（红线：CI 不持密钥），
+    # 签名由维护者本机做完后另存为 ``update-<平台>-<版本>.json`；在维护者完成那一步之前，
+    # Release 上只有 `.unsigned.json`。
+    #
+    # 后果不是「少发一个资产」，而是**增量更新整条路径永久走不到**：
+    # ``payload.delta`` 永远是空字典 ⇒ 客户端每次都整包下载（500+ MB）——
+    # 这正是用户反馈的「只想更新、不想全量覆盖」不生效。
+    #
+    # 用无签名清单当**基线哈希来源**不降低安全性：基线只用来算「哪些文件变了」，
+    # 最终清单的签名与资产 sha256 仍由 ``build_update_manifest`` + 维护者签名保证；
+    # 且这里算出的每个成员哈希都要与**本版已签名清单**逐字节比对（见 stage_members）。
     names = [feed_filename(platform, edition), feed_filename(platform), FEED_FILENAME]
-    for index, name in enumerate(names):
-        if index and names[index - 1] == name:
-            continue
+    candidates: list[str] = []
+    for name in names:
+        if not candidates or candidates[-1] != name:
+            candidates.append(name)
+        unsigned = name.replace(".json", ".unsigned.json")
+        if unsigned not in candidates:
+            candidates.append(unsigned)
+    for name in candidates:
         url = f"{source_dir}/{name}"
         try:
             body = read_source(url)
