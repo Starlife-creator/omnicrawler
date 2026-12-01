@@ -190,7 +190,8 @@ class EvidenceView(QWidget):
         top_bar.addStretch()
 
         self._record_title = QLabel("")
-        self._record_title.setObjectName("homeTitle")
+        # ★ 2026-12-01：记录标题在**顶栏**里，不是首页 hero ⇒ 用 pageTitle（22px）。
+        self._record_title.setObjectName("pageTitle")
         top_bar.addWidget(self._record_title)
         top_bar.addStretch()
         root.addLayout(top_bar)
@@ -357,20 +358,6 @@ class EvidenceView(QWidget):
     def _apply_style(self, *_args: Any) -> None:
         t = ThemeManager.instance().tokens
         self.setStyleSheet(f"""
-            QLabel#homeTitle {{
-                font-size: {scaled_font_px("heading")}px;
-                font-weight: 700;
-                color: {t.text};
-            }}
-            QLabel#sectionSubtitle {{
-                font-size: {scaled_font_px("body")}px;
-                color: {t.text};
-                font-weight: 600;
-            }}
-            QLabel#mutedLabel {{
-                font-size: {scaled_font_px("small")}px;
-                color: {t.muted};
-            }}
             QLabel#riskBadge {{
                 font-size: {scaled_font_px("subtitle")}px;
                 font-weight: 700;

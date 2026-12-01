@@ -1048,16 +1048,6 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
                 padding: 0 {SPACING['xs']}px;
                 color: {t.text};
             }}
-            QLabel#pageTitle {{
-                font-size: {scaled_font_px("heading")}px;
-                font-weight: 700;
-                color: {t.text};
-            }}
-            QLabel#sectionTitle {{
-                font-size: {scaled_font_px("subtitle")}px;
-                font-weight: 600;
-                color: {t.text};
-            }}
             QLabel#summaryText {{
                 font-size: {scaled_font_px("body")}px;
                 color: {t.text};
@@ -1109,7 +1099,6 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
                 border-radius: {RADIUS['md']}px;
                 border: 1px solid {t.border};
             }}
-            QLabel#muted {{ color: {t.muted}; }}
         """)
         if hasattr(self, "_action_bar"):
             self._action_bar.setStyleSheet(f"""
@@ -1118,5 +1107,4 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
                     border-top: 1px solid {t.border};
                     border-radius: {RADIUS['md']}px;
                 }}
-                QLabel#muted {{ color: {t.muted}; }}
-            """)
+                """)

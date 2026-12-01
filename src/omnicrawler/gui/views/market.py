@@ -280,7 +280,11 @@ class MarketView(
         root.setSpacing(14)
 
         title = QLabel(_("市场"))
-        title.setObjectName("homeTitle")
+        # ★ 2026-12-01：这里原来用 homeTitle —— 但 homeTitle 是**首页 hero**（34px），
+        # 而本页要的是**页面标题**（22px）。同一 objectName 承担两种层级，结果是
+        # 市场页标题比其它页大一圈，且与 identity_welcome 的用法互相冲突。
+        # 改用全局已定义的 pageTitle，语义与视觉层级都对齐。
+        title.setObjectName("pageTitle")
         root.addWidget(title)
 
         from .component_manager import ComponentManagerPanel
@@ -524,23 +528,6 @@ class MarketView(
     def _apply_style(self, *_args: Any) -> None:
         t = ThemeManager.instance().tokens
         self.setStyleSheet(f"""
-            QLabel#homeTitle {{
-                font-size: {scaled_font_px("heading")}px;
-                font-weight: 700;
-                color: {t.text};
-            }}
-            QLabel#sectionSubtitle, QLabel#detailTitle {{
-                font-size: {scaled_font_px("body")}px;
-                color: {t.text};
-                font-weight: 600;
-            }}
-            QLabel#detailTitle {{
-                font-size: {scaled_font_px("title")}px;
-            }}
-            QLabel#mutedLabel, QLabel#tagLabel, QLabel#capabilityLabel {{
-                font-size: {scaled_font_px("small")}px;
-                color: {t.muted};
-            }}
             QLabel#tagLabel {{
                 color: {t.primary};
             }}

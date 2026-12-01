@@ -355,14 +355,7 @@ class TemplateMarketView(WorkerOwnedWidget):
     def _apply_style(self, *_args: Any) -> None:
         t = ThemeManager.instance().tokens
         self.setStyleSheet(f"""
-            QLabel#sectionSubtitle, QLabel#detailTitle {{
-                font-size: {scaled_font_px("body")}px;
-                color: {t.text};
-                font-weight: 600;
-            }}
-            QLabel#detailTitle {{ font-size: {scaled_font_px("title")}px; }}
-            QLabel#mutedLabel {{ font-size: {scaled_font_px("small")}px; color: {t.muted}; }}
-            QListWidget {{
+                      QListWidget {{
                 border: 1px solid {t.border};
                 border-radius: {RADIUS["sm"]}px;
                 padding: 4px;

@@ -53,6 +53,29 @@ def render(
         font-weight: 600;
         color: {tokens.text};
     }}
+    /* === 次级文本与详情标题（同一批缺位的层级规则）===
+       2026-12-01 补：``mutedLabel`` / ``detailTitle`` 与上面的 ``pageTitle`` 是
+       **同一次缺陷的残留**——它们被 4~7 个页面使用，却只在
+       ``market.py`` / ``template_market.py`` / ``professional_review.py``
+       的**页面局部**样式表里定义过。
+
+       实测（offscreen 渲染真实控件）：没有局部规则时
+       ``QLabel#mutedLabel`` = 14px / #11241e（正文色），有规则时 = 12px / #566b63。
+       也就是说 ``component_manager`` / ``market_home`` / ``dependency_center`` /
+       ``identity_welcome`` 四页里的辅助说明文字**全部是正文大小、正文颜色**——
+       既没有「次要」的视觉层级，也把本就紧张的行高再撑大一圈。
+
+       同一 objectName 必须对应同一层级。局部样式表不会外溢到兄弟页面，
+       所以修法只能是**在这里定义一次**，并把各页面的副本删掉。 */
+    QLabel#mutedLabel {{
+        font-size: {scaled_font_px("small", scale=scale)}px;
+        color: {tokens.muted};
+    }}
+    QLabel#detailTitle {{
+        font-size: {scaled_font_px("title", scale=scale)}px;
+        font-weight: 600;
+        color: {tokens.text};
+    }}
 
     /* === 全局焦点可视化（§A-18）===
        只用 Qt **实现**的伪状态与属性：`:focus-visible` 与 `outline` / `outline-offset`

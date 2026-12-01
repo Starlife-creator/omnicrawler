@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from ...plugins.identity import IdentityStore
 from ...plugins.trust import TrustedUserList
-from ..design_system import RADIUS, ThemeManager, scaled_font_px
+from ..design_system import RADIUS, ThemeManager
 from ..i18n import _
 from ..widgets.toast import ToastManager
 
@@ -117,12 +117,7 @@ class IdentityDialog(QDialog):
     def _apply_style(self) -> None:
         t = ThemeManager.instance().tokens
         self.setStyleSheet(f"""
-            QLabel#sectionSubtitle {{
-                font-size: {scaled_font_px("body")}px;
-                color: {t.text};
-                font-weight: 600;
-            }}
-            QListWidget {{
+                 QListWidget {{
                 border: 1px solid {t.border};
                 border-radius: {RADIUS["sm"]}px;
                 padding: 4px;
