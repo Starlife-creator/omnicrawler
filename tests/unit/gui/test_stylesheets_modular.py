@@ -115,3 +115,55 @@ def test_every_shared_label_objectname_is_styled_globally() -> None:
         "把它们加进 src/omnicrawler/gui/stylesheets/_base.py，"
         "并删掉各页面里的重复副本 —— 同一名字必须对应同一层级。"
     )
+
+
+def _market_source() -> str:
+    """市场页源码（**静态判据**，不构造 QWidget）。
+
+    为什么不实例化 MarketView：它在构造期会起后台 worker（catalog 拉取），
+    p.stop 时线程未回收会污染整个 pytest 会话（实测卡住不退出）。
+    宽度这类几何性质改用**源码结构**判：单行 QHBoxLayout 里加 N 个以上控件
+    是宽度失控的成因，网格化之后自然被这条挡住。
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3] / "src" / "omnicrawler" / "gui" / "views"
+    return (root / "market.py").read_text(encoding="utf-8")
+
+
+def test_market_action_buttons_are_not_in_one_row() -> None:
+    """详情面板的操作按钮必须分行摆放（单行会把页面最小宽度顶穿）。
+
+    2026-12-01 实测：7 个按钮（安装 / 卸载 / 从本地目录安装… / 切换市场源… /
+    启用到当前项目 / 在当前项目禁用 / 校验）挤在一行，按钮最小宽度合计约 632px，
+    把页面 minimumSizeHint 顶到 **1163px**；而主窗口 1180 - 导航 190 = **990px**，
+    ⇒ 默认窗口一打开右侧就被裁掉 173px，且页面当时没有滚动容器兜底。
+
+    判据：这些按钮的 addWidget 必须带**行列坐标**（网格），不能是无参的单行添加。
+    """
+    source = _market_source()
+    import re
+
+    # 7 个动作按钮都必须在 btn_grid 上按 (row, col) 添加
+    for name in (
+        "_install_btn", "_uninstall_btn", "_verify_btn",
+        "_local_install_btn", "_switch_source_btn",
+        "_enable_btn", "_disable_btn",
+    ):
+        pattern = re.escape(f"btn_grid.addWidget(self.{name},")
+        assert re.search(pattern, source), (
+            f"{name} 没有按网格坐标添加到 btn_grid —— 单行摆放会把页面最小宽度顶穿，"
+            "默认窗口下右侧内容被静默裁掉。"
+        )
+
+
+def test_market_page_wraps_content_in_a_scroll_area() -> None:
+    """页面必须自带滚动容器：字号放大到 150% 时靠滚动而不是裁切。
+
+    只把最小宽度压下去不够 —— 150% 字号下内容本来就更宽（实测 1037px > 990px）。
+    有 QScrollArea 才能保证「看不到的部分可以滚出来」，与 login_session 同处理。
+    """
+    source = _market_source()
+    assert "QScrollArea()" in source, "市场页没有 QScrollArea —— 窄窗口 / 大字号下内容会被裁切"
+    assert "scroll.setWidget(content)" in source, "QScrollArea 建了但没挂内容控件"
+    assert "setWidgetResizable(True)" in source, "QScrollArea 未开启 setWidgetResizable"

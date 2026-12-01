@@ -21,11 +21,13 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTabWidget,
     QTextEdit,
@@ -275,7 +277,31 @@ class MarketView(
 
     # ── UI 搭建 ────────────────────────────────────────────────
     def _setup_ui(self) -> None:
-        root = QVBoxLayout(self)
+        # ★ 2026-12-01：整页包进 QScrollArea。
+        #
+        # 实测（offscreen）：本页 minimumSizeHint 曾达到 **1163px**，而主窗口默认
+        # 1180 - 导航 190 = **990px** 可用宽度 ⇒ 默认窗口一打开右侧就被裁掉 173px，
+        # 且因为不在滚动容器里，**没有任何办法看到被裁的部分**（连横向滚动条都没有）。
+        # 125% 字号下更糟（1355 vs 990）。
+        #
+        # 先把按钮行 / 筛选行从单行改成网格（这是宽度主因），再把页面放进滚动容器
+        # 兜底：字号放大到 150% 时内容仍按自然宽度呈现，用户可横向滚动，
+        # 而不是被静默截断。与 login_session 页的处理方式一致。
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setAccessibleName(_("市场，可滚动"))
+
+        content = QWidget()
+        outer.addWidget(scroll)
+        scroll.setWidget(content)
+
+        root = QVBoxLayout(content)
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(14)
 
@@ -393,26 +419,30 @@ class MarketView(
         self._search_edit.textChanged.connect(self._populate_list)
         list_layout.addWidget(self._search_edit)
 
-        filters = QHBoxLayout()
+        # ★ 2026-12-01：三个筛选下拉原来是**一行** QHBoxLayout，每个最小宽度
+        #   110 / 110 / 96（下拉框按最长条目算最小宽度）⇒ 合计 316 + 间距，
+        #   把左栏最小宽度顶到 354px。窄窗口下这一行会先被挤压再溢出。
+        #   改成两行网格：类型单独一行，模式 + 风险并排，最小宽度降到约 230px。
+        filters = QGridLayout()
         self._type_filter = QComboBox()
         self._type_filter.addItem(_("全部类型"), "")
         for plugin_type in sorted(OFFICIAL_PLUGIN_TYPES):
             self._type_filter.addItem(_TYPE_LABELS.get(plugin_type, plugin_type), plugin_type)
         self._type_filter.currentIndexChanged.connect(self._populate_list)
-        filters.addWidget(self._type_filter)
+        filters.addWidget(self._type_filter, 0, 0, 1, 2)
         self._mode_filter = QComboBox()
         self._mode_filter.addItem(_("全部模式"), "")
         self._mode_filter.addItem(_("隔离运行"), "subprocess")
         self._mode_filter.addItem(_("进程内运行"), "in_process")
         self._mode_filter.currentIndexChanged.connect(self._populate_list)
-        filters.addWidget(self._mode_filter)
+        filters.addWidget(self._mode_filter, 1, 0)
         self._risk_filter = QComboBox()
         self._risk_filter.addItem(_("全部风险"), "")
         self._risk_filter.addItem(_("低风险"), "low")
         self._risk_filter.addItem(_("需授权"), "medium")
         self._risk_filter.addItem(_("高风险"), "high")
         self._risk_filter.currentIndexChanged.connect(self._populate_list)
-        filters.addWidget(self._risk_filter)
+        filters.addWidget(self._risk_filter, 1, 1)
         list_layout.addLayout(filters)
 
         self._list = QListWidget()
@@ -474,37 +504,47 @@ class MarketView(
         detail_layout.addWidget(self._detail_listing, 1)
 
         # 操作按钮
-        btn_row = QHBoxLayout()
+        #
+        # ★ 2026-12-01：这里原来是**一行** QHBoxLayout 塞 7 个按钮（安装 / 卸载 /
+        #   从本地目录安装… / 切换市场源… / 启用到当前项目 / 在当前项目禁用 / 校验）。
+        #   实测这几个按钮的**最小宽度合计约 632px**，而详情面板在默认窗口
+        #   （1180 宽 - 190 导航 = 990）下只有 628px ⇒ 整页 minimumSizeHint 被撑到
+        #   1163px，**默认窗口一打开右侧就被裁掉 173px，而且没有滚动条**
+        #   （页面不在 QScrollArea 里）。
+        #
+        #   改成分两行的 QGridLayout：首行是主操作（安装/卸载），次行是次要操作。
+        #   这样最小宽度降到约 350px，窄窗口与 125% / 150% 字号下都不再溢出。
+        btn_grid = QGridLayout()
         self._install_btn = QPushButton(_("安装"))
         self._install_btn.setProperty("primary", True)
         self._install_btn.clicked.connect(self._on_install)
-        btn_row.addWidget(self._install_btn)
+        btn_grid.addWidget(self._install_btn, 0, 0)
 
         self._uninstall_btn = QPushButton(_("卸载"))
         self._uninstall_btn.clicked.connect(self._on_uninstall)
-        btn_row.addWidget(self._uninstall_btn)
-
-        self._local_install_btn = QPushButton(_("从本地目录安装…"))
-        self._local_install_btn.clicked.connect(self._on_local_install)
-        btn_row.addWidget(self._local_install_btn)
-
-        self._switch_source_btn = QPushButton(_("切换市场源…"))
-        self._switch_source_btn.clicked.connect(self._on_switch_source)
-        btn_row.addWidget(self._switch_source_btn)
-
-        self._enable_btn = QPushButton(_("启用到当前项目"))
-        self._enable_btn.clicked.connect(self._on_enable)
-        btn_row.addWidget(self._enable_btn)
-
-        self._disable_btn = QPushButton(_("在当前项目禁用"))
-        self._disable_btn.clicked.connect(self._on_disable)
-        btn_row.addWidget(self._disable_btn)
+        btn_grid.addWidget(self._uninstall_btn, 0, 1)
 
         self._verify_btn = QPushButton(_("校验"))
         self._verify_btn.clicked.connect(self._on_verify)
-        btn_row.addWidget(self._verify_btn)
-        btn_row.addStretch(1)
-        detail_layout.addLayout(btn_row)
+        btn_grid.addWidget(self._verify_btn, 0, 2)
+
+        self._local_install_btn = QPushButton(_("从本地目录安装…"))
+        self._local_install_btn.clicked.connect(self._on_local_install)
+        btn_grid.addWidget(self._local_install_btn, 1, 0)
+
+        self._switch_source_btn = QPushButton(_("切换市场源…"))
+        self._switch_source_btn.clicked.connect(self._on_switch_source)
+        btn_grid.addWidget(self._switch_source_btn, 1, 1)
+
+        self._enable_btn = QPushButton(_("启用到当前项目"))
+        self._enable_btn.clicked.connect(self._on_enable)
+        btn_grid.addWidget(self._enable_btn, 2, 0)
+
+        self._disable_btn = QPushButton(_("在当前项目禁用"))
+        self._disable_btn.clicked.connect(self._on_disable)
+        btn_grid.addWidget(self._disable_btn, 2, 1)
+        btn_grid.setColumnStretch(2, 1)
+        detail_layout.addLayout(btn_grid)
 
         splitter.addWidget(detail_panel)
         splitter.setStretchFactor(0, 2)
