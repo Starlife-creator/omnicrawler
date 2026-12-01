@@ -213,6 +213,23 @@ def audit_market(market: Path) -> dict[str, Any]:
             )
         elif declared == "reviewed" and not entry.get("gates_evidence"):
             issues.append(f"{plugin_id}: 声明 reviewed 却没有随附 gates_evidence——该档位无据可依")
+    # ★ 2026-12-01：把 `component_capability.check_market()` 接进本门禁。
+    #
+    # 那个函数在 docstring 里自称「市场发版门禁用」，也补了实现与单测，
+    # 但**生产代码里零调用方** —— AST 扫描全仓（src + tools）实得 0 次调用。
+    # 结果：「插件声明的组件能力无人提供」这个致命组合，市场照样能发出去，
+    # 用户装完插件只在运行期撞 ModuleNotFoundError。
+    #
+    # 这正是本项目反复出现的「有实现、有单测、生产零调用」的第 N 例：
+    # 单测问的是「函数算得对不对」，不是「有没有人用它」。
+    try:
+        from omnicrawler.services.component_capability import check_market
+    except Exception as exc:  # noqa: BLE001 - 导入失败按门禁失败处理，不静默跳过
+        raise RuntimeError(f"无法导入 component_capability.check_market：{exc}") from exc
+    capability_problems = check_market(
+        list(catalog.get("plugins") or []), list(catalog.get("components") or [])
+    )
+    issues.extend(capability_problems)
     return {"market": str(market), "plugins": results, "issues": issues}
 
 

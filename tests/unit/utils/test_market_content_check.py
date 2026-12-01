@@ -305,3 +305,46 @@ def test_real_market_evidence_is_differentiated() -> None:
     license_evidence = gates_evidence(broken_license, DEFAULT_MARKET)
     assert license_evidence["passed"] is False
     assert "license_allowlisted" in license_evidence["failed_checks"]
+
+
+def test_market_gate_fails_when_a_plugin_needs_an_unprovided_component_capability() -> None:
+    """`check_market_content` 必须调用 `component_capability.check_market()`。
+
+    2026-12-01 实测：那个函数自称「市场发版门禁用」，也有实现与单测，但**生产代码
+    里零调用方**（AST 扫 src + tools 实得 0 次）。于是「插件声明的组件能力无人
+    提供」这个致命组合，市场照样能发出去 —— 用户装完插件只在运行期撞
+    `ModuleNotFoundError`。
+
+    这是本项目反复出现的「有实现、有单测、生产零调用」的又一例：
+    单测问的是「函数算得对不对」，不是「有没有人用它」。
+    """
+    import json
+    import tempfile
+    from pathlib import Path
+
+    from tools.gates.check_market_content import audit_market
+
+    repo_root = Path(__file__).resolve().parents[3]
+    market = repo_root.parent / "OmniCrawler-market"
+    if not (market / "catalog.json").is_file():
+        import pytest
+
+        pytest.skip("需要市场仓 checkout")
+
+    catalog = json.loads((market / "catalog.json").read_text(encoding="utf-8"))
+    assert catalog.get("plugins"), "市场 catalog 里没有插件 —— 解析路径可能失效"
+    # 制造缺口：给第一个插件加一个无人提供的组件能力
+    catalog["plugins"][0].setdefault("requires_components", []).append("ocr.no-such-engine")
+
+    scratch = Path(tempfile.mkdtemp()) / "market"
+    scratch.mkdir(parents=True)
+    (scratch / "catalog.json").write_text(
+        json.dumps(catalog, ensure_ascii=False), encoding="utf-8"
+    )
+
+    report = audit_market(scratch)
+    capability_issues = [i for i in report["issues"] if "组件能力无人覆盖" in i]
+    assert capability_issues, (
+        "门槛没有检查「插件要求的组件能力无人提供」—— check_market() 没有被调用。"
+        "这类组合发出去后，用户装完插件只会在运行期 ImportError/ModuleNotFoundError。"
+    )
