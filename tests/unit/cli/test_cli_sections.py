@@ -127,3 +127,33 @@ def test_help_orders_sections_by_the_declared_order() -> None:
     assert ordered == [name for name, _ in positions], (
         f"帮助里的段顺序与 SECTION_ORDER 不一致：实际 {ordered}，期望 {[n for n, _ in positions]}"
     )
+
+
+def test_cli_help_sections_cover_every_registered_command() -> None:
+    """每个注册的命令都必须在某个 help 分组里（防止新增命令没归组）。
+
+    这条同时替代了一个**会漂的注释**：`cli/_main.py` 原来写「3/55 个命令」
+    「其它 52 个」，而实际命令数已涨到 58 —— 数字过期不会报错，只会误导。
+    判据改成可执行的：分组覆盖 = 全量命令集，不再依赖手写数字。
+    """
+    from omnicrawler.cli._main import (
+        _ALL_COMMANDS,
+        _SECTION_COMMANDS,
+        SECTION_ORDER,
+        build_parser,
+    )
+
+    build_parser()  # 注册全部子命令并填充 _SECTION_COMMANDS / _ALL_COMMANDS
+
+    grouped: set[str] = set()
+    for section in SECTION_ORDER:
+        grouped.update(_SECTION_COMMANDS.get(section, []))
+
+    internal = {name for name in _ALL_COMMANDS if name.startswith("__")}
+    missing = sorted(set(_ALL_COMMANDS) - grouped - internal)
+    assert not missing, (
+        f"这些命令没有出现在任何 help 分组里：{missing}（用户 --help 看不到它们）"
+    )
+    assert len(_ALL_COMMANDS) >= 40, (
+        f"只发现 {len(_ALL_COMMANDS)} 个命令 —— 解析路径可能失效"
+    )

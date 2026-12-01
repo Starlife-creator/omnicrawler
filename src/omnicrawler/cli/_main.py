@@ -316,9 +316,13 @@ def build_parser() -> argparse.ArgumentParser:
     # **全局 `--json`**：机器可读输出。
     #
     # clig.dev：「Anything that is machine readable should also go to stdout」。
-    # 此前只有 3/55 个命令各自实现了 `--json`（stealth-fingerprint /
-    # browser-kernels / models），agent 对其它 52 个只能解析人读文本 ——
+    # 此前只有 3 个命令各自实现了 `--json`（stealth-fingerprint /
+    # browser-kernels / models），agent 对其它命令只能解析人读文本 ——
     # 既脆弱又浪费上下文。
+    #
+    # ★ 2026-12-01：原文写的是「3/55 个命令」「其它 52 个」。命令数**已经涨到 58**
+    #   （实测 `--help` 列出 58 个），那两个数字当时就过期了。
+    #   这里不再写具体总数：它每加一个子命令就会漂一次，而漂了**不会报错**。
     #
     # 位置无关：父解析器收前置形式（`omnicrawler --json run`），子解析器经
     # `parents=[_GLOBAL_OPTIONS]` 收后置形式（`omnicrawler run --json`）。
