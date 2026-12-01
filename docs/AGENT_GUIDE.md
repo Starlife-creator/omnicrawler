@@ -75,19 +75,15 @@ omnicrawler convert --from in.csv --to out.xlsx --output-dir delivered --name-te
 
 # 具名配方：内置 + 自定义 JSON（未知键/枚举降级并告警，不炸旧配置）
 omnicrawler convert --from in.csv --to out.parquet --preset table-archive
-python -m omnicrawler.convertx --list-presets
+omnicrawler convert --from in.csv --to out.parquet --preset-file my-preset.json
 
-# 能力目录：缺依赖时给出“装什么能解锁哪条路径”
-python -m omnicrawler.convertx --list-paths
-python -m omnicrawler.convertx --list-paths --assume-installed storage
-python -m omnicrawler.convertx --list-paths --capabilities-json
-
-# 路由计划（不写文件）
-python -m omnicrawler.convertx --plan --from .pdf --to .docx
-
-# 监听目录：静置确认 + 临时后缀过滤 + 去重 + 输出目录防回环
-python -m omnicrawler.convertx --watch inbox --to .xlsx --watch-output out --watch-once
-python -m omnicrawler.convertx --watch inbox --to .jsonl --watch-settle 5 --watch-interval 2
+> ★ 2026-12-01：本节原来还列了 6 条 `python -m omnicrawler.convertx ...` 的示例
+> （`--list-presets` / `--list-paths` / `--plan` / `--watch`）。
+> **`omnicrawler.convertx` 已整体迁出宿主**（现在是可选插件 document-workbench 的
+> `omnicrawler_docs.convertx`），宿主侧执行 `python -m omnicrawler.convertx` 会直接
+> `No module named omnicrawler.convertx`。那 6 条命令**一条都跑不通**，
+> 而它们躺在「agent 面」文档里 —— 照着做的 agent 会连续失败。
+> 现只保留宿主真正提供的 `omnicrawler convert`（配方、冲突策略、命名模板都在它上面）。
 ```
 
 文档族出口：`txt/md/html/docx/pdf/xlsx`（表格与标题层级保留）；图片族：

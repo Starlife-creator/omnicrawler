@@ -106,3 +106,51 @@ def test_leftovers_doc_exists_and_lists_both_categories() -> None:
     text = doc.read_text(encoding="utf-8")
     for keyword in ("刻意保留", "技术债", "未完成"):
         assert keyword in text, f"清单缺少「{keyword}」一节"
+
+
+def test_docs_do_not_teach_migrated_module_paths() -> None:
+    """文档里不得出现「已迁出宿主」的模块的 `python -m` 调用。
+
+    2026-12-01 实测：`docs/AGENT_GUIDE.md` 列了 6 条
+    `python -m omnicrawler.convertx ...` 示例（`--list-presets` / `--list-paths` /
+    `--plan` / `--watch`），而 `omnicrawler.convertx` **已整体迁出宿主**
+    （现在是可选插件里的 `omnicrawler_docs.convertx`）。
+
+    实测：`python -m omnicrawler.convertx --list-paths` →
+    `No module named omnicrawler.convertx`。也就是说那 6 条**一条都跑不通** ——
+    而它们正好躺在「给 agent 看」的文档里，照着做的 agent 会连续失败。
+
+    判据：`docs/`（跳过 archive）里不得出现 `python -m omnicrawler.<已迁出包>`。
+    「已迁出」的清单与 `document_facade._MIGRATED_PACKAGES` 同源。
+    """
+    from pathlib import Path
+
+    from omnicrawler.services.document_facade import _MIGRATED_PACKAGES
+
+    docs = Path(__file__).resolve().parents[3] / "docs"
+    assert docs.is_dir(), f"找不到 docs 目录: {docs}"
+
+    offenders = []
+    scanned = 0
+    for path in docs.rglob("*.md"):
+        if "archive" in path.parts:
+            continue
+        scanned += 1
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            # 跳过**引用式说明**：修正记录本身必须引用那条死命令才说得清。
+            # 约定用 Markdown 引用块（行首 >）写这类更正 —— 引用块不会被执行，
+            # 也不可能被当成"照着做的步骤"。
+            if line.lstrip().startswith(">"):
+                continue
+            if any(mark in line for mark in ("已迁出", "已失效", "跑不通", "更正", "已随")):
+                continue
+            for pkg in _MIGRATED_PACKAGES:
+                needle = f"python -m omnicrawler.{pkg}"
+                if needle in line:
+                    offenders.append(f"{path.relative_to(docs)}:{lineno}: {needle}")
+
+    assert scanned >= 10, f"只扫了 {scanned} 个文档 —— 路径推算可能失效"
+    assert not offenders, (
+        "这些文档教用户运行**已迁出宿主**的模块（会直接 ModuleNotFoundError）：\n"
+        + "\n".join(offenders)
+    )
