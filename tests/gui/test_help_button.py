@@ -109,10 +109,19 @@ class TestFieldSpecs:
     """Verify all field specs follow the 8-element unified structure."""
 
     def test_all_required_fields(self) -> None:
-        from omnicrawler.services.field_spec import FIELD_SPECS
+        # ★ 2026-12-01：`FIELD_SPECS` 不再是文案真源（两套并行帮助系统已收敛，
+        #   文案真源是 `help_registry`，`field_spec` 只做投影）。它现在是**默认空的
+        #   测试注入覆盖表** —— 继续遍历它会**恒真**（0 项 = 全部通过），是假守卫。
+        #   改为遍历真实注册的字段 ID，验证投影出的八段都非空。
+        from omnicrawler.services.field_spec import all_field_ids, get_field_spec
+
         required = {"what", "why", "recommendation", "default",
                      "impact", "example", "common_errors"}
-        for field_id, spec in FIELD_SPECS.items():
+        ids = all_field_ids()
+        assert ids, "没有任何已注册字段 —— 映射表可能失效"
+        for field_id in ids:
+            spec = get_field_spec(field_id)
+            assert spec is not None, f"字段 {field_id} 取不到帮助条目"
             for attr_name in required:
                 value = getattr(spec, attr_name, "")
                 assert value, f"Field spec '{field_id}' has empty '{attr_name}'"
