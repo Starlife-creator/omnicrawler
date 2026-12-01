@@ -89,7 +89,11 @@ class ScenePanel(QWidget):
         title.setObjectName("pageTitle")
         subtitle = QLabel(_("场景 = 槽位定义 + 选择器基因。基因按适应度进化，候选可人工验收。"
                              "数据源：workspace/scene.sqlite3"))
-        subtitle.setObjectName("pageSubtitle")
+        # ★ 2026-12-01：这里原来写 "pageSubtitle" —— 全仓**只有这一处**用它，
+        # 且没有任何样式表定义过它，等于一个悬空名字（副标题按正文 14px 渲染，
+        # 而本页其它页面副标题都用 sectionSubtitle / 15px 600）。
+        # 同类语义已由全局 sectionSubtitle 承担，改用它与其它页对齐。
+        subtitle.setObjectName("sectionSubtitle")
         subtitle.setWordWrap(True)
         root.addWidget(title)
         root.addWidget(subtitle)
