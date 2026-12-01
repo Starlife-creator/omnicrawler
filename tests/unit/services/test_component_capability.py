@@ -164,3 +164,50 @@ def test_real_market_components_declare_provides() -> None:
         if not component.get("provides")
     ]
     assert not missing, f"这些组件在 catalog 里没有 provides：{missing}"
+
+
+def test_component_capability_domains_cover_every_prefix_the_market_actually_uses() -> None:
+    """登记表必须覆盖市场里**真实存在**的组件能力前缀。
+
+    2026-12-01 实测缺陷：市场的 36 个组件里有 4 个域从未登记 ——
+    sanitize.（bleach）/ diff.（deepdiff）/ detect.（filetype）/ validate.（validators）。
+
+    后果不是报错，而是**静默漏判**：
+
+    .. code-block:: text
+
+       is_component_capability("sanitize.html") -> False
+       => resolve() 把它当成「宿主 SDK 能力」，不参与组件匹配
+       => 声明需要它的插件，即使市场无组件提供，check_market() 也判绿
+
+    这与用户反馈的「OCR. 前缀没跟着更新」是同一个形状：改动时只改了显眼的一侧。
+
+    判据：market/ 快照里每个组件的 provides 前缀，都必须在
+    COMPONENT_CAPABILITY_DOMAINS 里，或者显式登记进 _CORE_ONLY_PREFIXES
+    （真有「组件提出但语义上是宿主核心」的情况时必须写明理由）。
+    """
+    import json
+    from pathlib import Path
+
+    from omnicrawler.services.component_capability import (
+        COMPONENT_CAPABILITY_DOMAINS,
+        is_component_capability,
+    )
+
+    catalog = Path(__file__).resolve().parents[3] / "market" / "catalog.json"
+    assert catalog.is_file(), f"找不到市场快照: {catalog}"
+    data = json.loads(catalog.read_text(encoding="utf-8"))
+
+    provided: set[str] = set()
+    for component in data.get("components") or []:
+        for name in component.get("provides") or []:
+            provided.add(str(name).strip().lower())
+    assert provided, "市场快照里没有任何组件 provides —— 解析路径可能失效"
+
+    unregistered = sorted(name for name in provided if not is_component_capability(name))
+    assert not unregistered, (
+        f"这些能力由组件提供，但前缀未登记为「组件式能力」：{unregistered}\n"
+        f"当前登记表：{list(COMPONENT_CAPABILITY_DOMAINS)}\n"
+        "未登记 ⇒ resolve() 会把它当成宿主核心能力、不参与组件匹配，"
+        "市场门禁因此漏判。请在 COMPONENT_CAPABILITY_DOMAINS 里补上对应前缀。"
+    )

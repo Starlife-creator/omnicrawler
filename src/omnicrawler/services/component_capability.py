@@ -54,7 +54,7 @@ from typing import Any
 #: 由宿主 SDK 提供，与组件无关 —— 拿它们去比会得出「市场里一半插件都废了」的
 #: 错误结论。
 #: ★ 2026-11-27：原来的 4 个域里有 3 个是**空的**（`pdf.` / `browser.` / `model.`
-#: 没有任何组件提供），而 16 个组件里只有 5 个真在做 OCR —— 其余 11 个
+#: 没有任何组件提供），而**当时** 16 个组件里只有 5 个真在做 OCR —— 其余 11 个
 #: （转 Markdown、表格、导出 docx/xlsx、抽取正文、解析 feed、去重、定时）
 #: 都被塞进 `ocr.` 这个**杂物抽屉**。
 #:
@@ -63,13 +63,16 @@ from typing import Any
 #: 会选中 `convert-markdown` —— 一个根本不做 OCR 的东西（CI 上真实红过）。
 #:
 #: 市场数据已于 2026-11-27 改到各自的域（用**真正的创作者钥匙**重签，见
-#: `OmniCrawler-market` 的 `2bc7199`）。本表随之从 4 项扩到 11 项。
+#: `OmniCrawler-market` 的 `2bc7199`）。本表随之从 4 项扩到 11 项，
+#: **2026-12-01 再补 4 项到 15 项**（sanitize / diff / detect / validate ——
+#: 这 4 个域一直有组件在提供，却漏登记，导致市场门禁把它们当成宿主核心能力而
+#: 静默放过；守卫见 `test_component_capability_domains_cover_every_prefix_*`）。
 #:
 #: 消费侧仍保留 `capability_slots._slot_for_capability()` 的分流
 #: （非引擎 `ocr.*` → `ocr_aux`）作为**防御**：市场数据被回滚时不至于让
 #: 一个不做 OCR 的组件抢走 OCR 槽位。
 COMPONENT_CAPABILITY_DOMAINS: tuple[str, ...] = (
-    "ocr.",        # 光学字符识别引擎（只有 5 个组件在这里）
+    "ocr.",        # 光学字符识别引擎（当前 5 个组件：paddle/rapidocr/easyocr/doctr/tesseract）
     "convert.",    # 格式转换（Markdown / 表格）
     "text.",       # 文本修复
     "doc.",        # 文档导出（docx / xlsx）
@@ -80,6 +83,24 @@ COMPONENT_CAPABILITY_DOMAINS: tuple[str, ...] = (
     "pdf.",        # 预留（当前无组件）
     "browser.",    # 预留（当前无组件）
     "model.",      # 预留（当前无组件）
+    # ★ 2026-12-01：下面 4 个是**市场里真实存在**的组件能力，但一直没登记。
+    #
+    # 上一轮把 11 个「杂物抽屉」组件从 `ocr.` 迁到各自域时，只登记了新起的
+    # 7 个域；这 4 个域**本来就有组件在提供**（见 OmniCrawler-market 的
+    # catalog：bleach / deepdiff / filetype / validators），却漏在表外。
+    #
+    # 后果不是报错，而是**静默漏判**：
+    #   is_component_capability("sanitize.html") 返回 False
+    #   ⇒ resolve() 把它当成「宿主 SDK 能力」，根本不参与组件匹配
+    #   ⇒ 一个声明需要 sanitize.html 的插件，即使市场里没有任何组件提供它，
+    #     check_market() 也判**绿**（门禁形同不存在）。
+    #
+    # 这属于「不报错、不红、只是判据悄悄变宽」的那类遗留 —— 与用户反馈的
+    # 「OCR. 前缀没跟着更新」是同一个形状：**改动时只改了显眼的一侧**。
+    "sanitize.",   # HTML 净化（bleach）
+    "diff.",       # 结构化差异（deepdiff）
+    "detect.",     # 文件类型探测（filetype）
+    "validate.",   # 格式校验（validators）
 )
 
 

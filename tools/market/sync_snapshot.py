@@ -5,10 +5,16 @@
 ``market/`` 是冻结快照，出包时打入发行版，用户开箱即可离线浏览/安装市场。本脚本
 把市场仓当前态拉进主仓，使离线快照与市场仓一致。
 
-只同步**纯元数据**，不含插件/模板载荷（与离线条约一致）：
+只同步**纯元数据**，不含插件/模板载荷（与离线条约一致）。**以 `SYNC_ITEMS` 为准**：
   - catalog.json
-  - authors/   发布者身份
-  - keys/      信任根 + 作者公钥
+  - catalog.json.sig   目录签名（缺它离线市场 fail-closed，见下方注释）
+  - authors/           发布者身份
+  - keys/              信任根 + 作者公钥
+  - components/        组件**声明**（recipe.json + 签名 + listing.md，字节在上游）
+
+★ 2026-12-01：此列表原先只写了前三项（catalog / authors / keys），实际代码还同步
+`catalog.json.sig` 与 `components/`。文档落后于实现不是笔误——它正是「缺 .sig 导致
+离线市场全灭」那次事故能被忽略掉的原因之一：照着文档核对的人不会发现少了一份。
 
 用法：
   python tools/market/sync_snapshot.py                       # 默认 ../OmniCrawler-market -> ./market
