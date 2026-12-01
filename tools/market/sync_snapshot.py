@@ -98,7 +98,20 @@ def _bump_market_pin(ref_file: Path, head: str) -> None:
 #   描述"从哪个上游拉、sha256 是多少、怎么拼"）+ 签名轨 + `listing.md`。
 #   真正的字节（wheel、模型、语言包）都在上游，本仓不托管。
 #   当前两个组件合计 4.8 KB；把它们排除会让 CI 里的「装齐」拿不到 recipe。
-SYNC_ITEMS = ("catalog.json", "authors", "keys", "components")
+#: ★ 2026-12-01：``catalog.json.sig`` 必须在列。
+#:
+#: 缺了它的后果是**离线市场彻底不可用**：``fetch_catalog_verified()`` 先取
+#: ``catalog.json`` 再取 ``catalog.json.sig``，取不到签名就 fail-closed 抛
+#: ``PermissionError("catalog.json 签名校验失败（fail-closed）")``。
+#:
+#: 现场（2026-12-01，用户装 1.2.2 便携包实测）：市场页空白 / 提示「找不到市场」。
+#: 主仓 ``market/`` 只有 catalog.json（262 KB）、没有 .sig，所以
+#: ``bundled_catalog_dir: "market"`` 这条兜底路径**从设计上就不可能成功** ——
+#: 互联网断开时既没有远程源，也没有可验签的本地快照。
+#:
+#: 为什么以前没被发现：``check_release_integrity`` 只断言 ``market/catalog.json``
+#: 存在（见该门禁第 56 行），不查签名；而在线环境下远程源成功，兜底路径从不执行。
+SYNC_ITEMS = ("catalog.json", "catalog.json.sig", "authors", "keys", "components")
 
 
 def _mirror(src: Path, dest: Path, stats: dict[str, int], *, top: bool = True) -> None:

@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ...commands.plugins_catalog import catalogs_add, catalogs_list, catalogs_remove
 from ..i18n import _
 from ..widgets.toast import ToastManager
 
@@ -39,9 +38,10 @@ _TRUST_LABEL = {
 class MarketSourcesDialog(QDialog):
     """列出 / 添加 / 移除 / 启用停用 / 调整优先级。"""
 
-    def __init__(self, config_path: Path | str, parent: Any = None) -> None:
+    def __init__(self, config_path: Path | str | None, parent: Any = None) -> None:
+        """``config_path=None`` 表示**只改应用级源**（无已保存项目时）。"""
         super().__init__(parent)
-        self._config_path = str(config_path)
+        self._config_path = str(config_path) if config_path is not None else None
         self.setWindowTitle(_("管理市场索引源"))
         self.setAccessibleName(_("管理市场索引源"))
         self.resize(720, 420)
@@ -136,10 +136,27 @@ class MarketSourcesDialog(QDialog):
             root.addWidget(note)
 
     # ── 行为 ──────────────────────────────────────────────
+    def _project_sources(self) -> list[dict[str, Any]]:
+        """项目配置里的源（兼容老配置；没有项目配置时为空表）。"""
+        if not self._config_path:
+            return []
+        from ...commands.plugins_catalog import catalogs_list as _catalogs_list
+
+        try:
+            payload, _code = _catalogs_list(config_path=self._config_path)
+        except (OSError, ValueError):
+            return []
+        return list(payload.get("sources") or [])
+
+    def _all_sources(self) -> list[dict[str, Any]]:
+        """应用级源 + 项目级源（同 URL 以应用级为准）。"""
+        from ...services.app_market_sources import load_app_sources, merge_sources
+
+        return merge_sources(load_app_sources(), self._project_sources())
+
     def reload(self) -> None:
-        payload, _code = catalogs_list(config_path=self._config_path)
         self._list.clear()
-        sources = payload.get("sources") or []
+        sources = self._all_sources()
         for source in sources:
             trust = _TRUST_LABEL.get(str(source.get("trust")), str(source.get("trust")))
             state = _("启用") if source.get("enabled") else _("停用")
@@ -157,9 +174,12 @@ class MarketSourcesDialog(QDialog):
                    if source.get("implicit") else "")
             )
             self._list.addItem(item)
+        count = len(sources)
+        scope = _("应用级（对所有项目生效）")
         self._status.setText(
-            str(payload.get("detail", ""))
-            + ("" if payload.get("explicit") else "\n" + _("提示：添加任意索引后即进入多源模式。"))
+            _("共 {0} 个索引 · {1}").format(count, scope)
+            + "\n"
+            + _("来源：应用级设置 + 当前项目配置（同 URL 以应用级为准）。")
         )
 
     def _current_url(self) -> str:
@@ -174,69 +194,70 @@ class MarketSourcesDialog(QDialog):
             ToastManager.instance().warning(message)
         self.reload()
 
+    def _persist(self, sources: list[dict[str, Any]]) -> None:
+        """写应用级源。失败要**可见**：静默失败等于用户以为改好了。"""
+        from ...services.app_market_sources import save_app_sources
+
+        try:
+            save_app_sources(sources)
+        except OSError as exc:
+            ToastManager.instance().error(_("写入市场源失败: {0}").format(exc))
+            return
+        self.reload()
+
     def _on_add(self) -> None:
         url = self._url_edit.text().strip()
         if not url:
             ToastManager.instance().info(_("请先填写索引 URL"))
             return
-        payload, code = catalogs_add(
-            config_path=self._config_path,
-            url=url,
-            kind=str(self._kind_box.currentData()),
-            priority=int(self._priority_box.value()),
-        )
-        if payload.get("status") == "ok":
-            self._url_edit.clear()
-        self._notify(payload, code)
+        kind = str(self._kind_box.currentData())
+        priority = int(self._priority_box.value())
+        sources = self._all_sources()
+        for source in sources:
+            if source["url"] == url:
+                source.update({"kind": kind, "priority": priority, "enabled": True})
+                break
+        else:
+            sources.append(
+                {"url": url, "trust": "", "kind": kind, "priority": priority, "enabled": True}
+            )
+        ToastManager.instance().success(_("已添加索引 {0}").format(url))
+        self._url_edit.clear()
+        self._persist(sources)
 
     def _on_remove(self) -> None:
         url = self._current_url()
         if not url:
             ToastManager.instance().info(_("请先选择一个索引"))
             return
-        payload, code = catalogs_remove(config_path=self._config_path, url=url)
-        self._notify(payload, code)
+        remaining = [s for s in self._all_sources() if s["url"] != url]
+        ToastManager.instance().success(_("已移除索引 {0}").format(url))
+        self._persist(remaining)
 
     def _on_toggle(self) -> None:
         url = self._current_url()
         if not url:
             ToastManager.instance().info(_("请先选择一个索引"))
             return
-        payload, _code = catalogs_list(config_path=self._config_path)
-        current = next(
-            (s for s in payload.get("sources") or [] if s.get("url") == url), None
-        )
+        sources = self._all_sources()
+        current = next((s for s in sources if s["url"] == url), None)
         if current is None:
             ToastManager.instance().warning(_("该索引已不在配置中"))
             self.reload()
             return
-        result, code = catalogs_add(
-            config_path=self._config_path,
-            url=url,
-            kind=str(current.get("kind") or "community"),
-            priority=int(current.get("priority") or 100),
-            enabled=not bool(current.get("enabled")),
-        )
-        self._notify(result, code)
+        current["enabled"] = not bool(current.get("enabled"))
+        self._persist(sources)
 
     def _on_priority(self, delta: int) -> None:
         url = self._current_url()
         if not url:
             ToastManager.instance().info(_("请先选择一个索引"))
             return
-        payload, _code = catalogs_list(config_path=self._config_path)
-        current = next(
-            (s for s in payload.get("sources") or [] if s.get("url") == url), None
-        )
+        sources = self._all_sources()
+        current = next((s for s in sources if s["url"] == url), None)
         if current is None:
             ToastManager.instance().warning(_("该索引已不在配置中"))
             self.reload()
             return
-        result, code = catalogs_add(
-            config_path=self._config_path,
-            url=url,
-            kind=str(current.get("kind") or "community"),
-            priority=max(0, int(current.get("priority") or 100) + delta),
-            enabled=bool(current.get("enabled")),
-        )
-        self._notify(result, code)
+        current["priority"] = max(0, int(current.get("priority") or 100) + delta)
+        self._persist(sources)

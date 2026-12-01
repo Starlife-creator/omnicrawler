@@ -105,6 +105,11 @@ class MarketCatalogMixin(_Base):
             # 多索引（#77 Phase 1）：配置了 catalog_url 时走逐源验签聚合；
             # 只有"未配置 catalog_url、退回内置快照"时保持单源路径。
             sources=getattr(self, "_catalog_sources", None) if self._catalog_url else None,
+            # ★ 2026-12-01：把随包内置快照的位置交给 worker，聚合路径拿它做兜底源。
+            #   没有这两个参数时 worker 只认 ../OmniCrawler-market（开发态路径），
+            #   用户机器上不存在 ⇒ 断网时市场页空白。
+            bundled_catalog_dir=getattr(self, "_bundled_catalog_dir", ""),
+            base=self._base,
         )
         self._catalog_worker.succeeded.connect(self._on_catalog_loaded)
         self._catalog_worker.failed.connect(self._on_catalog_error)

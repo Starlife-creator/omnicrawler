@@ -26,6 +26,34 @@ def render(
     QLabel, QRadioButton, QCheckBox {{ background: transparent; }}
     QLabel#muted, QLabel[role="muted"] {{ color: {tokens.muted}; }}
 
+    /* === 页面标题层级（**全局唯一真源**）===
+       2026-12-01 实测缺陷：``pageTitle`` / ``sectionSubtitle`` 这两个 objectName
+       被 login_session / market / scene_panel / component_manager / template_market /
+       identity_dialog / professional_review 等**十余处**使用，但样式只在
+       ``task_canvas.py`` 的**页面局部**样式表里定义过。
+
+       后果：除任务画布外的每一页，标题都退化成正文 14px —— 用户看到的就是
+       「页面标题和正文一样大、整页挤在一起」（2026-12-01 便携包实测反馈）。
+       局部样式表不会外溢到兄弟页面，所以这不是「某一页没写」，是**层级规则缺位**。
+
+       放在这里而不是逐页补：同名 objectName 必须对应同一层级，否则下次新增
+       页面还会再漏一次 —— 这与 ``scaled_font_px`` 作为字号唯一入口是同一条纪律。 */
+    QLabel#pageTitle {{
+        font-size: {scaled_font_px("heading", scale=scale)}px;
+        font-weight: 700;
+        color: {tokens.text};
+    }}
+    QLabel#sectionTitle {{
+        font-size: {scaled_font_px("subtitle", scale=scale)}px;
+        font-weight: 600;
+        color: {tokens.text};
+    }}
+    QLabel#sectionSubtitle {{
+        font-size: {scaled_font_px("subtitle", scale=scale)}px;
+        font-weight: 600;
+        color: {tokens.text};
+    }}
+
     /* === 全局焦点可视化（§A-18）===
        只用 Qt **实现**的伪状态与属性：`:focus-visible` 与 `outline` / `outline-offset`
        都不被 Qt 支持，原先这一整块是死规则 —— 键盘用户因此看不到焦点。

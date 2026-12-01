@@ -79,30 +79,58 @@ def _forbid_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("omnicrawler.gui.views.market_sources_dialog.MarketSourcesDialog", _boom)
 
 
-def test_missing_config_file_does_not_raise(tmp_path: Path, sources_toasts: list[str], monkeypatch) -> None:
-    """配置尚未落盘时点“管理源”只提示，不抛 FileNotFoundError 崩窗口。
+def test_missing_config_file_still_opens_dialog(tmp_path: Path, monkeypatch) -> None:
+    """配置尚未落盘时**仍然要打开**对话框（走应用级源），而不是只弹一句提示。
 
-    回归：`_open_sources_dialog` 原先只判 ``path is None``，新建项目未保存配置时
-    ``config_path`` 非空但文件不存在，对话框与命令层直接读文件 ⇒ 未捕获异常。
+    ★ 2026-12-01 行为变更（用户实测反馈）：原先这里「只提示、不开窗」，
+    用户点「管理源…」什么界面都看不到。但市场源是**应用级**配置，
+    与「有没有保存过项目」无关 —— 没有项目也应能改源。
+
+    回归方向因此**反转**：本用例从「必须提示且不刷新」改为「必须开窗」。
+    判据仍是不崩：``config_path`` 指向不存在文件时，对话框必须收到 ``None``
+    （应用级模式），而不是把坏路径传下去炸在 ``_config_path``。
     """
     from omnicrawler.gui.views.market import MarketView
 
-    _forbid_dialog(monkeypatch)
+    opened: list[Any] = []
+
+    class _FakeDialog:
+        def __init__(self, config_path: Any, parent: Any = None) -> None:
+            opened.append(config_path)
+
+        def exec(self) -> int:
+            return 0
+
+    monkeypatch.setattr(
+        "omnicrawler.gui.views.market_sources_dialog.MarketSourcesDialog", _FakeDialog
+    )
     host = _SourcesHost(tmp_path / "not-created-yet.yaml")
 
     MarketView._open_sources_dialog(host)  # type: ignore[arg-type]
 
-    assert sources_toasts, "应给出提示而不是崩掉"
-    assert host.refresh_calls == 0, "配置不存在时不应刷新"
+    assert opened == [None], "配置未落盘时应以 None 打开（应用级模式），而不是拒开"
+    assert host.refresh_calls == 1, "开窗关闭后应刷新一次"
 
 
-def test_no_config_object_does_not_raise(sources_toasts: list[str], monkeypatch) -> None:
-    """完全没有 ``_app_config`` 时同样只提示。"""
+def test_no_config_object_opens_dialog(tmp_path: Path, monkeypatch) -> None:
+    """完全没有 ``_app_config`` 时同样要打开（市场源不依赖项目）。"""
     from omnicrawler.gui.views.market import MarketView
 
-    _forbid_dialog(monkeypatch)
+    opened: list[Any] = []
+
+    class _FakeDialog:
+        def __init__(self, config_path: Any, parent: Any = None) -> None:
+            opened.append(config_path)
+
+        def exec(self) -> int:
+            return 0
+
+    monkeypatch.setattr(
+        "omnicrawler.gui.views.market_sources_dialog.MarketSourcesDialog", _FakeDialog
+    )
     host = _SourcesHost(None)
 
     MarketView._open_sources_dialog(host)  # type: ignore[arg-type]
 
-    assert sources_toasts
+    assert opened == [None]
+    assert host.refresh_calls == 1

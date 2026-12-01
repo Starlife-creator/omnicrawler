@@ -176,10 +176,18 @@ class MarketView(
             plugins_cfg = {}
         self._catalog_url: str = str(plugins_cfg.get("catalog_url", ""))
         # #77 Phase 1：多索引清单（未配置 catalogs 时由 catalog_url 派生唯一官方源）
-        self._catalog_sources: list[dict[str, Any]] = (
+        # ★ 2026-12-01：市场源是**应用级**配置（与应用绑定，不绑任务），
+        #   与项目配置里的 plugins.catalogs 合并；同 URL 以应用级优先。
+        #   这样用户换项目不必重配源，老项目配置也不会突然失效。
+        from ...services.app_market_sources import load_app_sources, merge_sources
+
+        project_sources: list[dict[str, Any]] = (
             list(app_config.plugin_catalogs)
             if app_config is not None and hasattr(app_config, "plugin_catalogs")
             else []
+        )
+        self._catalog_sources: list[dict[str, Any]] = merge_sources(
+            load_app_sources(), project_sources
         )
         self._bundled_catalog_dir: str = str(plugins_cfg.get("bundled_catalog_dir", ""))
         trust_cfg = plugins_cfg.get("trust_public_key", "")
@@ -190,20 +198,27 @@ class MarketView(
 
 
     def _open_sources_dialog(self) -> None:
-        """打开"市场索引源管理"（#77 Phase 1）；关掉后重新聚合。
+        """打开「市场索引源管理」；关掉后重新聚合。
 
-        写入路径与 CLI 完全一致（commands/plugins_catalog），GUI 不自己写 YAML。
+        ★ 2026-12-01 行为变更：**不需要先有已保存的项目配置**。
+
+        用户实测反馈（原文）：「点击管理员时，并没有弹出任何和这个市场源有关的
+        界面，而是弹出来一条提示，请配置什么什么东西。但是市场源理论上来说应该
+        和草稿不一样，它不是绑定到单个任务上的，应该和应用绑定。」
+
+        这条判断是对的。市场源决定「去哪些仓库找插件」，与「某个任务抓哪个站点」
+        无关；把它强行绑在项目配置上，导致**没存过项目就连源管理窗口都打不开**。
+
+        现在：源落应用级文件（``services/app_market_sources``），项目配置只作为
+        兼容来源参与合并。有项目时把路径一并交给对话框（老配置仍可读到）；
+        没有项目也能打开、也能改 —— 改的是应用级文件。
         """
-        config_path = getattr(self._app_config, "path", None)
-        if config_path is None:
-            ToastManager.instance().info(_("未加载项目配置，无法管理索引源"))
-            return
-        # 尚未落盘的配置（新建项目未保存）也走同一条提示：对话框与命令层都会
-        # 直接读这个文件，缺失时抛 FileNotFoundError 会变成未捕获异常崩掉整个窗口。
-        if not Path(config_path).exists():
-            ToastManager.instance().info(_("项目配置尚未保存，先保存配置后再管理索引源"))
-            return
         from .market_sources_dialog import MarketSourcesDialog
+
+        config_path = getattr(self._app_config, "path", None)
+        # 项目配置还没落盘时传 None：对话框走应用级路径，而不是直接拒开。
+        if config_path is not None and not Path(config_path).exists():
+            config_path = None
 
         dialog = MarketSourcesDialog(config_path, self)
         dialog.exec()

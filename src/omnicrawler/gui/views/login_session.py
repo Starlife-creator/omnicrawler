@@ -20,10 +20,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -143,7 +145,28 @@ class LoginSessionView(QWidget):
 
     # ── 构造 ──────────────────────────────────────────────
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # ★ 2026-12-01：整页包进 QScrollArea。
+        #
+        # 实测（offscreen，1200px 宽）：本页 sizeHint 高 **932px**，
+        # 而主窗口默认 760px、最小 520px（``main.py:222-223``）。三块 GroupBox
+        # 纵向堆叠后必然被压缩 —— 用户看到的就是「这个页面里非常挤」：
+        # 输入框被压扁、按钮贴在一起、说明文字挤成一行。
+        #
+        # 不用「缩小间距 / 缩小字号」去迁就：那会把可读性往下压，与本仓
+        # 无障碍方向（``scaled_font_px`` 跟缩放走）相反。正确解法是**给内容滚动条**，
+        # 让它在矮窗口里仍然按自然高度呈现。
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setAccessibleName(_("登录会话，可滚动"))
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(SPACING["lg"], SPACING["lg"], SPACING["lg"], SPACING["lg"])
         layout.setSpacing(SPACING["md"])
 
@@ -161,6 +184,9 @@ class LoginSessionView(QWidget):
         layout.addWidget(self._build_status_box())
         layout.addWidget(self._build_sessions_box())
         layout.addStretch(1)
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
 
     def _build_login_box(self) -> QGroupBox:
         box = QGroupBox(_("打开登录窗口"))

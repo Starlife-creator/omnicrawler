@@ -145,6 +145,9 @@ def _write_portable(
         "configs/update_trust.pub.pem": b"-----BEGIN PUBLIC KEY-----\n",
         "configs/plugin_trust.pub.pem": b"-----BEGIN PUBLIC KEY-----\n",
         "market/catalog.json": b'{"plugins": []}',
+        # ★ 2026-12-01：签名必须一起在包里。缺它 ⇒ fetch_catalog_verified
+        # fail-closed ⇒ 无网/兜底路径下市场页空白（1.2.2 便携包实测）。
+        "market/catalog.json.sig": b"c2lnbmF0dXJl",
     }
     if edition == "Full":
         model = "PP-OCRv5_server_rec"
@@ -337,7 +340,12 @@ def test_check_wheel_only_compares_when_lock_is_provided(tmp_path) -> None:
 
 @pytest.mark.parametrize(
     "missing",
-    ["configs/update_trust.pub.pem", "configs/plugin_trust.pub.pem", "market/catalog.json"],
+    [
+            "configs/update_trust.pub.pem",
+            "configs/plugin_trust.pub.pem",
+            "market/catalog.json",
+            "market/catalog.json.sig",
+        ],
 )
 def test_portable_zip_requires_trust_root_and_offline_snapshot(
     tmp_path: Path, missing: str

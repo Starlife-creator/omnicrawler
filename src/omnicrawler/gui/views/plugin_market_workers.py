@@ -35,6 +35,8 @@ class _CatalogWorker(BackgroundWorker):
         parent: QWidget | None = None,
         *,
         sources: list[dict[str, Any]] | None = None,
+        bundled_catalog_dir: str = "",
+        base: Path | None = None,
     ) -> None:
         super().__init__(parent)
         self._sources = sources
@@ -43,6 +45,9 @@ class _CatalogWorker(BackgroundWorker):
         self._trust_source = trust_source
         self._cache_root = cache_root
         self._egress = egress
+        # 随包内置快照（相对 `bundled_catalog_dir`，相对 `base` 解析）。
+        self._bundled_catalog_dir = bundled_catalog_dir
+        self._base = Path(base) if base is not None else Path.cwd()
 
     def work(self) -> dict[str, Any]:
         if self._sources:
@@ -75,10 +80,26 @@ class _CatalogWorker(BackgroundWorker):
         其余失败的源会出现在 ``sources`` 报告里（视图可提示"部分源不可用"，不静默）。
         """
         sources = list(self._sources or [])
-        if self._local_fallback.is_dir():
+        # ★ 2026-12-01 修：兜底源必须**包含随包内置快照**，不能只有开发态的
+        #   `../OmniCrawler-market`。后者只存在于维护者的工作区里；用户装的是
+        #   便携包，机器上根本没有那个兄弟目录 —— 于是断网时「全部索引都不可用」，
+        #   市场页直接空白（2026-12-01 用户实测 1.2.2 便携包就是这个现象）。
+        #
+        #   内置快照由 `bundled_catalog_dir`（默认 `market`）声明，随包分发，
+        #   带 catalog.json + catalog.json.sig + 信任根，是真正「开箱可离线浏览」
+        #   的那条路径。加在末尾：优先级最低，绝不抢占用户显式配置的源。
+        bundled = Path(str(self._bundled_catalog_dir or ""))
+        if self._bundled_catalog_dir and not bundled.is_absolute():
+            bundled = self._base / bundled
+        for candidate in (bundled, self._local_fallback):
+            if not candidate.is_dir():
+                continue
+            # 已有同路径源就不重复加（避免 aggregated 里出现两条一样的报告项）
+            if any(Path(str(s.get("url", ""))) == candidate for s in sources):
+                continue
             sources.append(
                 {
-                    "url": str(self._local_fallback),
+                    "url": str(candidate),
                     "trust": self._trust_source,
                     "kind": "curated",
                     "priority": 9999,

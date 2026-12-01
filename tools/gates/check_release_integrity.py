@@ -50,10 +50,15 @@ _PORTABLE_PLATFORM_ENTRYPOINTS: dict[str, tuple[str, ...]] = {
 # ① 更新信任根——自更新 fail-closed 的根，缺它则自更新直接禁用；
 # ② 离线市场快照——代码默认 `plugins.bundled_catalog_dir: "market"`，
 #    缺它则无网环境下市场面板没有兜底（与《优化方案》§十承诺不符）。
+# ③ 快照的**签名**——``catalog.json.sig`` 缺了等价于整个 ② 无效：
+#    `fetch_catalog_verified()` 先取 catalog.json 再取 .sig，取不到签名就
+#    fail-closed 抛 PermissionError。2026-12-01 用户装 1.2.2 便携包实测
+#    「市场页空白 / 找不到市场」正是这个原因（本清单当时只查 ②）。
 _PORTABLE_REQUIRED_DATA: tuple[str, ...] = (
     "configs/update_trust.pub.pem",
     "configs/plugin_trust.pub.pem",
     "market/catalog.json",
+    "market/catalog.json.sig",
 )
 # hicolor 图标尺寸（I1b）：与 tools/gates/check_linux_delivery.py 的同一份清单口径一致。
 _HICOLOR_ICON_SIZES: tuple[int, ...] = (16, 24, 32, 48, 64, 128, 256)
