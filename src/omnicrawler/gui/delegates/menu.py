@@ -282,6 +282,18 @@ class MenuBuilder(_BaseDelegate):
         # Help menu
         help_menu = menubar.addMenu(_("帮助(&H)"))
         assert help_menu is not None
+        # ★ 2026-12-01：把「检查更新」放进菜单栏。
+        #
+        # 此前这个动作**只在系统托盘右键菜单里**（chrome.py:86）。后果：
+        # ① 托盘不可用（部分精简桌面 / 被策略禁用）时**完全找不到入口**；
+        # ② 普通用户不会去右键托盘图标找更新，等于「有能力、没入口」。
+        # 用户的期待是「在应用内部找到更新按钮并一键更新」——那要求它出现在
+        # 主界面可见路径上，而不是托盘二级菜单。
+        update_action = QAction(_("检查更新..."), mw)
+        update_action.setToolTip(_("检查新版本，并可在应用内一键更新（不会动你的工作区数据）"))
+        update_action.triggered.connect(mw._check_for_updates)
+        help_menu.addAction(update_action)
+        help_menu.addSeparator()
         selector_help_action = QAction(_("选择器语法帮助"), mw)
         selector_help_action.triggered.connect(mw._help_dialogs.show_selector_help)
         help_menu.addAction(selector_help_action)
