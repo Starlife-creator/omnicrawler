@@ -79,3 +79,45 @@ def test_warning_text_mentions_limit_and_where_full_value_lives() -> None:
     assert "_MAX_CELL_CHARS" in source
     assert "records.jsonl" in source, "警告里没指出完整值在哪"
     assert "截断" in source
+
+
+def test_export_all_emits_the_warning_end_to_end(tmp_path) -> None:
+    """★ 核心：警告必须真的从 `export_all` 里出来 —— 不只是 `_write_rows` 数得对。
+
+    实测教训：我先前用 `run` 跑一个超长页面去验证，结果那条值被**抽取层先截断了**，
+    根本没到导出层 ⇒ 警告不出现。`_write_rows` 单测是绿的，端到端却是「看不见」。
+    这条测试直接构造一条超长记录走完整导出路径。
+    """
+    from omnicrawler.core.config import load_config
+    from omnicrawler.core.models import CrawlRequest, ExtractedRecord
+    from omnicrawler.pipeline.exporters import export_all
+    from omnicrawler.state import StateStore
+
+    config_path = tmp_path / "t.yaml"
+    config_path.write_text(
+        "project: {name: t, workspace: work}\n"
+        'source: {kind: static_html, seeds: ["https://example.com/"]}\n'
+        'http: {user_agent: "t@example.com"}\n',
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    config.workspace.mkdir(parents=True, exist_ok=True)
+    store = StateStore(config.workspace / "state.sqlite3")
+    try:
+        run_id = store.start_run("t", str(config_path))
+        oversize = "Z" * (_MAX_CELL_CHARS + 7300)
+        store.save_records(
+            run_id,
+            CrawlRequest("https://example.com/a"),
+            [ExtractedRecord("https://example.com/a", "item", {"text": oversize})],
+        )
+        result = export_all(config, store)
+    finally:
+        store.close()
+
+    warnings = " ".join(result.get("warnings") or [])
+    assert "截断" in warnings, f"端到端没出截断警告：{result.get('warnings')}"
+    assert str(_MAX_CELL_CHARS) in warnings, warnings
+    assert "records.jsonl" in warnings, "警告里没指出完整值在哪"
+    csv_path = config.workspace / "output" / "records.csv"
+    assert csv_path.is_file()
