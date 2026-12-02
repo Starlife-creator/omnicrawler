@@ -34,6 +34,38 @@ class TaskPlan:
         }
 
 
+#: 「入口不由 `source.seeds` 表达」的源类型。
+#:
+#: ★ 2026-12-03（实测）：`core/config.validate_config()` 早就放行这些，
+#: 而 `compile_task_plan()` 仍按「没有 seeds = 没有入口」判红 —— 于是：
+#:
+#:     validate  ⇒ ok=True
+#:     plan/run  ⇒ conflicts=["至少需要一个数据源入口"]
+#:
+#: 同一份配置两个命令结论相反，而用户看到的就是「校验说没问题，
+#: 一跑就报没数据源」。实测三个都中招：`file`+`local_files`、`redis`、`scrapy`。
+#:
+#: 判据：**校验与编译必须对「什么算入口」有同一个看法**。
+_SEEDLESS_KINDS = frozenset({"redis", "scrapy"})
+
+
+def _has_non_seed_entry(ir: TaskIR) -> bool:
+    """该 IR 是否有 `seeds` 之外的真实入口。
+
+    与 `core/config.validate_config()` 的 `seedless` 口径保持一致（它是校验层的唯一真源）：
+
+    - `source.kind` 是 `redis` / `scrapy` —— 它们自带入口；
+    - `source.local_files` 非空 —— `file` 类源的入口。
+
+    ★ **不看文件系统**：与校验层一致，只判形状。路径合法性由
+    `sources/local_files.declared_files()` 在真正读取时判。
+    """
+    kind = str(ir.source.get("kind") or "").strip().casefold()
+    if kind in _SEEDLESS_KINDS:
+        return True
+    local_files = ir.source.get("local_files")
+    return isinstance(local_files, list) and bool(local_files)
+
 def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | None = None) -> TaskPlan:
     config = ir.to_config()
     # 审计（W6.4）：此前 `str(item)` 会把 dict/list 变成 "{'url': ...}" 这种垃圾种子，
@@ -47,7 +79,7 @@ def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | Non
     warnings: list[str] = []
     if ir.ir_version != TASK_IR_VERSION:
         conflicts.append(f"不支持的Task IR版本: {ir.ir_version}")
-    if not seeds:
+    if not seeds and not _has_non_seed_entry(ir):
         conflicts.append("至少需要一个数据源入口")
     required = tuple(sorted(set(ir.capabilities)))
     if available_capabilities is not None:
