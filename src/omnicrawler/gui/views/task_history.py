@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...core.utils import parse_iso_utc
+from ...core.utils import localnow, parse_iso_utc
 from ..core.run_states import state_icon
 from ..core.view_base import BaseView
 from ..core.workers import JsonlLoadWorker
@@ -330,7 +330,7 @@ class TaskHistory(BaseView):
             "config_path": config_path,
             "workspace": workspace,
             "status": status,
-            "started_at": datetime.now().isoformat(),
+            "started_at": localnow(),
             "finished_at": None,
         }
 
@@ -353,7 +353,7 @@ class TaskHistory(BaseView):
         for record in self._records:
             if record.get("task_id") == task_id:
                 record["status"] = status
-                record["finished_at"] = datetime.now().isoformat()
+                record["finished_at"] = localnow()
                 break
 
         # 重写文件

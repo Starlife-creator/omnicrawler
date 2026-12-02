@@ -17,6 +17,7 @@ from ...core.field_value_source import (
     POSITION_ELEMENT_ATTR,
     position_of,
 )
+from ...core.utils import localnow
 from ...core.utils import user_agent as _user_agent
 from ...templates.template_catalog import PLACEHOLDER_RE
 from ..i18n import _
@@ -113,7 +114,8 @@ class CrawlConfig:
     task_id: str = field(default_factory=lambda: str(uuid4()))
     project_name: str = field(default_factory=lambda: f"task_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
     workspace: str = ""
-    created_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    # ★ 带偏移：不带的话，读取侧 `parse_iso_utc` 会把本地时间当成 UTC。
+    created_at: str = field(default_factory=lambda: localnow())
     task_intent: str = "auto"
     task_description: str = ""
 

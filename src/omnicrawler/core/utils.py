@@ -26,6 +26,34 @@ def utcnow() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
+def localnow() -> str:
+    """本地时区的 ISO 时间戳，**带偏移**。
+
+    ★ 为什么不用 `datetime.now().isoformat()`（2026-12-03 实测）：
+
+    那个写法产出的是 **naive** 字符串，不带任何时区信息。而本仓的
+    时间戳读取统一走 `parse_iso_utc()`（naive 按 UTC 解释），于是一个
+    UTC+8 的用户会得到 **-28800 秒** 的“已经过去多久”。
+
+    实测：
+
+        stored  = datetime.now().isoformat()        -> '2026-12-02T15:40:21'
+        elapsed = now(UTC) - parse_iso_utc(stored)  -> -28800.0 秒
+
+    影响的不只是显示：历史清理的过期边界会整体偏 8 小时，
+    而“偏多少”取决于用户在哪个时区 —— 那不是可以推测的东西。
+
+    写成带偏移的形式后：
+
+    * 存储是**无歧义**的（`+08:00` 就是 +08:00）；
+    * `parse_iso_utc()` 转换正确；
+    * 界面上的 `[:19]` 仍然显示**用户自己的墙上时间**（不变）。
+
+    用于「给用户看的时间」（任务历史、导出时间、配置创建时间）。
+    **存储层的可比较时间戳仍然用 `utcnow()`** —— 那一类要求跨机器可比。
+    """
+    return datetime.now().astimezone().isoformat()
+
 def parse_iso_utc(value: Any) -> datetime | None:
     """把 ISO 8601 时间戳解析成**带时区**的 datetime；不可解析返回 ``None``。
 
