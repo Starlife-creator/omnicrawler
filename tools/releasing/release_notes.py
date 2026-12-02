@@ -65,9 +65,12 @@ class VersionSection:
     groups: dict[str, list[str]] = field(default_factory=dict)
     #: `### English` 段的原文（不含标题行）。
     english: list[str] = field(default_factory=list)
+    #: 版本标题之后、第一个 `###` 之前的正文（本仓的版本段常有这段总述）。
+    #: ★ 2026-12-03：此前它被**静默丢弃** —— 实测「这一版集中修复了若干问题」那一整段不见了。
+    preamble: list[str] = field(default_factory=list)
 
     def has_any_change(self) -> bool:
-        return any(items for items in self.groups.values())
+        return bool(self.preamble) or any(items for items in self.groups.values())
 
 
 def classify_heading(heading: str) -> str:
@@ -106,6 +109,7 @@ def parse_version_section(changelog_text: str, version: str) -> VersionSection |
     section = VersionSection(version=version, date=date)
     current_category: str | None = None
     in_english = False
+    seen_heading = False
     buffer: list[str] = []
 
     def flush() -> None:
@@ -117,6 +121,10 @@ def parse_version_section(changelog_text: str, version: str) -> VersionSection |
 
     for raw in lines[start + 1:end]:
         if raw.startswith("### "):
+            if not seen_heading:
+                # 第一个 `###` 之前的那段总述归 preamble，不能打散到第一个分类里。
+                section.preamble = [line for line in buffer if line.strip()]
+                seen_heading = True
             flush()
             buffer = []
             heading = raw[4:].strip()
@@ -127,6 +135,11 @@ def parse_version_section(changelog_text: str, version: str) -> VersionSection |
             section.english.append(raw)
         else:
             buffer.append(raw)
+    if not seen_heading:
+        # 版本段里**没有任何 `###`**：那些内容也是变更说明，不能丢。
+        # ★ 实测：此前这种版本段返回空字符串 ⇒ 发布说明少了整段。
+        section.preamble = [line for line in buffer if line.strip()]
+        buffer = []
     flush()
 
     while section.english and not section.english[0].strip():
@@ -150,6 +163,9 @@ def render_whats_changed(section: VersionSection, *, heading_level: str = "###")
     if not section.has_any_change():
         return ""
     out: list[str] = [f"{heading_level} 本版改了什么", ""]
+    if section.preamble:
+        out.extend(section.preamble)
+        out.append("")
     for category in CATEGORY_ORDER:
         chunks = section.groups.get(category)
         if not chunks:

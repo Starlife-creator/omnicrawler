@@ -128,3 +128,80 @@ def test_categories_are_the_canonical_six() -> None:
 
     assert CATEGORY_ORDER == ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
     assert set(CATEGORY_LABELS_ZH) == set(CATEGORY_ORDER)
+
+
+# ── 解析器的三个「静默丢内容」边界 ─────────────────────
+
+
+def test_preamble_before_first_heading_is_kept() -> None:
+    """★ 版本标题后、第一个 `###` 前的总述**不能丢**。
+
+    实测：本仓的版本段常以一段总述开头。此前那段会被静默吞掉 ——
+    发布说明里少了整段背景，而没有任何提示。
+    """
+    sys.path.insert(0, str(_REPO))
+    from tools.releasing.release_notes import parse_version_section, render_whats_changed
+
+    text = (
+        "## 1.0.0 - 2026-01-01\n"
+        "\n"
+        "这一版集中修复了若干问题。\n"
+        "\n"
+        "### 修复\n"
+        "\n"
+        "- x\n"
+    )
+    section = parse_version_section(text, "1.0.0")
+    assert section is not None
+    assert section.preamble == ["这一版集中修复了若干问题。"]
+    rendered = render_whats_changed(section)
+    assert "这一版集中修复了若干问题。" in rendered
+    # 它必须排在分类之前（那是「总述」的位置）
+    assert rendered.index("这一版") < rendered.index("**修复**")
+
+
+def test_section_without_any_heading_is_not_dropped() -> None:
+    """★ 版本段里**没有任何 `###`** 时，那些内容也是变更说明，不能返回空串。
+
+    实测：此前这种版本段 `has_any_change()` 为 False、渲染结果为空字符串 ⇒
+    发布说明少了整段，而门禁只说「缺英文段」。
+    """
+    sys.path.insert(0, str(_REPO))
+    from tools.releasing.release_notes import parse_version_section, render_whats_changed
+
+    text = "## 1.0.0 - 2026-01-01\n\n- 修了一个很重要的 bug\n- 又修了一个\n"
+    section = parse_version_section(text, "1.0.0")
+    assert section is not None
+    assert section.has_any_change() is True, "没有 ### 就当成「没改动」是错的"
+    rendered = render_whats_changed(section)
+    assert "修了一个很重要的 bug" in rendered
+    assert "又修了一个" in rendered
+
+
+def test_crlf_changelog_parses_identically() -> None:
+    """★ 行尾不影响解析 —— 本仓 CHANGELOG 是 LF，但别人可能用 CRLF 提交。"""
+    sys.path.insert(0, str(_REPO))
+    from tools.releasing.release_notes import parse_version_section
+
+    lf = "## 1.0.0 - 2026-01-01\n\n### 修复\n\n- x\n"
+    crlf = lf.replace("\n", "\r\n")
+    a = parse_version_section(lf, "1.0.0")
+    b = parse_version_section(crlf, "1.0.0")
+    assert a is not None and b is not None
+    assert a.groups == b.groups
+    assert a.date == b.date
+
+
+def test_first_duplicate_version_wins() -> None:
+    """重复版本段取第一个 —— 与 `check_changelog_released` 的口径一致。"""
+    sys.path.insert(0, str(_REPO))
+    from tools.releasing.release_notes import parse_version_section
+
+    text = (
+        "## 1.0.0 - 2026-01-01\n\n### 修复\n\n- first\n\n"
+        "## 1.0.0 - 2026-02-02\n\n### 修复\n\n- second\n"
+    )
+    section = parse_version_section(text, "1.0.0")
+    assert section is not None
+    assert section.date == "2026-01-01"
+    assert "first" in "\n".join(section.groups["Fixed"])
