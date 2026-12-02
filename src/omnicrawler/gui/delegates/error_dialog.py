@@ -50,15 +50,40 @@ class ErrorDialogHelper(_BaseDelegate):
         msg.exec()
 
     def redact_error(self, text: str) -> str:
-        """Redact sensitive information from error text."""
-        text = re.sub(r'https?://[^\s\'"<>]+', lambda m: re.sub(r'(https?://)[^/\s\'"<>]+', r'\1[REDACTED]', m.group(0)), text)
-        # S3.1.14：只替换凭据上下文（key=/token=/password= 等后的参数值），
-        # 普通句子中的问号不再被误伤
+        """脱敏错误文本（这份文本会被用户复制发给别人）。
+
+        ★★ 2026-12-03（实测）：凭据正则原来要求参数名**完全等于**
+        那几个词（`[?&](?:key|token|...)[=:]`），于是真实世界最常见的几种形态**全部漏掉**：
+
+            ?api_key=sk-...        → 未遮
+            ?access_token=sk-...   → 未遮
+            ?client_secret=sk-...  → 未遮
+            ?x-api-key=sk-...      → 未遮
+            ?token=...             → 遮了（只有完全命中的才遮）
+
+        ★ 而这份文本**正是用户会复制去发给他人的**（「复制错误详情」按钮）——
+        漏掉的就是真往外发的。
+
+        修法只动**参数名的匹配方式**（改成子串匹配）。
+
+        ★ 主机仍然整体遮掉 —— 不把既有的严格度放宽。
+        这里与日志路径（保留主机、`<redacted>` 标记）故意保持不同：
+        错误报告是要发给**他人**的，主机也不应带出去。
+        """
         text = re.sub(
-            r'([?&](?:key|token|secret|password|passwd|signature|credential|auth|session|cookie)[=:])([^&\s\'"<>]*)',
-            r'\1[REDACTED]',
+            r'https?://[^\s\'"<>]+',
+            lambda m: re.sub(r'(https?://)[^/\s\'"<>]+', r'\1[REDACTED]', m.group(0)),
             text,
-            flags=re.I,
+        )
+        # S3.1.14：只替换凭据上下文（普通句子里的问号不动）。
+        # ★ 2026-12-03：参数名用**子串**匹配 —— `api_key` / `access_token` / `client_secret`
+        #   / `x-api-key` 这些都得命中，而不只是完全等于 `key` / `token` / `secret`。
+        text = re.sub(
+            r"(?i)([?&][^=&\s'\"<>]*(?:key|token|secret|passwd|password|signature|sig|hmac|bearer|jwt"
+            r"|credential|auth|session|cookie)[^=&\s'\"<>]*[=:])([^&\s'\"<>]*)"
+            r"",
+            lambda m: m.group(1) + "[REDACTED]",
+            text,
         )
         text = re.sub(r'(selector[=:]\s*["\'])([^"\']+)(["\'])', r'\1[REDACTED]\3', text)
         return text
