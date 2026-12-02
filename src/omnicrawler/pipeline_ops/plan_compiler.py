@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from ..security.redaction import redact_url
 from .task_ir import TASK_IR_VERSION, TaskIR, source_domains
 
 
@@ -110,6 +111,44 @@ _REDACT_TOKENS = (
     "authorization", "bearer", "cookie",
     "密码", "口令", "密钥", "令牌", "凭据", "授权",
 )
+
+
+def redact_plan_output(value: Any) -> Any:
+    """对**应用面输出**的计划做脱敏（与算哈希用的那份同一规则）。
+
+    ★ 2026-12-03（实测）：`plan --json` 直接返回 `service.compile()`。
+    即使用户把密码写在种子 URL 里，`ir.source.seeds[0]` 与
+    `config.source.seeds[0]` 也会**原样进 stdout**（实测 3 处）。
+
+    而同一个文件在 `--output` 时已经会先脱敏再扫描、命中就拒绝写入 ——
+    **stdout 路径漏在了那一步前面**。两条路径应该同一个安全级别。
+
+    不在这里另写规则：直接复用算哈希时的那份脱敏（`_redact_for_hash`），
+    否则「哪些 key 算敏感」会漂成两份。
+    """
+    return _redact_plan_value(value)
+
+
+def _redact_plan_value(value: Any) -> Any:
+    """递归脱敏计划值：字典按 **key 名**，字符串按 **URL 内嵌凭据**。
+
+    ★ 两层都必须有（实测发现）：
+
+    * 只按 key 名脱敏 ⇒ `seeds: ["https://u:pass@h"]` 照样漏（`seeds` 不是敏感 key）；
+    * 只按 URL 脱敏 ⇒ `password: "xxx"` 这类非 URL 的敏感值照样漏。
+    """
+    if isinstance(value, Mapping):
+        return {
+            key: ("<redacted>" if any(token in str(key).casefold() for token in _REDACT_TOKENS) else _redact_plan_value(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_plan_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_plan_value(item) for item in value)
+    if isinstance(value, str):
+        return redact_url(value)
+    return value
 
 
 def _redact_for_hash(value: Any) -> Any:

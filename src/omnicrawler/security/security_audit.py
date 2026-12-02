@@ -26,6 +26,25 @@ _KEY_PATTERN = re.compile(
 _PROXY_CREDENTIAL_PATTERN = re.compile(r"\b[^\s:/@'\"]+:[^\s/@'\"]+@[^\s/]+")
 
 
+#: 脱敏占位符（我们自己写出去的那个）。
+#:
+#: ★ 2026-12-03（实测）：扫描器不认它 ⇒ **已经脱敏的文本被判成明文凭据**。
+#:
+#:     scan_config_text('seeds: ["https://alice:<redacted>@h:1/x"]')  ->  ok=False
+#:
+#: 后果不是多报一条：`plan --output` 的流程是「先脱敏 → 再扫描 →
+#: 命中就拒绝写入」，于是**脱敏得越干净，越写不出去**：
+#: 用户无论如何都导不出这份计划，而错误信息只说「含明文凭据」。
+#:
+#: 判据：**扫描器必须与脱敏器对齐**—— 脱敏器产出的占位符，扫描器就得认得。
+_REDACTION_PLACEHOLDER = "<redacted>"
+
+
+def _mask_redaction_placeholders(line: str) -> str:
+    """把脱敏占位符遮掉，免得它被当成密码。"""
+    return line.replace(_REDACTION_PLACEHOLDER, " " * len(_REDACTION_PLACEHOLDER))
+
+
 def _mask_sealed_references(line: str) -> str:
     """把 `secret://...` 引用替换成等长占位，避免引用串里的字样被当成凭据。
 
@@ -58,7 +77,7 @@ def _scan_text(text: str) -> list[dict[str, Any]]:
     """扫描配置文本中的明文凭据（跳过 secret:// 引用、${} 变量与 <redacted>）。"""
     findings: list[dict[str, Any]] = []
     for line_number, line in enumerate(text.splitlines(), 1):
-        masked = _mask_sealed_references(line)
+        masked = _mask_redaction_placeholders(_mask_sealed_references(line))
         for match in _KEY_PATTERN.finditer(masked):
             value = match.group(2).strip().strip("'\"")
             if not value or _only_placeholder(value) or value.startswith(("${", "<redacted")):
