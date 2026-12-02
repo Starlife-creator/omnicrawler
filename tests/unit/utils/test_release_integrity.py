@@ -441,3 +441,80 @@ def test_changelog_gate_accepts_a_fully_folded_file(tmp_path: Path) -> None:
     )
 
     assert check_changelog_released(root, "0.15.0") == []
+
+
+def test_runtime_manifest_symlink_entries_are_accepted(tmp_path: Path) -> None:
+    """RUNTIME-MANIFEST 里的符号链接条目（`symlink:<sha256>`）必须被门禁接受。
+
+    2026-12-02 macOS 1.2.5 构建实测失败：
+
+    .. code-block:: text
+
+       Release integrity check failed:
+       - invalid runtime manifest SHA-256:
+           OmniCrawler.app/Contents/Frameworks/PySide6/Qt/lib/QtCore.framework/QtCore
+
+    根因是**写入端与校验端口径不一致**：
+
+    - `runtime_manifest._entry_for()` 对符号链接记 `symlink:<链接目标 sha256>`，
+      且 `bytes` 记的是**链接目标字符串长度**（与 tar 归档里的形态一致）；
+    - `check_release_integrity` 的 `_SHA256_PATTERN` 只接受纯 64 位十六进制。
+
+    两边对不上 ⇒「产物是好的、门禁说它坏」。macOS `.app` 必然含 symlink
+    （Qt framework、`python3.13` 等），所以只要构建走 tar（`hdiutil` 失败会回退）
+    就必然红。
+
+    判据：构造一个含 symlink 条目（及正确 manifest）的 tar.gz，
+    门禁**不得**报任何 runtime manifest 格式/大小错。
+    """
+    import hashlib
+    import io
+    import json
+    import tarfile
+
+    from omnicrawler.core.runtime_manifest import _SYMLINK_TAG
+    from tools.gates.check_release_integrity import check_portable_tar
+
+    buffer = io.BytesIO()
+    link_target = b"QtCore.real"
+    payload = {
+        "OmniCrawler.app/Contents/MacOS/OmniCrawler": b"bin",
+        "OmniCrawler.app/Contents/Frameworks/QtCore.real": b"framework",
+    }
+    files = {
+        name: {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        for name, data in payload.items()
+    }
+    files["OmniCrawler.app/Contents/Frameworks/QtCore"] = {
+        "sha256": _SYMLINK_TAG + hashlib.sha256(link_target).hexdigest(),
+        "bytes": len(link_target),
+        "link": True,
+    }
+
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, data in payload.items():
+            info = tarfile.TarInfo(f"OmniCrawler/{name}")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        link = tarfile.TarInfo("OmniCrawler/OmniCrawler.app/Contents/Frameworks/QtCore")
+        link.type = tarfile.SYMTYPE
+        link.linkname = link_target.decode()
+        archive.addfile(link)
+        manifest = json.dumps(
+            {"format": 1, "files": files}, ensure_ascii=False, indent=2
+        ).encode()
+        info = tarfile.TarInfo("OmniCrawler/RUNTIME-MANIFEST.json")
+        info.size = len(manifest)
+        archive.addfile(info, io.BytesIO(manifest))
+
+    path = tmp_path / "OmniCrawler-1.2.5-macOS-Portable-Standard.tar.gz"
+    path.write_bytes(buffer.getvalue())
+
+    errors = check_portable_tar(path, verify_payloads=True)
+    manifest_errors = [
+        e for e in errors if "runtime manifest" in e and ("SHA-256" in e or "size mismatch" in e)
+    ]
+    assert not manifest_errors, (
+        "符号链接条目被判成非法 —— 写入端与校验端口径又不一致了：\n"
+        + "\n".join(manifest_errors)
+    )

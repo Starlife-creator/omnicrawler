@@ -28,6 +28,20 @@ MAX_PORTABLE_ENTRIES = 100_000
 MAX_PORTABLE_EXPANDED_BYTES = 20 * 1024**3
 MAX_PORTABLE_MANIFEST_BYTES = 16 * 1024**2
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}", re.IGNORECASE)
+
+#: `runtime_manifest._entry_for()` 给符号链接记录的 sha256 形态：
+#: `symlink:<链接目标字符串的 sha256>`。
+#:
+#: ★ 2026-12-02：**门禁此前不认识这个前缀**，只接受纯 64 位十六进制，于是
+#: macOS 构建一旦走 tar（`hdiutil` 失败回退，或直接产 tar.gz）就必然判红：
+#:
+#:     Release integrity check failed:
+#:     - invalid runtime manifest SHA-256: OmniCrawler.app/Contents/Frameworks/PySide6/Qt/lib/QtCore.framework/QtCore
+#:
+#: 写入端与校验端的口径必须一致，否则「产物是好的、门禁说它坏」。
+#: 只放宽**格式**识别，不放宽语义：`symlink:` 后面仍必须是 64 位十六进制，
+#: 且该条目必须确实是归档里的符号链接（下方逐条核对）。
+_SYMLINK_SHA_PREFIX = "symlink:"
 _WINDOWS_RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{number}" for number in range(1, 10)),
@@ -992,12 +1006,33 @@ def _check_portable_archive(
                 ):
                     errors.append(f"invalid runtime manifest size: {raw_name}")
                     continue
-                if not isinstance(expected_hash, str) or not _SHA256_PATTERN.fullmatch(expected_hash):
+                # 符号链接条目：写入端记 `symlink:<64hex>`，校验端必须认这个形态。
+                # 判据仍然严格 —— 前缀之后必须是合法 64 位十六进制。
+                is_link_entry = False
+                plain_hash = expected_hash
+                if isinstance(expected_hash, str) and expected_hash.startswith(_SYMLINK_SHA_PREFIX):
+                    is_link_entry = True
+                    plain_hash = expected_hash[len(_SYMLINK_SHA_PREFIX):]
+                if not isinstance(plain_hash, str) or not _SHA256_PATTERN.fullmatch(plain_hash):
                     errors.append(f"invalid runtime manifest SHA-256: {raw_name}")
                     continue
                 entry = relative_infos.get(key)
                 if entry is None or entry.is_dir:
                     errors.append(f"runtime manifest references missing file: {raw_name}")
+                    continue
+                # 符号链接条目只对「它确实是链接」这一点做核对：
+                # tar 成员对链接记录的 size 是 0，而写入端记的是**链接目标字符串长度**，
+                # 两者本来就不是同一个量。拿 size 比会得到恒假的 mismatch。
+                if is_link_entry:
+                    if not entry.is_symlink:
+                        errors.append(
+                            f"runtime manifest marks a non-symlink as symlink: {raw_name}"
+                        )
+                    continue
+                if entry.is_symlink:
+                    errors.append(
+                        f"runtime manifest records a symlink as a regular file: {raw_name}"
+                    )
                     continue
                 if entry.size != expected_bytes:
                     errors.append(f"runtime manifest size mismatch: {raw_name}")
