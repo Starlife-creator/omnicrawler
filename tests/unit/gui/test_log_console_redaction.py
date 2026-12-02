@@ -68,3 +68,30 @@ def test_plain_text_without_sensitive_content_is_unchanged(console) -> None:
     """普通日志行不该被改动 —— 否则导出日志失去可读性。"""
     text = "处理完成：共 12 条记录"
     assert console._redact_log(text) == text
+
+
+# ── 无 scheme 的凭据（同一形态第 4 处）──────────────────────────
+
+
+def test_schemeless_userinfo_is_redacted(console) -> None:
+    r"""★导出日志的文件头写着「本日志已自动脱敏」，那就得真的脱。
+
+    实测：下面这一行原样导出 —— Python 的 `InvalidURL` 就是这个形态。
+    """
+    text = "InvalidURL: nonnumeric port: 'alice:tok_LIVE@api.example.com'"
+    out = console._redact_log(text)
+    assert "tok_LIVE" not in out, out
+    assert "alice:" not in out, out
+
+
+def test_schemeless_userinfo_does_not_swallow_host(console) -> None:
+    """★ 反向对照：主机部分不应被整个吃掉（否则日志无法排查）。"""
+    out = console._redact_log("alice:tok@api.example.com 无法解析")
+    assert "api.example.com" in out, out
+
+
+def test_schemed_url_still_masks_whole_host(console) -> None:
+    """★ 反向对照：带 scheme 的 URL 仍整体遮掉主机。"""
+    out = console._redact_log("https://alice:tok@secret-host.example/x")
+    assert "secret-host" not in out, out
+    assert "***" in out

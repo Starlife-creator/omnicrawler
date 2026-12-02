@@ -340,6 +340,21 @@ class LogConsole(QWidget):
             '?[REDACTED]',
             text,
         )
+        # ★ 2026-12-03：**无 scheme 的 `user:pass@host` 也要遮**。
+        #
+        #   上面那个正则只认 `https?://` 开头，而导出日志的文件头写着
+        #   「本日志已自动脱敏：URL 域名和查询参数…已被隐藏」。
+        #
+        #   实测：下面这一行**原样导出**：
+        #       InvalidURL: nonnumeric port: 'alice:tok_LIVE@api.example.com'
+        #
+        #   ★ 同一形态在 `security/policy.py`、`gui/delegates/error_dialog.py` 都已修过
+        #   —— 这里是**第四处**。
+        text = re.sub(
+            r"(?<![\w/:])[^\s\'\"<>@/]+@(?=[\w.-]+)",
+            "***@",
+            text,
+        )
 
         # 脱敏 CSS 选择器（在引号中或特定模式）
         text = re.sub(
