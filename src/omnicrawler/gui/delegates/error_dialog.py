@@ -75,6 +75,23 @@ class ErrorDialogHelper(_BaseDelegate):
             lambda m: re.sub(r'(https?://)[^/\s\'"<>]+', r'\1[REDACTED]', m.group(0)),
             text,
         )
+        # ★★ 2026-12-03：**无 scheme 的 `user:pass@host` 也要遮**。
+        #
+        #   上面那个正则只认 `https?://` 开头。而真实的异常文本里，
+        #   凭据很常以**灵散形式**出现：
+        #
+        #       InvalidURL: nonnumeric port: 'alice:tok_live_9@api.example.com'
+        #       连接失败: alice:tok_live_9@api.example.com 无法解析
+        #
+        #   实测：两条都**原样输出**。而这份文本正是用户会复制去发给他人的。
+        #
+        #   ★ 同一形态在 `security/policy.py` 已经修过一次 —— 这里是第三处。
+        #   前瞻不能匹配 `//`、`/`、已有文本里的 `@`（防止越界吞掉前面的词）。
+        text = re.sub(
+            r"(?<![\w/:])[^\s\'\"<>@/]+@(?=[\w.-]+)",
+            "[REDACTED]@",
+            text,
+        )
         # S3.1.14：只替换凭据上下文（普通句子里的问号不动）。
         # ★ 2026-12-03：参数名用**子串**匹配 —— `api_key` / `access_token` / `client_secret`
         #   / `x-api-key` 这些都得命中，而不只是完全等于 `key` / `token` / `secret`。
