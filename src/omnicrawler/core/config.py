@@ -227,6 +227,19 @@ def load_config(path: str | Path) -> AppConfig:
         workspace = (root / workspace).resolve()
     config = AppConfig(config_path, root.resolve(), merged, workspace, migration_notes)
     errors, warnings = validate_config(config)
+    # ★ 2026-12-03：**迁移笔记必须进 warnings**。
+    #
+    #   此前 `migrate_config()` 返回的 notes 只存进 `AppConfig.migration_notes`，
+    #   而**全仓没有一处读它**（实测：`grep migration_notes` 只有定义与赋值两处）。
+    #   于是下面这些事情**完全不可见**：
+    #
+    #       config_version: 99        -> "configuration version 99 is newer than core version 5"
+    #       config_version: abc       -> "invalid config_version treated as version 1"
+    #       seed_urls / output 旧键被迁移  -> "seed_urls copied to source.seeds" 等
+    #
+    #   实测：`validate` / `status` / `plan` 三个命令的 stdout+stderr 里都看不到这些话。
+    #   而它们正是「为什么我的配置行为和文档不一样」的答案。
+    warnings = [*warnings, *migration_notes]
     if missing_vars:
         warnings.append(
             f"环境变量未定义已替换为空串，共 {len(missing_vars)} 个: " + "、".join(sorted(missing_vars))

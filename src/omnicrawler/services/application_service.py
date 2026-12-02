@@ -136,7 +136,10 @@ class ApplicationService:
         return {
             "ok": not errors and not plan.conflicts,
             "errors": [*errors, *plan.conflicts],
-            "warnings": [*warnings, *plan.warnings],
+            # ★ 2026-12-03：迁移笔记也得回去。此前它只进了 `AppConfig.migration_notes`，
+            #   而全仓没有一处读它 —— 于是「config_version 比本体新」这意味着什么，
+            #   用户从 `validate` 的输出里完全看不到。
+            "warnings": [*warnings, *plan.warnings, *config.migration_notes],
             "plan_hash": plan.plan_hash,
         }
 

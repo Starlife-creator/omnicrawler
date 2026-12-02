@@ -1185,7 +1185,14 @@ def _run_cleanup(args: argparse.Namespace) -> None:
 def _run_validate(args: argparse.Namespace) -> None:
     config = load_config(args.config)
     errors, warnings = validate_config(config)
-    _json({"ok": not errors, "errors": errors, "warnings": warnings, "workspace": str(config.workspace)})
+    # ★ 2026-12-03：迁移笔记得一起报。此前它只存在 `config.migration_notes`，
+    #   而全仓没有一处读 —— 「config_version 比本体新」对用户是完全隐形的。
+    _json({
+        "ok": not errors,
+        "errors": errors,
+        "warnings": [*warnings, *config.migration_notes],
+        "workspace": str(config.workspace),
+    })
     raise SystemExit(1 if errors else 0)
 
 
