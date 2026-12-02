@@ -62,6 +62,7 @@
 - [新增站点：优先模板，必要时插件](ADDING_A_SITE.md)
 - [生态观察清单](ECOSYSTEM_OBSERVATION.md)
 - [分布式与外部服务扩展](DISTRIBUTED.md)
+- [发布说明固定格式](RELEASE_NOTES_FORMAT.md)
 
 ### 安全、打包与发布
 

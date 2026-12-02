@@ -246,10 +246,21 @@ jobs:
           DIR="$RUNNER_TEMP/artifacts"
           TAG="${GITHUB_REF_NAME}"
           BODY="$DIR/RELEASE_BODY.md"
+          WHATS_DIR="$DIR/whats-changed"
+          mkdir -p "$WHATS_DIR"
+          # ★ 2026-12-03：「本版改了什么」是发布说明的第一位内容，不是附录。
+          #   此前发布说明只有下载/安装/升级/安全 —— 用户看不到改了什么。
+          #   中英双语，真源是 CHANGELOG.md；缺英文段直接让发布失败。
+          python tools/releasing/generate_release_notes.py \
+            --version "${TAG#v}" --out "$WHATS_DIR/whats-changed.md" --require-english
+          echo "── whats-changed.md ──"
+          cat "$WHATS_DIR/whats-changed.md"
           {
             echo "## OmniCrawler ${TAG}"
             echo
             echo "> 由 CI 自动构建（GitHub Actions 三平台 runner）。"
+            echo
+            cat "$WHATS_DIR/whats-changed.md"
             echo
             # ★ 2026-11-28：公开 Release **只发 Standard**（Full 停发不停建，见
             #   下方挂载阶段的排除逻辑）。此前这里写「（Standard/Full）」——

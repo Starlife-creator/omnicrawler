@@ -53,6 +53,30 @@
 每条新守卫都做了**反向断言**（装回缺口 ⇒ 必须红 ⇒ 字节级还原 ⇒ 绿）。
 过程中三次发现新守卫是**假守卫**：断言的字面串同时出现在自己写的注释里，
 于是把实现改坏它仍然绿。现已统一先剥注释再断言。
+### English
+
+Fixes for a class of problems that never fail a test and never block startup:
+
+- A "market release gate" function had **zero production callers**. ``check_market()``
+  documented itself as the gate, had an implementation and three unit tests, but an AST
+  scan over ``src/ + tools/`` found **0 calls**. Plugins declaring component capabilities
+  that no market package provides could ship anyway, and users only hit
+  ``ModuleNotFoundError`` at runtime. It is now wired into the market gate.
+- **Four component capability domains were never registered**
+  (``sanitize.`` / ``diff.`` / ``detect.`` / ``validate.``), so packages providing them
+  were silently treated as host built-ins and skipped the matching gate.
+- **Which download channels skip verification was never shown to users.**
+  ``asset_trust.unverified_assets()`` promised this in its docstring but had no callers;
+  the market-source dialog now labels those channels.
+- **Two dialogs were oversized by their own content** on open (626px vs 480 declared,
+  1000px vs 720 declared), pushing the buttons off small screens.
+- **Two parallel help systems were merged.** ``field_spec`` and ``help_registry`` each
+  carried their own copy of the text and had drifted in three places (concurrency 2 vs 4,
+  timeout 30 vs 25, extensions 4 vs 7). Both now project from ``help_registry``.
+- **Docs told users to run modules that no longer exist** — six
+  ``python -m omnicrawler.convertx ...`` commands in the agent-facing section, all failing.
+- Assorted stale comments (command counts, component counts) corrected.
+
 ## 1.2.4 - 2026-12-01
 
 ### 修复（应用内更新这条链走通了）
