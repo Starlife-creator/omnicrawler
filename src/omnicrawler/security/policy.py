@@ -21,6 +21,39 @@ from ..core.errors import PolicyBlockedError, ResponseTooLargeError
 LOGGER = logging.getLogger(__name__)
 
 
+#: URL 里的 userinfo（`scheme://user:pass@host` 那一段）。
+_USERINFO = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)(?P<userinfo>[^/\s@]+@)")
+
+
+def _redact_exception_text(text: str) -> str:
+    """把异常消息里可能出现的**凭据**换掉。
+
+    ★ 2026-12-03（实测）：主机部分在日志里早已脱敏（`https://alice:<redacted>@host`），
+    但 `detail` 直接拿了 `str(exc)` —— 而异常消息里常带着原始 URL 的一段。实测：
+
+        InvalidURL: nonnumeric port: 'tok_ABCDEF123456'
+
+    这一行同时进了 **WARNING 日志** 和 **审计事件**（后者是 append-only）。
+    判据：审计记录里不得出现凭据 —— 能定位来源就够了，不需要密码。
+    """
+    # userinfo：整段丢掉（与 `redact_url_for_audit` 同一取舍：连用户名也不留）。
+    text = _USERINFO.sub(lambda m: m.group("scheme") + "<redacted>@", text)
+    # ★ 带 scheme 的形式挡不住**真实形态**。实测异常消息长这样：
+    #
+    #     InvalidURL: nonnumeric port: 'tok_ABCDEF123456@nonexistent.invalid'
+    #
+    # —— 没有 `scheme://` 前缀，凭据裸落在引号里。所以还得挡「不带 scheme 的 userinfo」：
+    # 只要看到 `密码@主机` 这种形状（`@` 前面是一串不含空白/引号的字符），
+    # 就把 `@` 前面那一段换掉。
+    text = re.sub(r"(?<![\w/:])[^\s\x22\x27<>@/]+@(?=[\w.-]+)", "<redacted>@", text)
+    # 常见凭据字段：`token=...` / `api_key=...` / `password=...` 这类形式。
+    return re.sub(
+        r"(?i)\b(token|api[_-]?key|password|passwd|secret|authorization)\b\s*[=:]\s*\S+",
+        r"\1=<redacted>",
+        text,
+    )
+
+
 def classify_robots_error(exc: Exception) -> tuple[str, str]:
     """A-P2-7：把 robots.txt 加载异常拆成可诊断的错误类型。
 
@@ -31,14 +64,14 @@ def classify_robots_error(exc: Exception) -> tuple[str, str]:
         return "http", f"HTTP {exc.code}"
     reason = getattr(exc, "reason", exc)
     if isinstance(exc, socket.gaierror) or isinstance(reason, socket.gaierror):
-        return "dns", f"DNS 解析失败: {reason}"
+        return "dns", _redact_exception_text(f"DNS 解析失败: {reason}")
     if isinstance(exc, (socket.timeout, TimeoutError)) or isinstance(reason, (socket.timeout, TimeoutError)):
-        return "timeout", f"请求超时: {reason}"
+        return "timeout", _redact_exception_text(f"请求超时: {reason}")
     if isinstance(exc, ResponseTooLargeError):
-        return "too_large", str(exc)
+        return "too_large", _redact_exception_text(str(exc))
     if isinstance(exc, ValueError):
-        return "parse", f"robots.txt 解析失败: {exc}"
-    return "other", f"{type(exc).__name__}: {exc}"
+        return "parse", _redact_exception_text(f"robots.txt 解析失败: {exc}")
+    return "other", _redact_exception_text(f"{type(exc).__name__}: {exc}")
 
 
 # ── A-P3-1：无界内存表容量上限（FIFO 淘汰最旧条目），防止海量域名 / 循环键撑大堆。 ──
