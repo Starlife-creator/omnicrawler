@@ -1637,7 +1637,21 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        configure_logging(args.log_level, log_format="text")
+        # ★ 2026-12-03：`privacy/redact_enabled` 这个开关之前**没有任何消费者**（实测：
+        #   全仓只有它自己的 getter/setter 和两条测试）。而 `PRIVACY.md` §5 已经对用户
+        #   承诺它控制「日志与错误对话框中的 URL / 凭据参数脱敏」。开关不接线 = 承诺无效。
+        # ★ 读设置失败不能阻断启动（QSettings 在沙箱环境下可能拒绝读），
+        #   且失败时必须回到**脱敏开启** —— 这个开关的安全侧就是 True。
+        try:
+            redact_query = bool(AppSettings.instance().privacy_redact_enabled)
+        except Exception:  # noqa: BLE001 - 读不到设置不该让 GUI 起不来
+            logging.getLogger(__name__).warning(
+                _("读取隐私脱敏开关失败，按「开启」处理"), exc_info=True
+            )
+            redact_query = True
+        configure_logging(
+            args.log_level, log_format="text", redact_query=redact_query,
+        )
 
         # 便携设置重定向不再使用 QSettings.setDefaultFormat/setPath：
         # 已证实对 QSettings(org, app) 构造在 Windows 上无效（仍落注册表）。
