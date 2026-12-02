@@ -54,6 +54,11 @@ from ..core.workers import ROWS_PER_PAGE, CsvIndexWorker, JsonlSearchWorker
 from ..design_system import repolish_widget
 from ..i18n import _
 
+#: 证据缓存上限。每条是一整条记录的证据 JSON（含字段来源与质量分），
+#: 而 `record_id` 带 run_id ⇒ 每跑一次任务就全换一批。 256 条足够覆盖
+#: 「当前页反复点几条」的实际用法，同时把长时间浏览的增长封住。
+_EVIDENCE_CACHE_MAX = 256
+
 # ★ 2026-12-01：`ROWS_PER_PAGE` 原先在这里和 `gui/core/workers.py` **各定义一次**
 # （都是 1000），靠一行注释「保持一致」约束。这类"两个常量 + 一句注释"的写法
 # 正是最容易腐化的形态：改了一处、忘了另一处，分页宽度与索引步长从此不一致，
@@ -721,6 +726,15 @@ class ResultTable(QWidget):
         layout.addLayout(pagination_layout)
 
         self._filepath: Path | None = None
+        # ★ 2026-12-03：证据缓存**必须有上限**。
+        #
+        #   键是 `record_id`，而 `record_id` **带 run_id**（见
+        #   `core/record_storage_identity.py`）—— 也就是说：每跑一次任务，
+        #   同一张表里的 `record_id` **全部是新的**，旧条目永远不会再命中。
+        #   用户反复查看不同 run 的结果 ⇒ 无限增长，而每条都是一整条记录的证据 JSON。
+        #
+        #   同一仓其他缓存都有上限，只有这一张漏了。保留最新的：用户正在看的
+        #   就是最近点开的那几条。
         self._evidence_cache: dict[str, dict] = {}
         self._showing_data = False
         self._selected_row_dict: dict[str, str] | None = None
@@ -1041,6 +1055,9 @@ class ResultTable(QWidget):
     def _on_evidence_found(self, record_id: str, record: dict) -> None:
         """证据查找成功回调（主线程）。"""
         self._evidence_cache[record_id] = record
+        while len(self._evidence_cache) > _EVIDENCE_CACHE_MAX:
+            # FIFO：淘汰最早写入的那条。
+            self._evidence_cache.pop(next(iter(self._evidence_cache)), None)
         self._current_evidence_record = record
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
         self._render_inspector(json.dumps(record, ensure_ascii=False, indent=2, default=str))

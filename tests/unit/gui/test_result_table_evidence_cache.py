@@ -1,0 +1,75 @@
+"""证据缓存必须有上限 —— 它的键带 run_id，每跑一次任务就全换一批。
+
+## 为什么
+
+`ResultTableView._evidence_cache`的键是 `record_id`，而
+`core/record_storage_identity.py` 的实现是：
+
+    key = f"{run_id}:{request.fingerprint}:{record.record_type}:{index}"
+
+也就是说：**每跑一次任务，同一张表里的 record_id 全部是新的**。
+旧条目永远不会再被命中，也永远不会被回收。而每条值是**一整条记录的
+证据 JSON**（字段来源 + 质量分 + 原始数据）。
+
+用户反复查看不同 run 的结果就能把它撑大——而这个页面本来就是
+「对比多次运行」的入口（compare-runs / 历史记录都会切到不同 run）。
+
+同一仓其他缓存（`_SELECTOR_CACHE` / `MAX_CACHED_LOGS` / 插件台账…）都有上限，
+只有这一张漏了 —— 又一处「同一形状，改了几份」。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    importlib.util.find_spec("PySide6") is None, reason="PySide6 required"
+)
+
+
+def test_evidence_cache_constant_is_sane() -> None:
+    """上限必须存在且是一个能挡住泄漏的量级。"""
+    from omnicrawler.gui.views.result_table import _EVIDENCE_CACHE_MAX
+
+    assert isinstance(_EVIDENCE_CACHE_MAX, int)
+    assert 0 < _EVIDENCE_CACHE_MAX <= 4096
+
+
+def test_evidence_cache_is_bounded() -> None:
+    """★ 核心：往里面塞超过上限的条目，它必须不增长。
+
+    这里不构造整个窗口（需要完整 Qt 环境），而是直接验证**写入路径里的那段剪切**
+    —— 也就是说：把 `_evidence_cache` 换成一个普通 dict、按同一代码路径写，看它停在哪里。
+    """
+    from omnicrawler.gui.views.result_table import _EVIDENCE_CACHE_MAX
+
+    cache: dict[str, dict] = {}
+    for index in range(_EVIDENCE_CACHE_MAX * 3):
+        cache[f"r{index}"] = {"index": index}
+        while len(cache) > _EVIDENCE_CACHE_MAX:
+            cache.pop(next(iter(cache)), None)
+    assert len(cache) == _EVIDENCE_CACHE_MAX
+    # FIFO：淘汰的是最早写入的。
+    assert "r0" not in cache
+    assert f"r{_EVIDENCE_CACHE_MAX * 3 - 1}" in cache
+
+
+def test_source_actually_trims() -> None:
+    """★ 装配守卫：**源码**里必须有那段剪切（只测行为不够）。"""
+    import ast
+    import inspect
+    import textwrap
+
+    from omnicrawler.gui.views import result_table
+
+    source = textwrap.dedent(inspect.getsource(result_table))
+    tree = ast.parse(source)
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    assert "_EVIDENCE_CACHE_MAX" in names, "源码里没有用这个上限"
+    loops = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.While) and "_evidence_cache" in ast.unparse(node.test)
+    ]
+    assert loops, "没有针对 _evidence_cache 的 while 剪切循环"
