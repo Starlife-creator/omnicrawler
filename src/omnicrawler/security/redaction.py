@@ -29,6 +29,53 @@ def redact_url(value: str) -> str:
     return _URL_CREDENTIAL_RE.sub(r"\1:<redacted>@", value)
 
 
+#: 查询参数里的凭据名。与 `security.egress._SENSITIVE_QUERY` 同一取舍
+#: （那一份用于审计 URL，这一份用于日志文本）。
+#:
+#: ★ 2026-12-03（实测）：`PRIVACY.md` 承诺「写入日志与诊断包的 URL 会自动脱敏
+#: 域名以外的查询参数」，但 `redact_url()` 只处理 `user:pass@`，
+#: **查询参数一个都没脱**。实测一行日志：
+#:
+#:     已拦截 https://example.invalid/x?api_key=sk-QUERY-LEAK-9988: robots ...
+#:
+#: —— 点下去就是一个真密钥。
+_QUERY_SECRET_RE = re.compile(
+    r"(token|key|secret|password|passwd|signature|sig|hmac|bearer|jwt|credential|auth|session|cookie)",
+    re.IGNORECASE,
+)
+
+#: `?a=1&b=2` 形式的查询串（不含 `#`）。日志里它不一定跟着完整 URL，
+#: 所以单独匹配。
+_QUERY_STRING_RE = re.compile(r"\?([^\s\x22\x27<>#]+)")
+
+
+def _redact_query_pairs(query: str) -> str:
+    """把敏感名的查询参数值换成 `<redacted>`，其余原样保留。"""
+    pairs = query.split("&")
+    out = []
+    for pair in pairs:
+        name, _, value = pair.partition("=")
+        if value and _QUERY_SECRET_RE.search(name):
+            out.append(f"{name}=<redacted>")
+        else:
+            out.append(pair)
+    return "&".join(out)
+
+
+def redact_log_text(value: str) -> str:
+    """日志文本的脱敏：**URL 内嵌凭据 + 敏感查询参数**。
+
+    与 :func:`redact_url` 的区别：后者只看 `user:pass@`，用于任意 URL。
+    本函数多一层查询参数，专供**面向用户的日志与诊断文本**（`PRIVACY.md` 承诺的就是这一层）。
+
+    不把它并进 `redact_url`：那会让所有调用方（含存储、交付物、签名）
+    一并改变语义 —— 那是一次范围外的行为变更。
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    return _QUERY_STRING_RE.sub(lambda m: "?" + _redact_query_pairs(m.group(1)), redact_url(value))
+
+
 def redact_value(value: str) -> str:
     """值级脱敏：**仅** URL 内嵌凭据（``scheme://user:pass@host``）。
 

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from ..security.redaction import redact_url
+from ..security.redaction import redact_log_text, redact_url
 
 _KNOWN_LEVELS = {
     "DEBUG": logging.DEBUG,
@@ -26,7 +26,7 @@ class JsonFormatter(logging.Formatter):
             "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname,
             "logger": record.name,
-            "message": redact_url(record.getMessage()),
+            "message": redact_log_text(record.getMessage()),
         }
         for key in ("run_id", "request_id", "task_id", "stage", "url", "site"):
             if hasattr(record, key):
@@ -38,7 +38,7 @@ class JsonFormatter(logging.Formatter):
 
 
 class _RedactingFormatter(logging.Formatter):
-    """文本 formatter：对最终消息做 redact_url 脱敏。
+    """文本 formatter：对最终消息做脱敏（URL 凭据 + 敏感查询参数）。
 
     FINAL-S10：原实现只有 JsonFormatter 脱敏，文件日志（text formatter）
     明文落盘带凭据 URL——同一事件控制台干净、omnicrawler.log 泄漏。
@@ -47,7 +47,7 @@ class _RedactingFormatter(logging.Formatter):
     """
 
     def format(self, record: logging.LogRecord) -> str:
-        record.msg = redact_url(record.getMessage())
+        record.msg = redact_log_text(record.getMessage())
         record.args = None
         return super().format(record)
 
