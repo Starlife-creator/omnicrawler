@@ -58,6 +58,7 @@ def _build_full_config() -> CrawlConfig:
         max_pages=50,
         delay=2.5,
         concurrency=8,
+        same_host=False,  # 非默认值：只有真的写进 YAML 才会读到 False
         user_agent="test-agent",
         respect_robots=False,
         fields=[FieldDef(
@@ -145,6 +146,9 @@ def test_crawl_and_http_fields_mapped(round_trip_pair):
     config, app = round_trip_pair
     assert app.raw["crawl"]["max_pages"] == config.max_pages
     assert app.raw["crawl"]["concurrency"] == config.concurrency
+    # same_host 是 help_registry 自称「最基础的安全边界之一」；它必须真的抵达
+    # `AppConfig.raw`，否则界面上的复选框只是个摆设（2026-12-03 补）。
+    assert app.raw["crawl"]["same_host"] == config.same_host
     # delay → http.delay_seconds（命名不同）
     assert app.raw["http"]["delay_seconds"] == config.delay
     assert app.raw["http"]["user_agent"] == config.user_agent
