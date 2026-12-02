@@ -527,6 +527,15 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             "seed_template_overrides", "follow_xpath",
             # FINAL-D2：站点分类器配置（categorizer.py 消费 enable_sniffing 等）
             "categorizer",
+            # ★ 2026-12-03：**本地文件入口**。`sources/local_files.py` 读它，
+            #   `validate_config()` 自己也在 `_source_has_local_files()` 里读它，
+            #   但这张白名单**漏了它** —— 于是 `preflight` 对一个完全合法的配置
+            #   报「配置段 'source' 包含未知字段 'local_files'」。
+            #
+            #   实测：`source: {kind: file, local_files: [page.html]}` → preflight warnings=1，
+            #   而同一份配置 `validate` 给 ok=True、`run` 能正常跑完。
+            #   假警告比没警告更糟：它教用户忽略这一类提醒。
+            "local_files", "local_root",
         },
     }
     for section, allowed in section_whitelist.items():
