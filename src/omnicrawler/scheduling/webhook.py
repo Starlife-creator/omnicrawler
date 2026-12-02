@@ -10,6 +10,7 @@ from typing import Any
 
 from ..core.credentials import resolve_secret_refs
 from ..fetching.http_client import build_safe_opener
+from ..fetching.retry import retry_after_seconds
 from .monitor_store import MonitorStore
 
 
@@ -52,12 +53,16 @@ def dispatch_webhooks(store: MonitorStore, rules: list[Any], egress: Any, *,
                     egress.record_response(len(raw), url=response.geturl())
             store.acknowledge(row["event_id"], target_id=target, lease_token=lease)
         except urllib.error.HTTPError as exc:
-            delay = None
-            if exc.headers is not None:
-                try:
-                    delay = min(300, max(0, float(exc.headers.get("Retry-After", ""))))
-                except ValueError:
-                    pass
+            # ★ 2026-12-03：此前这里自写了一句 `float(Retry-After)`，于是
+            #   服务商发 **HTTP-date** 形式（RFC 7231 允许的另一种）时 `float()` 抛
+            #   ValueError → `delay=None` ⇒ **静默不等**，直接重试。实测：
+            #
+            #       Retry-After: Wed, 21 Oct 2026 07:28:00 GMT  ->  ValueError
+            #
+            #   而共享的 `fetching.retry.retry_after_seconds()` 早就正确处理了两种形式。
+            #   同一件事写两份就会漂。
+            parsed = retry_after_seconds(dict(exc.headers)) if exc.headers is not None else None
+            delay = None if parsed is None else min(300.0, parsed)
             exc.close()
             store.fail(row["event_id"], target_id=target, lease_token=lease, error=f"http_{exc.code}", delay=delay,
                        permanent=400 <= exc.code < 500 and exc.code not in {408, 429})

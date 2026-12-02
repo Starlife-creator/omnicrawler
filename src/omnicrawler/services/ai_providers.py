@@ -24,6 +24,7 @@ from ..core.bounded_io import read_bounded
 from ..core.config import DEFAULTS, AppConfig
 from ..core.errors import PolicyBlockedError, TaskStoppedError
 from ..fetching.http_client import build_safe_opener
+from ..fetching.retry import retry_after_seconds
 from ..security.egress import EgressBroker
 from .ai_accounting import AIRequestAccounting
 from .ai_safety import AIBudget
@@ -325,9 +326,12 @@ class OpenAICompatibleProvider:
                     if not retryable or attempt + 1 >= AI_RETRY_ATTEMPTS:
                         raise RuntimeError(_format_http_error(self.name, exc, body)) from exc
                     delay = min(8.0, AI_RETRY_BASE_DELAY * (2 ** attempt))
-                    retry_after = exc.headers.get("Retry-After", "") if exc.headers is not None else ""
-                    if str(retry_after).isdigit():
-                        delay = min(60.0, float(retry_after))
+                    # ★ 2026-12-03：此前用 `.isdigit()` 自写判断，于是 **HTTP-date 形式**
+                    #   和**小写头名** `retry-after` 都认不出 ⇒ 静默回退到指数退避，
+                    #   忽略服务商明确要求的等待。共享 helper 两种都支持。
+                    parsed = retry_after_seconds(dict(exc.headers)) if exc.headers is not None else None
+                    if parsed is not None:
+                        delay = min(60.0, parsed)
                 finally:
                     exc.close()
             except (ssl.SSLError, TimeoutError, ConnectionError, OSError, urllib.error.URLError) as exc:
