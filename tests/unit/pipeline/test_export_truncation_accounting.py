@@ -121,3 +121,46 @@ def test_export_all_emits_the_warning_end_to_end(tmp_path) -> None:
     assert "records.jsonl" in warnings, "警告里没指出完整值在哪"
     csv_path = config.workspace / "output" / "records.csv"
     assert csv_path.is_file()
+
+
+def test_csv_and_xlsx_are_counted_separately(tmp_path) -> None:
+    """★ 同一条超长值在两个格式里各被截一次，但它**只是一个值**。
+
+    实测教训：共用一个计数器时报「2 个单元格」—— 用户会以为有两条坏数据。
+    格式不同就得分开说，否则数字本身就是错的。
+    """
+    from omnicrawler.core.config import load_config
+    from omnicrawler.core.models import CrawlRequest, ExtractedRecord
+    from omnicrawler.pipeline.exporters import export_all
+    from omnicrawler.state import StateStore
+
+    config_path = tmp_path / "t.yaml"
+    config_path.write_text(
+        "project: {name: t, workspace: work}\n"
+        'source: {kind: static_html, seeds: ["https://example.com/"]}\n'
+        'http: {user_agent: "t@example.com"}\n'
+        "outputs: {csv: true, xlsx: true}\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    config.workspace.mkdir(parents=True, exist_ok=True)
+    store = StateStore(config.workspace / "state.sqlite3")
+    try:
+        run_id = store.start_run("t", str(config_path))
+        store.save_records(
+            run_id,
+            CrawlRequest("https://example.com/a"),
+            [ExtractedRecord("https://example.com/a", "item", {"text": "Z" * 40000})],
+        )
+        result = export_all(config, store)
+    finally:
+        store.close()
+
+    warnings = [w for w in (result.get("warnings") or []) if "单元格超过" in w]
+    csv_warnings = [w for w in warnings if "CSV" in w]
+    xlsx_warnings = [w for w in warnings if "XLSX" in w]
+    assert len(csv_warnings) == 1, warnings
+    assert len(xlsx_warnings) == 1, warnings
+    # ★ 每条都必须说「1 个」，不能是 2 —— 那是把同一个值数了两遍。
+    assert "有 1 个单元格" in csv_warnings[0], csv_warnings[0]
+    assert "有 1 个单元格" in xlsx_warnings[0], xlsx_warnings[0]

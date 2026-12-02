@@ -257,8 +257,12 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
 
     files: dict[str, str] = {}
     optional_warnings: list[str] = []
-    #: 被截断的单元格总数（本次导出的所有 CSV 加总）。
-    truncated_cells = 0
+    #: 被截断的单元格数（**按格式分开计**）。
+    #:
+    #: ★ 2026-12-03：不能合用一个计数器 —— CSV 与 XLSX 写的是**同一条数据**，
+    #: 合计会把一个超长单元格报成「2 个」（实测）。
+    csv_truncated_cells = 0
+    xlsx_truncated_cells = 0
     # 交付列名冲突的告警：在产物列表就绪后统一追加（循环里只收集冲突名）
     if flat_key_collisions:
         optional_warnings.append(
@@ -338,12 +342,12 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                 values = [row.get(key, "") for key in headers]
                 for value in values:
                     if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
-                        truncated_cells += 1
+                        csv_truncated_cells += 1
                 rows_writer.writerow([safe(value) for value in values])
         files["csv"] = str(path)
         quality_path = output / "record_quality.csv"
         with quality_path.open("w", encoding="utf-8-sig", newline="") as handle:
-            truncated_cells += _write_rows(handle, quality_headers, quality_rows)
+            csv_truncated_cells += _write_rows(handle, quality_headers, quality_rows)
         files["quality_csv"] = str(quality_path)
 
 
@@ -370,12 +374,12 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     if outputs.get("csv", True):
         response_path = output / "responses.csv"
         with response_path.open("w", encoding="utf-8-sig", newline="") as handle:
-            truncated_cells += _write_rows(handle, response_headers, response_rows)
+            csv_truncated_cells += _write_rows(handle, response_headers, response_rows)
         files["responses_csv"] = str(response_path)
 
         error_path = output / "errors.csv"
         with error_path.open("w", encoding="utf-8-sig", newline="") as handle:
-            truncated_cells += _write_rows(handle, error_headers, error_rows)
+            csv_truncated_cells += _write_rows(handle, error_headers, error_rows)
         files["errors_csv"] = str(error_path)
 
     if outputs.get("xlsx", True):
@@ -416,12 +420,26 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
             sheet.append(header_cells)
             # S3.4.1 ⑦：xlsx 行上限保护（Excel 单表 1,048,576 行硬限）
             XLSX_ROW_LIMIT = 1_000_000
+            # ★ 2026-12-03：**行截断也要进 summary**。
+            #
+            #   此前这里只写 `LOGGER.warning` —— 而那个\u65e5志在 GUI 里是折叠的\uff0c
+            #   用户拿到一份少了行的 xlsx，summary 里一个字都没说。
+            #   ★ 与单元格截断同一个道理：**静默截断 = 拿到错东西**。
             if len(records) > XLSX_ROW_LIMIT:
                 LOGGER.warning(
                     "xlsx 记录数 %d 超过单表上限 %d，超出部分已截断", len(records), XLSX_ROW_LIMIT
                 )
+                optional_warnings.append(
+                    f"XLSX 表格有 {len(records) - XLSX_ROW_LIMIT} 行超过单表上限"
+                    f"（{XLSX_ROW_LIMIT} 行），已截断。"
+                    "CSV / JSONL 不受此限制，完整记录从那里取。"
+                )
             for row in records[:XLSX_ROW_LIMIT]:
-                sheet.append([_excel_cell(row.get(key, "")) for key in headers])
+                values = [row.get(key, "") for key in headers]
+                for value in values:
+                    if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
+                        xlsx_truncated_cells += 1
+                sheet.append([_excel_cell(value) for value in values])
             quality_sheet = workbook.create_sheet("质量与复核")
             quality_sheet.freeze_panes = "A2"
             quality_sheet.append(quality_headers)
@@ -538,11 +556,19 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     #   而本文件是**主交付出口**（records.csv / responses.csv / errors.csv / record_quality.csv）。
     #   实测：40000 字符的值导出后变 32700，而 summary 里一个字都没说。
     #   那是「拿到一份被静默截断的数据」。
-    if truncated_cells:
+    # ★ 按格式分开报。同一条超长值在 CSV 与 XLSX 都被截，
+    #   但它是**一个值**——报「2 个」会让人以为有两条坏数据（实测踩到）。
+    if csv_truncated_cells:
         optional_warnings.append(
-            f"导出的 CSV 有 {truncated_cells} 个单元格超过应用字符上限"
+            f"导出的 CSV 有 {csv_truncated_cells} 个单元格超过应用字符上限"
             f"（{_MAX_CELL_CHARS} 字符），内容已截断。"
             "完整内容在 records.jsonl / 断点库里；需要完整值时请从那里取。"
+        )
+    if xlsx_truncated_cells:
+        optional_warnings.append(
+            f"导出的 XLSX 有 {xlsx_truncated_cells} 个单元格超过应用字符上限"
+            f"（{_MAX_CELL_CHARS} 字符），内容已截断。"
+            "完整内容在 records.jsonl / 断点库里。"
         )
     pages_visited = len(response_rows)
     records_delivered = len(records)
