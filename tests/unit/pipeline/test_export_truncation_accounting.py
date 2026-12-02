@@ -164,3 +164,45 @@ def test_csv_and_xlsx_are_counted_separately(tmp_path) -> None:
     # ★ 每条都必须说「1 个」，不能是 2 —— 那是把同一个值数了两遍。
     assert "有 1 个单元格" in csv_warnings[0], csv_warnings[0]
     assert "有 1 个单元格" in xlsx_warnings[0], xlsx_warnings[0]
+
+
+def test_auxiliary_xlsx_sheets_are_counted_too(tmp_path) -> None:
+    """★ 辅助 sheet（质量/抓取清单/错误记录）也用 `_excel_cell`，截断同样要计。
+
+    实测盲点：只有主 sheet 计数时，辅助 sheet 里的超长值被截了却**不算**。
+    那是「同一件事只算一半」。
+    """
+    from omnicrawler.core.config import load_config
+    from omnicrawler.pipeline.exporters import export_all
+    from omnicrawler.state import StateStore
+
+    config_path = tmp_path / "t.yaml"
+    config_path.write_text(
+        "project: {name: t, workspace: work}\n"
+        'source: {kind: static_html, seeds: ["https://example.com/"]}\n'
+        'http: {user_agent: "t@example.com"}\n'
+        "outputs: {csv: false, xlsx: true}\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    config.workspace.mkdir(parents=True, exist_ok=True)
+    store = StateStore(config.workspace / "state.sqlite3")
+    try:
+        run_id = store.start_run("t", str(config_path))
+        # 直接往 responses 写一条超长 raw_path —— 它进「抓取清单」sheet
+        store.conn.execute(
+            "INSERT INTO responses(run_id, request_fingerprint, url, final_url, status_code,"
+            " content_type, size_bytes, content_sha256, raw_path, changed, elapsed_seconds, fetched_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (run_id, "fp1", "https://example.com/a", "https://example.com/a", 200,
+             "text/html", 1, "x", "P" * 40000, 0, 0.1, "2026-12-03"),
+        )
+        store.conn.commit()
+        result = export_all(config, store)
+    finally:
+        store.close()
+
+    warnings = [w for w in (result.get("warnings") or []) if "XLSX" in w and "单元格" in w]
+    assert warnings, result.get("warnings")
+    # ★ 只要这条辅助 sheet 的值被截了，就必须算进 XLSX 的计数里。
+    assert "有 1 个单元格" in warnings[0], warnings[0]

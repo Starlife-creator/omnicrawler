@@ -443,16 +443,23 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
             quality_sheet = workbook.create_sheet("质量与复核")
             quality_sheet.freeze_panes = "A2"
             quality_sheet.append(quality_headers)
-            for row in quality_rows[:XLSX_ROW_LIMIT]:
-                quality_sheet.append([_excel_cell(row.get(key)) for key in quality_headers])
             response_sheet = workbook.create_sheet("抓取清单")
             response_sheet.append(response_headers)
-            for row in response_rows[:XLSX_ROW_LIMIT]:
-                response_sheet.append([_excel_cell(row.get(key, "")) for key in response_headers])
             error_sheet = workbook.create_sheet("错误记录")
             error_sheet.append(error_headers)
-            for row in error_rows[:XLSX_ROW_LIMIT]:
-                error_sheet.append([_excel_cell(row.get(key, "")) for key in error_headers])
+            # ★ 2026-12-03：三个辅助 sheet 同样要计截断 —— 它们也用同一个 `_excel_cell`。
+            #   只给主 sheet 计数，就是「同一件事只算一半」。
+            for rows, sheet_obj, sheet_headers in (
+                (quality_rows, quality_sheet, quality_headers),
+                (response_rows, response_sheet, response_headers),
+                (error_rows, error_sheet, error_headers),
+            ):
+                for row in rows[:XLSX_ROW_LIMIT]:
+                    values = [row.get(key, "") for key in sheet_headers]
+                    for value in values:
+                        if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
+                            xlsx_truncated_cells += 1
+                    sheet_obj.append([_excel_cell(value) for value in values])
             path = output / "extraction_results.xlsx"
             try:
                 workbook.save(path)
