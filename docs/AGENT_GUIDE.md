@@ -48,7 +48,7 @@ python tools/gates/check_agent_surface.py --check    # 校验契约完整性（C
 
 - **插件信任询问**：非 TTY（脚本 / 管道）一律**自动拒绝**（`cli/_handlers.py` 的 `_cli_trust_prompter`）。
   也就是说，agent 调用不会被一个交互提示挂住 —— 但**未受信任的插件会直接加载失败**，这是预期行为。
-- **长运行命令**：`serve` / `worker` / `serve` 类命令不会返回；agent 调用时要自行设超时。
+- **长运行命令**：`serve` / `worker` 类命令不会返回；agent 调用时要自行设超时。
 
 ## 最小可用示例
 

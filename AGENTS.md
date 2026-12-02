@@ -1,7 +1,7 @@
 # AGENTS.md — 给 AI / 自动化维护者的开发时指引
 
 > 适用版本：**1.2.5** · 配置协议：v5 · 维护状态：现行
-> 骨架来自 `docs/archive/OmniCrawler-0.5.0-Agent-Prompt.md` 的 7 条原则（0.5.0 时期），按当前 1.0.2 维护。
+> 骨架来自 `docs/archive/OmniCrawler-0.5.0-Agent-Prompt.md` 的 7 条原则（0.5.0 时期），按当前 1.2.5 维护。
 > ★ 调用面（命令 / 参数 / 退出码 / stdout 形态）请看 [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md)；
 > 本文件是**开发时**的原则与纪律，两者不重复。
 >
@@ -63,12 +63,13 @@
   取首行对多行 JSON 只会得到 `{`。
 - **`--help` 现在含三段**：常用示例（clig.dev 要求 "lead with examples"）、
   退出码契约（0 成功 / 1 运行期失败 / 2 用法校验失败）、
-  按「我要干什么」分组的 55 个命令（不是按代码文件归属）。
+  按「我要干什么」分组的全部命令（不是按代码文件归属；总数以 `build_parser()` 为准，
+  不在文档里手抄，否则每加一个命令就要改一遍 —— 见 §二「成效表述」的计数纪律）。
   守卫 `tests/unit/cli/test_cli_help_surface.py` 保证「每个命令都在某个分组里」。
 
 **门禁**：
 - 本地轻量自证：`python tools/self_verify.py --set static`（清单真源 `tools/gate_registry.py`）。
-- **改代码时的秒级自检**：`python tools/fast_check.py`（约 2 秒，只查改动的文件）。
+- **改代码时的秒级自检**：`python tools/fast_check.py`（本机约 0.5 秒，只查改动的文件）。
   它是「提交前第一道闸」，**不替代** static：只做 `ast.parse` + `ruff` + 单文件 `mypy`，
   不查锚完整性、不查跨文件架构约束。用它可以在**最便宜的时机**发现语法/导入错误。
 - 三平台构建与便携冒烟留在 CI；需要本机实机验收时，证据统一写入工作区 user-test-runs，不以本地结果替代 CI 产物验收。
@@ -87,8 +88,9 @@
   **真跑每个命令一次**，看 stdout 能不能 `json.loads` —— 不做静态推断。
   需要 `--config` 的命令用「不存在的配置」测**错误路径**（那才是 agent
   最常遇到、也最容易绕过 `_json()` 输出裸文本的地方）。
-  实测：**53/55（96%）** 输出合法 JSON。
-  **2026-11-24 更正**：此前记的是「47/55（85%）、8 个跳过」——那 8 条
+  它自己会打印「自动跑了几个 / 解析成功几个 / 跳过几个」——**以那次输出为准，不在文档里手抄**
+  （手抄的比率必然漂，见 `check_doc_numbers.py` 的同一条纪律）。
+  **2026-11-24 更正**：此前记的是「47/55（85%）、8 个跳过」（当时的命令总数）——那 8 条
   （`serve` / `wizard` / `workbench` / `visual-select` / `record-actions` /
   `self-update` / `pdf` / `worker`）**实测全都能输出合法 JSON**：本工具测的是
   `<cmd> --json` 的**参数校验/前置检查**路径，不是真把命令跑起来，
@@ -152,9 +154,9 @@
   （元组粘连、import 插进括号、`_()` 位置错、变量作用域错），全部是写盘后才发现。
   这个工具在写盘前做三件事：断言锚点出现次数、替换、`ast.parse` 验证。
   失败时**文件保持原样**。
-- **分层门禁**：`python tools/self_verify.py --set syntax`（**0.6 秒**）
+- **分层门禁**：`python tools/self_verify.py --set syntax`（本机实测约 4 秒，随改动文件数变化）
   只查改动的 `.py`：`ast.parse` + ruff + 单文件 mypy。
-  `static` 要 30 秒 —— 改一行等 30 秒的实际后果是「先写下去、等门禁再说」。
+  `static` 要一分钟上下 —— 改一行等一分钟的实际后果是「先写下去、等门禁再说」。
   完整判据仍是 `--set static`；`syntax` 只是「最便宜的时机」那一层。
 - **慢测试扫描**：`python tools/qa/slow_tests.py [--path tests/unit/core] [--threshold 1.0]`
   跑一遍全量，按**用例**与**目录**两个维度汇总耗时。

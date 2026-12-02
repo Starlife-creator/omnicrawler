@@ -41,7 +41,7 @@ python -m compileall -q src tests examples
 本地自证走同一个入口——不需要读 workflow YAML 去猜该跑什么：
 
 ```bash
-python tools/self_verify.py                        # static：干净检出即可跑（约 25s）
+python tools/self_verify.py                        # static：干净检出即可跑（本机约 1 分钟，见下方说明）
 python tools/self_verify.py --set static,tests     # 追加测试套件
 python tools/self_verify.py --json evidence.json   # 写出机器可读的证据报告
 ```

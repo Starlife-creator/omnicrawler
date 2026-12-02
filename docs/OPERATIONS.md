@@ -140,7 +140,7 @@ GUI 专业模式可添加、启用和停用相同任务。SQLite 调度库用租
 
 ## 日志与事件流
 
-**当前版本（1.0.2）实际行为**：
+**当前版本（1.2.5）实际行为**：
 
 - 日志目录：便携/源码布局可移植数据根下 `logs/`；文件日志为单文件 `logs/omnicrawler.log`，5 MB × 3 份轮转；默认级别 INFO，格式由 `--log-level` 与 `--log-format text|json` 控制。
 - 文本与 JSON 两路输出都会对 URL 内嵌凭据做脱敏；`json` 格式记录 `run_id / request_id / task_id / stage / url / site` 等上下文字段（存在时）。
