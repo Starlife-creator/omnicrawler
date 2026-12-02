@@ -6,13 +6,23 @@
 
 ## Redis frontier 与锁
 
-安装 `.[distributed]` 后使用 `omnicrawler.redis_frontier.RedisFrontier`。实现提供去重入队、claim/ack/fail 和带租约的 acquire/release lock；调用方必须保存锁 token，并只释放自己的锁。
+安装 `.[distributed]` 后使用 `omnicrawler.redis_frontier.RedisFrontier`。
+
+**当前实际提供**：指纹去重入队（`push`）、出队（`pop`）、队列长度（`size`），以及带租约的
+`acquire_lock` / `release_lock`（调用方必须保存锁 token，并只释放自己的锁）。
+
+**当前不提供「至少一次」交付**：`pop()` 走 `zpopmin`，**弹出即删** ——
+worker 拿到任务之后、写回结果之前崩溃，那个任务就真的丢了：
+没有 in-flight 集合、没有租约令牌、没有可见性超时重投。
+所以 Redis 队列**不能**当作可靠队列使用；需要「不丢任务」的场景请继续用单机 SQLite frontier
+（它有 pending/blocked 状态与恢复语义）。
 
 生产要求：
 
 - Redis 启用认证、TLS、持久化和内存上限。
 - 队列 key 使用项目命名空间。
-- worker 失败后有 pending/reclaim 策略。
+- **若要用于不可丢任务的场景**：先补 in-flight 集合 + 租约 + 可见性超时重投，
+  并用真实多 worker 环境验证过崩溃重投；在此之前不要把它接进生产链路。
 - 站点级限速不能因增加 worker 被绕过。
 
 ## Scrapy worker
