@@ -40,6 +40,12 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `query/query_file/variables`：GraphQL。
 - `login`：`url/method/content_type/fields/headers`，先登录再复用 Cookie。
 - `max_messages/duration_seconds/subscribe`：流式来源的硬边界。
+- `local_files`：**本地文件入口**。`kind: file` 的真正入口，必须明确列出
+  1–1000 个文件（相对于 `local_root` 或配置文件目录）。
+  ★ **`seeds` 可以为空**：为空时回归全部 `local_files`（`sources/local_files.py` 的 `seed()`）。
+  安全约束均由 `declared_files()` 强制：不得超出配置文件目录、不得是网络共享路径、
+  不允许符号链接或目录联接。
+- `local_root`：本地文件根目录（相对于配置文件）。缺省时根就是配置文件所在目录。
 
 ## crawl
 
@@ -464,3 +470,233 @@ updates:
 `identity_fields` 默认为空，沿用既有身份规则；显式字段组成稳定业务身份，任何字段缺失都报错，避免悄悄退回内容哈希。字段列表必须非空字符串且无重复。`ignored_fields` 缺省忽略 fetched_at、updated_at、crawl_time、timestamp（字段名不区分大小写）；显式 `[]` 表示所有字段参与比较。只在完整且可比运行后判断删除，分页中断或范围不完整不会据此批量删除。比较报告保存变化类型、变化字段及复核摘要；调整身份规则后应重新建立可比基线。
 
 模板诊断基线按模板和完整页面 URL 保存，列表与详情互不比较。改变 URL 查询参数会形成新基线；历史基线只有来自同一 URL 时才复用。
+
+## 其余段（上面没展开的）
+
+> ★ 2026-12-03：下面这些段此前**一个字都没写** —— 配置里能写、代码里也真在读，
+> 但用户从文档里无从发现它存在。每条只列键与默认值，详细语义见各模块注释。
+
+## ai
+
+```yaml
+ai:
+  mode: disabled              # disabled / 显式开启后才会外发任何内容
+  default_provider: ""
+  providers: {}               # 每个提供商的 base_url / model / key_ref
+  routing: {}
+  fallback: [deterministic]
+  privacy:                    # ★ fail-closed：未显式开启即拒发
+    allow_page_text: false
+    allow_pdf_content: false
+    allow_screenshots: false
+    allow_cookies: false
+  budget:
+    max_cost: 0.0
+    max_tokens_per_request: 4096
+    log_calls: true
+    maximum_requests: 0       # 0 = 不限
+    maximum_input_characters: 0
+```
+
+## audit
+
+```yaml
+audit:
+  chain_enabled: true         # 审计事件哈希链
+  strict_chain: false         # true = 链验失败时硬失败
+  chain_path: logs/audit-chain.jsonl
+```
+
+## auth
+
+```yaml
+auth:
+  provider: ""                # 登录提供商
+  options: {}
+```
+
+## data_quality
+
+```yaml
+data_quality:
+  entity_fields: []           # 实体标识字段
+  entity_resolution:
+    aliases: {}               # 别名→标准名
+    csv: ""                   # 外部对照表
+  near_duplicate_fields: []
+  near_duplicate_hamming: 3   # 汉明距离阈值
+  near_duplicate_max_records: 5000
+```
+
+## diagnostics
+
+```yaml
+diagnostics:
+  retention_days: 30          # 诊断包保留天数
+  max_files: 500
+  max_bytes: 524288000        # 约 500 MB
+```
+
+## incremental
+
+```yaml
+incremental:
+  skip_unchanged: true        # 内容未变则跳过
+  archive_raw: true           # 保留原始响应
+```
+
+## quality
+
+```yaml
+quality:
+  normalize:                  # 数据归一化分层
+    enabled: true
+    l1_enabled: true
+    l2_enabled: true
+    l3_enabled: false         # L3 默认关闭（会改写更多值）
+    money_unit: 元
+    date_format: iso
+    strip_tracking: true
+    types: {}
+```
+
+## regression
+
+```yaml
+regression:
+  enabled: true               # 回归与页面结构基线
+  max_fixtures: 50
+```
+
+## selection
+
+```yaml
+selection:
+  topic:                      # 主题相关性过滤
+    enabled: false
+    include_any: []
+    include_all: []
+    exclude: []
+    match_on: [url, anchor, title, heading, text]
+    keep_uncertain: true      # 不确定时保留（宁漏勿杀）
+    filter_records: true
+```
+
+### 各段其余键
+
+> 以下键**代码里在读取、配置里可写**，此前文档一个字都没有。只列键名与默认值。
+
+**browser**
+
+```yaml
+browser:
+  auto_generate_api_templates: true
+  stealth_level: low
+```
+
+**crawl**
+
+```yaml
+crawl:
+  allow_write_patterns: []
+  max_requests: null（不限额）
+  wait_timeout_seconds: null（用默认等待策略）
+```
+
+**download**
+
+```yaml
+download:
+  output_dir: null（用工作区默认输出目录）
+  verified_pdf_manifest: false
+```
+
+**extract**
+
+```yaml
+extract:
+  embedded_json: null（自动兜底）
+  enrich: null
+  processor_options: null
+  scene: null
+```
+
+**http**
+
+```yaml
+http:
+  keep_alive: false
+```
+
+**incremental**
+
+```yaml
+incremental:
+  since_date: null（不设起始日期）
+```
+
+**plugins**
+
+```yaml
+plugins:
+  ast_allowed_patterns: []
+  bundled_catalog_dir: market
+  egress_policy: prompt
+  in_process_allowlist: []
+  network_daily_quota: {}
+  revocation_check: true
+  runtime_backend: auto
+  sandbox_escape: false
+  session_restart_on_error: false
+  signature_policy: strict
+  subprocess_max_concurrent: 4
+  subprocess_memory_mb: 512
+  subprocess_timeout_seconds: 30
+  trust_public_key: ""
+  trust_roots: []
+  workspace_paths: []
+```
+
+**resources**
+
+```yaml
+resources:
+  profile: balanced
+```
+
+**session**
+
+```yaml
+session:
+  bridge_to_http: true
+```
+
+**source**
+
+```yaml
+source:
+  arguments: null
+  categorizer: null
+  seed_template_overrides: null
+  spider_file: null
+```
+
+**tuning**
+
+```yaml
+tuning:
+  adaptive_audit_limit: 200
+  adaptive_cooldown_seconds: 10
+  adaptive_window: 30
+```
+
+**updates**
+
+```yaml
+updates:
+  detect_same_url_changes: true
+  keep_versions: true
+  notifications: {enabled: false, include_removed: false, webhook_url: "", webhook_token_ref: ""}
+  revisit_completed: false
+```
+
