@@ -550,6 +550,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         cfg.max_pages = self._max_pages.value()
         cfg.delay = self._delay_spin.value()
         cfg.concurrency = self._concurrency_spin.value()
+        cfg.same_host = self._same_host_chk.isChecked()
         browser_val = str(self._browser_engine_combo.currentData() or "").strip()
         if browser_val:
             browser_sec = cfg.passthrough.setdefault("browser", {})
@@ -921,6 +922,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
             self._trial_pages_spin.setMaximum(max(1, limit))
             self._delay_spin.setValue(cfg.delay)
             self._concurrency_spin.setValue(cfg.concurrency)
+            self._same_host_chk.setChecked(cfg.same_host)
             browser_cfg = cfg.passthrough.get("browser")
             browser_eng = (
                 str(browser_cfg.get("engine") or "playwright").strip()

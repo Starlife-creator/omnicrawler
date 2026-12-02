@@ -128,6 +128,14 @@ class CrawlConfig:
 
     # ---- 爬取参数 ----
     max_pages: int = 10
+    #: 限制在入口域名内（`crawl.same_host`）。
+    #:
+    #: ★ 2026-12-03：本来它只存在于 `passthrough`（GUI 不建模），于是
+    #:   「限制在同一站点」这个最基础的安全边界在界面上**根本没有入口**：
+    #:   用户既看不到它当前是开还是关，也改不了。而 help_registry 里
+    #:   已经把它写成「最基础的安全边界之一」。文案在说这件事，
+    #:   界面却没有钩子 —— 那是承诺与实现的落差。
+    same_host: bool = True
     delay: float = 1.0
     concurrency: int = 2
     resource_profile: Literal["economy", "balanced", "performance"] = "balanced"

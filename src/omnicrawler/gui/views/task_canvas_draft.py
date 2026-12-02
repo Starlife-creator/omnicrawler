@@ -139,6 +139,7 @@ class DraftAreaMixin:
     _pagination_keep_original: bool
     _delay_spin: QDoubleSpinBox
     _concurrency_spin: QSpinBox
+    _same_host_chk: QCheckBox
     _browser_engine_combo: QComboBox
     _html_parser_combo: QComboBox
     _trial_pages_spin: QSpinBox
@@ -351,6 +352,19 @@ class DraftAreaMixin:
         adv.addLayout(_form_row(_("并发数"), self._concurrency_spin, "crawl.concurrency"))
         self._concurrency_spin.setRange(1, 64)
         self._concurrency_spin.valueChanged.connect(self._on_scope_changed)
+
+        # ★ 2026-12-03：「限制在同一站点」是**最基础的安全边界**（help_registry 自己的原话），
+        #   但它之前只存在于 passthrough：界面上既看不到当前值、也改不了。
+        #   默认勾选 = 与 `core/config_defaults.py` 的 `same_host: True` 一致；
+        #   取消勾选是明确的「我要跨站」动作，不是默认行为。
+        self._same_host_chk = QCheckBox(_("限制在同一站点"))
+        self._same_host_chk.setChecked(True)
+        self._same_host_chk.toggled.connect(self._on_scope_changed)
+        same_host_row = QHBoxLayout()
+        same_host_row.addWidget(HelpTooltip("crawl.same_host"))
+        same_host_row.addWidget(self._same_host_chk)
+        same_host_row.addStretch()
+        adv.addLayout(same_host_row)
 
         # 业务界面就地能力切换（内置 / 插件 / 组件三方平等，不做集中式设置面板）
         self._browser_engine_combo = QComboBox()

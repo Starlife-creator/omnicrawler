@@ -96,6 +96,9 @@ def to_yaml(config: CrawlConfig) -> str:
     crawl = CommentedMap()
     crawl["max_pages"] = config.max_pages
     crawl["concurrency"] = config.concurrency
+    # ★ 安全边界必须写进去：不写就埋没在 passthrough 里，
+    #   用户在界面上改不了，读回来也看不出当前值。
+    crawl["same_host"] = config.same_host
     root["crawl"] = crawl
 
     # http
@@ -317,6 +320,7 @@ def from_yaml(yaml_str: str) -> CrawlConfig:
         config.max_pages = int(crawl.get("max_pages", config.max_pages))
         config.delay = float(crawl.get("delay_seconds", config.delay))
         config.concurrency = int(crawl.get("concurrency", config.concurrency))
+        config.same_host = bool(crawl.get("same_host", config.same_host))
         pagination = crawl.get("pagination")
         if isinstance(pagination, dict) and config.pagination is None:
             legacy = dict(pagination)

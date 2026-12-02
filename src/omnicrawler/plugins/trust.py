@@ -41,7 +41,41 @@ from .identity import (
 
 LOGGER = logging.getLogger(__name__)
 
-DEFAULT_TRUST_LIST = Path.home() / ".omnicrawler" / "trusted_users.json"
+
+def _default_trust_list_path() -> Path:
+    """信任列表的默认路径。
+
+    ★ 2026-12-03 修：**不能在模块导入期调 `Path.home()`**。
+
+    `Path.home()` 在无法定位主目录时抛 `RuntimeError`（不是返回空）。
+    而本模块被 `plugin_packaging` → `market_home` → `MarketView` → `MainWindow`
+    一路导入，于是**一个环境缺失项会让整个 GUI 启动不了**：
+
+        RuntimeError: Could not determine home directory.
+            at plugins/trust.py:44  <- 模块级常量
+
+    实测场景：CI runner / 容器 / 服务账号 / 测试里 `monkeypatch.delenv`。
+    它也不是安全边界（信任列表本身就是本地数据），**不该拥有阻止启动的能力**。
+
+    退化方向必须是安全的：取不到主目录 ⇒ 用当前目录下的 `.omnicrawler/`
+    （信任列表是**增信任**的白名单，读不到只会更保守；不会因为路径变了
+    而放行未授任的插件），并记一条 WARNING 说清为什么。
+    """
+    try:
+        home = Path.home()
+    except RuntimeError:
+        fallback = Path.cwd() / ".omnicrawler" / "trusted_users.json"
+        LOGGER.warning(
+            "无法定位主目录（HOME/USERPROFILE 缺失），信任列表改用当前目录：%s",
+            fallback,
+        )
+        return fallback
+    return home / ".omnicrawler" / "trusted_users.json"
+
+
+#: 默认信任列表路径。模块级常量仍然保留（便于 monkeypatch），
+#: 但计算本身已包了容错。
+DEFAULT_TRUST_LIST = _default_trust_list_path()
 
 
 class TrustLevel(Enum):
