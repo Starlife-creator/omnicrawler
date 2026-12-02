@@ -91,3 +91,56 @@ def test_registry_source_defines_the_cap() -> None:
     tree = ast.parse(source)
     names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
     assert "_PLUGIN_LEDGER_MAX_ENTRIES" in names
+
+
+# ── escape_hatch_events：只一句注释说「有上限」是不够的 ─────────
+
+def test_escape_hatch_events_are_capped() -> None:
+    """★ 2026-12-03：此前它**只有一句没用上的限制注释**，代码里没有剪切。
+
+    写入点在 `plugin_loader`：每加载一次插件（或每重试一次）append 一条，
+    于是反复重载就能把它刷成无上限。实测：500 次 append ⇒ 500 条。
+    """
+    registry = Registry()
+    for index in range(500):
+        registry.record_escape_hatch({"plugin_id": f"p{index}", "reason": "legacy_in_process"})
+    assert len(registry.escape_hatch_events) == 200
+    # 保留最新的那些（排查靠最近发生的）。
+    assert registry.escape_hatch_events[0]["plugin_id"] == "p300"
+    assert registry.escape_hatch_events[-1]["plugin_id"] == "p499"
+
+
+def test_escape_hatch_entries_are_copied_not_aliased() -> None:
+    """存进台账的应该是**副本** —— 否则调用方事后改字典会改到审计记录。"""
+    registry = Registry()
+    event = {"plugin_id": "p", "reason": "legacy_in_process"}
+    registry.record_escape_hatch(event)
+    event["reason"] = "被调用方改掉了"
+    assert registry.escape_hatch_events[0]["reason"] == "legacy_in_process"
+
+
+def test_escape_hatch_writes_go_through_the_capped_entry_point() -> None:
+    """★ 装配守卫：全仓不得再现直接 `escape_hatch_events.append(...)`。
+
+    只测行为不够 —— 新加一个直接 append 的入口就又绕过了上限。
+    """
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3] / "src" / "omnicrawler"
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "append"
+                and ast.unparse(func.value).endswith("escape_hatch_events")
+            ):
+                # `record_escape_hatch` 内部那一次 append 是合法的（它自己维持上限）。
+                if path.name != "plugin_registry.py":
+                    offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert not offenders, f"这些地方绕过了台账上限：{offenders}"

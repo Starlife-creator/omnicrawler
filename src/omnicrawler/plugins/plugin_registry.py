@@ -192,6 +192,17 @@ class Registry:
             if overflow > 0:
                 del self.plugin_errors[:overflow]
 
+    def record_escape_hatch(self, event: dict[str, Any]) -> None:
+        """追加一条逆生开关审计事件，并保持台账有限。
+
+        ★ 2026-12-03：此前 `escape_hatch_events` **只有一个没用上的限制注释** ——        代码里根本没有剪切。而它的写入点在 `plugin_loader`，        每加载一次插件就 append 一条；反复重载 / 监控器重试会不断加。        与 `plugin_errors` 同一个上限。
+        """
+        with self._error_lock:
+            self.escape_hatch_events.append(dict(event))
+            overflow = len(self.escape_hatch_events) - _PLUGIN_LEDGER_MAX_ENTRIES
+            if overflow > 0:
+                del self.escape_hatch_events[:overflow]
+
     def track_resource(self, resource: Any) -> None:
         if not any(existing is resource for existing in self._resources):
             self._resources.append(resource)

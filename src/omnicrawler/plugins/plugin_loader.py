@@ -406,7 +406,8 @@ def _load_local_plugin(
 
     # A-P2-4：逃生开关（legacy_in_process 全局回退）命中时落显著审计台账 + 横幅告警。
     if "legacy_in_process" in route.reason:
-        registry.escape_hatch_events.append({
+        # ★ 走统一入口：它会自己加锁并维持台账上限（2026-12-03）。
+        registry.record_escape_hatch({
             "plugin_id": plugin_id,
             "path": str(path),
             "backend": route.backend,
@@ -436,7 +437,7 @@ def _load_local_plugin(
             "CreatorTrusted",
         )
         if not _explicitly_trusted:
-            registry.escape_hatch_events.append({
+            registry.record_escape_hatch({
                 "plugin_id": plugin_id,
                 "path": str(path),
                 "backend": "in_process",
