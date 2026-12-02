@@ -91,6 +91,13 @@ def _flatten(prefix: str, value: Any, output: dict[str, Any]) -> None:
         output[prefix] = value
 
 
+#: 与 `services/table_io` 的 `_MAX_CELL_CHARS` 同一个限（Excel 单格 32767，留余量）。
+#: ★ 2026-12-03：主交付出口也会截断（实测 40000 → 32700），但**不计数、不警告**；
+#: 而 `table_io` 的 CSV/XLSX 写入器**两边都数并且要求告诉用户**。
+#: 同一件事在两个出口不一致，就是「导出了一份被静默截断的数据」。
+_MAX_CELL_CHARS = 32700
+
+
 def _excel_cell(value: Any) -> Any:
     """Excel 单元格安全化。
 
@@ -159,7 +166,7 @@ def export_all(config: AppConfig, state: StateStore, run_id: str | None = None) 
         return summary
 
 
-def _write_rows(handle: Any, headers: list[str], rows: list[dict[str, Any]]) -> None:
+def _write_rows(handle: Any, headers: list[str], rows: list[dict[str, Any]]) -> int:
     """按 ``headers`` 顺序写一批 dict 到 CSV（等价于 `DictWriter`，但快约 2x）。
 
     ★ 2026-11-27 实测（30k 行 × 9 列）：
@@ -176,9 +183,16 @@ def _write_rows(handle: Any, headers: list[str], rows: list[dict[str, Any]]) -> 
     """
     writer = csv.writer(handle)
     writer.writerow(headers)
-    safe = excel_safe
+    # ★ 2026-12-03：**返回被截断的单元格数**。此前这里默默 `excel_safe` 就完事，
+    #   而 `table_io` 的 CSV/XLSX 写入器两边都会数并且告诉用户。同一件事不能两个出口不一样。
+    truncated = 0
     for row in rows:
-        writer.writerow([safe(row.get(key, "")) for key in headers])
+        values = [row.get(key, "") for key in headers]
+        for value in values:
+            if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
+                truncated += 1
+        writer.writerow([excel_safe(value) for value in values])
+    return truncated
 
 
 def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
@@ -243,6 +257,8 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
 
     files: dict[str, str] = {}
     optional_warnings: list[str] = []
+    #: 被截断的单元格总数（本次导出的所有 CSV 加总）。
+    truncated_cells = 0
     # 交付列名冲突的告警：在产物列表就绪后统一追加（循环里只收集冲突名）
     if flat_key_collisions:
         optional_warnings.append(
@@ -319,11 +335,15 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
             rows_writer.writerow(headers)
             safe = excel_safe
             for row in records:
-                rows_writer.writerow([safe(row.get(key, "")) for key in headers])
+                values = [row.get(key, "") for key in headers]
+                for value in values:
+                    if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
+                        truncated_cells += 1
+                rows_writer.writerow([safe(value) for value in values])
         files["csv"] = str(path)
         quality_path = output / "record_quality.csv"
         with quality_path.open("w", encoding="utf-8-sig", newline="") as handle:
-            _write_rows(handle, quality_headers, quality_rows)
+            truncated_cells += _write_rows(handle, quality_headers, quality_rows)
         files["quality_csv"] = str(quality_path)
 
 
@@ -350,12 +370,12 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     if outputs.get("csv", True):
         response_path = output / "responses.csv"
         with response_path.open("w", encoding="utf-8-sig", newline="") as handle:
-            _write_rows(handle, response_headers, response_rows)
+            truncated_cells += _write_rows(handle, response_headers, response_rows)
         files["responses_csv"] = str(response_path)
 
         error_path = output / "errors.csv"
         with error_path.open("w", encoding="utf-8-sig", newline="") as handle:
-            _write_rows(handle, error_headers, error_rows)
+            truncated_cells += _write_rows(handle, error_headers, error_rows)
         files["errors_csv"] = str(error_path)
 
     if outputs.get("xlsx", True):
@@ -512,6 +532,18 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     # W3.2（§5.2 #6）：**「访问 N 页却只交付 M 条」必须可见**。
     # 两个数字**无条件**写进摘要（低于阈值时用户也能自己判断）；比值异常时另加一条告警，
     # 免得"只采到一点点"被当成正常完成悄悄交付。
+    # ★ 2026-12-03：被截断的单元格必须**告诉用户**。
+    #
+    #   `services/table_io` 的 CSV/XLSX 写入器两边都会数并要求告诉用户，
+    #   而本文件是**主交付出口**（records.csv / responses.csv / errors.csv / record_quality.csv）。
+    #   实测：40000 字符的值导出后变 32700，而 summary 里一个字都没说。
+    #   那是「拿到一份被静默截断的数据」。
+    if truncated_cells:
+        optional_warnings.append(
+            f"导出的 CSV 有 {truncated_cells} 个单元格超过应用字符上限"
+            f"（{_MAX_CELL_CHARS} 字符），内容已截断。"
+            "完整内容在 records.jsonl / 断点库里；需要完整值时请从那里取。"
+        )
     pages_visited = len(response_rows)
     records_delivered = len(records)
     delivery: dict[str, Any] = {
