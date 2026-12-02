@@ -100,7 +100,26 @@ _OUTPUT_HINTS = (
 
 
 def _suggest(exc: BaseException) -> str:
-    """给出可执行的下一步（与 `_print_error_hint` 同源思路）。"""
+    """给出可执行的下一步（与 `_print_error_hint` 同源思路）。
+
+    ★★ 2026-12-03：**优先用异常自带的 `suggestion`**。
+
+    `core/errors.py` 里每个 `OmniCrawlError` 子类都已经声明了自己的
+    `suggestion` 与 `retryable`（如 `ConfigParseError` ⇒「请检查 YAML 缩进…或运行
+    omnicrawler validate」）。但这里从来不看它，一律按**类名**猜：
+
+        ConfigParseError       -> "运行 omnicrawler doctor 诊断环境"
+        SelectorSyntaxError    -> "运行 omnicrawler doctor 诊断环境"
+        ResponseTooLargeError  -> "运行 omnicrawler doctor 诊断环境"
+
+    三个建议**全错**，而正确答案就写在异常类上。同一件事写两遍，
+    写在类里的那份从来没生效。
+
+    判据：**能自己说清楚的异常，不要替它猜。**
+    """
+    declared = getattr(exc, "suggestion", None)
+    if isinstance(declared, str) and declared.strip():
+        return declared.strip()
     name = type(exc).__name__
     if name == "FileNotFoundError":
         return "确认路径存在，或运行 omnicrawler init 创建配置"
@@ -133,6 +152,20 @@ def _is_retryable(exc: BaseException) -> bool:
     输入类错误（ValueError/KeyError/…）**不可重试** —— 必须改输入；
     网络/超时/系统资源类**可重试**。
     """
+    # ★ 2026-12-03：**优先用异常自带的 `retryable`**。
+    #
+    #   `core/errors.py` 里每个 `OmniCrawlError` 子类都声明了自己的
+    #   `retryable`，而这里从来不看它 —— 于是**八个类全部判错**：
+    #
+    #       ConfigParseError        声明 False → 推断 True
+    #       SelectorSyntaxError     声明 False → 推断 True
+    #       PolicyBlockedError      声明 False → 推断 True
+    #       …（共 8 个，只有 TransientFetchError 恰好对上）
+    #
+    #   后果：agent 被告知「原样重试可能成功」，而那些都是**改输入才能解决**的。
+    declared = getattr(exc, "retryable", None)
+    if isinstance(declared, bool):
+        return declared
     name = type(exc).__name__
     if name in _INPUT_ERRORS:
         return False
