@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...core.utils import parse_iso_utc
 from ..core.run_states import state_icon
 from ..core.view_base import BaseView
 from ..core.workers import JsonlLoadWorker
@@ -40,13 +41,23 @@ TREND_POINTS = 8
 
 
 def _parse_iso(value: Any) -> datetime | None:
-    """宽松解析 ISO 时间戳；缺失/非法 ⇒ ``None``（调用方据此**显式排除**该条）。"""
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
+    """宽松解析 ISO 时间戳；缺失/非法 ⇒ ``None``（调用方据此**显式排除**该条）。
+
+    ★ 2026-12-02 修：改成 ``parse_iso_utc``（**naive 按 UTC 解释**）。
+
+    历史文件是**追加写、跨版本、用户可编辑**的持久化面，同一条记录里
+    ``started_at`` / ``finished_at`` 完全可能**一个带时区、一个不带**
+    （旧版本写过一种、新版本写另一种）。实测：
+
+        started=2026-09-23T10:00:00            finished=...10:00:30+00:00  -> TypeError
+        started=2026-09-23T10:00:00+00:00      finished=...10:00:30        -> TypeError
+
+    旧实现在 ``_render_trend`` 里用 ``except TypeError`` 把这类记录归进
+    「尚未结束」并计数——**归错桶了**：那条任务其实已经完成，只是两个字段的
+    时区写法不一致。用户看到的是「2 次尚未结束」，而其中一条明明有结束时间。
+    """
+    return parse_iso_utc(value)
+
 
 #: 同步解析的大小上限。超过则改走后台线程——实测同步解析 10 万行约 **215 ms**
 #: （10k 行 ≈ 30 ms），而历史文件只增不减。512 KiB 约合 4k 行（≈12 ms），
@@ -371,15 +382,20 @@ class TaskHistory(BaseView):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        cutoff = datetime.now() - timedelta(days=self._max_days)
+        # ★ 2026-12-02 修：两个时间戳都要统一到 aware UTC。
+        #
+        #   旧写法是 `datetime.now()`（naive 本地）与 `datetime.fromisoformat(started)`。
+        #   两个隐患：
+        #     1. 若历史里的 `started_at` 带时区（新版本写的）⇒ 与 naive cutoff 相比抛 TypeError，
+        #        被下面的 except 接住 ⇒ 该条**永远被保留**（清理永远失效）；
+        #     2. `datetime.now()` 是**本地时区**，而历史里的值可能是 UTC ⇒ 差几小时的边界判定。
+        #   统一成 「now(UTC) vs parse_iso_utc(stored)」后，两个隐患都消失。
+        cutoff = datetime.now(UTC) - timedelta(days=self._max_days)
         new_records = []
         for r in self._records:
-            started = r.get("started_at", "")
-            try:
-                dt = datetime.fromisoformat(started)
-                if dt >= cutoff:
-                    new_records.append(r)
-            except (ValueError, TypeError):
+            dt = parse_iso_utc(r.get("started_at"))
+            # 时间戳不可读的条目**保留**（宁可不清，不可把用户数据当成过期删掉）。
+            if dt is None or dt >= cutoff:
                 new_records.append(r)
 
         # 限制条目数

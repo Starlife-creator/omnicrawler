@@ -42,7 +42,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from ..core.safe_data import safe_regex_search
-from ..core.utils import atomic_write
+from ..core.utils import atomic_write, parse_iso_utc
 from .monitor_store import BaselineConflictError, default_monitor_dir
 
 LOGGER = logging.getLogger(__name__)
@@ -144,6 +144,22 @@ class MonitorRule:
                 except ValueError:
                     data[key] = None
         return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+
+
+def _parse_event_time(value: Any) -> datetime:
+    """从**持久化的事件 JSON**里读 `detected_at`。
+
+    ★ 2026-12-02：这些值来自 SQLite 里的 `body_json`，是**可以被旧版本 / 手工
+    修改 / 外部工具写入**的面。不带时区的值会解析成 naive，而 `ChangeEvent`
+    后续与 `datetime.now(UTC)` 相比 ⇒ TypeError。
+
+    宁可在这里给出一个**明确可读的失败**（不合法时间戳属于数据损坏），
+    也不让它在下游变成一个看不出原因的 TypeError。
+    """
+    parsed = parse_iso_utc(value)
+    if parsed is None:
+        raise ValueError(f"事件的 detected_at 不是合法 ISO 8601 时间戳: {value!r}")
+    return parsed
 
 
 @dataclass
@@ -261,8 +277,19 @@ class ChangeDetector:
             for name in ("last_hash", "last_content", "candidate_hash", "candidate_count", "last_notified_content"):
                 if name in baseline:
                     setattr(rule, name, baseline[name])
-            if baseline.get("last_notified"):
-                rule.last_notified = datetime.fromisoformat(baseline["last_notified"])
+            # ★ 2026-12-02 修：用 `parse_iso_utc`。基线文件是**持久化面**，里面的
+            #   `last_notified` 可能是旧版本 / 手改 / 别的工具写的**不带时区**值；
+            #   直接 `fromisoformat` 得到 naive，而下游 `_notification_reason` 用的是
+            #   `now`（aware UTC）相减 ⇒ `TypeError`。那一步没有 except，
+            #   于是**一条噪音基线会让整个监控循环在每次检查时崩掉**。
+            # ★ 用 `.get()`：**旧版基线里可能没有这个键**。
+            #   我第一版写成 `baseline["last_notified"]`，完整单测立刻抓到：
+            #   `test_legacy_json_baseline_import_preserves_first_comparison` 的基线只有
+            #   `last_hash` / `last_content` → KeyError。而且这不是测试的人为构造：
+            #   旧版本写下的真实基线就是这个形态。
+            last_notified = parse_iso_utc(baseline.get("last_notified"))
+            if last_notified is not None:
+                rule.last_notified = last_notified
         self._rules[rule.rule_id] = rule
         LOGGER.info("添加监控规则: %s (%s)", rule.name, rule.rule_id)
         return rule.rule_id
@@ -631,7 +658,7 @@ class ChangeDetector:
         events = []
         for row in self._store.pending(active, force=force):
             payload = json.loads(row["body_json"])
-            payload["detected_at"] = datetime.fromisoformat(payload["detected_at"])
+            payload["detected_at"] = _parse_event_time(payload["detected_at"])
             events.append(ChangeEvent(**payload))
         return events
 
@@ -646,7 +673,7 @@ class ChangeDetector:
             if not lease:
                 continue
             payload = json.loads(row["body_json"])
-            payload["detected_at"] = datetime.fromisoformat(payload["detected_at"])
+            payload["detected_at"] = _parse_event_time(payload["detected_at"])
             try:
                 self._on_notify(_event if _event is not None and _event.event_id == row["event_id"] else ChangeEvent(**payload))
             except Exception as exc:
@@ -682,7 +709,7 @@ class ChangeDetector:
             for row in self._store.pending(active):
                 if row["event_id"] not in known:
                     payload = json.loads(row["body_json"])
-                    payload["detected_at"] = datetime.fromisoformat(payload["detected_at"])
+                    payload["detected_at"] = _parse_event_time(payload["detected_at"])
                     events.append(ChangeEvent(**payload))
         return events
 
@@ -733,7 +760,9 @@ class ChangeDetector:
             rule.observed_hash = restored.get("observed_hash")
             rule.observed_content = restored.get("observed_content")
             rule.last_notified_content = restored.get("last_notified_content")
-            rule.last_notified = datetime.fromisoformat(restored["last_notified"]) if restored.get("last_notified") else None
+            # 同上：失败恢复路径同样不能因为存储形态而抛异常。
+            restored_notified = parse_iso_utc(restored.get("last_notified")) if restored.get("last_notified") else None
+            rule.last_notified = restored_notified
             if previous is None:
                 self._baselines.pop(rule.rule_id, None)
             else:

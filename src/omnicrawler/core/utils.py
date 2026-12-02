@@ -26,6 +26,43 @@ def utcnow() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
+def parse_iso_utc(value: Any) -> datetime | None:
+    """把 ISO 8601 时间戳解析成**带时区**的 datetime；不可解析返回 ``None``。
+
+    ★ 为什么必须有这一步（2026-12-02 实测）：
+
+    ``datetime.fromisoformat()`` 对**不带时区**的字符串返回 naive datetime，而本仓
+    绝大多数时间戳是 ``utcnow()`` 写出的 ``...+00:00``。两种值混在一处做减法就会抛
+
+        TypeError: can't subtract offset-naive and offset-aware datetimes
+
+    而这**不是**理论问题：QSettings（注册表 / plist）里存的是字符串，用户手改、
+    旧版本写入、或别的进程写进来的时间戳都不带时区。实测两处真实路径会崩：
+
+    * ``gui/views/change_monitor/_view._refresh_list`` —— 列表刷新时 ``except`` 只接
+      ``ValueError``，TypeError 会一路冒到 Qt 事件循环里，整个监控面板不再刷新；
+    * ``templates/template_catalog`` 的复验年龄 —— ``except (ValueError, TypeError)``
+      接住了，但结果是**永久**判定为「日期需要复核」（``fixture:date_needs_review``），
+      一个正确的模板永远排不进来。
+
+    判据：**naive 值一律按 UTC 解释**。本仓所有时间戳都由 ``utcnow()`` 产生（UTC），
+    把缺时区当成 UTC 是与产生方一致的唯一解释；反过来猜本地时区会给出偏差几小时的年龄。
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    # ISO 8601 允许小写 't'/'z'；fromisoformat 从 3.11 起接受 'Z'，但小写 'z' 不行。
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
 def human_bytes(size: int | float) -> str:
     """字节数 → 人类可读（`B` / `KiB` / `MiB` / `GiB`），**向下取整**。
 

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from omnicrawler.core.utils import parse_iso_utc
 from omnicrawler.gui.design_system import ThemeManager
 from omnicrawler.gui.i18n import _
 from omnicrawler.gui.widgets.charts import BarChart
@@ -261,8 +262,16 @@ class ChangeMonitorView(QWidget):
             status_icon = "✓" if enabled else "✗"
             last_str = ""
             if isinstance(last_checked, str) and last_checked:
+                # ★ 2026-12-02 修：**不能**直接 `datetime.fromisoformat`。
+                #   QSettings 里存的是字符串；不带时区的值会解析成 naive，
+                #   与 `datetime.now(tz=UTC)` 相减抛 TypeError —— 而下面只接
+                #   `ValueError`，于是一个手改过/旧版本写的时间戳会让**整个列表刷新**
+                #   在 Qt 事件循环里抛出去（不是一条能容忍的单条记录）。
+                #   统一转成 aware UTC，并把两类异常都归为「时间戳不可读」。
                 try:
-                    dt = datetime.fromisoformat(last_checked)
+                    dt = parse_iso_utc(last_checked)
+                    if dt is None:
+                        raise ValueError(last_checked)
                     elapsed = (datetime.now(tz=UTC) - dt).total_seconds()
                     if elapsed < 60:
                         last_str = _("刚才")
@@ -272,8 +281,8 @@ class ChangeMonitorView(QWidget):
                         last_str = _(f"{int(elapsed / 3600)} 小时前")
                     else:
                         last_str = _(f"{int(elapsed / 86400)} 天前")
-                except ValueError:
-                    last_str = last_checked[:19]
+                except (ValueError, TypeError):
+                    last_str = str(last_checked)[:19]
 
             lines = [
                 f"{status_icon} {name}",
@@ -468,7 +477,14 @@ class ChangeMonitorView(QWidget):
                 due = True
                 break
             try:
-                last = datetime.fromisoformat(last_str)
+                # ★ 2026-12-02 修：与 `_refresh_list` 同一形态。 QSettings 里的时间戳可能不带时区，
+                #   直接 `fromisoformat` 得 naive，与 `now(tz=UTC)` 相减抛 TypeError。这里读不懂就跳到
+                #   `due=True`（原有兜底，保留）—— 但那意味着一条**本来完全可读**的规则，
+                #   只因为少了 `+00:00` 就被当成「时间戳损坏」，每次轮询都重查一遍。
+                #   现在 naive 按 UTC 解析 ⇒ 正常走「未到期」分支；只有真损坏的才走兜底。
+                last = parse_iso_utc(last_str)
+                if last is None:
+                    raise ValueError(last_str)
                 interval = rule.get("check_interval", 3600)
                 if (now - last).total_seconds() >= interval:
                     due = True

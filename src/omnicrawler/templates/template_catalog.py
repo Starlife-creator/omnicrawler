@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import yaml
 
 from ..core.safe_data import safe_regex_search
+from ..core.utils import parse_iso_utc
 from .parameters import template_placeholders, validate_parameters
 from .template_health import validate_template
 
@@ -310,12 +311,17 @@ class TemplateCatalog:
             score = 0
             reasons: list[str] = []
             if verification and verification["status"] == "passed":
-                try:
-                    age = (datetime.now(UTC) - datetime.fromisoformat(verification["checked_at"])).days
+                # ★ 2026-12-02 修：用 `parse_iso_utc`（统一转 aware UTC）。
+                #   旧实现直接 `fromisoformat`：不带时区的 `checked_at` 会解析成 naive，
+                #   与 `datetime.now(UTC)` 相减抛 TypeError ⇒ 这里返回「日期需要复核」。
+                #   结果是**一个正确的模板永远排不进来**，而且看不出原因。
+                checked_at = parse_iso_utc(verification["checked_at"])
+                if checked_at is None:
+                    reasons.append("fixture:date_needs_review")
+                else:
+                    age = (datetime.now(UTC) - checked_at).days
                     reasons.append("fixture:recheck_due" if age > verification["valid_for_days"] or age < 0
                                    else "fixture:last_success:" + verification["checked_at"])
-                except (ValueError, TypeError):
-                    reasons.append("fixture:date_needs_review")
             if intent and intent.casefold() in {item.casefold() for item in meta.intents}:
                 score += 60
                 reasons.append(f"intent:{intent}")
