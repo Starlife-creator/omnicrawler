@@ -43,6 +43,7 @@ import sys
 from pathlib import Path
 
 from omnicrawler.security.security_audit import scan_config_text
+from tools.child_env import utf8_env
 
 _REPO = Path(__file__).resolve().parents[3]
 _CRED = "tok_PLAN888"
@@ -65,7 +66,7 @@ def _run(tmp_path: Path, *extra: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-m", "omnicrawler", "plan", "--config", str(_config(tmp_path)), "--json", *extra],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=300, check=False, cwd=str(_REPO),
+        timeout=300, check=False, cwd=str(_REPO), env=utf8_env(),
     )
 
 
