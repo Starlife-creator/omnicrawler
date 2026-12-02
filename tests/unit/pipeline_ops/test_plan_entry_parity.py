@@ -116,3 +116,36 @@ def test_validate_and_plan_agree_on_the_same_config(tmp_path: Path) -> None:
     assert _CONFLICT not in (commands["plan"].get("conflicts") or []), (
         "校验说没问题，plan 却报没数据源"
     )
+
+
+# ── 入口数不得只数 seeds ─────────────────────────
+
+
+def _explanation(config: dict) -> str:
+    return " ".join(compile_task_plan(TaskIR.from_config(config)).explanation)
+
+
+def test_local_files_are_counted_as_entries() -> None:
+    """★ 「从 N 个入口开始」不能只数 `seeds`。
+
+    实测：`file` + `local_files: [a, b]` 的说明是「从 **0** 个入口开始」。
+    「0 个入口」不仅不准，还会让人以为任务没配对。
+    """
+    text = _explanation({"source": {"kind": "file", "local_files": ["a.html", "b.html"]}})
+    assert "2个本地文件" in text, text
+    # ★ 钉「0 个入口」这个**碰巧短语**，不能用 `"0个" not in text`：
+    #   那会把「最多处理**100**个页面」里的 `0个` 也算进去（实测踩到）。
+    assert "0个入口" not in text, text
+
+
+def test_redis_does_not_claim_zero_entries() -> None:
+    """★ redis 自带入口 —— 不能说「0 个入口」。"""
+    text = _explanation({"source": {"kind": "redis"}})
+    assert "0个入口" not in text, text
+    assert "redis" in text, text
+
+
+def test_seed_count_unchanged() -> None:
+    """★ 反向对照：有 seeds 时说明仍按 seeds 数。"""
+    text = _explanation({"source": {"kind": "static_html", "seeds": ["https://e.com/"]}})
+    assert "1个入口" in text, text

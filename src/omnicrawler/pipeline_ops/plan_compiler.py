@@ -104,7 +104,25 @@ def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | Non
         "components": list(required),
         "storage": storage,
     }
-    explanation = [f"从{len(seeds)}个入口开始，最多处理{pages}个页面。"]
+    # ★ 2026-12-03：「入口数」不能只数 `seeds`。实测（同一坑的第二形态）：
+    #
+    #     file + local_files: [a.html, b.html]  ->  "从0个入口开始，最多处理 100 个页面"
+    #     redis                                ->  "从0个入口开始..."
+    #
+    #   它们都有真实入口。「0 个入口」不仅不准，还会让人以为任务没配对。
+    entry_count = len(seeds)
+    if not seeds:
+        local_files = ir.source.get("local_files")
+        if isinstance(local_files, list) and local_files:
+            entry_count = len(local_files)
+            explanation_entry = f"从{entry_count}个本地文件开始，最多处理{pages}个页面。"
+        else:
+            # redis / scrapy 自带入口，数量由对端决定，不猜。
+            kind = str(ir.source.get("kind") or "?")
+            explanation_entry = f"入口由{kind}源自带（数量未在本地预知），最多处理{pages}个页面。"
+    else:
+        explanation_entry = f"从{entry_count}个入口开始，最多处理{pages}个页面。"
+    explanation = [explanation_entry]
     if domains:
         explanation.append("仅访问任务声明的域名边界：" + "、".join(domains) + "。")
     if "browser" in required:
