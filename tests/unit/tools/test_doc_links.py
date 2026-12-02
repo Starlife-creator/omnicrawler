@@ -21,6 +21,26 @@
 - 带 `#fragment` 的链接只比对路径部分。
 
 ★ **空集不是通过**：如果一个相对链接都没扫到，说明正则或扫描范围已失效。
+
+## ★★ 跳过「指向仓库外」的链接 —— 这一条是必须的
+
+仓里确实有几个链接**刻意**指向仓库之外：
+
+    AGENTS.md                     -> ../README.md、../memory/MEMORY.md
+    docs/RELEASE_ACCEPTANCE_*.md  -> ../../user-test-runs/...
+
+它们指的是**工作区根**（不在仓里），文档里已经写明这一点。
+
+★ 第一版没跳过它们，于是：**本机绿、CI 红**。
+
+原因很直接 —— 本机工作区根里恰好有 README.md、memory/、
+user-test-runs/，链接真的能打开；而 CI 只检出 OmniCrawler/，
+它们的父目录是任意的 runner 工作目录，于是全部判红。
+
+> 判据不能依赖「本机恰好存在」的仓外文件。
+> 一个只能在作者机器上绿的守卫，比没有更差。
+
+所以：**目标解析到仓库根之外的，一律跳过**。
 """
 
 from __future__ import annotations
@@ -50,6 +70,15 @@ def _current_docs() -> list[Path]:
     return sorted(files)
 
 
+def _is_inside_repo(target: Path) -> bool:
+    """目标是否在仓库根之内。仓外的不归本守卫管。"""
+    try:
+        target.relative_to(_REPO)
+        return True
+    except ValueError:
+        return False
+
+
 def _is_external(link: str) -> bool:
     return link.startswith(("http://", "https://", "mailto:", "#"))
 
@@ -73,8 +102,13 @@ def test_no_dangling_relative_links_in_current_docs() -> None:
             target_part = link.split("#", 1)[0]
             if not target_part:
                 continue
+            target = (path.parent / target_part).resolve()
+            # ★ 指向仓库外的链接不在本守卫判据范围（见文件开头）。
+            #   必须跳过：否则判据会取决于本机工作区里恰好有没有那些文件。
+            if not _is_inside_repo(target):
+                continue
             scanned += 1
-            if not (path.parent / target_part).resolve().exists():
+            if not target.exists():
                 dangling.append(f"{path.relative_to(_REPO)} -> {link}")
 
     assert scanned > 0, "一个相对链接都没扫到 —— 正则或范围已失效"
@@ -86,3 +120,15 @@ def test_link_regex_actually_matches() -> None:
     sample = "见 [文档](COMPONENTS.md) 与 [`x`](../README.md#top)。"
     found = _LINK.findall(sample)
     assert found == ["COMPONENTS.md", "../README.md#top"], found
+
+
+
+def test_links_escaping_the_repo_are_skipped_not_flagged() -> None:
+    """★ 放径守卫：仓外目标必须被跳过。
+
+    这条是对「本机绿、CI 红」那次失败的回归保护：当时判据依赖了
+    工作区根里恰好存在的文件。
+    """
+    assert _is_inside_repo(_REPO / "AGENTS.md") is True
+    assert _is_inside_repo(_REPO.parent / "README.md") is False
+    assert _is_inside_repo(_REPO.parent) is False
