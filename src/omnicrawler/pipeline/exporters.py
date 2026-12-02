@@ -15,6 +15,7 @@ from ..quality.error_center import build_error_center
 from ..quality.output_metrics import record_quality_counts
 from ..quality.quality_report import build_quality_report
 from ..security.paths import require_workspace_path
+from ..security.redaction import redact_url
 from ..state import StateStore
 from .export_receipts import validate_default_export_directory
 
@@ -334,6 +335,17 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     )
     response_headers = list(response_rows[0]) if response_rows else ["final_url", "status_code", "content_type", "size_bytes", "content_sha256", "raw_path", "changed", "elapsed_seconds", "fetched_at"]
     error_rows = state.rows(f"SELECT url, stage, error_type, message, retryable, created_at FROM errors{where} ORDER BY id", params)
+    # ★ 2026-12-03：**导出交付物里不得出现 URL 内嵌凭据**。
+    #   `errors.csv` 直接写了 `errors.url`，而那一列就是种子 URL 原样 —— 实测：
+    #
+    #       https://alice:tok_CSV123@127.0.0.1:1/x,policy,PermissionError,...
+    #
+    #   而导出交付物是要发出去/归档的东西。同一份输出里其他文件
+    #   （records / responses / summary）都已脱敏，只有这一张漏了。
+    error_rows = [
+        {**row, "url": redact_url(str(row.get("url") or ""))}
+        for row in error_rows
+    ]
     error_headers = list(error_rows[0]) if error_rows else ["url", "stage", "error_type", "message", "retryable", "created_at"]
     if outputs.get("csv", True):
         response_path = output / "responses.csv"
