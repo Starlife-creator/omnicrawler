@@ -277,8 +277,14 @@ def run_with_envelope(command: str, handler: Any, args: argparse.Namespace) -> i
         ))
         return 0
 
+    # ★ 2026-12-03：退出码取异常自带的 `exit_code`（默认 1）。
+    #
+    #   此前这里写死 1，于是「配置校验失败」的 envelope 也说 `exit_code: 1` ——
+    #   而契约写着 2。envelope 与进程实际退出码必须一致（已有守卫），
+    #   所以两边都要从同一个源取值。
+    code = int(getattr(exc, "exit_code", 1))
     print(json.dumps(
-        build_payload(command, ok=False, output=captured, exit_code=1, exc=exc),
+        build_payload(command, ok=False, output=captured, exit_code=code, exc=exc),
         ensure_ascii=False,
     ), file=sys.stdout)
-    return 1
+    return code

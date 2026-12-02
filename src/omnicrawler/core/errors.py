@@ -17,6 +17,17 @@ class OmniCrawlError(Exception):
     code = "omnicrawler_error"
     retryable = False
     suggestion = "请查看诊断信息并检查任务配置。"
+    #: CLI 退出码。
+    #:
+    #: ★ 2026-12-03：退出码契约写着「2 = 用法或**校验**失败（参数 / 配置不合法）」
+    #: （`docs/AGENT_GUIDE.md` / `_main.EXIT_CODE_HELP` / `check_agent_surface.py` 三处同文），
+    #: 而**实测配置校验失败返回的是 1**。
+    #:
+    #:   omnicrawler validate -c <校验不通过的配置>  ->  1
+    #:
+    #: 于是脚本无法区分「改输入」与「重试」—— 而那正是三码契约存在的唯一理由。
+    #: 定义在异常类上（而不是在 CLI 里按类名猜）：新异常只需声明一行。
+    exit_code = 1
 
     def as_info(self) -> ErrorInfo:
         return ErrorInfo(self.code, str(self), self.retryable, self.suggestion)
@@ -76,6 +87,8 @@ class AIPrivacyBlockedError(PolicyBlockedError):
 class ConfigParseError(ValueError, OmniCrawlError):
     code = "config_parse_error"
     suggestion = "配置文件存在语法错误；请检查 YAML 缩进、引号匹配和字段名拼写，或运行 omnicrawler validate。"
+    #: 配置不合法 = **改输入才能解决** ⇒ 按契约是 2（用法/校验失败），不是 1。
+    exit_code = 2
 
 
 class SelectorSyntaxError(OmniCrawlError):

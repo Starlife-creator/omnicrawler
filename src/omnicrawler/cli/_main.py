@@ -513,7 +513,15 @@ def main(argv: list[str] | None = None) -> None:
         else:
             print(f"错误: {_format_cli_error(exc)}", file=sys.stderr)
         _print_error_hint(exc)
-        raise SystemExit(1)
+        # ★ 2026-12-03：退出码从异常自带的 `exit_code` 取。
+        #
+        #   契约写着「2 = 用法或**校验**失败（参数 / 配置不合法）」，
+        #   而实测配置校验失败一律返 1 —— 脚本无法区分「改输入」与「重试」。
+        #   那正是三码契约存在的唯一理由。
+        #
+        #   默认仍为 1（运行期失败）：只有自己声明了 `exit_code` 的异常
+        #   才改变这个码，不会把未分类的失败也当成用法错误。
+        raise SystemExit(int(getattr(exc, "exit_code", 1)))
 
 
 def _log_startup_paths(config_path: str | None = None) -> None:
