@@ -288,7 +288,7 @@ egress:
   circuit_recovery_seconds: 30
   audit: true
   allow_unintercepted_selenium: false
-  experimental_selenium_bidi_guard: false
+  experimental_selenium_bidi_guard: true   # 默认开；false = 显式降级且进审计
 ```
 
 默认使用 Playwright 对浏览器每个子请求执行出口检查。Selenium 在当前兼容矩阵中不能稳定证明最终
@@ -317,7 +317,7 @@ plugins:
       creator_fingerprint: "<有签名身份时填写>"
       permissions: [network:scoped]
   fail_open: false
-  hook_fail_open: true
+  hook_fail_open: false      # 对齐 DEFAULTS；示例中曾写 true
 ```
 
 ★ **`catalogs[].trust` 留空**不是"不校验"，而是**用官方内置信任根**；取数或验签失败的源会
@@ -462,7 +462,7 @@ mirrors:
 
 ```yaml
 updates:
-  enabled: true
+  enabled: false           # 默认 false；启用改注释下的示例值为 true
   identity_fields: [sku]
   ignored_fields: [fetched_at, updated_at, crawl_time, timestamp, noise]
 ```

@@ -106,3 +106,64 @@ def test_doc_has_no_phantom_sections() -> None:
     # ★ 反向对照：中文标题不参与该判据（它们正常存在）
     phantom = [h for h in phantom if not re.search(r"[一-鿿]", h)]
     assert not phantom, f"文档里有 DEFAULTS 中不存在的段：{phantom}"
+
+
+# ── 文档里写的默认值必须与 DEFAULTS 一致 ─────────────────────────
+
+
+def _doc_section(section: str) -> str:
+    text = _doc_text()
+    match = re.search(rf"^##\s+{re.escape(section)}(?![a-z_])", text, re.MULTILINE)
+    if not match:
+        return ""
+    tail = text[match.end():]
+    nxt = re.search(r"^##\s", tail, re.MULTILINE)
+    return tail[: nxt.start()] if nxt else tail
+
+
+def _literal(value: object) -> str | None:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return None
+
+
+def test_documented_scalar_defaults_match_code() -> None:
+    """★ 文档 YAML 块里写的默认值，必须等于 `DEFAULTS` 里的真值。
+
+    实测（2026-12-03）：`egress.experimental_selenium_bidi_guard` 文档写 `false`、
+    代码是 `true`。用户照文档显式配成 false ⇒ **以为自己在用默认，其实关掉了一道守卫**。
+    这种不一致比缺文档更危险 —— 它看起来是权威的。
+
+    判据边界：只看**同一段的 YAML 块里** `key: value` 形式出现的标量，
+    不校验散文说明；示例值（如 `identity_fields: [sku]`）不在比对范围。
+    """
+    mismatches: list[str] = []
+    checked = 0
+    for section, values in DEFAULTS.items():
+        if not isinstance(values, dict):
+            continue
+        block = _doc_section(section)
+        if not block:
+            continue
+        for key, actual in values.items():
+            expected = _literal(actual)
+            if expected is None:
+                continue
+            match = re.search(
+                rf"^\s+{re.escape(key)}:\s*(\S+)", block, re.MULTILINE
+            )
+            if not match:
+                continue
+            documented = match.group(1).split("#")[0].strip()
+            if documented in ("", "{}", "[]"):
+                continue
+            checked += 1
+            if documented != expected:
+                mismatches.append(
+                    f"{section}.{key}: 文档写 {documented}，DEFAULTS 是 {expected}"
+                )
+    # ★ 反向对照：一个都没比到 ⇒ 解析失效，不能当通过
+    assert checked > 20, f"只比对到 {checked} 个标量默认值 —— 解析已失效"
+    assert not mismatches, "文档默认值与代码不一致：" + "; ".join(mismatches)
