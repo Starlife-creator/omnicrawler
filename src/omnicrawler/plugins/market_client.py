@@ -28,6 +28,7 @@ from typing import Any
 
 from ..core.errors import PolicyBlockedError
 from ..security.egress import EgressBroker
+from ..security.redaction import redact_url
 from .signing import verify_bytes
 
 LOGGER = logging.getLogger(__name__)
@@ -173,21 +174,25 @@ def aggregate_catalogs(
     seen_sources_by_id: dict[str, set[str]] = {}
     source_report: list[dict[str, Any]] = []
 
+    def _report(url: str, kind: str, ok: bool, error: str, count: int) -> None:
+        # ★ 2026-12-03：**市场源 URL 可能带凭据**（私有镜像常用 `https://u:token@host`）。
+        #   这份报告会经 3 条路径出去：界面上的「哪些源失败」、
+        #   `MarketAggregationError.sources`、以及 `--json` 的 stdout。
+        #   实测：带凭据的源失败时，URL 原样出现在上述三处。
+        source_report.append(
+            {"url": redact_url(url), "kind": kind, "trust": trust_level(kind),
+             "ok": ok, "error": error, "count": count}
+        )
+
     for raw_source in sources:
         url = str(raw_source.get("url") or "").strip()
         kind = str(raw_source.get("kind") or "community")
         if not raw_source.get("enabled", True):
-            source_report.append(
-                {"url": url, "kind": kind, "trust": trust_level(kind),
-                 "ok": False, "error": "已禁用", "count": 0}
-            )
+            _report(url, kind, False, "已禁用", 0)
             continue
         trust = str(raw_source.get("trust") or "").strip() or official_trust_source
         if not trust:
-            source_report.append(
-                {"url": url, "kind": kind, "trust": trust_level(kind),
-                 "ok": False, "error": "未配置信任根（fail-closed，拒绝不验签使用）", "count": 0}
-            )
+            _report(url, kind, False, "未配置信任根（fail-closed，拒绝不验签使用）", 0)
             continue
         try:
             catalog = fetch_catalog_verified(
@@ -200,10 +205,7 @@ def aggregate_catalogs(
                 egress=egress,
             )
         except Exception as exc:  # noqa: BLE001 - 逐源失败必须可见（不含静默降级）
-            source_report.append(
-                {"url": url, "kind": kind, "trust": trust_level(kind),
-                 "ok": False, "error": f"{type(exc).__name__}: {exc}", "count": 0}
-            )
+            _report(url, kind, False, f"{type(exc).__name__}: {exc}", 0)
             continue
 
         priority = int(raw_source.get("priority", 100))
