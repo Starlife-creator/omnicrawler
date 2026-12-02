@@ -53,6 +53,15 @@ _DEFAULT_MEMORY_MB = 512
 _JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 
+# ★ 2026-12-03：这两个协议错误码**不能改成相对 import**。
+#
+#   本文件是**独立脚本入口**（子进程直接跑它，`__package__` 为空），
+#   一个 `from .plugin_broker_contracts import ...` 会让子进程**直接死掉**。
+#   实测：改成相对 import 后 `tests/unit/plugin` 瞬间 37 条红，全报
+#   「插件进程意外退出」—— 而报错点看不出原因。
+#
+#   所以两份字面量必须共存；但它们**必须相等**，
+#   由 `tests/unit/plugin/test_protocol_error_codes_agree.py` 守住。
 E_CONTRACT = "E_CONTRACT"
 E_INTERNAL = "E_INTERNAL"
 

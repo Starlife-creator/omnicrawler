@@ -20,7 +20,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+# ★ 2026-12-03：与 `plugin_os_sandbox.E_UNSUPPORTED_ENV` 必须**相等**，但不能用相对 import。
+#   同 `plugin_subprocess` 那条：本模块会被当**脚本**跑（测试里 `python -I -S -c` 直接导入它），
+#   相对 import 会报 `attempted relative import with no known parent package`。
+#   两份字面量由 `test_protocol_error_codes_agree.py` 守住相等。
 E_UNSUPPORTED_ENV = "E_UNSUPPORTED_ENV"
+
 _PR_SET_NO_NEW_PRIVS = 38
 _PR_SET_SECCOMP = 22
 _SECCOMP_SET_MODE_FILTER = 1
