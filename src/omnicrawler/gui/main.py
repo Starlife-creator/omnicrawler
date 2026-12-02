@@ -46,6 +46,7 @@ from ..services.controllers import ResultController, RunController, TaskControll
 from ..services.natural_language_task import NaturalLanguageDraft
 from ..services.offline_demo import create_demo_workspace
 from ..services.ux_service import QuickTaskDraft
+from . import shutdown_coordinator
 from .app_icon import app_icon
 from .core.autosave import AutosaveManager
 from .core.config_model import CrawlConfig
@@ -1516,25 +1517,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(100, self._finish_deferred_close_if_safe)
             event.ignore()
             return
-        self._autosave.stop()
-        self._home.shutdown()
-        # An unsaved or recovered draft is the only durable copy of the user's
-        # work. Closing the window must not erase it. Saved configurations may
-        # discard their redundant crash-recovery draft.
-        if self._config_path is not None:
-            self._autosave.delete_draft()
-        # 变更监测的轮询必须随窗口关闭停止（否则关闭后仍可能启动一次无人等待的检查）
-        self._change_monitor.shutdown()
-        # U3：登录会话页的轮询定时器同样随窗口关闭停止
-        self._login_session.shutdown()
-        # Q1：QML 试点页释放 QML 资源与主题信号连接
-        if hasattr(self, "_qml_showcase"):
-            self._qml_showcase.shutdown()
-        self._release_probe_fetcher()
-        self._clear_plugin_ui()
-        if self._builtin_background_controller is not None:
-            self._builtin_background_controller.close()
-            self._builtin_background_controller = None
+        # 关闭清理序列整块下沉到 `gui/shutdown_coordinator.py`（顺序即契约）。
+        shutdown_coordinator.teardown(self)
         event.accept()
 
     def _refresh_canvas(self) -> None:
