@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import re
 from pathlib import Path
 from typing import Any
+
+LOGGER = logging.getLogger(__name__)
 
 # GUI 与 PDF 子系统统一使用的 AI 配置变量名（唯一真源）
 AI_ENV_KEYS: tuple[str, ...] = (
@@ -123,7 +126,19 @@ def _resolve_env_secret(value: str) -> str:
         from .credentials import get_secret
 
         return get_secret(name)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - 解不开就保留引用串，但必须留痕
+        # ★ 2026-12-03：这里原来是**完全静默**的 `except Exception: return value`。
+        #   后果：用户把 AI 密钥存成 `secret://ai.openai_key`，密钥库被删/主口令变了，
+        #   于是引用还原不出来 —— 而调用方拿到的是字面量
+        #   字符串 `"secret://ai.openai_key"`，随后作为“密钥”发给了 AI 服务商，
+        #   得到一个 401 —— 用户看到的是「密钥无效」，而真正的原因是「密钥库读不到」。
+        #   这两件事的修法完全不同。
+        LOGGER.warning(
+            "secret 引用无法解引用（%s: %s），保留引用串；"
+            "对应凭据将视为未配置，请检查密钥库或主口令",
+            type(exc).__name__,
+            exc,
+        )
         return value
 
 
