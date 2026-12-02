@@ -164,6 +164,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    # ★ 2026-12-02 补：**空集不是通过**。一处都没扫到说明扫描范围或
+    #   AST 匹配已经失效，那时下面那行会报「0 处」而框架照样给绿。
+    #   本仓的判据纪律写明了这一条（见 AGENTS.md「判据纪律」）。
+    if checked == 0:
+        print(
+            f"{BAD_MARK} 没扫到任何递归遍历 —— "
+            "扫描范围或 AST 匹配可能已失效（空集会让判据恒真）"
+        )
+        return 1
+
     print(f"{OK_MARK} 检查 {checked} 处递归遍历，未发现「事后过滤」形态")
     return 0
 

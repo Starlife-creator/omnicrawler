@@ -99,9 +99,7 @@ class _PipelineExports(_PipelineBase):
                 self.state.fail_export(idempotency_key, str(exc))
                 if name == primary or not self.config.section("plugins").get("fail_open", False):
                     raise
-                self.registry.plugin_errors.append({
-                    "path": f"exporter:{name}", "error": f"{type(exc).__name__}: {exc}"
-                })
+                self.registry.record_error(f"exporter:{name}", f"{type(exc).__name__}: {exc}")
         self._emit("after_export", run_id=run_id, results=results)
         primary_result = results.get(primary, {})
         if not isinstance(primary_result, dict):

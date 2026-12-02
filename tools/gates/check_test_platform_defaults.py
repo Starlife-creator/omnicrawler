@@ -224,6 +224,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    # ★ 2026-12-02 补：空集不是通过。本仓实测只有 3 个 helper，
+    #   一旦扫描规则漂了（例如改了函数名），「3 个」会变成「0 个」而
+    #   框架仍然给绿——那就是假判据。
+    if checked == 0:
+        print(
+            f"{BAD_MARK} 没扫到任何测试 helper —— "
+            "扫描范围可能已失效（空集会让判据恒真）"
+        )
+        return 1
+
     print(f"{OK_MARK} {checked} 个 helper 的默认值不含硬编码平台/架构")
     return 0
 

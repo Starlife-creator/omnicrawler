@@ -21,6 +21,13 @@ from .plugin_contracts import (
 Factory = Callable[..., Any]
 LOGGER = logging.getLogger(__name__)
 
+#: 插件台账的上限（`plugin_errors` / `escape_hatch_events` 共用这个量级）。
+#:
+#: 为什么不是“无上限”：发生点在**每一次事件**上（采集主循环里每页至少两次），
+#: 而一个坏插件能持续不断地抛。保留最新 200 条对排查已经足够。
+_PLUGIN_LEDGER_MAX_ENTRIES = 200
+
+
 class Registry:
     def __init__(self) -> None:
         self.sources: dict[str, Factory] = {}
@@ -40,8 +47,18 @@ class Registry:
         self.status_widgets: list[StatusWidgetRegistration] = []
         self.backgrounds: dict[str, BackgroundRegistration] = {}
         self.plugins: list[PluginMetadata] = []
+        # ★ 2026-12-02 修：**这两张台账必须有上限**。
+        #
+        #   它们都是**只追加**的，而发生点在**每一次事件**上：
+        #   ``emit(fail_open=True)`` 在回调抛错时就 append 一条，而一轮 10 万页的
+        #   采集会对每一页发 ``before_fetch``/``after_fetch`` —— 一个坏插件就能把它刷成
+        #   数十万条（实测：500 次失败发射 ⇒ 500 条），而 `snapshot()` 会把它**整张拷贝**给
+        #   GUI（``list(self.plugin_errors)``）。它不是安全边界，但是长跑进程里
+        #   的**真泄漏 + 真卡顿**。上限取 200：足够展示「哪些插件坏了」，
+        #   而超出后仍保留**最新**的那些（排查正在发生的问题靠得是它们）。
         self.plugin_errors: list[dict[str, str]] = []
         # A-P2-4：逃生开关（legacy_in_process / 豁免表）进程内执行审计事件台账。
+        # 同上：逆生开关事件也是只追加的审计台账。
         self.escape_hatch_events: list[dict[str, Any]] = []
         self._resources: list[Any] = []
         self._error_lock = threading.Lock()
@@ -156,14 +173,24 @@ class Registry:
             except Exception as exc:
                 if not fail_open:
                     raise
-                with self._error_lock:
-                    self.plugin_errors.append(
-                        {
-                            "path": f"hook:{event_name}",
-                            "error": f"{type(exc).__name__}: {exc}",
-                        }
-                    )
+                # ★ 走统一入口（它会保证台账不超上限）。
+                self.record_error(f"hook:{event_name}", f"{type(exc).__name__}: {exc}")
         return results
+
+    def record_error(self, path: str, error: str, **extra: str) -> None:
+        """追加一条插件错误，并保持台账有限（保留**最新**的）。
+
+        ★ 收口到一个方法，是为了「上限只存在于一处」—— 否则每个 append 点都得自己写一遍
+        剪切，必然漏掉几个。本仓的 `_bound_fifo` 就是同一个思路。
+        """
+        entry = {"path": str(path), "error": str(error)}
+        if extra:
+            entry.update({key: str(value) for key, value in extra.items()})
+        with self._error_lock:
+            self.plugin_errors.append(entry)
+            overflow = len(self.plugin_errors) - _PLUGIN_LEDGER_MAX_ENTRIES
+            if overflow > 0:
+                del self.plugin_errors[:overflow]
 
     def track_resource(self, resource: Any) -> None:
         if not any(existing is resource for existing in self._resources):

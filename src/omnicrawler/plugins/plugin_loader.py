@@ -47,8 +47,21 @@ LOGGER = logging.getLogger(__name__)
 
 # S2.5.41：插件模块加载缓存——同一文件（mtime 未变）只 exec_module 一次，
 # 多 Pipeline 不再重复编译执行插件代码。键 = (路径, mtime_ns)。
+#
+# ★ 2026-12-02 修：**这张表必须有上限**。键里带 ``mtime_ns`` 意味着「改一次插件就多一条」，
+#   而且旧条目永远不会被再次命中、也不会被回收：实测一个文件改 50 版
+#   ⇒ 残留 19 条（mtime 有碰撞），再加 200 个不同插件 ⇒ 219 条。而 ``serve`` /
+#   ``worker`` 是**长跑进程**，每一条都带着已执行的模块对象（含它 import 的东西）
+#   —— 这是真正的泄漏。同一仓其他缓存（`_SPEC_CACHE` / `_EXECUTABLE_CACHE` / DNS /
+#   熔断器）都有 `_bound_fifo` 上限，只有这一张漏了。淘汰的是**最旧插入**的条目：
+#   正在使用的模块在每次命中时重新插入尾部，所以不会被淘汰。
 _PLUGIN_MODULE_CACHE: dict[tuple[Path, int], Any] = {}
 _PLUGIN_CACHE_LOCK = threading.Lock()
+
+#: 插件模块缓存上限。真实部署里并存的插件数远小于它；
+#: 值取 128 是为了「开发时反复改插件」的场景也不会把旧版本全部温存。
+_PLUGIN_MODULE_CACHE_MAX_ENTRIES = 128
+
 
 def _metadata(module: Any, path: Path) -> PluginMetadata:
     value = getattr(module, "PLUGIN_METADATA", None)
@@ -127,9 +140,7 @@ def load_local_plugins(
             # 配置的插件路径不存在：记为非致命提示并跳过，不抛异常。
             # 这样零配置默认路径（如尚未创建的 plugins_installed/）不会使加载崩溃，
             # 同时用户手滑写错的路径仍有可见记录（fail_open 语义对此类情况同样适用）。
-            registry.plugin_errors.append(
-                {"path": str(value), "error": "skipped: 路径不存在", "level": "skipped"}
-            )
+            registry.record_error(str(value), "skipped: 路径不存在", level="skipped")
             LOGGER.debug("跳过不存在的插件路径: %s", value)
             continue
         if candidate.is_dir():
@@ -155,11 +166,9 @@ def load_local_plugins(
                         stray.append(str(path))
             expanded.extend(str(path) for path in entries)
             for error in walk_errors:
-                registry.plugin_errors.append(
-                    {
-                        "path": str(getattr(error, "filename", None) or candidate),
-                        "error": f"{type(error).__name__}: {error}",
-                    }
+                registry.record_error(
+                    str(getattr(error, "filename", None) or candidate),
+                    f"{type(error).__name__}: {error}",
                 )
             if walk_errors and not fail_open:
                 raise walk_errors[0]
@@ -191,7 +200,7 @@ def load_local_plugins(
         except Exception as exc:
             if not fail_open:
                 raise
-            registry.plugin_errors.append({"path": str(value), "error": f"{type(exc).__name__}: {exc}"})
+            registry.record_error(str(value), f"{type(exc).__name__}: {exc}")
 
 def _load_local_plugin(
     registry: Registry,
@@ -241,8 +250,8 @@ def _load_local_plugin(
         or (path.parent.name if path.name == "plugin.py" else path.stem)
     )
     if is_market and enabled_market_plugins is not None and plugin_id not in enabled_market_plugins:
-        registry.plugin_errors.append(
-            {"path": str(path), "error": f"skipped: 市场插件 {plugin_id} 未在当前项目启用", "level": "skipped"}
+        registry.record_error(
+            str(path), f"skipped: 市场插件 {plugin_id} 未在当前项目启用", level="skipped"
         )
         return
     version = str(preflight_metadata.get("version") or "0.0.0")
@@ -532,8 +541,9 @@ def _load_local_plugin(
                 f"{sorted(unsupported_types)}"
             )
             LOGGER.warning("%s; file=%s", message, path)
-            with registry._error_lock:
-                registry.plugin_errors.append({"path": str(path), "error": message})
+            # ★ 走统一入口：它会自己加锁并维持台账上限（不要再外面套 _error_lock，
+            #   那是非可重入锁，会自死锁）。
+            registry.record_error(str(path), message)
         registry.plugins.append(
             static_meta if static_meta is not None else PluginMetadata(plugin_id, description="contract-2 subprocess plugin")
         )
@@ -547,9 +557,12 @@ def _load_local_plugin(
     name = f"omnicrawler_user_plugin_{index}_{path.stem}"
     mtime_key = (path, path.stat().st_mtime_ns)
     with _PLUGIN_CACHE_LOCK:
-        cached = _PLUGIN_MODULE_CACHE.get(mtime_key)
+        cached = _PLUGIN_MODULE_CACHE.pop(mtime_key, None)
         if cached is not None:
-            # S2.5.41：缓存命中——复用已执行模块，跳过重复编译
+            # S2.5.41：缓存命中——复用已执行模块，跳过重复编译。
+            # ★ `pop` + 重新插入：命中的条目移到尾部，于是 FIFO 淘汰的永远是
+            #   「最久没被用到」的那一条，而不会把正在的模块淘掉。
+            _PLUGIN_MODULE_CACHE[mtime_key] = cached
             module = cached
         else:
             spec = importlib.util.spec_from_file_location(name, path)
@@ -565,6 +578,9 @@ def _load_local_plugin(
             code = compile(_decode_plugin_source(path, exec_bytes), str(path), "exec")
             exec(code, module.__dict__)
             _PLUGIN_MODULE_CACHE[mtime_key] = module
+            # ★ 淘汰最旧插入的条目（与 `_bound_fifo` 同一语义）。
+            while len(_PLUGIN_MODULE_CACHE) > _PLUGIN_MODULE_CACHE_MAX_ENTRIES:
+                _PLUGIN_MODULE_CACHE.pop(next(iter(_PLUGIN_MODULE_CACHE)), None)
     register = getattr(module, "register", None)
     if not callable(register):
         raise TypeError(f"插件必须提供register(registry)函数: {path}")
