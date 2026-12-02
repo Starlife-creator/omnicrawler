@@ -134,7 +134,7 @@ omnicrawler components run --component-dir <已装配目录> --payload '{"...":1
   命中宿主打包的旧版系统库）。
 
 组件的形态判据、颗粒度原则、可选能力声明与「什么该拆成组件」见
-[组件体系](../COMPONENTS.md)，以及项目根《优化方案.md》§十五。
+[组件体系](COMPONENTS.md)，以及项目根《优化方案.md》§十五。
 
 ### 自动分析保留中文需求
 
