@@ -34,6 +34,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tools.child_env import utf8_env
+
 _REPO = Path(__file__).resolve().parents[3]
 _WORKFLOW = _REPO / ".github" / "workflows" / "reusable-finalize-release.yml"
 _SCRIPT = _REPO / "tools" / "releasing" / "generate_release_notes.py"
@@ -84,7 +86,7 @@ def test_generator_rejects_a_version_without_english(tmp_path: Path) -> None:
         [sys.executable, str(_SCRIPT),
          "--version", "0.0.0-does-not-exist", "--out", str(tmp_path / "x.md")],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=120, check=False, cwd=str(_REPO),
+        timeout=120, check=False, cwd=str(_REPO), env=utf8_env(),
     )
     assert completed.returncode != 0, "对不存在的版本竟然成功了"
 
@@ -97,7 +99,7 @@ def test_current_changelog_version_has_english(tmp_path: Path) -> None:
         [sys.executable, str(_SCRIPT),
          "--version", __version__, "--out", str(tmp_path / "wc.md"), "--require-english"],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=120, check=False, cwd=str(_REPO),
+        timeout=120, check=False, cwd=str(_REPO), env=utf8_env(),
     )
     assert completed.returncode == 0, (
         f"CHANGELOG 里 {__version__} 缺 `### English` 或解析失败：{completed.stderr[-500:]}"

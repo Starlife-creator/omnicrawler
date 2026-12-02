@@ -153,10 +153,26 @@ def _attr_name(node: ast.AST) -> str:
 
 
 def tracked_python_files(root: Path) -> list[str]:
-    """返回 git 已跟踪的 .py（相对路径）。不在 git 仓里则退回文件系统遍历。"""
+    """返回**要扫描**的 .py（相对路径）：已跟踪 + 未跟踪但未忽略。
+
+    ★★ 2026-12-03（实测次数：2）：原实现只跑 `git ls-files`（只看**已跟踪**），
+    于是**刚写好、还没 `git add` 的新文件一律被跳过** —— 本机绿；
+    一 `git add` 它就出现在 CI 的扫描里，于是红在离你最远的地方。
+
+    实测记录：
+
+    1. `test_plan_output_redaction.py` —— 本机绿，CI 红（`e8dfd9d3` 之后一轮）；
+    2. `test_release_notes_format.py` —— 同一个形态，又一次（`dec954c0` 之后一轮）。
+
+    判据：门禁扫的集合应该是「**你会提交的那些文件**」，而不是「你已经提交的那些」。
+    否则它只能在事后告诉你，而不是在最便宜的时机。
+
+    `-c`（cached）+ `-o`（others）+ `--exclude-standard`（遵守 .gitignore）：
+    已跟踪与新建的都扫，而 `.venv/` / `work/` 这类仍然不扫。
+    """
     try:
         done = subprocess.run(
-            ["git", "ls-files", "-z", "--", "*.py"],
+            ["git", "ls-files", "-c", "-o", "--exclude-standard", "-z", "--", "*.py"],
             cwd=str(root),
             capture_output=True,
             text=True,
