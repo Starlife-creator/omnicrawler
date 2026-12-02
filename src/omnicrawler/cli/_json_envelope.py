@@ -59,8 +59,44 @@ import json
 import sys
 from typing import Any
 
+
+#: 命令自己以非零码退出、但**没有抛异常** 时代表它的异常。
+#:
+#: ★ 2026-12-03：此前这种情形被合成成一个**裸 `RuntimeError`**，
+#:   而 `_is_retryable` 对 `RuntimeError` 的默认推断是「可重试」、`_suggest` 的
+#:   默认建议是「跑 doctor」。于是：一次**安全策略拦截**（私有地址 /
+#:   超出种子站点）会告诉 agent「原样重试可能成功」 —— 而重试永远一样。
+#:
+#:   实测：`http://10.0.0.1/internal` 返回 `is_retryable: true`，
+#:   建议「运行 omnicrawler doctor 诊断环境」—— 而真正的下一步写在
+#:   `output` 里（「被安全策略或 robots 拦住」+「security-report」）。
+#:
+#:   判据：**不知道能不能重试时，不应该默认说能。**
+class CommandExitError(RuntimeError):
+    """命令以非零码退出（但没有抛异常）。
+
+    它自带足够的信息让 envelope 给出**真的**建议与可重试性，
+    而不是推测。命令自己输出的`output`也一并带上（它往往已经
+    写清了下一步）。
+    """
+
+    def __init__(self, exit_code: int, output: str = "") -> None:
+        super().__init__(f"命令以 {exit_code} 退出")
+        self.exit_code = exit_code
+        self.output = output
+
 #: 判定「不可重试」的异常类型名（改输入才能解决）。
 _INPUT_ERRORS = frozenset({"ValueError", "KeyError", "TypeError", "AttributeError"})
+
+
+#: `output` 里出现这些词时，说明命令**自己已经写明了**原因与下一步。
+#: **确实可重试**的线索（网络/超时/临时性）—— 只有这些才说 True。
+_RETRYABLE_OUTPUT_HINTS = ("超时", "Timeout", "连接失败", "Connection", "限流", "429", "稍后重试")
+_OUTPUT_HINTS = (
+    ("security-report", "本次运行有地址被安全策略或 robots 拦住；"
+                       "这是**配置与范围**的结果，原样重试不会变"),
+    ("凭据", "先检查凭据与登录态；缺少凭据时原样重试不会成功"),
+)
 
 
 def _suggest(exc: BaseException) -> str:
@@ -81,6 +117,13 @@ def _suggest(exc: BaseException) -> str:
     message = str(exc)
     if "插件" in message and "未安装" in message:
         return "在「OmniCrawler 市场」安装所需插件后重试（此类失败改输入即可解决）"
+    # ★ 命令自己以非零码退出：它的 output 里往往已经写明了判断与下一步。
+    #   先从 output 里认出具体原因，认不出才落 doctor 兜底。
+    if isinstance(exc, CommandExitError):
+        for token, hint in _OUTPUT_HINTS:
+            if token in exc.output:
+                return hint
+        return "看 output 里的「判断：/下一步：」两行；那是本次运行的实际结论"
     return "运行 omnicrawler doctor 诊断环境，或用 --log-level DEBUG 复现"
 
 
@@ -95,6 +138,12 @@ def _is_retryable(exc: BaseException) -> bool:
         return False
     if name in {"FileNotFoundError", "IsADirectoryError"}:
         return False
+    # ★ 「命令以非零码退出」是**我们不知道原因**。
+    #   不知道的时候不应该默认说「能重试」—— 一次安全策略拦截
+    #   会被告知「原样重试可能成功」，而重试永远一样。
+    #   确实可重试的（网络/超时）白名单在下面。
+    if isinstance(exc, CommandExitError):
+        return any(token in exc.output for token in _RETRYABLE_OUTPUT_HINTS)
     return True
 
 
@@ -172,7 +221,7 @@ def run_with_envelope(command: str, handler: Any, args: argparse.Namespace) -> i
         else:
             payload = build_payload(
                 command, ok=(code == 0), output=captured, exit_code=code,
-                exc=None if code == 0 else RuntimeError(f"命令以 {code} 退出"),
+                exc=None if code == 0 else CommandExitError(code, captured),
             )
         print(json.dumps(payload, ensure_ascii=False))
         raise
