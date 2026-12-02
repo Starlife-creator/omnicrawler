@@ -25,7 +25,12 @@ from . import tls_scope
 from .policy import NetworkTargetPolicy, _bound_fifo
 
 _SENSITIVE_HEADER = re.compile(
-    r"^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)$",
+    # ★ 2026-12-02 补齐：末尾 $ 改成「结尾形式」，与 `fetching.browser_guards` 已有的
+    #   `endswith("-api-key")` 判据同口径。实测缺陷：`x-custom-api-key` / `my-service-api-key`
+    #   在**跨来源请求里会被剔除**（browser_guards 认得），但在**出网凭据作用域**里
+    #   **不会被识别**—— 于是一个自定义名的 api-key 可以发给未授权的域。
+    #   同一件事三份实现，只有一份带了后缀语义 —— 现在两份都带。
+    r"^(?:authorization|proxy-authorization|cookie|set-cookie|x-auth-token)$|^(?:.*-)?api-key$",
     re.IGNORECASE,
 )
 _SENSITIVE_QUERY = re.compile(
@@ -88,8 +93,16 @@ def redact_url_for_audit(url: str) -> str:
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     netloc = host
-    if parts.port is not None:
-        netloc = f"{netloc}:{parts.port}"
+    # ★ 2026-12-02 修：这里**绝不能抛异常**。它是审计写入的前置步骤，而审计负责记录每一次出网决策；
+    #   一个来自不可信页面的畸形端口（如 https://h:bad/p）会让 parts.port 抛出
+    #   ValueError，而那一行落在上面的 try 之外 ⇒ 一次普通请求变成未捕获异常。
+    #   保留主机与路径（足够定位来源），丢掉无法解析的端口——宁可字段缺失，不可丢审计行。
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is not None:
+        netloc = f"{netloc}:{port}"
     return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, safe_query, ""))
 
 
@@ -330,7 +343,15 @@ class EgressBroker:
             host = (parts.hostname or "").casefold()
             if scheme not in self.allowed_schemes or not host:
                 raise EgressDisabledError(f"网络协议或目标无效: {scheme or '(empty)'}")
-            port = parts.port or (443 if scheme in {"https", "wss"} else 80)
+            # ★ 2026-12-02 修：畸形端口不能以**裸 ValueError** 冒出去。下面的
+            #   ``except (PermissionError, ValueError)`` 会先记一条 blocked 审计再原样 raise，
+            #   而调用方只认网络策略异常（``PolicyBlockedError`` 系）—— 于是一次「端口不合法」
+            #   会变成一个没人识别的类型。统一成 ``EgressDisabledError``（它就是为这类
+            #   「这个目标不允许」而存在的），并且走同一条 blocked 审计。
+            try:
+                port = parts.port or (443 if scheme in {"https", "wss"} else 80)
+            except ValueError as exc:
+                raise EgressDisabledError(f"目标地址端口不合法: {url}") from exc
             if self.allowed_ports and port not in self.allowed_ports:
                 raise EgressDisabledError(f"端口未获批准: {port}")
             if self.allowed_domains and not _domain_matches(host, self.allowed_domains):

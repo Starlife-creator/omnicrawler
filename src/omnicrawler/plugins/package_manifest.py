@@ -84,10 +84,32 @@ def _safe_relative_path(value: str) -> PurePosixPath:
     path = PurePosixPath(value)
     if (
         not value
+        # ★ 必须先看 ``path.parts`` 是不是空：``PurePosixPath(".").parts == ()``，
+        #   而下面要索引 ``path.parts[0]``——顺序反了就是 IndexError，
+        #   一个受控的路径拒绝会退化成未捕获异常。
+        or not path.parts
         or "\\" in value
         or path.is_absolute()
         or ".." in path.parts
         or "." in path.parts
+        # ★ 2026-12-02 修：**盘符相对路径必须拒绝**。
+        #
+        #   实测缺陷：``C:evil.txt`` 不是绝对路径（``PurePosixPath`` 看不出它是盘符），
+        #   ``path.parts`` 只有 ``('C:evil.txt',)``，于是旧实现**全部放行**。
+        #   而 ``Path("pkgdir") / Path("C:evil.txt")`` 在 Windows 上解析成 ``C:\evil.txt``
+        #   —— 它**不是**目标目录下的文件，而是盘符当前目录下的文件。
+        #   ``verify_package`` 用它算哈希、``import_package_folder`` 用它复制文件，
+        #   于是一份恶意清单可以**指向包目录之外的任意同盘文件**，
+        #   并把它的内容装进安装目录。
+        #
+        #   与 ``component_recipe._safe_relative`` / ``core/archive_security._safe_relative``
+        #   同一条判据。
+        #
+        #   ★ 2026-12-02 再收紧：判据从「**第一段**带 ``:``」改成「**任意段**带 ``:``」。
+        #   只查第一段会漏 ``a/b:c`` —— 它通过校验，而调用方 ``package_dir / Path(*parts)``
+        #   在 Windows 上把 ``b:`` 当盘符，解析成 ``b:c``，**已不在包目录下**。
+        #   「校验时看第一段、落地时用全部分段」本身就是那个洞。
+        or any(":" in part for part in path.parts)
     ):
         raise PackageManifestError(f"插件包包含非法相对路径: {value!r}")
     return path

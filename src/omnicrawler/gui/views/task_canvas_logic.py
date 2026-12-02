@@ -58,7 +58,9 @@ def field_fingerprint(fields: Iterable[FieldDef]) -> str:
     parts = [
         f"{f.name}\x1f{f.selector}\x1f{f.selector_type}" for f in fields
     ]
-    return hashlib.md5("\n".join(parts).encode("utf-8")).hexdigest()
+    # usedforsecurity=False：这是**试跑指纹的短键**，不是安全摘要。不标就会在拒绝
+    # 非安全摘要的 FIPS 类环境里直接 raise，而这个函数只是用来判「字段集变了没有」。
+    return hashlib.md5("\n".join(parts).encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def crawl_fingerprint(config: CrawlConfig) -> str:

@@ -438,10 +438,16 @@ class MirrorRegistry:
         if picked is None or picked == normalize_host(original_host):
             return (url, canonical)
         # 仅替换 netloc 中的 host 段；保留端口、userinfo、scheme、path、query、fragment
-        if parts.port is None:
+        # ★ 2026-12-02 修：畸形端口会让 ``parts.port`` 抛 ValueError。镜像改写是**透明优化**，
+        #   做不了就应当保留原 URL（与下面 canonical is None 同一形态），不能把一次请求打成异常。
+        try:
+            port = parts.port
+        except ValueError:
+            return (url, canonical)
+        if port is None:
             new_netloc = picked
         else:
-            new_netloc = f"{picked}:{parts.port}"
+            new_netloc = f"{picked}:{port}"
         new_parts = (parts.scheme, new_netloc, parts.path, parts.query, parts.fragment)
         rewritten = urlunsplit(new_parts)
         LOGGER.debug("Mirror 路由 %s -> %s (canonical=%s)", url, rewritten, canonical)

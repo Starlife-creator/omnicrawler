@@ -856,12 +856,21 @@ def _validate_artifact(artifact: Any, index: int) -> None:
 
 
 def _safe_relative(value: str) -> PurePosixPath:
-    """拒绝绝对路径、Windows 盘符前缀与 `..`（路径穿越）。"""
+    """拒绝绝对路径、Windows 盘符前缀与 `..`（路径穿越）。
+
+    「盘符前缀」按**任意分段**判定（不只第一段）：``a/b:c`` 里的 ``b:`` 在
+    Windows 上会被 ``Path(*parts)`` 当成盘符 —— 实测
+    ``(dest / Path("a/b:c")).resolve()`` 得到 ``b:c``，已经不在 ``dest`` 下。
+    """
     normalized = value.replace("\\", "/")
     path = PurePosixPath(normalized)
     _require(bool(normalized) and bool(path.parts), f"路径不能为空：{value!r}")
     _require(not path.is_absolute(), f"不允许绝对路径：{value!r}")
-    _require(":" not in path.parts[0], f"不允许驱动器前缀路径：{value!r}")
+    # ★ 2026-12-02 修：**任意段**带冒号都拒绝，不只是第一段。
+    #   只查第一段会漏 ``a/b:c``；``PurePosixPath("a/b:c")`` 本身无害，但它落到
+    #   Windows 的 ``Path(*parts)`` 时 ``b:`` 会被当成盘符 —— 实测
+    #   ``(dest / Path("a/b:c")).resolve()`` 得到 ``b:c``，**已逃出 dest**。
+    _require(not any(":" in part for part in path.parts), f"不允许驱动器前缀路径：{value!r}")
     _require(".." not in path.parts and "." not in path.parts, f"不允许路径穿越（.. / .）：{value!r}")
     return path
 

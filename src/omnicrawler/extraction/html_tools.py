@@ -150,7 +150,10 @@ def parse_html_shared(text: str) -> Any:
     ★ 消费者**不得修改**返回的树。要改就调 :func:`parse_html`。
     """
     global _SHARED_DOCUMENT
-    digest = hashlib.sha1(text.encode("utf-8", errors="replace")).digest()[:16]
+    # usedforsecurity=False：这是**内容缓存键**，不是安全摘要。不标就会在拒绝
+    # 非安全摘要的 FIPS 类环境里直接 raise，而这里本来只想把 200 KB HTML 归一个短键。
+    # 同一形态在 ``core/utils.safe_filename`` 已标过（它也是命名用的摘要）。
+    digest = hashlib.sha1(text.encode("utf-8", errors="replace"), usedforsecurity=False).digest()[:16]
     cached = _SHARED_DOCUMENT
     if cached is not None and cached[0] == digest:
         return cached[1]

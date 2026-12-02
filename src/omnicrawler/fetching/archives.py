@@ -62,7 +62,20 @@ def _safe_relative_path(name: str) -> Path:
     path = PurePosixPath(normalized)
     if not normalized or not path.parts or path.is_absolute() or ".." in path.parts:
         raise UnsafeArchiveError(f"Archive member escapes destination: {name!r}")
-    if ":" in path.parts[0]:
+    # ★ 2026-12-02 修：判据从「**第一段**带冒号」收紧到「**任意段**带冒号」。
+    #
+    #   旧实现只查 ``path.parts[0]``，于是 ``a/b:c`` 被判合法；但返回的是
+    #   ``Path(*path.parts)`` —— ``Path("a", "b:c")`` 在 Windows 上把 ``b:`` 解释成
+    #   **盘符**，解析结果是 ``b:c``（不是目标目录下的 ``a/b:c``）。实测：
+    #
+    #       dest/rel          → WindowsPath('b:c')
+    #       (dest/rel).resolve() → WindowsPath('b:c')      ← **已逃出 dest**
+    #
+    #   也就是说：「校验时看的是第一段、落地时用的是全部分段」，两者不一致。
+    #   冒号在 Windows 路径里没有合法用途（它不是文件名合法字符，也不该出现在
+    #   归档成员名里），所以整段拒绝，与 ``plugins/plugin_resources._resolve``
+    #   已有的 ``":" in part`` 判据一致。
+    if any(":" in part for part in path.parts):
         raise UnsafeArchiveError(f"Archive member contains a drive path: {name!r}")
     return Path(*path.parts)
 

@@ -158,5 +158,10 @@ def _print_text(result: dict[str, Any]) -> None:
     db_path = crawl.get("database", "")
     if db_path:
         print(f"\n💾 数据库: {db_path}")
-    # E3：配置路径由 execute 携带（不再是永不写入的 _config_path）
-    print(f"   配置:    {result.get('config_path', '')}")
+    # E3：配置路径由 execute 携带（不再是永不写入的 _config_path）。
+    # ★ 2026-12-02 修：旧实现**无条件**打印这一行；而调用方（以及
+    #   上面 `config_path` 不存在的分支）可能压根没有这个键，于是用户看到一行尾巴
+    #   空白的「配置:」——那不是信息，是一个看起来像缺数据的伪装。有才打印。
+    config_path = str(result.get("config_path") or "")
+    if config_path:
+        print(f"   配置:    {config_path}")

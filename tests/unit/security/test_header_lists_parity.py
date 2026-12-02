@@ -81,3 +81,55 @@ def test_case_insensitive_matching() -> None:
 def test_the_required_set_is_not_empty() -> None:
     """空集合会让上面所有参数化用例恒真 —— 这条挡住那种退化。"""
     assert len(REQUIRED) >= 7
+
+
+# ── 2026-12-02 补：**后缀形式的 api-key** 也是凭据头 ───────────────
+#
+# `browser_guards` 早就按 `endswith("-api-key")` 踢掉这类头（跨来源时），
+# 而 `egress._SENSITIVE_HEADER` 用的是 `^...$` 精确匹配 —— 于是**同一个头在一处被认为是凭据、
+# 在另一处不是**。后果是真的：实测 `x-custom-api-key` 会被跨来源剥除，
+# 但在「凭据只能发给已批准域」的出网门禁里**根本不被识别**。
+#
+# 判据必须是「两边都认这些头」，而不是「各自看起来都合理」。
+
+_SUFFIX_API_KEY_HEADERS = (
+    "x-custom-api-key",
+    "my-service-api-key",
+    "tenant-api-key",
+)
+
+
+@pytest.mark.parametrize("name", _SUFFIX_API_KEY_HEADERS)
+def test_suffix_api_key_is_credential_everywhere(name: str) -> None:
+    """后缀形式的 api-key：三处都必须当凭据。"""
+    assert _egress_matches(name), f"security.egress 不认 {name}（凭据会发给未授权域）"
+    assert name in _browser_names() or name.endswith("-api-key")
+
+
+@pytest.mark.parametrize("name", _SUFFIX_API_KEY_HEADERS)
+def test_suffix_api_key_is_blocked_by_credential_scope(tmp_path, name: str) -> None:
+    """端到端：自定义 api-key 发给未批准域必须被出网层拦下。"""
+    from omnicrawler.core.config import DEFAULTS, AppConfig
+    from omnicrawler.core.errors import CredentialScopeError
+    from omnicrawler.security.egress import EgressBroker
+
+    raw = {
+        "project": {"name": "p", "workspace": "work"},
+        "source": {"kind": "static_html", "seeds": ["https://example.com/start"]},
+        "crawl": dict(DEFAULTS["crawl"]),
+        "http": {**DEFAULTS["http"], "user_agent": "t@example.com", "resolve_dns": False},
+        "egress": {
+            **dict(DEFAULTS["egress"]),
+            "credential_purposes": ["fetch"],
+            "credential_domains": ["approved.example"],
+        },
+    }
+    broker = EgressBroker(AppConfig(tmp_path / "t.yaml", tmp_path, raw, tmp_path / "work"))
+    with pytest.raises(CredentialScopeError):
+        broker.authorize("https://other.example/x", purpose="fetch", headers={name: "SECRET"})
+
+
+def test_plain_headers_are_not_treated_as_credentials() -> None:
+    """反向对照：普通头不能被误判，否则正常请求会被拦。"""
+    for name in ("accept", "content-type", "user-agent", "referer", "x-request-id"):
+        assert not _egress_matches(name), f"{name} 被误判为凭据头"

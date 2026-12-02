@@ -140,7 +140,14 @@ class NetworkTargetPolicy:
             return False, "仅允许HTTP/HTTPS地址"
         if not self.allow_private and is_private_target(url):
             return False, "默认禁止访问本机、内网或保留地址"
-        port = parts.port or (443 if parts.scheme == "https" else 80)
+        # ★ 2026-12-02 修：「端口形式」不合法时 ``parts.port`` 会抛 ValueError。这里是**出网策略
+        #   门禁**，判据是「这个地址允不允许」，畸形端口属于「不允许」，对应 ``(False, 原因)``。
+        #   让它抛出去会把一次策略判定变成未捕获异常，而调用方（``_fetch.py`` 的 scope 检查）
+        #   只在 ``allowed`` 为 False 时才会给出可读原因。
+        try:
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+        except ValueError:
+            return False, "端口不合法"
         try:
             self.approved_addresses(parts.hostname, port)
         except PolicyBlockedError as exc:
@@ -425,7 +432,18 @@ class ScopePolicy:
         crawl = self.config.section("crawl")
         host = (parts.hostname or "").lower()
         allow_domains = [str(item).lower() for item in crawl.get("allow_domains", [])]
-        if allow_domains and not any(host == item or host.endswith("." + item) for item in allow_domains):
+        # ★ 2026-12-02 修：这里与 `security.egress._domain_matches` 是**同一件事的两份实现**，
+        #   而旧写法没有后者的「白名单域必须是多标签」约束：
+        #
+        #       allow_domains: ["com"]
+        #       host = "evil.com"  ⇒ host.endswith(".com") ⇒ **放行整个 TLD**
+        #
+        #   而 `_domain_matches` 明确写了 FINAL-S8：单标签只允许**精确相等**（如 localhost）。
+        #   两处判据不一致时，较宽的那个就是漏洞——这里恰好是宽的一侧。
+        if allow_domains and not any(
+            host == item or ("." in item and host.endswith("." + item))
+            for item in allow_domains
+        ):
             return False, "域名不在allow_domains中"
         if root_url and crawl.get("same_host", True):
             root_host = (urlsplit(root_url).hostname or "").lower()

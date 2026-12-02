@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from ..core.config import AppConfig
-from ..core.errors import ResponseTooLargeError
+from ..core.errors import PolicyBlockedError, ResponseTooLargeError
 from ..core.models import CrawlRequest, FetchResult
 from ..core.utils import human_bytes, user_agent
 from ..security.egress import EgressBroker
@@ -126,7 +126,14 @@ class TLSImpersonator:
         """
         parts = urlsplit(url)
         host = parts.hostname or ""
-        port = parts.port or (443 if parts.scheme == "https" else 80)
+        # ★ 2026-12-02 修：``parts.port`` 对畸形端口抛 ValueError，而这里是**定向钉扎**的
+        #   前置步骤。不能回退成 None（那会让 curl 自己解析 ⇒ 绕过钉扎、
+        #   重开 DNS 重绑定窗口），也不能让原始 ValueError 冒出去；
+        #   给一条**可读**的出网拒绝（它属于政策门禁，与 `approved_addresses` 同一形态）。
+        try:
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+        except ValueError as exc:
+            raise PolicyBlockedError(f"目标地址端口不合法：{url}") from exc
         approved = self.target_policy.approved_addresses(host, port)
         if not approved:
             return None

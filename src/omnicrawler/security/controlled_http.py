@@ -55,7 +55,13 @@ def scoped_network_config(
 
     scoped_workspace = Path(workspace).expanduser().resolve()
     scheme = parts.scheme.casefold()
-    port = parts.port or (443 if scheme == "https" else 80)
+    # ★ 2026-12-02 修：畸形端口（``https://h:bad/x``）会让 ``parts.port`` 抛 ValueError，
+    #   而这个函数的入口已经把「地址不合法」统一成一条可读 ValueError；
+    #   端口这一步漏在外面，用户会看到 “Port could not be cast to integer” 这种库内部措辞。同归一条。
+    try:
+        port = parts.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("受控网络请求必须使用有效的 HTTP(S) 地址（端口不合法）") from exc
     canonical_endpoint = urlunsplit((scheme, parts.netloc, parts.path or "/", parts.query, ""))
     raw = deep_merge(
         DEFAULTS,

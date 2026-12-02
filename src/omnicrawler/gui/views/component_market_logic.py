@@ -27,6 +27,7 @@
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -205,14 +206,32 @@ def pre_install_checks(entry: ComponentEntry) -> tuple[list[str], list[str]]:
 
 
 def human_bytes(value: int) -> str:
-    """把字节数渲染成便于阅读的形态（CLI/GUI 共用）。"""
+    """把字节数渲染成便于阅读的形态（CLI/GUI 共用）。
+
+    ★ 2026-12-02 修两处**真缺陷**（实测复现，非推测）：
+
+    1. **逐步整数截断**会把读数压到下一个整数上。旧实现每轮都执行
+       ``value = int(value / 1024)``，于是 ``5_143_223_336``（4.79 GiB）被层层截断成
+       ``4.0 GB``——差了 0.8 GB。用户拿这个数字判断「要不要下」
+       「磁盘够不够」，这是一个比原数还要不可靠的读数。
+    2. **四舍五入给的是乐观答案**。本仓对体积读数已定下一条纪律
+       （见 ``core/utils.human_bytes``、``services/component_install.format_bytes``、
+       ``commands/self_update._human_bytes``）：**向下取整**。``1 GiB - 1`` 不能显示成
+       ``1024.0 MB``（那看着像另一个量级）。这里之前漏了。
+
+    单位保留 ``KB/MB/GB``（不改成 KiB）：这一处是**下载体积提示**而非硬性上限，
+    换单位会让用户对照网页上的数字变接不上；但，启用下取整与单次换算必须统一。
+    """
     if value <= 0:
         return _("未知")
+    scaled = float(value)
     for unit in ("B", "KB", "MB", "GB"):
-        if value < 1024 or unit == "GB":
-            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
-        value = int(value / 1024)
-    return f"{value} B"
+        if scaled < 1024 or unit == "GB":
+            if unit == "B":
+                return f"{int(scaled)} B"
+            return f"{math.floor(scaled * 10) / 10:.1f} {unit}"
+        scaled /= 1024
+    return f"{int(scaled)} B"
 
 
 def describe_for_confirm(entry: ComponentEntry) -> str:

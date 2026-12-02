@@ -110,7 +110,18 @@ def canonicalize_url(base_url: str, href: str, *, sort_query: bool = False) -> s
     hostname = (parts.hostname or "").lower()
     if not hostname:
         return None
-    port = parts.port
+    # ★ 2026-12-02 修：``parts.port`` 会对畸形端口**抛 ValueError**，
+    #   而它此前落在下面 ``try`` 之外 —— 于是一条
+    #   ``<a href="http://evil.example:notaport/x">`` 就能让整个页面的链接发现
+    #   （甚至整轮 run）中断。实测：``discover_links`` 拿到该 href 后
+    #   ``canonicalize_url`` 直接抛 ``ValueError: Port could not be cast to integer``，
+    #   而 ``_enqueue_discovered`` 把任何异常包成 ``ExtractionError`` ⇒ 这一页被判失败。
+    #   链接来自**不可信页面**，畸形端口是常态而不是异常；判据是「这条链接不能用」，
+    #   对应返回值 ``None``，不是让调用方崩掉。
+    try:
+        port = parts.port
+    except ValueError:
+        return None
     default_port = (parts.scheme.lower() == "http" and port == 80) or (
         parts.scheme.lower() == "https" and port == 443
     )

@@ -175,8 +175,15 @@ def egress_audit_report(path: Path) -> dict[str, Any]:
                 subjects[subject] += 1
             parts = urllib.parse.urlsplit(str(item.get("url", "")))
             if parts.hostname:
-                port = parts.port or (443 if parts.scheme in {"https", "wss"} else 80)
-                boundaries[(parts.scheme, parts.hostname.casefold(), port)] += 1
+                # ★ 2026-12-02 修：审计文件是**读入的数据**，不是信任输入。一条被改过的
+                #   日志行就能带着 ``https://h:bad/x`` 进来，而 ``parts.port`` 会抛 ValueError ⇒
+                #   整份报告崩掉。判据是「这一条的端口不可解析，计不进边界统计」。
+                try:
+                    port = parts.port or (443 if parts.scheme in {"https", "wss"} else 80)
+                except ValueError:
+                    port = None
+                if port is not None:
+                    boundaries[(parts.scheme, parts.hostname.casefold(), port)] += 1
             if event == "sdk_transport_boundary":
                 sdk_boundaries[str(item.get("transport", "unknown"))] += 1
     return {

@@ -72,7 +72,13 @@ def canonical_url(url: str) -> str:
     stripped = strip_tracking_params(url)
     parts = urlsplit(stripped)
     hostname = (parts.hostname or "").lower()
-    port = parts.port
+    # ★ 2026-12-02 修：去重见到畸形端口不能崩。这里是「规范化 URL 以便去重」，
+    #   而 URL 来自不可信页面；parts.port 对 ``https://h:bad/a`` 会抛 ValueError。
+    #   判据是「这条 URL 无法规范化」⇒ 原样返回（与本函数已有的非 http(s) 分支同一形态）。
+    try:
+        port = parts.port
+    except ValueError:
+        return url
     default_port = (parts.scheme.lower() == "http" and port == 80) or (
         parts.scheme.lower() == "https" and port == 443
     )

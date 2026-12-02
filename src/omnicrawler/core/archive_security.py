@@ -174,7 +174,14 @@ def _safe_relative(name: str) -> PurePosixPath:
         or not path.parts
         or path.is_absolute()
         or ".." in path.parts
-        or ":" in path.parts[0]
+        # ★ 2026-12-02 修：判据从「**第一段**带冒号」收紧到「**任意段**带冒号」。
+        #
+        #   只查第一段会漏 ``a/b:c``：它通过了这里，返回的是 ``PurePosixPath``，
+        #   而调用方用 ``Path(*relative.parts)`` 拼落地路径 —— 在 Windows 上
+        #   ``Path("a", "b:c")`` 把 ``b:`` 当**盘符**，解析成 ``b:c``，
+        #   **已不在目标目录下**（``(dest / rel).resolve()`` 实测为 ``b:c``）。
+        #   冒号在 Windows 文件名里本就非法，归档成员也不该用它；整段拒绝。
+        or any(":" in part for part in path.parts)
     ):
         raise UnsafePackageError(f"unsafe package path: {name!r}")
     return path
