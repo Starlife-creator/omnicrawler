@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.6 - 2026-12-03
+
 ### 修复（同一件事在多处各写一遍，只修了一处）
 
 这一批的共同点：**每个缺陷都不会让测试变红，也不阻断启动**。
@@ -135,6 +137,7 @@ with only the one in front of us repaired.** None of these ever fail a test or b
 Every new guard has a **reverse assertion** (restore the gap ⇒ must go red ⇒ restore bytes
 ⇒ green). Twice the **verification tooling itself lied**: once `execFileSync` failed to
 capture stdout, once I read the wrong field — rule out the tool before doubting the guard.
+
 ## 1.2.5 - 2026-12-01
 
 ### 修复（“不报错、不判红”的那一类）
