@@ -29,7 +29,7 @@ pytest
 
 # 运行质量门禁（与 CI 同一范围；清单唯一来源是 tools/gate_registry.py）
 ruff check src tests tools
-mypy src/omnicrawler            # 全量，含 gui（已全包严格档）；仅 apps/ 在 pyproject 里排除
+mypy src/omnicrawler            # 全量，含 gui（已全包严格档）；排除项见 pyproject 的 mypy.exclude
 python -m compileall -q src tests examples
 ```
 
@@ -160,8 +160,12 @@ DCO 静态检查，不 import 或执行投稿插件。维护者人工固定 mani
 ### 安全边界
 
 - 插件默认在独立子进程中运行，能力通过 SDK 代理；`in_process` 是限时、显式的高风险申请。
-- 当前没有完整的 AppContainer/seccomp/Landlock 级 OS confinement，不能把子进程边界描述成
-  对任意恶意代码的绝对隔离。
+- **OS 隔离按平台分层，不可一概而论**：
+  Linux 在导入前安装 Landlock（ABI 1+，实现以 ABI 4+ 为目标）文件与 TCP 网络规则；
+  macOS 通过 `sandbox-exec`（Seatbelt）profile 启动；
+  **Windows 的 AppContainer / Job Object 仍未接线 —— 探测可用不代表 OS 隔离已启用**。
+  因此不能把子进程边界描述成对任意恶意代码的绝对隔离。
+  详见 [`SECURITY.md`](SECURITY.md) 与 `docs/SECURITY_AND_COMPLIANCE.md`。
 - 私钥、Token、Cookie 和真实凭据不得进入包、日志、测试素材或仓库。
 - 网络和文件访问必须使用最小权限与精确白名单；权限扩大需要用户重新确认。
 - 模板虽然不执行 Python，也必须经过整包签名、凭据、域名和数据来源条款检查。
@@ -180,7 +184,7 @@ DCO 静态检查，不 import 或执行投稿插件。维护者人工固定 mani
 |-----------|---------|-----------|
 | 某站点的特殊字段 | source/template 层 | 通用 parser |
 | HTTP/浏览器/流式差异 | fetcher 层 | pipeline |
-| PDF/OCR/语法解析 | parser/extractor/processor | fetcher |
+| PDF/OCR/语法解析 | parser/extractor/processor（富文档解析在 `document-workbench` 插件内） | fetcher |
 | 字段清洗/归一化 | transformer | exporter |
 | 输出格式（CSV/JSON/DB） | exporter | transformer |
 
@@ -189,9 +193,12 @@ DCO 静态检查，不 import 或执行投稿插件。维护者人工固定 mani
 **Windows 便携版构建详见 [`docs/WINDOWS_PACKAGING.md`](docs/WINDOWS_PACKAGING.md)。**
 下面是最关键的规则：
 
-1. **版本号唯一来源**：`src/omnicrawler/_version.py` 中的 `__version__`（叶子模块；
-   `omnicrawler.__version__` 只是对它的惰性 re-export，不是第二份真源）。构建脚本自动读取，
-   产物文件名由脚本生成，任何人（包括自动化工具）都不应在构建流程中手动修改版本号。
+1. **版本号有两处存储、一个改法**：
+   `pyproject.toml` 的 `[project].version` 是**官方唯一权威来源**（包元数据、构建脚本与 `bump_version.py`
+   都以它为据）；`src/omnicrawler/_version.py` 的 `__version__` 是运行期读取用的镜像值
+（叶子模块，`omnicrawler.__version__` 只是对它的惰性 re-export）。
+   ★ **两者必须一致**，差开会被 `tools/gates/check_docs_consistency.py` 与构建脚本同时判红。
+   改版本**只能**用 `tools/releasing/bump_version.py`，不要手改任一侧。
 2. **修改版本号是独立操作**：使用 `tools/releasing/bump_version.py`，不与构建、测试、修复混在一起。
 3. **产物归档**：所有构建产物放入 `artifacts/` 版本化目录，规则见 [`artifacts/README.md`](artifacts/README.md)。
 

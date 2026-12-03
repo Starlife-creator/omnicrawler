@@ -13,9 +13,26 @@
 
 > **商标与命名声明**：本项目（仓库名 `omnicrawler`、Python 包及 CLI 命令名 `omnicrawler`）由 Starlife-creator 独立开发与维护，为项目内部代号，**并非任何商业实体的产品或服务**。本项目与 [omnicrawl.dev](https://www.omnicrawl.dev/)（OmniCrawl 通用网页抓取服务）、学术基础设施 [OmniCrawl](https://github.com/jessejjohnson/OmniCrawl)（PETS'22）、[Oncrawl](https://www.oncrawl.com/)（法国 SEO 技术平台）等**无任何关联、授权、赞助或隶属关系**，亦不暗示与之存在任何联系。若上述名称的持有方主张权利，请通过仓库 Issues 联系作者协商。Apache-2.0 仅授予代码使用与分发权利，不授予任何商标或名称使用权。
 
-OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台。从网站、API、动态页面和流式协议获取数据，下载附件，解析 PDF/OCR，完成结构化提取、质量检查、人工复核与多格式交付。
+OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台。从网站、API、动态页面和流式协议获取数据，下载附件，
+完成结构化提取、质量检查、人工复核与多格式交付。
 
-**v1.2.6** 在可验证的本地采集、文档抽取与可恢复管线之上，进一步把 GUI 首页改为“先描述需求、再补充必要信息”的任务入口：所有运行前必填项集中在第一页，自然语言输入会编译为可审阅的任务草案。通知、动画、导出进度与关闭流程也补齐了生命周期保护；发布一致性治理、本地可复用 E2E、无障碍/i18n、CLI、性能指标和 Windows 便携构建能力继续保持。
+> **能力来源说明（请先读）**：主程序只囊括爬虫与数据管线本身。
+> PDF 工作台、富文档解析、PDF/OCR 与格式互转已抽为可选**插件与组件**，
+> 需要在「OmniCrawler 市场」安装后才可用；未安装时对应命令会**明确报错并告知去哪装**，
+> 而不是失效或崩溃。爬虫与 AI 主流程不受影响。
+
+**v1.2.6** 是一致性版本：修的全是「同一件事在多个地方各写一遍、而只修了眼前那一处」。
+这一类缺陷不会让任何测试失败，也不阻断启动。具体：
+
+- **凭据脱敏同一形态十三处各漏一次**（日志正文 / 异常文本 / 错误对话框 /
+  导出日志 / `errors.csv` 的 `url` 与 `message` / 市场源报告 / plan 输出 / JSON 日志字段 /
+  研究包 / 登录快照 / 诊断报告）；
+- **导出交付物的 URL 列从来没脱敏过** —— `records.csv` / `records.jsonl` / `records.parquet` /
+  `analytics.duckdb` 的 `source_url`、`responses.csv` 的 `final_url`、`error_center.json` 与 `.html`；
+- **「哪些参数名算凭据」曾有四份实现**，实测 10 处不一致且方向相反，现合成一份；
+- **GUI 与 CLI 对同一配置项有两个默认值**：勾上「下载附件」却一个都不下、
+  不改设置保存也会把任务从 100 页降到 10 页；
+- **`run` 与 `status` 完全不提配置问题** —— 拼错段名后静默跑默认值。
 
 ---
 
@@ -170,14 +187,14 @@ docker compose up
 | 静态 HTML | BFS/DFS/优先级/随机遍历、聚焦与增量采集 |
 | 动态页面 | Playwright 浏览器池、隔离会话、动作链、XHR 捕获 |
 | API | REST、GraphQL、表单、RSS/Atom、WebSocket/SSE |
-| 文档 | PDF 文本提取、按页 OCR（Tesseract + PaddleOCR）、Office |
+| 文档 | PDF 文本提取、按页 OCR（Tesseract + PaddleOCR）、Office —— 需安装 `pdf` / `ocr-*` / `document` extras 或对应插件 |
 
 ### 提取与质量
 
 | 能力 | 说明 |
 |------|------|
 | 提取引擎 | CSS / XPath / JSONPath / JSON-LD / OpenGraph / Meta |
-| 文档抽取 | doc_extractors 槽位抽取 + document_ir 统一中间表示（txt/html/docx/pptx/odt/epub/pdf，`document_type=auto`；HTML 正文容器抽取 main/article/#content 等，未命中回退全页） |
+| 文档抽取 | doc_extractors 槽位抽取；**富文档（docx/pptx/odt/epub）经 `document_ir` 解析**，而 `document_ir` 已随 PDF 工作台迁入 `document-workbench` 插件。未装插件时 `document_type=auto` 会报错并指明可改用 html/json/text/pdf 四条不依赖插件的路径；HTML 正文容器抽取 main/article/#content 等，未命中回退全页 |
 | 站点分类与模板推荐 | L1 硬止损 → L2 本地映射 → L3 受限嗅探 三层漏斗，输出命中来源 + 置信度，GUI/CLI 人工确认闸门 |
 | AI 智能提取 | LLM 驱动字段提取（分块 HTML → 结构化输出），AI 服务中心可配置 |
 | 智能模式 | AI 辅助字段推荐 + 自动选择器生成 |
@@ -189,7 +206,7 @@ docker compose up
 | 格式 | 支持 |
 |------|------|
 | 输出 | JSONL / CSV / Excel / Parquet / DuckDB / Markdown |
-| 格式互转 | ConvertX：CSV/JSONL/Parquet/DuckDB/XLSX/文档族任意互转（Reader × Writer 矩阵，含 CLI 与 GUI 面板） |
+| 格式互转 | `omnicrawler convert`：CSV/JSONL/Parquet/DuckDB/XLSX/文档族互转（Reader × Writer 矩阵，含 CLI 与 GUI 面板）—— **能力由 `document-workbench` 插件提供**，命令入口在主程序中一直存在且给出可操作提示 |
 | 存储 | 本地文件 / S3 兼容对象存储 / PostgreSQL / OpenSearch |
 | 归档 | 原始响应归档 + 完整页面快照 + SHA-256 变更检测 + 审计记录 |
 
@@ -246,6 +263,9 @@ omnicrawler templates validate          # 校验完整性
 | 专业模式 | YAML 编辑器 + 高级规则 + 模板检测 + 定时任务 |
 | 开发者模式 | 完整配置 + 插件 + 诊断工具 |
 
+> ★ **「PDF 工作台」与「格式互转」两个面板由插件提供**。未安装时导航里**直接不显示这两个入口**
+> （而不是让用户点进去看一个空工作台）；装好 `document-workbench` 后自动出现。
+
 模式切换不丢失数据；保存时保留 GUI 尚未识别的扩展字段。
 
 首页使用单一“网址或描述”入口生成安全草稿，并显示真实最近任务。任务工作台底部常驻试跑状态和运行入口；只有会影响采集结果的配置变化才要求重新试跑，输出与调度采用独立本地验证。
@@ -279,6 +299,10 @@ CI 用同一入口逐字比对（手抄值与实测不一致即判红）：
 
 ## CLI 命令参考（注册表模式）
 
+> ★ 部分命令的**能力由插件提供**：命令入口在主程序里一直存在，
+> 但未安装对应插件时会返回 `exit_code=1` 并写明「请在市场安装 X」。
+> 已知依赖 `document-workbench` 的命令：`pdf`、`convert`、`workbench`。
+> 这不是退化 —— 它们是故意抽成插件的，以便主程序保持小体积。
 ### 需求理解
 
 ```powershell
@@ -476,11 +500,10 @@ src/omnicrawler/
 ├── core/                        # 配置、异常、迁移、站点分类器、编码、站点别名
 ├── pipeline/                    # 星型编排器 + 导出器
 ├── pipeline_ops/                # 任务 IR、计划、批处理
-├── commands/                    # CLI 子命令处理器 (16 modules)
+├── commands/                    # CLI 子命令处理器
 ├── fetching/                    # HTTP/浏览器客户端、镜像路由、会话管理
 ├── extraction/                  # CSS/XPath/JSONPath/AI 提取引擎
-├── doc_extractors/              # 文档/PDF 槽位抽取（document_type=auto 归一）
-├── document_ir/                 # 统一文档中间表示（txt/html/docx/pptx/odt/epub）
+├── doc_extractors/              # 文档/PDF 槽位抽取（富文档经插件的 document_ir）
 ├── quality/                     # 质量校验、证据链、观测与自动应用
 ├── review/                      # 人工复核台、证据查看器
 ├── security/                    # Egress Broker、沙箱、脱敏
@@ -489,13 +512,10 @@ src/omnicrawler/
 ├── state/                       # SQLite WAL schema + StateStore/SceneStore/CapsuleStore
 ├── sdk/                         # 公共 API（稳定性标记）
 ├── templates/                   # 注册表发现的采集模板 + recipe
-├── pdfx/                        # PDF 解析/OCR/抽取子系统
-├── convertx/                    # 任意格式互转（表格/文档/图片 + watch + preset）
 ├── sources/                     # 数据源适配器、镜像注册表
 ├── plugins/                     # 插件系统
 ├── scenes/                      # 出厂场景定义（annual_report.yaml）
 ├── data/                        # 内置数据（站点分类默认域名映射）
-├── apps/                        # PDF 处理独立 CLI（pdf-process / pdf-extract）
 ├── visual_selector/             # 可视化选择器（WebSocket 服务 + 字段转换）
 ├── gui/                         # PySide6 桌面界面
 │   ├── views/                   # 首页/向导/结果/设置/PDF工作台/证据/变更监控/反检测/场景/格式互转/插件市场/开发者检查器
