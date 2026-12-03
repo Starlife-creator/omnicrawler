@@ -28,7 +28,7 @@ from typing import Any
 
 from ..core.errors import PolicyBlockedError
 from ..security.egress import EgressBroker
-from ..security.redaction import redact_url
+from ..security.redaction import redact_log_text
 from .signing import verify_bytes
 
 LOGGER = logging.getLogger(__name__)
@@ -179,8 +179,17 @@ def aggregate_catalogs(
         #   这份报告会经 3 条路径出去：界面上的「哪些源失败」、
         #   `MarketAggregationError.sources`、以及 `--json` 的 stdout。
         #   实测：带凭据的源失败时，URL 原样出现在上述三处。
+        #
+        # ★★ 2026-12-03（第二次）：上一次用的是 `redact_url`，它**只管 userinfo**。
+        #   私有镜像另一种很常见的形态是 `?token=`/`?api_key=`，那一类原样导出：
+        #
+        #       https://mirror.example/index.json?token=tok_1
+        #       redact_url      -> …?token=tok_1            ← 漏
+        #       redact_log_text -> …?token=<redacted>       ← 对
+        #
+        #   同一个字符串走四条出口，必须用**严格的那个**。
         source_report.append(
-            {"url": redact_url(url), "kind": kind, "trust": trust_level(kind),
+            {"url": redact_log_text(url), "kind": kind, "trust": trust_level(kind),
              "ok": ok, "error": error, "count": count}
         )
 

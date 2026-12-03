@@ -72,3 +72,29 @@ def test_plain_url_stays_verbatim(tmp_path: Path) -> None:
     plain = "https://plain.example/catalog.json"
     report = _aggregate(tmp_path, plain)["sources"][0]
     assert report["url"] == plain
+
+
+_QUERY_CRED = "tok_MKT_Q77"
+_QUERY_URL = f"https://127.0.0.1:1/catalog.json?token={_QUERY_CRED}"
+
+
+def test_query_parameter_credentials_are_redacted(tmp_path: Path) -> None:
+    r"""★★ 查询参数里的凭据也必须遮 —— 实测曾经原样导出。
+
+    上一版用的是 `redact_url`，它只管 `user:pass@host`。实测：
+
+        https://mirror.example/index.json?token=tok_1
+          redact_url      -> …?token=tok_1            ← 漏
+          redact_log_text -> …?token=<redacted>       ← 对
+    """
+    result = _aggregate(tmp_path, _QUERY_URL)
+    text = json.dumps(result, ensure_ascii=False)
+    assert _QUERY_CRED not in text, f"查询参数凭据进了报告：{text[:300]}"
+    report = result["sources"][0]
+    assert "127.0.0.1" in report["url"], "主机应保留以便排查"
+
+
+def test_harmless_query_parameters_survive(tmp_path: Path) -> None:
+    """★ 反向对照：无密钥的参数必须保留（否则完全不可排查）。"""
+    report = _aggregate(tmp_path, "https://127.0.0.1:1/catalog.json?page=2")["sources"][0]
+    assert "page=2" in report["url"]
