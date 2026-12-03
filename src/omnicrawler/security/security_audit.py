@@ -25,6 +25,17 @@ _KEY_PATTERN = re.compile(
 #: 实测：加这条之前，两种形态（含/不含 scheme）都未被告警 ⇒ 导出会带着密码出门。
 _PROXY_CREDENTIAL_PATTERN = re.compile(r"\b[^\s:/@'\"]+:[^\s/@'\"]+@[^\s/]+")
 
+#: URL 查询参数里的明文凭据（`?token=pw` / `?api_key=sk-1`）。
+#:
+#: ★ 2026-12-03（实测）：此前**完全没有这条规则** —— `seeds: ["https://h/x?token=pw"]` 被判为安全。
+#: 而脱敏器 `security.redaction.redact_log_text` 明确把它当敏感。
+#: 两边必须说同一件事：**扫描器与脱敏器对不上，就是一个漏洞**。
+_QUERY_CREDENTIAL_PATTERN = re.compile(
+    r"[?&]([A-Za-z0-9_.\-]*(?:token|key|secret|password|passwd|signature|sig|hmac|bearer|jwt"
+    r"|credential|auth|session|cookie)[A-Za-z0-9_.\-]*)=([^&\s'\"<>]+)",
+    re.IGNORECASE,
+)
+
 
 #: 脱敏占位符（我们自己写出去的那个）。
 #:
@@ -88,6 +99,31 @@ def _scan_text(text: str) -> list[dict[str, Any]]:
                     "key": match.group(1),
                     "severity": "error",
                     "message": "检测到可能的明文凭据；请改用 secret:// 引用或环境变量。",
+                }
+            )
+        # ★★ 2026-12-03：**查询参数里的凭据也要扫**。
+        #
+        #   上面那条代理规则只认 `user:pass@host`。而 `seeds:
+        #   ["https://h/x?token=pw"]` 这种形态**一直被判为安全**（实测：
+        #   `scan_config_text(...)["ok"] is True`）。
+        #
+        #   ★ 而脱敏器（`security.redaction.redact_log_text`）明确把 `?token=` 当敏感：
+        #   **扫描器与脱敏器对不上**。后果是这类配置能带着明文密钥
+        #   通过发布前扫描（`plan --output` / 工作区导出 / 市场导入）。
+        #
+        #   规则与 `_QUERY_SECRET_RE` 同一取舍 —— 两边必须说同一件事。
+        for match in _QUERY_CREDENTIAL_PATTERN.finditer(masked):
+            name = match.group(1)
+            value = match.group(2).strip()
+            if not value or value.startswith(("<redacted", "${")):
+                continue
+            findings.append(
+                {
+                    "line": line_number,
+                    "key": f"query:{name}",
+                    "severity": "error",
+                    "message": f"URL 查询参数 {name}= 看起来是明文凭据；"
+                    " 请改用 secret:// 引用或环境变量。",
                 }
             )
         # 代理把凭据塞在**值**里（`proxy: {list: 'http://u:p@h:8080'}`），
