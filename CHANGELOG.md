@@ -1,6 +1,140 @@
 # Changelog
 
 ## Unreleased
+
+### 修复（同一件事在多处各写一遍，只修了一处）
+
+这一批的共同点：**每个缺陷都不会让测试变红，也不阻断启动**。
+它们都是「同一件事在多个地方各写一遍，而只修了眼前那一处」。
+
+- **凭据脱敏：同一形态十三处各漏一次**。`redact_url` 只挡 `user:pass@host`，
+  `redact_log_text` 才挡查询参数 —— 两个名字很像。实测逐个修复的出口：
+  日志正文 / 异常文本 / 错误对话框 / 导出日志 / `errors.csv` 的 `url` 与 `message` /
+  市场源报告 / plan 输出 / JSON 日志字段 / 研究包 / 登录快照 / 诊断报告。
+
+- **导出交付物的 URL 列从来没脱敏过**。`records.csv` / `records.jsonl` / `records.parquet` /
+  `analytics.duckdb` 的 `source_url`、`responses.csv` 的 `final_url`、`error_center.json` 与 `.html` ——
+  **同一个凭据在七个文件里各复制一份**，而它们都是要发出去的。
+
+- **「哪些参数名算凭据」曾有四份实现**（日志 / 审计链 / 发布前扫描 / 诊断），
+  实测比对有 **10 处不一致**，且不同方向：脱敏器把 `sort_key` / `keyboard` 也遮了（丢诊断信息），
+  扫描器反而漏了 `apikey` 与 `authorization`（**真凭据**）。现合成一份：分段精确匹配 + 反向清单。
+
+- **扫描器与脱敏器两个方向都对不上**：一度不认自己的占位符（多报 ⇒ `plan --output` 写不出去），
+  又一度不认查询参数里的凭据（漏报 ⇒ 密钥流出）。两个方向都需要守。
+
+- **两个脱敏工具只看键名不看值**。`utils.redact_headers()` 对 `Referer`、
+  `api_discovery.redact_payload()` 对 `url` / `body` 均原样保留 —— 而它们都用在要落盘、要分享的路径上。
+
+- **GUI 与 CLI 对同一个配置项有两个默认值**。`download.extensions` 不一致 ⇒
+  勾上「下载附件」却**一个都不下**；`crawl.max_pages` 不一致 ⇒ 不改任何设置保存，
+  任务从 100 页变 10 页。现全部改用 `DEFAULTS` 单点真源。
+
+- **`run` 与 `status` 完全不提配置问题**。`load_config()` 把校验告警存进 `config.warnings`，
+  但只有 `validate` / `plan` / `doctor` / `preflight` 会读它。实测：把 `crawl` 拼成 `cralw` 并写
+  `cralw.max_pages: 50`，`run` 与 `status` 一字不提地跑了默认的 100 页。
+
+- **1.2.5 的一条测试在暗中钉住了一个 bug**。修正 `crawl` 默认值一致性后，
+  CI 三平台全红 —— 那条用例依赖默认值**不一致**才能产生 diff。已改成与默认值相对。
+
+- **`doctor` 把可兜底的模板报成「将落 generic_html」**。实测那 9 个市场 ID
+  **恰好都在 `fallback_mapping` 里有条目**，目标都是具体行业模板。告诉用户一个错的落点比不告诉更糟。
+
+- **`errors.csv` 的 `message` 列一直是明文**。前两次只修了同一张表的 `url` 列。
+
+### 文档
+
+- `PRIVACY.md` 声称「隐私脱敏开关控制日志**与错误对话框**」，而实际消费者仅一处（日志）。
+  错误对话框那份文本用途就是「拷贝发给别人」，**不应存在能被关掉的切换** —— 因此修的是文档。
+- `SECURITY_AND_COMPLIANCE.md` 的脱敏声明漏了「导出交付物」这个出口，已补；
+  同时写清边界：只遮**系统生成的 URL 元数据列**，用户抓到的数据字段**不动**。
+
+### 工具
+
+- **子进程缺 `SystemDrive` 时会在仓库根造出一个 `%SystemDrive%` 目录**。
+  Windows shell 把 `%SystemDrive%\ProgramData\...` 当**相对路径**展开 ⇒ 落在子进程 cwd。
+  已在所有子进程的共用入口 `tools/child_env.utf8_env()` 里补齐。
+
+### 校验
+
+每条新守卫都做了**反向断言**（装回缺口 ⇒ 必须红 ⇒ 字节级还原 ⇒ 绿）。
+过程中两次发现**验证工具自己失真**：一次是 `execFileSync` 未捕获 stdout，
+一次是我拿错了判据字段 —— 都先排除工具问题再怀疑守卫。
+
+### English
+
+Fixes for one class of problems: **the same thing written separately in several places,
+with only the one in front of us repaired.** None of these ever fail a test or block startup.
+
+- **Credential redaction leaked once per surface — thirteen of them.** `redact_url` only masks
+  `user:pass@host`; `redact_log_text` also masks query parameters — the two names look alike.
+  Repaired exits: log body / exception text / error dialog / exported log / both
+  `errors.csv` columns (`url` and `message`) / market source report / plan output /
+  JSON log fields / research package / login snapshot / diagnostic report.
+
+- **Export deliverables never redacted their URL columns.** `source_url` in `records.csv`,
+  `records.jsonl`, `records.parquet` and `analytics.duckdb`; `final_url` in `responses.csv`;
+  `error_center.json` and `.html`. **The same credential was copied into seven files**, and
+  all of them are meant to leave the machine.
+
+- **“Which query parameter names count as credentials” had four separate implementations**
+  (log, audit chain, pre-release scan, diagnostics). A comparison over the same names found
+  **10 disagreements, in different directions**: the redactor masked `sort_key` / `keyboard`
+  (destroying diagnostic value) while the scanner missed `apikey` and `authorization`
+  (**real credentials**). Now a single source: segment-exact match plus an explicit
+  reverse list.
+
+- **Scanner and redactor disagreed in both directions.** At one point the scanner did not
+  recognise its own placeholder (over-reporting ⇒ `plan --output` could not be written);
+  at another it did not recognise query-parameter credentials (under-reporting ⇒ secrets
+  escaped). Both directions need a guard.
+
+- **Two redaction helpers looked only at key names, never at values.**
+  `utils.redact_headers()` left `Referer` untouched; `api_discovery.redact_payload()` left
+  `url` / `body` untouched — and both are used on paths that persist or share data.
+
+- **GUI and CLI had two defaults for the same setting.** `download.extensions` diverged ⇒
+  ticking “download attachments” downloaded **nothing**; `crawl.max_pages` diverged ⇒
+  saving the form without changing anything silently dropped the task from 100 pages to 10.
+  Both now read `DEFAULTS` as the single source.
+
+- **`run` and `status` never mentioned configuration problems.** `load_config()` stores
+  validation warnings in `config.warnings`, but only `validate` / `plan` / `doctor` /
+  `preflight` read it. Writing `crawl` as `cralw` with `cralw.max_pages: 50` made `run` and
+  `status` silently use the default 100 pages.
+
+- **One 1.2.5 test was silently pinning a bug.** After aligning the `crawl` defaults, CI went
+  red on all three platforms — that test only produced a diff *because* the defaults
+  disagreed. Rewritten to be relative to the default.
+
+- **`doctor` reported resolvable templates as “will fall back to generic_html”.** Those nine
+  market IDs **all have `fallback_mapping` entries** pointing at concrete industry templates.
+  Telling a user the wrong destination is worse than saying nothing.
+
+- **The `message` column of `errors.csv` was always plaintext.** The previous two fixes only
+  covered the `url` column of the same file.
+
+### Documentation
+
+- `PRIVACY.md` claimed the privacy-redaction switch controls the log **and the error dialog**;
+  the only consumer is the log. The error-dialog text exists to be **copied and shared** — it
+  must not have a switch that can turn redaction off, so the **documentation** was corrected.
+- `SECURITY_AND_COMPLIANCE.md` omitted export deliverables from its redaction scope; added,
+  together with the boundary: only **system-generated URL metadata columns** are masked,
+  user-extracted data fields are **left untouched**.
+
+### Tooling
+
+- **A subprocess missing `SystemDrive` created a literal `%SystemDrive%` directory in the
+  repository root.** The Windows shell expands `%SystemDrive%\ProgramData\...` as a
+  **relative** path ⇒ it lands in the subprocess cwd. Filled in at the shared entry point
+  `tools/child_env.utf8_env()`.
+
+### Verification
+
+Every new guard has a **reverse assertion** (restore the gap ⇒ must go red ⇒ restore bytes
+⇒ green). Twice the **verification tooling itself lied**: once `execFileSync` failed to
+capture stdout, once I read the wrong field — rule out the tool before doubting the guard.
 ## 1.2.5 - 2026-12-01
 
 ### 修复（“不报错、不判红”的那一类）
