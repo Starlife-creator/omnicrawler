@@ -104,6 +104,22 @@ def execute(
     else:
         result["exit_code"] = 0
 
+    # ★★ 2026-12-03（实测）：`load_config()` 会把校验告警存进 `config.warnings`，
+    #   但 `run` 路径**从不读它**。实测：把 `crawl` 拼成 `cralw`，
+    #
+    #       validate  -> 告警：配置包含未知顶层段 'cralw'，是否想写 'crawl'？
+    #       run       -> rc=0，**一字不提**，并且 max_pages 静默回到默认 100
+    #
+    #   用户以为设了 50 页，实际跑了 100 页。而他**没有任何线索**。
+    #
+    #   告警不进用户眼前 = 告警不存在。这里把它并入结果与 stderr（同
+    #   `validate` / `plan` / `doctor` 一样的可见度）。
+    _warnings = list(getattr(loaded, "warnings", ()) or ())
+    if _warnings:
+        result["warnings"] = _warnings
+        for _warning in _warnings:
+            print(f"⚠ {_warning}", file=sys.stderr)
+
     _print_summary(result)
     if result["effective_records"] == 0:
         print(_zero_record_hint(result))
