@@ -246,7 +246,9 @@ jobs:
           DIR="$RUNNER_TEMP/artifacts"
           TAG="${GITHUB_REF_NAME}"
           BODY="$DIR/RELEASE_BODY.md"
-          WHATS_DIR="$DIR/whats-changed"
+          # ★ 2026-12-03：中间产物放在 artifacts 目录**之外**。
+          #   `$DIR` 是资产挂载循环的扫描面，任何多出来的东西都会被当成要上传的文件。
+          WHATS_DIR="$RUNNER_TEMP/whats-changed"
           mkdir -p "$WHATS_DIR"
           # ★ 2026-12-03：「本版改了什么」是发布说明的第一位内容，不是附录。
           #   此前发布说明只有下载/安装/升级/安全 —— 用户看不到改了什么。
@@ -404,6 +406,19 @@ jobs:
           # 为什么在**挂载阶段**排除而不是在构建阶段：构建要照常跑，才能继续
           # 提供回归证据；只有"对外可见"这一步需要收敛。
           for f in *; do
+            # ★★ 2026-12-03（实测失败）：`whats-changed/` 是上一步为生成
+            #   `whats-changed.md` 而 `mkdir -p` 出来的**目录**，而下面的 `case` 只排除了
+            #   两个**文件名**，于是轮到它时执行 `gh release upload "$TAG" whats-changed`
+            #   并报：
+            #
+            #       Post ".../assets?...&name=whats-changed": read whats-changed: is a directory
+            #
+            #   13 个正式资产已经挂完了，却因这一行让整个 release job 失败 ——
+            #   用户看到的是「发布失败」，而实际上该发的都发了。
+            #
+            #   判据：**这个循环的边界是「文件」，不是「目录名」。**
+            #   按名字逐个排除是永远追不上的写法。
+            [ -f "$f" ] || { echo "::notice::跳过非文件条目（不上传）: $f"; continue; }
             case "$f" in
               SKIPPED-*.txt|RELEASE_BODY.md) continue ;;
               # 公开 Release 只收 Standard；Full 留在 Actions artifacts
