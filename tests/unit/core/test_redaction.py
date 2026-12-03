@@ -77,3 +77,27 @@ def test_json_formatter_keeps_plain_message() -> None:
     out = JsonFormatter().format(rec)
     assert "all good" in out
     assert "<redacted>" not in out
+
+
+def test_redact_plain_url_key_masks_query_parameter_secrets() -> None:
+    r"""★★ 查询参数里的凭据也要遮 —— 研究包默认就是要分享出去的。
+
+    实测曾经的漏洞：
+
+        source.seeds[0] = "https://example.com/x?api_key=tok_RP_LEAK"
+        旧 -> config.redacted.yaml 里原样带 tok_RP_LEAK
+
+    原因：用的是 `redact_url`，它只管 `user:pass@host`。
+    """
+    result = _redact({"url": "https://example.com/x?api_key=tok_RP_LEAK&page=2"})
+    assert "tok_RP_LEAK" not in result["url"], result["url"]
+    # ★ 反向对照：普通参数与主机必须保留
+    assert "page=2" in result["url"]
+    assert "example.com" in result["url"]
+
+
+def test_redact_nested_seed_list_masks_query_secrets() -> None:
+    """★ 真实形态：密钥藏在 `source.seeds[]` 的字符串里（键名不含敏感词）。"""
+    result = _redact({"source": {"seeds": ["https://example.com/a?token=tok_NESTED_9"]}})
+    text = str(result)
+    assert "tok_NESTED_9" not in text, text

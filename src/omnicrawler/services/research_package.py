@@ -42,9 +42,17 @@ _SENSITIVE = (
 )
 
 
-# B08-007：值内嵌 URL 凭据（scheme://user:pass@host）也须脱敏——研究包默认即分享，
+# B08-007：值内嵌 URL 凭据也须脱敏——研究包默认即分享，
 # 凭据可能藏在 jdbc:/http 连接串里而键名不含敏感词。P9-A1 起统一用共享工具。
-from ..security.redaction import redact_url as _redact_url
+#
+# ★★ 2026-12-03（实测）：用 `redact_url` 只能挡 `user:pass@host`，
+#   **查询参数里的凭据原样写进研究包**（研究包是默认要分享出去的）：
+#
+#       source.seeds[0] = "https://example.com/x?api_key=tok_RP_LEAK"
+#       config.redacted.yaml -> …?api_key=tok_RP_LEAK   ← 漏
+#
+#   换成严格的那个。
+from ..security.redaction import redact_log_text as _redact_url
 
 
 def _redact(value: Any, key: str = "") -> Any:
