@@ -60,7 +60,7 @@ from urllib.parse import urlsplit
 from ..core.config import AppConfig
 from ..core.errors import OmniCrawlError
 from ..security.policy import NetworkTargetPolicy
-from ..security.redaction import redact_url
+from ..security.redaction import redact_log_text
 from . import session_crypto, session_state
 from .browser_launch import (
     launch_playwright_browser,
@@ -174,8 +174,13 @@ def playwright_available() -> bool:
 
 
 def _safe_message(exc: BaseException) -> str:
-    """异常文本 → 可安全展示的一行（URL 内嵌凭据脱敏 + 截断）。"""
-    text = redact_url(str(exc)).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+    """异常文本 → 可安全展示的一行（凭据脱敏 + 截断）。
+
+    ★ 2026-12-03：用 `redact_log_text`，不是 `redact_url`。后者**只挡 `user:pass@host`**，
+    而登录失败的异常文本里很容易带上登录 URL 的查询参数（``…?token=…``）。
+    这个函数的产出会进 `LoginSessionSnapshot.message` —— **界面与 `--json` 都看得到**。
+    """
+    text = redact_log_text(str(exc)).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
     return text[:_MAX_MESSAGE_LENGTH]
 
 
@@ -379,7 +384,8 @@ class LoginSessionManager:
             self._account = account_name
             self._session_name = session_state.session_name(key)
             self._state_path = state_path
-            self._login_url = redact_url(target)
+            # ★ 与 `_safe_message` 同理：快照会进界面与诊断，查询参数也要遮。
+            self._login_url = redact_log_text(target)
             self._deadline = 0.0
             self._cookie_count = 0
             self._domains = ()

@@ -671,3 +671,23 @@ def test_real_launcher_close_is_idempotent(tmp_path: Path) -> None:
 
 def test_playwright_available_is_boolean() -> None:
     assert isinstance(playwright_available(), bool)
+
+
+def test_safe_message_masks_query_parameter_credentials() -> None:
+    r"""★ 登录失败的异常文本会进 `LoginSessionSnapshot.message` ——界面与 `--json` 都看得到。
+
+    实测：用 `redact_url` 时，登录 URL 上的 `?token=` 原样进入消息。
+    """
+    from omnicrawler.fetching.login_session import _safe_message
+
+    message = _safe_message(RuntimeError("login failed: https://example.com/auth?token=tok_LOGIN_Q1"))
+    assert "tok_LOGIN_Q1" not in message, message
+    # ★ 反向对照：主机与路径必须保留
+    assert "example.com/auth" in message
+
+
+def test_safe_message_keeps_plain_text() -> None:
+    """★ 反向对照：没有凭据的异常文本不能被改写。"""
+    from omnicrawler.fetching.login_session import _safe_message
+
+    assert _safe_message(RuntimeError("已有登录会话正在进行")) == "已有登录会话正在进行"
