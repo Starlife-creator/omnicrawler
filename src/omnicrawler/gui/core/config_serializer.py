@@ -18,6 +18,7 @@ import ruamel.yaml
 from ruamel.yaml.comments import CommentedMap
 
 from ..._version import __version__ as GUI_VERSION  # noqa: N812
+from ...core.config_defaults import DEFAULTS
 from ...core.field_value_source import ATTR_KEY, position_of
 from ...core.secrets_store import SecretsStore
 from ...core.utils import atomic_write_text
@@ -387,11 +388,13 @@ def from_yaml(yaml_str: str) -> CrawlConfig:
     download = raw.get("download", {})
     if isinstance(download, dict):
         enabled = bool(download.get("enabled", False))
+        # ★ 2026-12-03：缺省/异常时回到 `DEFAULTS`，不地雷写一份。
+        #   此前写死 `[".pdf", ".jpg"]`，与 CLI 默认（含 doc/docx/xls/xlsx/csv/zip）不一致。
         extensions = download.get("extensions", [])
-        if isinstance(extensions, list):
+        if isinstance(extensions, list) and extensions:
             ext_list = [str(e) for e in extensions]
         else:
-            ext_list = [".pdf", ".jpg"]
+            ext_list = list(DEFAULTS["download"]["extensions"])
         output_dir = str(download.get("output_dir", "downloads"))
         config.download = DownloadConfig(
             enabled=enabled,

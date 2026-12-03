@@ -252,3 +252,27 @@ def test_loaded_config_has_explicit_position() -> None:
     assert by_name["title"].position == POSITION_CHILD
     assert by_name["link"].position == POSITION_ELEMENT_ATTR
     assert by_name["link"].validate() == []
+
+
+def test_download_extensions_match_cli_defaults() -> None:
+    r"""★★ GUI 的下载扩展名默认值必须等于 `DEFAULTS`。
+
+    实测曾经不一致：GUI `[.pdf, .jpg]` vs CLI `[.pdf, .doc, .docx, .xls, .xlsx, .csv, .zip]`。
+
+    后果不只是「下载类型少一点」：
+
+        GUI 里只勾「下载附件」不动扩展名 → 保存写出 `extensions: []`
+        → sources/sources.py 的 `bool(extensions and ...)` 为 False
+        → **一个附件都不下载**，而界面上写着「已启用」
+    """
+    from omnicrawler.core.config_defaults import DEFAULTS
+
+    assert DownloadConfig().extensions == list(DEFAULTS["download"]["extensions"])
+
+
+def test_download_defaults_are_not_shared_mutable_state() -> None:
+    """★ 反向对照：两个实例不能共享同一个 list（否则改一个影响另一个）。"""
+    a = DownloadConfig()
+    b = DownloadConfig()
+    a.extensions.append(".exe")
+    assert ".exe" not in b.extensions, "两个实例共享了同一个 list"

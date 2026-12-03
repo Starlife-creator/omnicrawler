@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
+from ...core.config_defaults import DEFAULTS
 from ...core.field_value_source import (
     ATTR_KEY,
     POSITION_CHILD,
@@ -92,7 +93,17 @@ class DownloadConfig:
     """下载配置。"""
 
     enabled: bool = False
-    extensions: list[str] = field(default_factory=lambda: [".pdf", ".jpg"])
+    # ★★ 2026-12-03（实测）：这里写死的 `[".pdf", ".jpg"]` 与 `DEFAULTS["download"]["extensions"]`
+    #   （`.pdf/.doc/.docx/.xls/.xlsx/.csv/.zip`）**不一致**。后果不只是「默认值不同」：
+    #
+    #     GUI 里只勾「下载附件」不动扩展名 → 保存写出 `extensions: []`
+    #     → `sources/sources.py` 的 `bool(extensions and ...)` 为 False
+    #     → **一个附件都不下载**，而界面上写着「已启用」。
+    #
+    #   与 `DEFAULTS` 单点对齐（不地雷写一份）。
+    extensions: list[str] = field(
+        default_factory=lambda: list(DEFAULTS["download"]["extensions"])
+    )
     output_dir: str = "downloads"
 
     def validate(self) -> list[str]:
