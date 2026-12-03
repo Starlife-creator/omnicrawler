@@ -38,7 +38,12 @@ class JsonFormatter(logging.Formatter):
         for key in ("run_id", "request_id", "task_id", "stage", "url", "site"):
             if hasattr(record, key):
                 # P9-A1（B05-024）：url/site 可能内嵌凭据（scheme://u:p@h），写 JSON 前脱敏
-                value[key] = redact_url(str(getattr(record, key)))
+                #
+                # ★ 2026-12-03：改用 `_redact()`。此前这里写死 `redact_url()`，
+                #   于是 `?api_key=` / `?token=` 这一类**查询参数凭据原样写进日志**；
+                #   而同一条记录的 `message` 字段走的是 `_redact()`（会遮查询参数）。
+                #   同一份 JSON 里两个字段脱敏强度不一样，那是难查的漏洞。
+                value[key] = self._redact(str(getattr(record, key)))
         if record.exc_info:
             value["exception"] = self.formatException(record.exc_info)
         return json.dumps(value, ensure_ascii=False, default=str)

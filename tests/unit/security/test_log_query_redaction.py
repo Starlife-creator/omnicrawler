@@ -93,3 +93,32 @@ def test_secret_value_in_the_middle_of_a_sentence() -> None:
     out = redact_log_text(message)
     assert _SECRET not in out
     assert "robots.txt 不允许" in out
+
+
+def test_json_formatter_redacts_the_url_field_too() -> None:
+    r"""★★ JSON 日志的 `url` / `site` 字段也必须遮查询参数凭据。
+
+    实测曾经的漏洞：
+
+        JsonFormatter 的 `message` 字段 -> 走 `_redact()`（遮查询参数）
+        JsonFormatter 的 `url` / `site`   -> 写死 `redact_url()`（**不遮**）
+
+    于是同一份 JSON 里两个字段的脱敏强度不一样 —— 那是最难查的一种漏洞。
+    """
+    record = _record("拓展失败")
+    record.url = "https://example.invalid/x?api_key=sk-FIELD-LEAK-1"
+    record.site = "https://example.invalid/y?token=sk-FIELD-LEAK-2"
+    payload = JsonFormatter().format(record)
+    assert "sk-FIELD-LEAK-1" not in payload, payload[:400]
+    assert "sk-FIELD-LEAK-2" not in payload, payload[:400]
+    assert "api_key=<redacted>" in payload
+    assert "token=<redacted>" in payload
+
+
+def test_json_formatter_keeps_harmless_fields_readable() -> None:
+    """★ 反向对照：主机与普通参数必须保留，否则日志不可用。"""
+    record = _record("ok")
+    record.url = "https://example.invalid/x?page=2"
+    payload = JsonFormatter().format(record)
+    assert "example.invalid" in payload
+    assert "page=2" in payload
