@@ -60,6 +60,17 @@ def execute(config: str, *, output_format: str = "json") -> dict[str, Any]:
                     ]
     # E3：配置路径由 execute 显式携带，避免 _print_text 永远打印空路径
     result["config_path"] = str(Path(config).expanduser().resolve())
+    # ★★ 2026-12-03（实测）：`status` 把 `config_path` 报出来了，
+    #   却**不报这个配置自己有什么问题**。实测把 `crawl` 拼成 `cralw`：
+    #
+    #       run     -> 告警了（上一轮修的）
+    #       status  -> **一字不提**，只报 crawl 段里那些默认值
+    #
+    #   而 `status` 正是用户「不明白为什么跑成这样」时会去看的命令。
+    #   同一份配置，四个命令提了、一个命令不提 —— 只要和其他命令对齐即可。
+    _warnings = list(getattr(loaded, "warnings", ()) or ())
+    if _warnings:
+        result["warnings"] = _warnings
     pdf_settings = loaded.section("processors").get("pdf", {})
     configured = str(pdf_settings.get("project_config", "")).strip()
     pdf_project = (
