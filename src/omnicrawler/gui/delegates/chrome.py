@@ -213,8 +213,10 @@ class WindowChromeBuilder(_BaseDelegate):
         mw = self._mw
         if mw._config_path is not None:
             return str(mw._config_path)
-        cached = getattr(self, "_fallback_update_cfg", None)
-        if cached:
+        # ★ mypy strict：`getattr(..., None)` 的返回值是 `Any`，直接 return 会报
+        #   `no-any-return`。先显式收窄成 `str` 再用。
+        cached = getattr(self, "_fallback_update_cfg", "")
+        if isinstance(cached, str) and cached:
             return cached
         import tempfile
         from pathlib import Path

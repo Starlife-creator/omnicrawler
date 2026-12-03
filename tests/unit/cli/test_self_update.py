@@ -125,7 +125,21 @@ def test_check_is_up_to_date_when_feed_version_equals_installed(tmp_path: Path) 
     assert payload["status"] == "up-to-date"
 
 
-def test_check_is_disabled_without_trust_root(tmp_path: Path) -> None:
+def test_check_is_disabled_without_trust_root(tmp_path: Path, monkeypatch) -> None:
+    """既未配置也没有随包内置信任根 ⇒ 「已禁用」（fail-closed）。
+
+    ★★ 2026-12-04（实测）：这条用例此前**靠缺陷才绿**。
+
+    `update_trust_public_key` 当时只查 `self.root/configs/update_trust.pub.pem`，
+    而用例的配置在 `tmp_path` 下 ⇒ 找不到随包根 ⇒ 到达「禁用」。
+
+    修好之后它会回退到 `application_dir()/configs/`（就是本仓库根），
+    于是**真实世界里应该找到**。要测「禁用」，必须显式模拟
+    「两个基点都没有信任根」（如 pip 安装形态）—— 而不是靠用例碰巧跑在临时目录。
+    """
+    from omnicrawler.core import runtime_paths
+
+    monkeypatch.setattr(runtime_paths, "application_dir", lambda: tmp_path / "no-bundle")
     private, _ = _keypair()
     feed_dir = tmp_path / "feed"
     _write_feed(feed_dir, private, version="99.0.0", name="pkg.zip")
@@ -234,7 +248,11 @@ def test_apply_refuses_package_that_touches_workspace_paths(tmp_path: Path) -> N
     assert (app_root / "work" / "user.db").read_bytes() == b"user-data"
 
 
-def test_apply_is_disabled_without_trust_root(tmp_path: Path) -> None:
+def test_apply_is_disabled_without_trust_root(tmp_path: Path, monkeypatch) -> None:
+    """同上：既未配置、也没有随包内置信任根 ⇒ 拒绝执行。"""
+    from omnicrawler.core import runtime_paths
+
+    monkeypatch.setattr(runtime_paths, "application_dir", lambda: tmp_path / "no-bundle")
     _, _unused = _keypair()
     private, _ = _keypair()
     config = _write_config(tmp_path, feed=None, public=None)
@@ -375,8 +393,26 @@ def _write_delta_package(path: Path, *, files: dict[str, bytes]) -> Path:
 
 
 def _write_portable_zip(path: Path, *, files: dict[str, bytes]) -> Path:
-    """便携包形态：zip 里有一层顶层目录 `OmniCrawler/`（build_windows.ps1 `--root-name`）。"""
+    """便携包形态：zip 里有一层顶层目录 `OmniCrawler/`（build_windows.ps1 `--root-name`）。
+
+    ★★ 2026-12-04（实测）：此前这个帮手被用来造**名字叫 `.tar.xz`、内容却是 zip**
+    的文件，于是 Linux 全量路径的测试**测的是 zip 而不是 tar**，双方都不知道
+    真实产物是 tar.xz ⇒ `apply_archive` 只认 zip 的缺陷一直不被发现。
+
+    现在按**扩展名**分派：`.tar.xz` 真的写 tar.xz。两条路径各自测自己的容器。
+    """
+    import io
+    import tarfile
+
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.name.endswith(".tar.xz"):
+        with tarfile.open(path, "w:xz") as archive:
+            for name, body in files.items():
+                info = tarfile.TarInfo(f"OmniCrawler/{name}")
+                info.size = len(body)
+                info.mode = 0o755
+                archive.addfile(info, io.BytesIO(body))
+        return path
     with zipfile.ZipFile(path, "w") as archive:
         for name, body in files.items():
             archive.writestr(f"OmniCrawler/{name}", body)

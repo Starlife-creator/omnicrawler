@@ -12,8 +12,11 @@ from typing import Any
 
 from ..core.archive_security import (
     DEFAULT_ZIP_READ_LIMITS,
+    copy_tar_member,
     copy_zip_member,
+    open_tar_archive,
     read_zip_member,
+    validate_tar_archive,
     validate_zip_archive,
 )
 from ..core.runtime_paths import VERSIONS_DIRNAME
@@ -227,6 +230,19 @@ class UpgradeManager:
         if expected_sha256 is None:
             raise ValueError("整包必须提供 expected_sha256（来自已签名清单），否则无从校验")
         target_root = (dest_root or self.app_root).resolve()
+        # ★★ 2026-12-04（实测）：此前这里**无条件** `zipfile.ZipFile(...)`，而 Linux 的
+        #   主产物是 `.tar.xz`（`build_linux.sh` 只产它、不产 zip）⇒ Linux 用户一旦走到
+        #   全量兜底就拿到 `BadZipFile: File is not a zip file`。
+        #
+        #   现在按**扩展名**分派到同一套判据的两个容器适配器：路径安全 / 体积上限 /
+        #   符号链接拒绝 / 原子改名 / 权限位往返全部同源，差别只在"怎么从容器里取字节"。
+        if _is_tar_archive(archive_path):
+            return self._apply_tar_archive(
+                archive_path,
+                strip_root=strip_root,
+                expected_sha256=expected_sha256,
+                target_root=target_root,
+            )
         with zipfile.ZipFile(archive_path) as archive:
             digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
             if digest != expected_sha256:
@@ -274,6 +290,63 @@ class UpgradeManager:
             "preserved": sorted(preserved),
         }
 
+    def _apply_tar_archive(
+        self,
+        archive_path: Path,
+        *,
+        strip_root: str | None,
+        expected_sha256: str,
+        target_root: Path,
+    ) -> dict[str, Any]:
+        """`apply_archive` 的 tar 分支（`.tar.xz` / `.tar.gz` / `.tar`）。
+
+        ★ 与 zip 分支**逐条同源**：先核整包哈希（不符则一个文件都不写）、
+        同一套成员校验、同样的"用户所有区域保留"、同样的改名让位与回滚。
+        """
+        digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        if digest != expected_sha256:
+            raise ValueError(
+                f"整包 sha256 与已签名清单不一致（期望 {expected_sha256}，实际 {digest}）"
+            )
+        prefix = f"{strip_root.strip('/')}/" if strip_root else ""
+        applied: list[tuple[Path, Path | None]] = []
+        preserved: list[str] = []
+        with open_tar_archive(archive_path) as archive:
+            members = validate_tar_archive(archive, limits=DEFAULT_ZIP_READ_LIMITS)
+            try:
+                for name in sorted(members):
+                    member = members[name]
+                    if member.is_dir:
+                        continue
+                    relative_name = (
+                        name[len(prefix):] if prefix and name.startswith(prefix) else name
+                    )
+                    if not relative_name:
+                        continue
+                    relative = _safe_upgrade_path(relative_name)
+                    destination = target_root / relative
+                    if is_user_owned(relative.as_posix()) and destination.exists():
+                        preserved.append(relative.as_posix())
+                        continue
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    aside: Path | None = None
+                    if destination.exists():
+                        aside = _aside_path(destination)
+                        os.replace(destination, aside)
+                    applied.append((destination, aside))
+                    # ★ copy_tar_member 恒返回 str（失败一律抛异常）⇒ 这里不写
+                    #   `is None` 那种**永不触发**的死判据；真正要守的是"写出的字节
+                    #   与成员声明一致"，那件事在 copy_tar_member 内部逐块比对。
+                    copy_tar_member(archive, member, destination)
+            except Exception:
+                self._rollback(applied)
+                raise
+        return {
+            "applied": len(applied),
+            **self._finish(applied),
+            "workspace_preserved": True,
+            "preserved": sorted(preserved),
+        }
     def _rollback(self, applied: list[tuple[Path, Path | None]]) -> None:
         """尽力回滚：删掉新文件、把改名让位的旧文件改回原名。
 
@@ -442,6 +515,11 @@ class UpgradeManager:
         recorded = _read_pending(self.pending_file)
         _write_pending(self.pending_file, sorted(set(recorded) | set(relatives)))
 
+
+def _is_tar_archive(path: Path) -> bool:
+    """是否走 tar 分支（按扩展名，与 `open_tar_archive` 接受的范围一致）。"""
+    name = path.name.lower()
+    return name.endswith((".tar.xz", ".tar.gz", ".tgz", ".tar"))
 
 def _aside_path(destination: Path) -> Path:
     """给同一个文件生成"改名让位"目标名（同目录、同卷）。"""

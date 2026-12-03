@@ -8,7 +8,7 @@
 
 | 文件 | 说明 |
 |---|---|
-| `RELEASE_REPORT_1.2.6.md` | 当前版本 1.2.6 的发布报告 |
+| `RELEASE_REPORT_1.2.7.md` | 当前版本 1.2.7 的发布报告 |
 | `RELEASE_REPORT_TEMPLATE.md` | 报告模板，新建版本时以此为底稿 |
 
 ## 谁来写这里

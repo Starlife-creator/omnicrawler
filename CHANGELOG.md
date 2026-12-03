@@ -1,6 +1,32 @@
 # Changelog
 
 ## Unreleased
+## 1.2.7 - 2026-12-04
+
+### 修复
+
+- **Linux 全量升级必然失败**：`apply_archive()` 无条件走 `zipfile`，而 Linux
+  主产物是 `.tar.xz` ⇒ `BadZipFile: File is not a zip file`。已新增 tar 适配器，
+  判据与 zip 侧逐条同源（路径安全 / 体积上限 / 符号链接拒绝 / 原子改名）。
+- **信任根在便携展开后找不到**：只查 `self.root`，而便携包无 `pyproject.toml`
+  ⇒ 回退到配置文件所在目录 ⇒ 信任根为空 ⇒ 自更新永远「已禁用」。
+  已改为 `self.root` → `application_dir()` 多路径探测（安全语义不变，仍 fail-closed）。
+- **一条假绿测试掩盖了上面第一条**：用例用 zip 内容冒充 `.tar.xz` 文件名，
+  测的是 zip、生产跑的是 tar。已按扩展名分派。
+
+### 改善
+
+- **「检查更新」加进设置菜单**（紧邻「重新检测环境」）；帮助菜单与托盘保留。
+  不再要求先加载任务配置才能检查更新。
+- **发布流程报出未签名清单**：查 Release 已有签名资产，缺失则黄灯 +
+  job summary 写清补签命令。不自己伪造签名（CI 不持有密钥）。
+- **文档与代码对齐**：README / CONTRIBUTING / SECURITY 三份顶层文档逐条核对。
+
+### 本版仍不做
+
+- macOS 自动落地（`AUTO_APPLY_PLATFORMS = {windows, linux}`）。
+- 密钥进 CI（签名始终在维护者本机完成）。
+
 
 ## 1.2.6 - 2026-12-03
 

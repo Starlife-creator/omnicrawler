@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import stat
+import tarfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -165,6 +166,142 @@ def copy_zip_member(
         raise
     return digest.hexdigest()
 
+
+
+
+# ── tar 归档（Linux 便携包是 `.tar.xz`，不是 zip）────────────────────────
+#
+# ★★ 2026-12-04（实测）：`services/updater.apply_archive()` 此前**只认 zipfile**，
+#   而 Linux 的主产物是 `.tar.xz`（`build_linux.sh` 只产它、不产 zip）。
+#   后果：Linux 用户一旦走到「全量兜底」（跨大版本，或本版没产变更包）就拿到
+#   `BadZipFile: File is not a zip file` —— 而 v1.2.6 恰好没有变更包，
+#   所以「1.2.6 → 1.2.7」这一步在 Linux 上是必然踩到的。
+#
+#   这类"容器格式"差异不应该让上层各写一遍校验逻辑：路径安全、体积上限、
+#   压缩比、符号链接拒绝这些判据与 zip 完全同源，所以在这里做同一套。
+
+
+@dataclass(frozen=True, slots=True)
+class TarMember:
+    """tar 成员的**已校验**元数据（与 `zipfile.ZipInfo` 的用法对齐，便于上层共用落盘逻辑）。"""
+
+    name: str
+    size: int
+    mode: int | None
+    is_dir: bool
+    _handle: object = None  # tarfile.TarInfo；只用于取内容，不在外部解引用
+
+
+def validate_tar_archive(
+    archive: tarfile.TarFile,
+    *,
+    required: tuple[str, ...] = (),
+    limits: ZipReadLimits = DEFAULT_ZIP_READ_LIMITS,
+) -> dict[str, TarMember]:
+    """tar 版本的 `validate_zip_archive`：**同一套**判据、同一组上限。
+
+    判据与 zip 侧逐条对应：条目数、单文件体积、总体积、重复路径、符号链接/硬链接、
+    路径安全（绝对路径 / `..` / 盘符冒号）。
+
+    ★ tar 侧额外需要查的：`tarfile` 支持**硬链接与设备文件**，zip 侧没有对应概念。
+    它们和符号链接一样属于"包不该携带的东西"，一律拒绝。
+    """
+    members: dict[str, TarMember] = {}
+    seen: set[str] = set()
+    total = 0
+    count = 0
+    for info in archive.getmembers():
+        count += 1
+        if count > limits.max_entries:
+            raise UnsafePackageError(f"package contains more than {limits.max_entries} entries")
+        relative = _safe_relative(info.name)
+        name = relative.as_posix()
+        key = name.casefold()
+        if key in seen:
+            raise UnsafePackageError(f"package contains a duplicate path: {info.name!r}")
+        seen.add(key)
+        if info.issym() or info.islnk():
+            raise UnsafePackageError(f"package links are not supported: {info.name!r}")
+        if not (info.isdir() or info.isfile()):
+            raise UnsafePackageError(f"package member is not a regular file: {info.name!r}")
+        if info.isdir():
+            members[name] = TarMember(name=name, size=0, mode=None, is_dir=True, _handle=info)
+            continue
+        if info.size < 0 or info.size > limits.max_file_bytes:
+            raise UnsafePackageError(f"package member is too large: {info.name!r}")
+        total += info.size
+        if total > limits.max_total_bytes:
+            raise UnsafePackageError("package exceeds the total uncompressed size limit")
+        members[name] = TarMember(
+            name=name,
+            size=info.size,
+            mode=(info.mode & 0o777) or None,
+            is_dir=False,
+            _handle=info,
+        )
+    missing = [name for name in required if name not in members or members[name].is_dir]
+    if missing:
+        raise UnsafePackageError(f"package is missing required members: {', '.join(missing)}")
+    return members
+
+
+def copy_tar_member(
+    archive: tarfile.TarFile,
+    member: TarMember,
+    destination: Path,
+) -> str:
+    """Stream one validated tar member to disk and return its SHA-256 digest.
+
+    与 `copy_zip_member` 同构：写临时同目录文件 → 落权限位 → 原子改名。
+    """
+    if member.is_dir:
+        destination.mkdir(parents=True, exist_ok=True)
+        return ""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temp_name = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
+    digest = hashlib.sha256()
+    written = 0
+    try:
+        source = archive.extractfile(member._handle)  # type: ignore[arg-type]
+        if source is None:
+            raise UnsafePackageError(f"package member could not be read: {member.name!r}")
+        with source, temp_name.open("xb") as target:
+            while chunk := source.read(1024 * 1024):
+                written += len(chunk)
+                if written > member.size:
+                    raise UnsafePackageError(
+                        f"package member expanded beyond metadata: {member.name!r}"
+                    )
+                digest.update(chunk)
+                target.write(chunk)
+        if written != member.size:
+            raise UnsafePackageError(f"package member size mismatch: {member.name!r}")
+        if member.mode is not None:
+            try:
+                temp_name.chmod(member.mode)
+            except OSError:
+                logger.warning("无法设置文件权限位 %o: %s", member.mode, temp_name)
+        os.replace(temp_name, destination)
+    except Exception:
+        temp_name.unlink(missing_ok=True)
+        raise
+    return digest.hexdigest()
+
+
+def open_tar_archive(path: Path) -> tarfile.TarFile:
+    """按扩展名以**对应压缩模式**打开 tar（`.tar.xz` → `r:xz`）。
+
+    不用 `r:*` 自动探测：只接受本仓实际发布的这几种压缩，探测型模式会把
+    「本该拒绝的陌生容器」也尝试解析一遍。
+    """
+    name = path.name.lower()
+    if name.endswith(".tar.xz"):
+        return tarfile.open(path, mode="r:xz")
+    if name.endswith(".tar.gz") or name.endswith(".tgz"):
+        return tarfile.open(path, mode="r:gz")
+    if name.endswith(".tar"):
+        return tarfile.open(path, mode="r:")
+    raise UnsafePackageError(f"不支持的 tar 扩展名: {path.name!r}")
 
 def _safe_relative(name: str) -> PurePosixPath:
     normalized = name.replace("\\", "/")
