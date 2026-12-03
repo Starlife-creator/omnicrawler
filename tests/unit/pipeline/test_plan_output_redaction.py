@@ -162,3 +162,51 @@ def test_harmless_query_parameters_survive_in_plan(tmp_path: Path) -> None:
         timeout=300, check=False, cwd=str(_REPO), env=utf8_env(),
     )
     assert "page=2" in completed.stdout
+
+
+def test_hyphenated_header_credentials_are_redacted(tmp_path: Path) -> None:
+    r"""★★ 真实 HTTP 头名是**连字符**的（`x-api-key`），而敏感词表写的是下划线。
+
+    实测：
+
+        source.headers = {"x-api-key": "sk-PLAN-HDR-77"}
+          plan --json -> source.headers["x-api-key"] = "sk-PLAN-HDR-77"   ← 原样
+
+    原因：敏感词表里只有 `api_key` / `apikey`，做子串匹配命中不了 `x-api-key`。
+    """
+    config = tmp_path / "h.yaml"
+    config.write_text(
+        "project: {name: t, workspace: work}\n"
+        "source:\n"
+        "  kind: static_html\n"
+        '  seeds: ["https://example.com/"]\n'
+        '  headers: {"x-api-key": "sk-PLAN-HDR-77"}\n'
+        'http: {user_agent: "t@example.com"}\n',
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [sys.executable, "-m", "omnicrawler", "plan", "--config", str(config), "--json"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=300, check=False, cwd=str(_REPO), env=utf8_env(),
+    )
+    assert "sk-PLAN-HDR-77" not in completed.stdout, (
+        f"连字符形式的凭据头没被遮：{completed.stdout[:400]}"
+    )
+
+
+def test_hyphenated_keys_are_redacted_in_unit_layer() -> None:
+    """★ 单元层对照：`api-key` / `access-key` 这些真实头名必须都遮。"""
+    from omnicrawler.pipeline_ops.plan_compiler import redact_plan_output
+
+    for key in ("api-key", "x-api-key", "access-key", "client-secret"):
+        out = redact_plan_output({key: "sk-secret-value"})
+        assert out[key] == "<redacted>", f"{key} 没被遮：{out[key]}"
+
+
+def test_plain_keys_stay_verbatim() -> None:
+    """★ 反向对照：不敏感的键不能被一刀切。"""
+    from omnicrawler.pipeline_ops.plan_compiler import redact_plan_output
+
+    out = redact_plan_output({"seeds": ["https://example.com/"], "max_pages": 10})
+    assert out["seeds"] == ["https://example.com/"]
+    assert out["max_pages"] == 10

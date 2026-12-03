@@ -159,6 +159,14 @@ def _diff(path: str, before: Any, after: Any, changes: list[dict[str, Any]]) -> 
 _REDACT_TOKENS = (
     "password", "passwd", "secret", "token", "api_key", "apikey",
     "authorization", "bearer", "cookie",
+    # ★★ 2026-12-03（实测）：上面那些全是**下划线**写法，而真实的 HTTP 头名
+    #   是**连字符**：`x-api-key` / `api-key` / `access-key`。这里做子串匹配，
+    #   所以 `api_key` 命中不了它们：
+    #
+    #       plan --json -> source.headers["x-api-key"] = "sk-PLAN-HDR-77"   ← 原样输出
+    #
+    #   和 `plugins/market_client.py` 的 `_SENSITIVE`（已含 `api-key`/`access_key`）对齐。
+    "api-key", "apikey-", "access_key", "access-key", "client_secret",
     "密码", "口令", "密钥", "令牌", "凭据", "授权",
 )
 
