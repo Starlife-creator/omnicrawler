@@ -218,7 +218,18 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     parsed_evidence: list[Any] = []
     for row in raw_records:
         flat = {
-            "record_id": row["record_id"], "source_url": row["source_url"],
+            "record_id": row["record_id"],
+            # ★★ 2026-12-03（实测）：**`source_url` 此前完全没脱敏**。
+            #
+            #   上一轮只修了 `errors.csv` 的 `url` 列。而 `records.csv` /
+            #   `records.jsonl` / parquet / duckdb 的 `source_url` 列一直是**原样**：
+            #
+            #       https://alice:tok_PARQUET_9@example.com/a?api_key=tok_Q9
+            #
+            #   五个格式同时漏，而它们都是要交付出去的。
+            #
+            #   用 `redact_log_text`（严格版）—— 交付物与错误对话框同一级别。
+            "source_url": redact_log_text(str(row["source_url"] or "")),
             "record_type": row["record_type"], "created_at": row["created_at"],
         }
         # 审计（W6.4）：data 里的键若与基础字段同名，此前会**静默覆盖** record_id /
@@ -286,6 +297,9 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                 # 原始列，只保留展开的 data/evidence。
                 # 2026-11-25：data/evidence 复用上面的解析结果，不再重复 json.loads。
                 clean = {key: value for key, value in row.items() if key not in {"data_json", "evidence_json"}}
+                # ★ 2026-12-03：jsonl 走的是 `raw_records`（未脱敏），
+                #   不是上面已脱敏的 `records` —— 这一行漏了就是一个凭据完整外带。
+                clean["source_url"] = redact_log_text(str(clean.get("source_url") or ""))
                 clean["data"] = data_value
                 clean["evidence"] = evidence
                 handle.write(json.dumps(clean, ensure_ascii=False) + "\n")
@@ -357,6 +371,12 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         f"SELECT final_url, status_code, content_type, size_bytes, content_sha256, raw_path, changed, elapsed_seconds, fetched_at FROM responses{where} ORDER BY id",
         params,
     )
+    # ★ 2026-12-03：`responses.csv` 的 `final_url` 同样是要交付出去的 URL，
+    #   与 `records.csv` 的 `source_url` 同一形态（同一个凭据会同时出现在两张表里）。
+    response_rows = [
+        {**row, "final_url": redact_log_text(str(row.get("final_url") or ""))}
+        for row in response_rows
+    ]
     response_headers = list(response_rows[0]) if response_rows else ["final_url", "status_code", "content_type", "size_bytes", "content_sha256", "raw_path", "changed", "elapsed_seconds", "fetched_at"]
     error_rows = state.rows(f"SELECT url, stage, error_type, message, retryable, created_at FROM errors{where} ORDER BY id", params)
     # ★ 2026-12-03：**导出交付物里不得出现 URL 内嵌凭据**。
