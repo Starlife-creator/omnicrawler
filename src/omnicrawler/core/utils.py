@@ -486,9 +486,22 @@ def user_agent(suffix: str = "", profile: str | None = None) -> str:
 
 
 def redact_headers(headers: dict[str, str]) -> dict[str, str]:
+    """去掉凭据头。
+
+    ★★ 2026-12-03（实测）：此前**只按头名删**，头名不敏感就原样保留。
+    而 `Referer` / `X-Original-Url` 这类头名正常，**值里却常带完整 URL**：
+
+        {"Referer": "https://alice:tok_SURF_1@h/x?api_key=tok&sig=tok"}
+          旧 -> 原样保留（实测确认）
+
+    而它用在**持久化**路径上（`state_store_queue` 写队列、
+    `regression_library` 写回归库）—— 那些都是落盘的。
+    """
+    from ..security.redaction import redact_log_text
+
     sensitive = {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key"}
     return {
-        key: value
+        key: redact_log_text(str(value))
         for key, value in headers.items()
         if key.casefold() not in sensitive and not key.casefold().endswith("-api-key")
     }

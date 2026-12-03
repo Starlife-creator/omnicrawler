@@ -11,6 +11,7 @@ import yaml
 
 from ..core.safe_data import safe_json_loads
 from ..core.utils import atomic_write
+from ..security.redaction import redact_log_text
 from .item_path import choose_item_path
 
 _SENSITIVE_KEYS: set[str] = {
@@ -48,6 +49,15 @@ def redact_payload(payload: Any) -> Any:
     """递归脱敏 request payload 中的 token/key/password/authorization 字段。
 
     生成模板只保留字段结构，不泄露登录凭证（S1.3.3）。
+
+    ★★ 2026-12-03（实测）：此前**只按 key 名判**。而 `url` / `body` / `Referer`
+    这些 key 名不敏感，**值里却常带完整 URL**：
+
+        {"url": "https://alice:tok_API_9@h/api?api_key=tok&sig=tok"}
+          旧 -> 原样输出（实测确认）
+
+    而 `api-discover` 的输出是**要生成模板、可能入库分享**的东西。
+    两层都要：按 key 名 + 按值里的 URL。
     """
     if isinstance(payload, dict):
         return {
@@ -60,6 +70,7 @@ def redact_payload(payload: Any) -> Any:
         parsed = safe_json_loads(payload)
         if parsed is not None:
             return redact_payload(parsed)
+        return redact_log_text(payload)
     return payload
 
 
