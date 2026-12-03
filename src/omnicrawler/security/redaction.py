@@ -30,7 +30,6 @@ def redact_url(value: str) -> str:
 
 
 #: 查询参数里的凭据名。与 `security.egress._SENSITIVE_QUERY` 同一取舍
-#: （那一份用于审计 URL，这一份用于日志文本）。
 #:
 #: ★ 2026-12-03（实测）：`PRIVACY.md` 承诺「写入日志与诊断包的 URL 会自动脱敏
 #: 域名以外的查询参数」，但 `redact_url()` 只处理 `user:pass@`，
@@ -39,10 +38,59 @@ def redact_url(value: str) -> str:
 #:     已拦截 https://example.invalid/x?api_key=sk-QUERY-LEAK-9988: robots ...
 #:
 #: —— 点下去就是一个真密钥。
-_QUERY_SECRET_RE = re.compile(
-    r"(token|key|secret|password|passwd|signature|sig|hmac|bearer|jwt|credential|auth|session|cookie)",
-    re.IGNORECASE,
-)
+#: 参数名按 `_` / `-` / `.` 分段后，**某一段完整等于**下面任一个，就算凭据名。
+#:
+#: ★★ 2026-12-03（第二次，实测）：第一版是**子串匹配**，于是：
+#:
+#:       ?sort_key=name     -> 判成明文凭据（**误报**）
+#:       ?filter_key=status -> 同上
+#:       ?keyboard=us       -> 同上
+#:
+#:   这三个都是普通排序/过滤参数。误报的后果不是「多提一句」——
+#:   它会把**正常配置挡在发布前检查之外**，`plan --output` / 工作区导出一律跑不通，
+#:   用户只会去改一个并不存在的问题。
+#:
+#:   ★ 而另一份实现（发布前扫描器）当时用的是分段匹配，反向漏了
+#:   `apikey` 与 `authorization` —— 那两个是**真凭据**。两份各错一半。
+#:
+#:   现在合一份：分段精确匹配 + 显式反向清单。**这是全仓唯一真源**，
+#:   `security.security_audit` 也调它。
+_QUERY_SECRET_SEGMENTS = frozenset({
+    "token", "key", "secret", "password", "passwd", "signature", "sig", "hmac",
+    "bearer", "jwt", "credential", "auth", "session", "cookie",
+    # ★ 2026-12-03：**不带分隔符的合写形态**也得列。分段匹配对
+    #   `apikey` / `authorization` 会得到单一段，那段不等于 `key` / `auth`。
+    #   实测：只写上面那行会把这两个**真凭据**漏掉（双向都漏）。
+    "apikey", "authorization", "accesstoken", "authtoken", "refreshtoken",
+    "idtoken", "privatekey", "secretkey",
+})
+
+#: **显式列出的无害同名组合**。单靠分段匹配仍会把它们当成凭据
+#: （`sort` + `key`、`keyboard`）。
+#:
+#: ★ 这不是「不断补充的黑名单」，而是一份**可审计的反向清单**：
+#: 它只能包含「看上去像凭据、实际是排序/过滤/分页参数」的固定几个。
+#: 每多一条都要有人审过 —— 否则它会成为「把真凭据放过去」的后门。
+_BENIGN_QUERY_NAMES = frozenset({
+    "sort_key", "sortkey", "order_key", "filter_key", "group_key",
+    "primary_key", "foreign_key", "partition_key", "cursor_key",
+    "keyboard", "keystroke", "monkey",
+})
+
+
+def is_sensitive_query_name(name: str) -> bool:
+    """这个查询参数名是不是「看起来存了凭据」。
+
+    分段精确匹配（`api_key` 的 `key` 段命中）+ 反向清单（`sort_key` 排除）。
+    """
+    folded = name.casefold()
+    if folded in _BENIGN_QUERY_NAMES:
+        return False
+    for segment in re.split(r"[_.\-]+", folded):
+        if segment in _QUERY_SECRET_SEGMENTS:
+            return True
+    return False
+
 
 #: `?a=1&b=2` 形式的查询串（不含 `#`）。日志里它不一定跟着完整 URL，
 #: 所以单独匹配。
@@ -55,7 +103,7 @@ def _redact_query_pairs(query: str) -> str:
     out = []
     for pair in pairs:
         name, _, value = pair.partition("=")
-        if value and _QUERY_SECRET_RE.search(name):
+        if value and is_sensitive_query_name(name):
             out.append(f"{name}=<redacted>")
         else:
             out.append(pair)

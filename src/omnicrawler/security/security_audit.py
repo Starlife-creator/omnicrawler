@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.safe_data import safe_json_loads
+from .redaction import is_sensitive_query_name
 
 #: 凭据**键名**必须以词边界起始。
 #:
@@ -30,11 +31,7 @@ _PROXY_CREDENTIAL_PATTERN = re.compile(r"\b[^\s:/@'\"]+:[^\s/@'\"]+@[^\s/]+")
 #: ★ 2026-12-03（实测）：此前**完全没有这条规则** —— `seeds: ["https://h/x?token=pw"]` 被判为安全。
 #: 而脱敏器 `security.redaction.redact_log_text` 明确把它当敏感。
 #: 两边必须说同一件事：**扫描器与脱敏器对不上，就是一个漏洞**。
-_QUERY_CREDENTIAL_PATTERN = re.compile(
-    r"[?&]([A-Za-z0-9_.\-]*(?:token|key|secret|password|passwd|signature|sig|hmac|bearer|jwt"
-    r"|credential|auth|session|cookie)[A-Za-z0-9_.\-]*)=([^&\s'\"<>]+)",
-    re.IGNORECASE,
-)
+_QUERY_PARAM_RE = re.compile(r"[?&]([A-Za-z0-9_.\-]+)=([^&\s'\"<>]+)")
 
 
 #: 脱敏占位符（我们自己写出去的那个）。
@@ -112,9 +109,11 @@ def _scan_text(text: str) -> list[dict[str, Any]]:
         #   通过发布前扫描（`plan --output` / 工作区导出 / 市场导入）。
         #
         #   规则与 `_QUERY_SECRET_RE` 同一取舍 —— 两边必须说同一件事。
-        for match in _QUERY_CREDENTIAL_PATTERN.finditer(masked):
+        for match in _QUERY_PARAM_RE.finditer(masked):
             name = match.group(1)
             value = match.group(2).strip()
+            if not is_sensitive_query_name(name):
+                continue
             if not value or value.startswith(("<redacted", "${")):
                 continue
             findings.append(
