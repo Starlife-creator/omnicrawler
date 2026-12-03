@@ -101,3 +101,20 @@ def test_redact_nested_seed_list_masks_query_secrets() -> None:
     result = _redact({"source": {"seeds": ["https://example.com/a?token=tok_NESTED_9"]}})
     text = str(result)
     assert "tok_NESTED_9" not in text, text
+
+
+def test_hyphenated_credential_keys_are_redacted() -> None:
+    r"""★ 真实 HTTP 头名是**连字符**的；敏感词表若只写下划线就命中不了。
+
+    实测：`{"access-key": "sk-3"}` 在研究包里**原样存留**。
+    """
+    for key in ("access-key", "x-api-key", "api-key", "client-secret"):
+        result = _redact({key: "sk-3"})
+        assert result[key].startswith("<redacted"), f"{key} 没被遮：{result[key]}"
+
+
+def test_plain_key_names_are_not_over_redacted() -> None:
+    """★ 反向对照：不敏感的键（`seeds` / `page_count`）不能被一刀切。"""
+    result = _redact({"seeds": ["https://example.com/"], "page_count": 10})
+    assert result["seeds"] == ["https://example.com/"]
+    assert result["page_count"] == 10

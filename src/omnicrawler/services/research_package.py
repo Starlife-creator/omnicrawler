@@ -31,7 +31,9 @@ _SENSITIVE = (
     "api_key",
     "api-key",
     "access_key",
-    "client_secret",
+    # ★ 2026-12-03：同上一个道理 —— 下划线写法命中不了连字符形式。
+    #   实测：`{"access-key": "sk-3"}` 在研究包里**原样存留**。
+    "access-key",    "client_secret",
     "conn",
     "connection",
     "dsn",
