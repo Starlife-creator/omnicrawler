@@ -346,11 +346,33 @@ def run_doctor(config: AppConfig, *, probe_ai: bool = True) -> dict[str, Any]:
                 categorizer_info["missing_templates"] = missing_template_ids
                 if missing_template_ids:
                     # 黄牌：模板不存在时会走 fallback_mapping → 最终 generic，不崩溃但可能抓不准
-                    warnings.append(
-                        "B-2：以下模板 ID 在 catalog 中不存在（将按 fallback_mapping → "
-                        "generic_html 兜底，可能降低抓取质量）："
-                        + ", ".join(f"`{m}`" for m in missing_template_ids)
-                    )
+                    #
+                    # ★★ 2026-12-03（实测）：此前一律写「将按 fallback_mapping → **generic_html** 兜底」。
+                    #   而实测：那 9 个市场 ID **恰好都在 fallback_mapping 里有条目**，
+                    #   且目标都是**具体行业模板**（ecommerce_products / academic_papers /
+                    #   forum_threads / list_detail / single_page），并不是 generic_html：
+                    #
+                    #       cms/market/shopify-public  -> builtin:industries/ecommerce_products.yaml
+                    #       sites/market/crossref-works -> builtin:industries/academic_papers.yaml
+                    #
+                    #   告诉用户一个错的落点，比不告诉更糟 —— 他会去改一个并不存在的问题。
+                    unresolvable = [m for m in missing_template_ids if m not in sc.fallback_mapping]
+                    originals = [m for m in missing_template_ids if m in sc.fallback_mapping]
+                    if originals:
+                        detail = "、".join(
+                            f"`{m}` → `{sc.fallback_mapping[m]}`" for m in originals
+                        )
+                        warnings.append(
+                            "B-2：以下模板 ID 本身不在 catalog 中，但 **fallback_mapping 有对应项**，"
+                            "会按下列目标兜底（是具体行业模板，不是 generic）："
+                            + detail
+                        )
+                    if unresolvable:
+                        warnings.append(
+                            "B-2：以下模板 ID 在 catalog 中不存在、**fallback_mapping 也没有对应项**"
+                            "（将落 generic_html 兜底，可能降低抓取质量）："
+                            + ", ".join(f"`{m}`" for m in unresolvable)
+                        )
             except Exception as exc:  # noqa: BLE001
                 warnings.append(f"B-2：TemplateCatalog 加载失败，跳过模板存在性校验：{exc}")
             # 命中率 info 级：用空列表 classify 一下触发计数器初始化（不做真实 URL，避免预检耗时长）
