@@ -276,3 +276,25 @@ def test_download_defaults_are_not_shared_mutable_state() -> None:
     b = DownloadConfig()
     a.extensions.append(".exe")
     assert ".exe" not in b.extensions, "两个实例共享了同一个 list"
+
+
+def test_crawl_defaults_match_cli_defaults() -> None:
+    r"""★★ GUI 张量的 `max_pages` / `concurrency` 必须等于 `DEFAULTS["crawl"]`。
+
+    实测曾经：GUI 10 / 2，CLI 100 / 4。后果不只是「界面不一样」：
+
+        GUI 里什么都不改、直接保存
+        → YAML 里出现 crawl: {max_pages: 10, concurrency: 2}
+        → CLI 跑起来只抓 10 页、并发 2
+
+    而用户**从未设过这两个值** —— 这是静默的行为降级。
+    """
+    from omnicrawler.core.config_defaults import DEFAULTS
+
+    draft = CrawlConfig()
+    assert draft.max_pages == DEFAULTS["crawl"]["max_pages"], (
+        f"GUI 最大页数 {draft.max_pages} != CLI {DEFAULTS['crawl']['max_pages']}"
+    )
+    assert draft.concurrency == DEFAULTS["crawl"]["concurrency"], (
+        f"GUI 并发数 {draft.concurrency} != CLI {DEFAULTS['crawl']['concurrency']}"
+    )

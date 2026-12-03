@@ -140,7 +140,18 @@ class CrawlConfig:
     per_url_template_overrides: dict[str, str] = field(default_factory=dict)
 
     # ---- 爬取参数 ----
-    max_pages: int = 10
+    # ★★ 2026-12-03（实测）：此前默认 10 / concurrency 2，而 `DEFAULTS["crawl"]` 是 100 / 4。
+    #
+    #   后果不是「界面显示不一样」—— `to_yaml` 会把这两个值**写进配置**：
+    #
+    #       GUI 里什么都不改，直接保存
+    #       → YAML 里出现 crawl: {max_pages: 10, concurrency: 2}
+    #       → CLI 跑起来只抓 10 页、并发 2
+    #
+    #   而用户**从未设过这两个值**。这是一种静默的行为降级。
+    #
+    #   与 `DEFAULTS` 单点对齐。注意 `setRange` 仍允许用户手改任意值。
+    max_pages: int = DEFAULTS["crawl"]["max_pages"]
     #: 限制在入口域名内（`crawl.same_host`）。
     #:
     #: ★ 2026-12-03：本来它只存在于 `passthrough`（GUI 不建模），于是
@@ -150,7 +161,7 @@ class CrawlConfig:
     #:   界面却没有钩子 —— 那是承诺与实现的落差。
     same_host: bool = True
     delay: float = 1.0
-    concurrency: int = 2
+    concurrency: int = DEFAULTS["crawl"]["concurrency"]
     resource_profile: Literal["economy", "balanced", "performance"] = "balanced"
     pagination: dict | None = None  # {"type": "page", "parameter": "page", "start": 1, "end": 10}
 
