@@ -511,7 +511,12 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         "http": set(DEFAULTS["http"]) | {"retry_max"},
         "incremental": set(DEFAULTS["incremental"]) | {"since_date"},
         "outputs": set(DEFAULTS["outputs"]) | {"exporter_options"},
-        "plugins": set(DEFAULTS["plugins"]),
+        "plugins": set(DEFAULTS["plugins"]) | {
+            # ★ 2026-12-03：**多索引配置**。`AppConfig.plugin_catalogs`（同文件）专门读它，
+            #   `docs/CONFIG_REFERENCE.md` 的 plugins 示例里也写着它 —— 但白名单漏了，
+            #   于是 `validate` / `preflight` 对一个正式功能报「未知字段」。实测确认。
+            "catalogs",
+        },
         "quality": set(DEFAULTS["quality"]),
         "resources": set(DEFAULTS["resources"]),
         "self_update": set(DEFAULTS["self_update"]),

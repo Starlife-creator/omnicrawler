@@ -129,3 +129,20 @@ def test_every_defaults_key_is_accepted(tmp_path: Path) -> None:
         for message in _unknown_field_messages(payload):
             bad.append((section, message[:80]))
     assert not bad, f"DEFAULTS 里的键被报未知：{bad[:5]}"
+
+
+def test_plugins_catalogs_is_a_known_field(tmp_path: Path) -> None:
+    """★ 多索引配置 `plugins.catalogs` 是正式字段，不得报未知。
+
+    实测：`AppConfig.plugin_catalogs`（同一个 config.py）专门读它，
+    `docs/CONFIG_REFERENCE.md` 的 plugins 示例里也写着它 —— 但白名单漏了，
+    于是**一个正式功能被报成拼写错误**。
+    """
+    payload = _preflight(tmp_path, {
+        "project": {"name": "t", "workspace": "work"},
+        "source": {"kind": "static_html", "seeds": ["https://example.com/"]},
+        "http": {"user_agent": "t@example.com"},
+        "plugins": {"catalogs": [{"url": "https://example.com/index.json", "enabled": True}]},
+    })
+    messages = _unknown_field_messages(payload)
+    assert not messages, f"plugins.catalogs 被报未知：{messages}"
