@@ -63,10 +63,16 @@ def test_exporters_redacts_the_errors_url_column() -> None:
     source = _EXPORTERS.read_text(encoding="utf-8")
     # ★ 2026-12-03：改用 `redact_log_text` —— 它同时遮挡 userinfo 与**查询参数**里的凭据，
     #   而 `redact_url` 只看 userinfo（实测：`?api_key=tok` 原样导出）。
+    #
+    # ★★ 2026-12-03（第三次）：本来锤的是 `"url": redact_log_text(` 这个**字面形状**。
+    #   后来发现 `message` 列也会漏（异常文本里带 URL），于是改成对**整行所有
+    #   字符串值**遍历脱敏 —— 字面形状变了，但守卫要守的事情没变。
+    #
+    #   所以改成锤**行为**：`error_rows` 的列举里必须出现 `redact_log_text(`，
+    #   且它在 errors.csv 写之前。
     assert "redact_log_text" in source, "exporters.py 里没有引入 redact_log_text"
-    # 它必须出现在 errors.csv 写入之前。
-    redact_at = source.find('"url": redact_log_text(')
-    assert redact_at >= 0, "没有对 error_rows 的 url 做脱敏"
+    redact_at = source.find("redact_log_text(value)")
+    assert redact_at >= 0, "没有对 error_rows 的值做脱敏"
     write_at = source.find('error_path = output / "errors.csv"')
     assert write_at > redact_at, "脱敏写在了写表之后 —— 等于没脱"
 
@@ -107,9 +113,17 @@ def test_errors_csv_masks_query_parameter_secrets() -> None:
     assert "page=2" in redact_log_text(url)
 
 
-def test_exporters_use_the_strict_redactor_for_the_url_column() -> None:
-    """★装配守卫：导出端必须用 `redact_log_text`，不能用只管 userinfo 的 `redact_url`。"""
+def test_exporters_use_the_strict_redactor_for_the_error_rows() -> None:
+    """★装配守卫：导出端必须用 `redact_log_text`，不能用只管 userinfo 的 `redact_url`。
+
+    ★ 这条不能只看「字面量在不在」—— 真正要守的是「写入 errors.csv 之前，
+整行的字符串值都过了严格脱敏」。两者要分开写。
+    """
     source = _EXPORTERS.read_text(encoding="utf-8")
-    assert '"url": redact_log_text(' in source, (
-        "errors.csv 的 url 列没用严格脱敏 —— 查询参数里的凭据会原样导出"
+    assert "redact_log_text(value)" in source, (
+        "errors.csv 的值没用严格脱敏 —— 查询参数里的凭据会原样导出"
+    )
+    # ★ 反向对照：不得只脱敏 `url` 一个列（`message` 列就是这么漏的）
+    assert '"url": redact_log_text(' not in source, (
+        "只给 url 列脱敏 —— message 列会明文带凭据"
     )

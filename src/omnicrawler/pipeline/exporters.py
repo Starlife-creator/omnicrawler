@@ -396,8 +396,23 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     #   原因：`redact_url()` 只处理 userinfo，不看查询参数；
     #   而 `redact_log_text()` 两个都处理（实测对比确认）。
     #   导出交付物是要发出去的 —— 这里必须用**严格的那个**。
+    #
+    # ★★ 2026-12-03（第三次，实测）：上两次只处理了 `url` 列，
+    #   而 **`message` 列一直是明文**。实测：
+    #
+    #       errors.csv -> …,ConnectionError,请求失败: https://alice:tok_ERRMSG_9@…?api_key=tok_ERRQ_9,…
+    #       xlsx 「错误记录」sheet -> 同一句明文
+    #
+    #   `message` 存的是 `str(exc)`，而异常文本里带 URL 是极常见的（`请求 {url} 失败`）。
+    #   只遮 `url` 列等于只堵了一半。
+    #
+    #   现在对**整行的所有字符串值**过一遍（对正常值无副作用：
+    #   `stage` / `error_type` 是标识符，不含 URL）。
     error_rows = [
-        {**row, "url": redact_log_text(str(row.get("url") or ""))}
+        {
+            key: (redact_log_text(value) if isinstance(value, str) else value)
+            for key, value in row.items()
+        }
         for row in error_rows
     ]
     error_headers = list(error_rows[0]) if error_rows else ["url", "stage", "error_type", "message", "retryable", "created_at"]

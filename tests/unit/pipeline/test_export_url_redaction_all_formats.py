@@ -99,3 +99,68 @@ def test_host_and_path_survive(tmp_path: Path) -> None:
     text = Path(result["files"]["csv"]).read_text(encoding="utf-8-sig")
     assert "example.com" in text, text[:300]
     assert "/a" in text, text[:300]
+
+
+def test_errors_message_column_has_no_credentials(tmp_path: Path) -> None:
+    r"""★★ `errors.csv` 的 **`message` 列**也要遮。
+
+    上两次修正只处理了 `url` 列。而 `message` 存的是 `str(exc)`，
+异常文本里带 URL 是极常见的：
+
+        请求失败: https://alice:tok@h/x?api_key=tok2
+
+实测曾经 `errors.csv` 与 xlsx 「错误记录」sheet 都是明文。
+    """
+    from omnicrawler.core.models import CrawlRequest
+    from omnicrawler.pipeline.exporters import export_all
+    from omnicrawler.state import StateStore
+
+    config_path = tmp_path / "e.yaml"
+    config_path.write_text(
+        "project: {name: t, workspace: work}\n"
+        'source: {kind: static_html, seeds: ["https://example.invalid/"]}\n'
+        'http: {user_agent: "t@example.com"}\n'
+        "outputs: {csv: true, xlsx: false, parquet: false, duckdb: false}\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    config.workspace.mkdir(parents=True, exist_ok=True)
+    store = StateStore(config.workspace / "state.sqlite3")
+    try:
+        run_id = store.start_run("t", str(config_path))
+        store.add_error(
+            run_id, CrawlRequest(_URL), "fetch",
+            ConnectionError(f"\u8bf7\u6c42\u5931\u8d25: {_URL}"), True,
+        )
+        result = export_all(config, store)
+    finally:
+        store.close()
+    _assert_no_credentials(Path(result["files"]["errors_csv"]))
+
+
+def test_errors_stage_and_type_stay_readable(tmp_path: Path) -> None:
+    """★ 反向对照：阔位不能把标识符也搞坏。"""
+    from omnicrawler.core.models import CrawlRequest
+    from omnicrawler.pipeline.exporters import export_all
+    from omnicrawler.state import StateStore
+
+    config_path = tmp_path / "e2.yaml"
+    config_path.write_text(
+        "project: {name: t, workspace: work}\n"
+        'source: {kind: static_html, seeds: ["https://example.invalid/"]}\n'
+        'http: {user_agent: "t@example.com"}\n'
+        "outputs: {csv: true, xlsx: false, parquet: false, duckdb: false}\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    config.workspace.mkdir(parents=True, exist_ok=True)
+    store = StateStore(config.workspace / "state.sqlite3")
+    try:
+        run_id = store.start_run("t", str(config_path))
+        store.add_error(run_id, CrawlRequest(_URL), "fetch", ConnectionError("boom"), True)
+        result = export_all(config, store)
+    finally:
+        store.close()
+    text = Path(result["files"]["errors_csv"]).read_text(encoding="utf-8-sig")
+    assert "fetch" in text, text[:300]
+    assert "ConnectionError" in text, text[:300]
