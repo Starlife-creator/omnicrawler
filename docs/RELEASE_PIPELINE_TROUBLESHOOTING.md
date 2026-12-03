@@ -30,7 +30,7 @@ push main
 | Windows Full / Standard | 1878MB / 477MB | zip |
 | Linux Full / Standard | 1714MB / 379MB | **tar.xz**（tar.gz 曾 2095MB 超 GitHub 2GiB 上限） |
 | macOS Full / Standard | 1082MB / 825MB | dmg（hdiutil 失败回退 tar.gz） |
-| 配套 | - | provenance + SBOM×3 + SHA256SUMS×3 |
+| 配套 | - | provenance + SBOM×3 + **一份** SHA256SUMS.txt（+ `.sig`） |
 
 ---
 

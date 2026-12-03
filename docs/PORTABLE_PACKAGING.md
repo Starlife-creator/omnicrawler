@@ -124,7 +124,12 @@ release.yml
 
 调用边界使用显式 `workflow_call` inputs 传递 Python 版本与单资产体积上限；构建 job 只获得 `contents: read`、`id-token: write` 和 `attestations: write`，最终发布 job 才获得 `contents: write`。可选 GPG 密钥逐项传递，不使用 `secrets: inherit`。
 
-各平台各自生成带后缀的校验和与 SBOM：`SHA256SUMS-<platform>.txt`、`omnicrawler-sbom-<platform>.cdx.json`。
+各平台各自生成 SBOM：`omnicrawler-sbom-<platform>.cdx.json`。
+
+> ★ 2026-12-03（实测）：本条此前还写了 `SHA256SUMS-<platform>.txt`。
+> 自 v1.2.0 起**分平台校验清单已废除**，改为 finalize 阶段生成**一份**
+> 覆盖全部发布资产的 `SHA256SUMS.txt`（含 GPG detached 签名 `.sig`）。
+> `build_windows.ps1` 里也有一段 F31 注释记着这个决定（双份清单冗余）。
 
 ## 构建自包含 vs 产物自包含
 
