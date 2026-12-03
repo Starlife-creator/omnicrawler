@@ -93,8 +93,34 @@ class AppConfig:
         value = section.get("trusted_public_key", "") if isinstance(section, dict) else ""
         if value:
             return str(value)
-        bundled = self.root / "configs" / "update_trust.pub.pem"
-        return str(bundled) if bundled.is_file() else ""
+        # ★★ 2026-12-03（实测）：内置信任根只查 `self.root` 是不够的。
+        #
+        #   `self.root` 由 `resolve_project_root()` 决定：优先找 `pyproject.toml`，
+        #   找不到就**回退到配置文件所在目录**。
+        #
+        #   而便携包里**没有 `pyproject.toml`**（构建脚本不复制它），
+        #   用户把任务配置放在 `work/my-task.yaml`（常规位置）时：
+        #
+        #       config.root = <应用根>/work       ← 不是应用根
+        #       trust key   = EMPTY                 ← → 自更新永远「已禁用」
+        #
+        #   实测：同一份配置放在仓库根（有 pyproject.toml）时 key 长 70、正常，
+        #   放在便携布局的 `work/` 下就是 EMPTY —— 这个差别把问题盖住了。
+        #
+        #   修法：**多路径探测**。顺序意义明确 ——
+        #   1. `self.root`（源码布局 / 显式声明的 project.root）；
+        #   2. `application_dir()`（冻结布局：信任根就在二进制旁边的 configs/ 里）。
+        #
+        #   ★ 只改「去哪里找」，**不改任何安全语义**：两处都没有仍然返回空串
+        #   ⇒ 调用方判「未配置 ⇒ 禁用」（fail-closed，不存在跳过验签的降级路径）。
+        from .runtime_paths import application_dir
+
+        candidates = [self.root, application_dir()]
+        for base in candidates:
+            bundled = base / "configs" / "update_trust.pub.pem"
+            if bundled.is_file():
+                return str(bundled)
+        return ""
 
     @property
     def plugin_trust_public_key(self) -> str:

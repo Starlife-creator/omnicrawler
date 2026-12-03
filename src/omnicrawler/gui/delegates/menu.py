@@ -101,6 +101,19 @@ class MenuBuilder(_BaseDelegate):
         recheck_action.triggered.connect(mw._env_checker.recheck_env)
         settings_menu.addAction(recheck_action)
 
+        # ★ 2026-12-03：「检查更新」也放进设置菜单，紧邻「重新检测环境」。
+        #
+        #   它原本只在两处：托盘右键菜单 + 「帮助」菜单。但从可发现性看，
+        #   它是一个**检查当前安装状态的维护动作**，与「重新检测环境」语义相邻；
+        #   普通用户不会去「帮助」里找更新，也不会去右键托盘图标。
+        #   帮助菜单那份**保留**（照常例），三处指向同一个回调。
+        settings_update_action = QAction(_("检查更新..."), mw)
+        settings_update_action.setToolTip(
+            _("看看有没有新版本（不需先加载任务配置）")
+        )
+        settings_update_action.triggered.connect(mw._check_for_updates)
+        settings_menu.addAction(settings_update_action)
+
         switch_project_action = QAction(_("切换项目目录..."), mw)
         switch_project_action.triggered.connect(mw._env_checker.switch_project)
         settings_menu.addAction(switch_project_action)

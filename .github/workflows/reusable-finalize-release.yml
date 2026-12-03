@@ -432,6 +432,60 @@ jobs:
           done
           echo "共挂载 $mounted 个资产"
 
+      - name: 自更新清单签名状态（未签 ⇒ 红灯）
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/artifacts"
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          # ★★ 2026-12-03（实测）：CI 只产出 `update-*.unsigned.json`，
+          #   而客户端 `verify_feed_document()` 在缺 `signature` 字段时**一律拒绝**
+          #   （fail-closed，没有跳过验签的降级路径）。
+          #
+          #   于是下面这件事会静默发生：
+          #
+          #       发布显示成功 → 用户点「检查更新」→ 永远报失败
+          #
+          #   签名必须在维护者本机用冷私钥完成（CI 不持有密钥，红线不变）。
+          #   这里不伪造签名，只是**让「忘了签」无法静默通过**。
+          missing=0
+          checked=0
+          for f in "$DIR"/update-*.unsigned.json; do
+            [ -e "$f" ] || continue
+            base="$(basename "$f" .unsigned.json)"
+            checked=$((checked + 1))
+            if [ ! -f "$DIR/$base.json" ]; then
+              echo "::warning::缺少已签名清单: $base.json（客户端将拒绝这份更新清单）"
+              missing=$((missing + 1))
+            fi
+          done
+          if [ "$checked" -eq 0 ]; then
+            echo "::notice::本次构建未产出任何 update-*.unsigned.json（可能是跳过了更新清单生成）"
+            exit 0
+          fi
+          if [ "$missing" -gt 0 ]; then
+            {
+              echo "### ⚠ 自更新不可用（$missing/$checked 份清单未签名）"
+              echo
+              echo "客户端对未签名清单 **fail-closed 拒绝**，因此「检查更新」对本版会失败。"
+              echo
+              echo "维护者补签（一条命令，私钥不出本机）："
+              echo
+              echo '```bash'
+              echo "python tools/signing/sign_update_manifest.py \\"
+              echo "  --unsigned-url-base https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG} \\"
+              echo "  --platforms windows,linux,macos --editions standard \\"
+              echo '  --key <冷私钥> --out-dir <临时目录>'
+              echo "gh release upload ${TAG} update-*.json --clobber"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$missing 份自更新清单未签名 —— 客户端会拒绝它们，自更新不可用（见 job summary 里的补签命令）"
+            exit 1
+          fi
+          echo "全部 $checked 份自更新清单已签名"
+
       - name: 缺席汇总告警（黄灯语义：成功但需知悉）
         if: github.event_name == 'push'
         shell: bash

@@ -202,18 +202,56 @@ class WindowChromeBuilder(_BaseDelegate):
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
+    def _update_check_config_path(self) -> str:
+        """检查更新要用的配置路径（**不要求用户先加载任务**）。
+
+        ★ 2026-12-03：本来这里直接拿 `mw._config_path`，于是首屏（尚未加载任务）
+        点「检查更新」只得到一句「无法检查」。而检查更新只需要 `self_update` 段，
+        它在 `DEFAULTS` 里就有。真实配置存在时**仍然优先用它**（用户可能配了 feed_url /
+        代理 / 自建镜像）；不存在时才写一份临时最小配置兜底。
+        """
+        mw = self._mw
+        if mw._config_path is not None:
+            return str(mw._config_path)
+        cached = getattr(self, "_fallback_update_cfg", None)
+        if cached:
+            return cached
+        import tempfile
+        from pathlib import Path
+
+        from ...core.utils import user_agent
+
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".yaml", delete=False, encoding="utf-8", prefix="omnicrawler-update-"
+        )
+        with handle as stream:
+            stream.write(
+                "project: {name: update-check, workspace: .omnicrawler/update-check}\n"
+                "source: {kind: static_html, seeds: [\"https://example.invalid/\"]}\n"
+                f"http: {{user_agent: \"{user_agent()}\"}}\n"
+            )
+        self._fallback_update_cfg = str(Path(handle.name))
+        return self._fallback_update_cfg
+
     def check_for_updates(self) -> None:
         from ..update_check import _CheckWorker
 
         mw = self._mw
+        # ★★ 2026-12-03（实测）：此前没加载任务配置就直接拒绝。
+        #
+        #   但「看看有没有新版」不需要任务配置 —— 它只要读 `self_update` 段，
+        #   而那一段在 `DEFAULTS` 里就有。上一步把入口放进设置菜单后，
+        #   「点了却只弹一句无法检查」反而更突出。
+        #
+        #   ★ 仍然优先用真实配置（用户可能在里面配了 feed_url / 代理）；
+        #   只有它真的不存在时，才用一份运行期生成的最小配置兜底。
         if mw._config_path is None:
-            ToastManager.instance().info(_("未加载任务配置，无法检查更新"))
-            return
+            ToastManager.instance().info(_("未加载任务配置，使用默认更新源检查"))
         if mw._update_check_worker is not None:
             ToastManager.instance().info(_("更新检查正在进行中"))
             return
         ToastManager.instance().info(_("正在检查更新……"))
-        worker = _CheckWorker(str(mw._config_path), mw)
+        worker = _CheckWorker(self._update_check_config_path(), mw)
         worker.finished_with.connect(self.on_update_checked)
         mw._update_check_worker = worker
         worker.start()
