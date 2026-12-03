@@ -38,6 +38,41 @@ UTF8_SETTINGS: Mapping[str, str] = {
 }
 
 
+def _windows_shell_variables() -> dict[str, str]:
+    r"""补上 **Windows shell 展开**赖以为生的盘符变量。
+
+    ★★ 2026-12-03（实测复现）：父进程环境里没有 `SystemDrive` 时，
+    Windows 上的 shell（含 PowerShell 自身的字体缓存初始化）把
+    `%SystemDrive%\ProgramData\...\Caches` 当成 **相对路径**展开，于是在**子进程 cwd**
+    下生成一个字面名为 `%SystemDrive%` 的目录：
+
+        %SystemDrive%/ProgramData/Microsoft/Windows/Caches/cversions.2.db
+
+    子进程的 cwd 就是仓库根，于是——**跑一次就多一个未跟踪目录**，
+    而且它看起来像仓库自己的产物。
+
+    同一个坑 `core/win_shortcut._shell_windows_process_environment()` 已经记过一次
+    （那一次是 COM 展开）。本函数把它提到**所有子进程共用的入口**：
+    门禁、测试、工具都走 `utf8_env()`，一处补齐全部受益。
+
+    只补**缺失**的项；已有值的环境一字不改。非 Windows 直接返回空字典。
+    """
+    if os.name != "nt":
+        return {}
+    filled: dict[str, str] = {}
+    if not os.environ.get("SystemDrive"):
+        root = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
+        # 必须用 ntpath：服务对象是 **Windows shell**，
+        # 而 os.path 在 POSIX 宿主上是 posixpath（splitdrive 抽不出盘符）。
+        import ntpath
+
+        letter = ntpath.splitdrive(root)[0]
+        if letter:
+            filled["SystemDrive"] = letter
+            filled.setdefault("SystemRoot", root)
+    return filled
+
+
 def utf8_env(overrides: Mapping[str, str] | None = None) -> dict[str, str]:
     """返回「父环境 + UTF-8 设置」的新字典（不修改 ``os.environ``）。
 
@@ -49,6 +84,7 @@ def utf8_env(overrides: Mapping[str, str] | None = None) -> dict[str, str]:
     """
     env = dict(os.environ)
     env.update(UTF8_SETTINGS)
+    env.update(_windows_shell_variables())
     if overrides:
         env.update(overrides)
     return env
