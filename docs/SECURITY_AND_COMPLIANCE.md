@@ -14,7 +14,17 @@
 - ZIP/TAR 安全解压防路径穿越、链接、重复路径、超大文件和压缩炸弹。
 - 文件名规范化、路径 containment、原子写入、Excel 公式注入防护。
 - 插件路径、API 版本和声明权限预检；未批准权限不执行。
-- 凭据使用环境变量或 keyring；日志、诊断和 summary 脱敏。
+- 凭据使用环境变量或 keyring；日志、诊断、summary 与**导出交付物的 URL 列**脱敏。
+
+> ★ 2026-12-03（实测）：本条此前只写了「日志、诊断和 summary」。而**导出交付物**
+> 曾经是一个完全没脱敏的出口 —— `records.csv` / `records.jsonl` / `records.parquet` /
+> `analytics.duckdb` 的 `source_url`、`responses.csv` 的 `final_url`、`errors.csv` 的 `url` 与 `message`。
+> 它们都是要发出去的文件。
+>
+> **脱敏边界**：只遮「系统生成的 URL 元数据列」。
+> 用户**抓取到的数据字段**（`title` / 正文等）**不动** —— 那是他们的
+> 成果，静默改写比不改更糟。若页面本身就含带凭据的链接，那属于采集内容，
+> 不属于本产品的脱敏范围。
 
 ## 网络安全模型
 
