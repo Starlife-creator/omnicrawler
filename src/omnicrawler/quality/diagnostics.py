@@ -130,6 +130,12 @@ def diagnose(error_text: str, context: dict[str, Any] | None = None) -> Diagnose
         DiagnoseReport 包含分类、用户友好解释、修复建议、自动修复动作。
     """
     ctx = context or {}
+    # ★★ 2026-12-03（实测）：此前 `error_snippet` 与 `user_facing` 的「原始信息」都直接拿
+    #   `error_text` —— 而那一字段来自 `errors.message`，异常文本里带 URL 是常态。
+    #   实测：`diagnose_from_state()` 返回的报告里 `?sig=` / `?session_id=` **原样**。
+    #   同一个模块的 `build_error_center()` 已经过 `redact_diagnostic_text`，
+    #   **而这条路径漏了** —— 两条路径应该同一个安全级别。
+    error_text = redact_diagnostic_text(str(error_text))
 
     for pattern, category, user_explanation, cause, action, data_impact in _DIAGNOSE_RULES:
         if re.search(pattern, error_text, re.IGNORECASE):

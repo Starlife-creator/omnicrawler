@@ -92,3 +92,36 @@ def test_error_center_outputs_do_not_leak(tmp_path: Path) -> None:
     # 反向：报告不能变成空壳
     payload = json.loads((output / "error_center.json").read_text(encoding="utf-8"))
     assert payload["total_errors"] == 2, payload
+
+
+def test_diagnose_from_state_does_not_leak(tmp_path: Path) -> None:
+    r"""★★ `diagnose_from_state()` 的路径也得遮。
+
+    实测：同一个模块的 `build_error_center()` 已经过 `redact_diagnostic_text`，
+    **而这条路径漏了** —— `error_snippet` 里 `?sig=` / `?session_id=` 原样。
+    """
+    from omnicrawler.quality.diagnostics import diagnose_from_state
+
+    config_path = tmp_path / "d.yaml"
+    url = f"https://cdn.example.com/f.zip?sig={_SIG}&session_id={_SESS}"
+    config_path.write_text(
+        "project: {name: t, workspace: work}\n"
+        'source: {kind: static_html, seeds: ["https://example.com/"]}\n'
+        'http: {user_agent: "t@example.com"}\n',
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    config.workspace.mkdir(parents=True, exist_ok=True)
+    store = StateStore(config.workspace / "state.sqlite3")
+    try:
+        run_id = store.start_run("t", str(config_path))
+        store.add_error(run_id, CrawlRequest(url), "fetch",
+                        ConnectionError(f"失败 {url}"), True)
+        reports = diagnose_from_state(run_id, store)
+    finally:
+        store.close()
+    blob = json.dumps([r.to_dict() for r in reports], ensure_ascii=False, default=str)
+    assert _SIG not in blob, f"diagnose_from_state 漏了 ?sig= 值：{blob[:300]}"
+    assert _SESS not in blob, f"diagnose_from_state 漏了 ?session_id= 值：{blob[:300]}"
+    # 反向：分类不能因为脱敏而失效
+    assert reports and reports[0].category is not None, "诊断结果不能变成空"
