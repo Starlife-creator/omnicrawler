@@ -28,12 +28,14 @@
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 from pathlib import Path
 
 import yaml
 
+from omnicrawler.core.config_defaults import DEFAULTS
 from tools.child_env import utf8_env
 
 _REPO = Path(__file__).resolve().parents[3]
@@ -51,6 +53,44 @@ def _preflight(tmp_path: Path, body: dict) -> dict:
     import json
 
     return json.loads(completed.stdout.strip())
+
+
+def _collect_string_constants(node: ast.AST, into: set[str]) -> None:
+    """把 `set(...)` / `set(...) | {...}` 里的字符串常量收进 `into`。
+
+    写成模块级函数而不是闭包 —— ruff 的 B023 会抓「闭包里的循环变量没绑定」，
+    而这里 `extra` 正是每次循环新建的，用函数 + 显式参数最不容易写错。
+    """
+    if isinstance(node, ast.Set):
+        for element in node.elts:
+            if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                into.add(element.value)
+    elif isinstance(node, ast.BinOp):
+        _collect_string_constants(node.left, into)
+        _collect_string_constants(node.right, into)
+
+
+def _section_whitelist_from_source() -> dict[str, set[str]]:
+    """从 `core/config.py` 的 `section_whitelist` 抽出「每段允许哪些键」。
+
+    ★ 走源码而不走运行时属性：那张表是函数内部局部变量，不对外暴露。
+    """
+    source = (
+        Path(__file__).resolve().parents[3]
+        / "src" / "omnicrawler" / "core" / "config.py"
+    ).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    found: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(getattr(t, 'id', '') == 'section_whitelist' for t in node.targets):
+            continue
+        for key_node, value_node in zip(node.value.keys, node.value.values, strict=False):
+            extra: set[str] = set()
+            _collect_string_constants(value_node, extra)
+            found[key_node.value] = set(DEFAULTS.get(key_node.value, {})) | extra
+    return found
 
 
 def _unknown_field_messages(payload: dict) -> list[str]:
@@ -146,3 +186,36 @@ def test_plugins_catalogs_is_a_known_field(tmp_path: Path) -> None:
     })
     messages = _unknown_field_messages(payload)
     assert not messages, f"plugins.catalogs 被报未知：{messages}"
+
+
+def test_every_whitelist_only_key_is_accepted(tmp_path: Path) -> None:
+    """★ 白名单里的**每个额外键**都必须被接受。
+
+    ★★ 为什么要有这一条：上一轮定的方法是「穷举 `DEFAULTS` 每个键跑一遍」，
+    但 `plugins.catalogs` **不在 `DEFAULTS` 里**（它是白名单里的额外键）。
+    那个扫描扫不到它 —— 于是同一个坑踩了第二次。
+    这条把扫描面从「DEFAULTS」扩到「白名单全集」。
+    """
+    whitelist = _section_whitelist_from_source()
+    assert whitelist, "没解析到 section_whitelist —— 枚举已失效"
+    extra_keys = {
+        section: sorted(keys - set(DEFAULTS.get(section, {})))
+        for section, keys in whitelist.items()
+    }
+    extra_keys = {s: ks for s, ks in extra_keys.items() if ks}
+    assert sum(len(ks) for ks in extra_keys.values()) > 30, extra_keys
+
+    bad: list[str] = []
+    for section, keys in extra_keys.items():
+        for key in keys:
+            (tmp_path / "page.html").write_text("<html></html>", encoding="utf-8")
+            payload = _preflight(tmp_path, {
+                "project": {"name": "t", "workspace": "work"},
+                "source": {"kind": "static_html", "seeds": ["https://example.com/"]},
+                "http": {"user_agent": "t@example.com"},
+                section: {key: None},
+            })
+            for message in _unknown_field_messages(payload):
+                if key in message:
+                    bad.append(f"{section}.{key}")
+    assert not bad, f"白名单里的键被报未知：{bad}"
