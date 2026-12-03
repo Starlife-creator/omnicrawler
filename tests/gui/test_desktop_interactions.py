@@ -131,7 +131,14 @@ def test_yaml_editor_sync_diff_format_and_file_paths(qt_app, tmp_path, monkeypat
     editor._try_sync_from_editor()
     assert any("解析错误" in status for status in statuses)
     editor.set_config(config)
-    other = CrawlConfig(project_name="other", seed_urls=["https://example.com/2"], max_pages=9, concurrency=4)
+    # ★ 2026-12-03：`concurrency` 必须与上面那个 `CrawlConfig` **不同**才会产生 diff。
+    #   之前写的 `concurrency=4` 之所以能产生 diff，是因为 GUI 张量默认当时是 **2**
+    #   而 CLI 默认是 4 —— 那个不一致本身已被修正为单点真源，
+    #   于是这里两个对象的 concurrency 相等、diff 消失。用一个**确实不同**的值。
+    other = CrawlConfig(
+        project_name="other", seed_urls=["https://example.com/2"],
+        max_pages=9, concurrency=CrawlConfig().concurrency + 2,
+    )
     diffs = editor._compute_diffs(config, other)
     assert {item[0] for item in diffs} >= {"项目名", "种子 URL", "最大页数", "并发数"}
     editor._apply_choices({item[0]: "form" for item in diffs})
