@@ -303,9 +303,25 @@ def diagnose_from_state(run_id: str, state_store: Any) -> list[DiagnoseReport]:
 LOGGER = logging.getLogger(__name__)
 
 _SENSITIVE_KEYS = re.compile(r"(?:authorization|cookie|token|password|passwd|secret|api[_-]?key|credential)", re.I)
+#: 「`?name=value` 里的 name 是不是凭据名」交给全仓唯一真源判定；
+#: 这里只负责把它包成一个「只替换值、保留名」的正则。
+_SENSITIVE_QUERY_TEXT_RE = re.compile(r"[?&]([A-Za-z0-9_.\-]+)=([^&#\s]+)")
 _SENSITIVE_TEXT = (
     re.compile(r"(?i)\b(Bearer|Basic)[\s-]+[A-Za-z0-9._~+/=-]+"),
-    re.compile(r"(?i)([?&](?:access_?token|api_?key|key|password|secret)=)[^&#\s]+"),
+    # ★★ 2026-12-03（实测）：本条原为
+    #   `[?&](?:access_?token|api_?key|key|password|secret)=` —— **只认四五个写法**，
+    #   而 `?sig=` / `?session_id=` / `?cookie=` / `?authorization=` 全都漏。实测：
+    #
+    #       error_center.json / .html -> https://cdn.example.com/f.zip?sig=SIG_SECRET_1
+    #                                -> https://app.example.com/api?session_id=SESS_SECRET_2
+    #
+    #   `sig` 是**预签名 URL** 的标准参数名（下载链接 / 图床 CDN），
+    #   而本产品是爬虫 —— 抓到的 URL 里带第三方签名是常态。
+    #
+    #   ★ 不再自己写名单：改用 `security.redaction.is_sensitive_query_name()`
+    #   —— 那份是全仓唯一真源（分段匹配 + 反向清单）。
+    #   本模块已依赖 `..security.paths`，不新增层次。
+    _SENSITIVE_QUERY_TEXT_RE,
     re.compile(r"(?i)\b((?:authorization|cookie|token|password|passwd|secret|api[_-]?key)\s*[:=]\s*)[^\s,;]+"),
     re.compile(r"(?i)([a-z][a-z0-9+.-]*://[^:/\s]+:)[^@/\s]+@"),
 )
@@ -314,10 +330,26 @@ _MAX_TRACEBACK_LENGTH = 65_536
 _SAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 
+def _redact_query_values(text: str) -> str:
+    """只遮「敏感名」参数的值，保留名与其他参数。"""
+
+    from ..security.redaction import is_sensitive_query_name
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if not is_sensitive_query_name(name):
+            return match.group(0)
+        return f"{match.group(0)[0]}{name}=<redacted>"
+
+    return _SENSITIVE_QUERY_TEXT_RE.sub(replace, text)
+
+
 def _redact_text(value: str, maximum: int = _MAX_TEXT_LENGTH) -> str:
     result = value
     for pattern in _SENSITIVE_TEXT:
-        if pattern.pattern.startswith("(?i)\\b(Bearer"):
+        if pattern is _SENSITIVE_QUERY_TEXT_RE:
+            result = _redact_query_values(result)
+        elif pattern.pattern.startswith("(?i)\\b(Bearer"):
             result = pattern.sub(r"\1 <redacted>", result)
         else:
             result = pattern.sub(r"\1<redacted>", result)
