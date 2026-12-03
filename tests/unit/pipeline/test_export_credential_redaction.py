@@ -61,9 +61,11 @@ def test_exporters_redacts_the_errors_url_column() -> None:
     而是钉住「写表前过了 redact_url」这一个事实。
     """
     source = _EXPORTERS.read_text(encoding="utf-8")
-    assert "redact_url" in source, "exporters.py 里没有引入 redact_url"
+    # ★ 2026-12-03：改用 `redact_log_text` —— 它同时遮挡 userinfo 与**查询参数**里的凭据，
+    #   而 `redact_url` 只看 userinfo（实测：`?api_key=tok` 原样导出）。
+    assert "redact_log_text" in source, "exporters.py 里没有引入 redact_log_text"
     # 它必须出现在 errors.csv 写入之前。
-    redact_at = source.find('"url": redact_url(')
+    redact_at = source.find('"url": redact_log_text(')
     assert redact_at >= 0, "没有对 error_rows 的 url 做脱敏"
     write_at = source.find('error_path = output / "errors.csv"')
     assert write_at > redact_at, "脱敏写在了写表之后 —— 等于没脱"
@@ -84,3 +86,30 @@ def test_redaction_does_not_drop_rows() -> None:
     # 其他列不变。
     assert [r["stage"] for r in redacted] == ["policy", "fetch"]
     assert [r["message"] for r in redacted] == ["m", "n"]
+
+
+def test_errors_csv_masks_query_parameter_secrets() -> None:
+    r"""★★ 查询参数里的凭据也必须遮 —— 实测曾经原样导出。
+
+    上一轮只挡了 `user:pass@host`（用 `redact_url`）。而用户把密钥写在
+    查询字符串里也很常见（`?api_key=` / `?token=`）。实测：
+
+        seeds: ["https://example.invalid/x?api_key=tok_EC_88"]
+        errors.csv -> …,https://example.invalid/x?api_key=tok_EC_88,…   ← 原样
+
+    而 `redact_log_text` 两种都处理。导出交付物是要发出去的，必须用严格的那个。
+    """
+    from omnicrawler.security.redaction import redact_log_text
+
+    url = "https://example.invalid/x?api_key=tok_EC_88&page=2"
+    assert "tok_EC_88" not in redact_log_text(url)
+    # ★ 反向对照：无密钥的参数必须保留（否则完全不可排查）
+    assert "page=2" in redact_log_text(url)
+
+
+def test_exporters_use_the_strict_redactor_for_the_url_column() -> None:
+    """★装配守卫：导出端必须用 `redact_log_text`，不能用只管 userinfo 的 `redact_url`。"""
+    source = _EXPORTERS.read_text(encoding="utf-8")
+    assert '"url": redact_log_text(' in source, (
+        "errors.csv 的 url 列没用严格脱敏 —— 查询参数里的凭据会原样导出"
+    )

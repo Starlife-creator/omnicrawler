@@ -15,7 +15,7 @@ from ..quality.error_center import build_error_center
 from ..quality.output_metrics import record_quality_counts
 from ..quality.quality_report import build_quality_report
 from ..security.paths import require_workspace_path
-from ..security.redaction import redact_url
+from ..security.redaction import redact_log_text
 from ..state import StateStore
 from .export_receipts import validate_default_export_directory
 
@@ -366,8 +366,18 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     #
     #   而导出交付物是要发出去/归档的东西。同一份输出里其他文件
     #   （records / responses / summary）都已脱敏，只有这一张漏了。
+    #
+    # ★★ 2026-12-03（第二次）：上一次只挡了 `user:pass@host` 形式，
+    #   **查询参数里的凭据仍然原样导出**。实测：
+    #
+    #       seeds: ["https://example.invalid/x?api_key=tok_EC_88"]
+    #       errors.csv -> …,https://example.invalid/x?api_key=tok_EC_88,…
+    #
+    #   原因：`redact_url()` 只处理 userinfo，不看查询参数；
+    #   而 `redact_log_text()` 两个都处理（实测对比确认）。
+    #   导出交付物是要发出去的 —— 这里必须用**严格的那个**。
     error_rows = [
-        {**row, "url": redact_url(str(row.get("url") or ""))}
+        {**row, "url": redact_log_text(str(row.get("url") or ""))}
         for row in error_rows
     ]
     error_headers = list(error_rows[0]) if error_rows else ["url", "stage", "error_type", "message", "retryable", "created_at"]
