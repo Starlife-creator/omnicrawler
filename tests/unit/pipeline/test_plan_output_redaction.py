@@ -98,3 +98,67 @@ def test_plan_output_file_is_writable_and_clean(tmp_path: Path) -> None:
     text = target.read_text(encoding="utf-8")
     assert _CRED not in text
     assert json.loads(text)
+
+
+_QUERY_CRED = "tok_PLAN_Q1"
+
+
+def _query_config(tmp_path: Path) -> Path:
+    cfg = tmp_path / "q.yaml"
+    cfg.write_text(
+        "project: {name: t, workspace: work}\n"
+        "source:\n"
+        "  kind: static_html\n"
+        f'  seeds: ["https://example.com/x?api_key={_QUERY_CRED}"]\n'
+        'http: {user_agent: "t@example.com"}\n',
+        encoding="utf-8",
+    )
+    return cfg
+
+
+def test_plan_masks_query_parameter_credentials(tmp_path: Path) -> None:
+    r"""★★ 查询参数里的凭据也必须遮 —— 上一层修法没盖住这一类。
+
+    实测：用 `redact_url()` 时，
+
+        seeds: ["https://example.com/x?api_key=tok_PLAN_Q1"]
+          plan --json           -> 带明文
+          plan --output <file>  -> 文件带明文
+
+    两条路径都漏。原因：`redact_url` 只管 `user:pass@host`。
+    """
+    cfg = _query_config(tmp_path)
+    stdout_run = subprocess.run(
+        [sys.executable, "-m", "omnicrawler", "plan", "--config", str(cfg), "--json"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=300, check=False, cwd=str(_REPO), env=utf8_env(),
+    )
+    assert _QUERY_CRED not in stdout_run.stdout, f"stdout 漏了查询参数凭据：{stdout_run.stdout[:400]}"
+
+    out_file = tmp_path / "plan.json"
+    # 不断言返回值：判据是**文件内容**，不是命令退码。
+    subprocess.run(
+        [sys.executable, "-m", "omnicrawler", "plan", "--config", str(cfg),
+         "--output", str(out_file)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=300, check=False, cwd=str(_REPO), env=utf8_env(),
+    )
+    payload = out_file.read_text(encoding="utf-8") if out_file.is_file() else ""
+    assert _QUERY_CRED not in payload, f"--output 漏了查询参数凭据：{payload[:400]}"
+
+
+def test_harmless_query_parameters_survive_in_plan(tmp_path: Path) -> None:
+    """★ 反向对照：无密钥的参数必须保留。"""
+    cfg = tmp_path / "p.yaml"
+    cfg.write_text(
+        "project: {name: t, workspace: work}\n"
+        "source: {kind: static_html, seeds: [\"https://example.com/x?page=2\"]}\n"
+        'http: {user_agent: "t@example.com"}\n',
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [sys.executable, "-m", "omnicrawler", "plan", "--config", str(cfg), "--json"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=300, check=False, cwd=str(_REPO), env=utf8_env(),
+    )
+    assert "page=2" in completed.stdout

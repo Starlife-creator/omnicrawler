@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..security.redaction import redact_url
+from ..security.redaction import redact_log_text
 from .task_ir import TASK_IR_VERSION, TaskIR, source_domains
 
 
@@ -186,6 +186,15 @@ def _redact_plan_value(value: Any) -> Any:
 
     * 只按 key 名脱敏 ⇒ `seeds: ["https://u:pass@h"]` 照样漏（`seeds` 不是敏感 key）；
     * 只按 URL 脱敏 ⇒ `password: "xxx"` 这类非 URL 的敏感值照样漏。
+
+    ★★ 2026-12-03（第三层，实测）：用 `redact_url()` 只能挡 `user:pass@host`，
+    **查询参数里的 `?api_key=` 照样原样进 stdout 与 `--output` 文件**：
+
+        seeds: ["https://example.com/x?api_key=tok_PLAN_Q1"]
+          redact_url      -> …?api_key=tok_PLAN_Q1        ← 漏
+          redact_log_text -> …?api_key=<redacted>         ← 对
+
+    调用点必须用严格的那个。
     """
     if isinstance(value, Mapping):
         return {
@@ -197,7 +206,7 @@ def _redact_plan_value(value: Any) -> Any:
     if isinstance(value, tuple):
         return tuple(_redact_plan_value(item) for item in value)
     if isinstance(value, str):
-        return redact_url(value)
+        return redact_log_text(value)
     return value
 
 
