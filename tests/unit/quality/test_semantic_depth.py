@@ -16,6 +16,30 @@ def test_date_events_follow_actual_direction_without_invented_probability(value,
     assert result.confidence is None
 
 
+@pytest.mark.parametrize(
+    "before_value,after_value,expected",
+    [
+        # ★ 2026-12-04：同一时刻的两种写法**不能**被报成「日期变了」。
+        #   旧实现直接 fromisoformat 再比较 ⇒ 一 naive 一 aware 抛 TypeError ⇒
+        #   被 except 吞成 field_changed ⇒ 用户看到一条假业务事件。
+        ("2026-12-05T10:00:00", "2026-12-05T10:00:00+00:00", "unchanged"),
+        ("2026-12-05T10:00:00+00:00", "2026-12-05T10:00:00", "unchanged"),
+        ("2026-12-05T10:00:00Z", "2026-12-05T10:00:00", "unchanged"),
+        # 真正的时间差仍然要判对方向。
+        ("2026-12-01T00:00:00", "2026-12-05T00:00:00+00:00", "postponed"),
+        ("2026-12-05T00:00:00", "2026-12-01T00:00:00+00:00", "advanced"),
+        # 真读不懂的才退回 field_changed。
+        ("2026-12-01", "not-a-date", "field_changed"),
+    ],
+)
+def test_mixed_timezone_formats_are_not_a_fake_date_change(
+    before_value: str, after_value: str, expected: str
+) -> None:
+    before = TemporalFact("id", "date", before_value, "2026-01-01", "2026-10-01", "https://a", "e1")
+    after = replace(before, value=after_value, evidence_id="e2")
+    assert infer_business_event(before, after).event_type == expected
+
+
 @pytest.mark.parametrize("value", ["not withdrawn", "未撤回", "取消限制"])
 def test_negative_status_text_cannot_become_a_withdrawal(value):
     before = TemporalFact("id", "status", "open", "now", "now", "https://a", "e1")

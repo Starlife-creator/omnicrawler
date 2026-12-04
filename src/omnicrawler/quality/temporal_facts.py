@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
+
+from ..core.utils import parse_iso_utc
 
 EventType = Literal["created", "unchanged", "withdrawn", "reappeared", "advanced", "postponed", "amount_changed", "status_changed", "field_changed", "source_conflict"]
 
@@ -88,12 +89,26 @@ def _amount_equal(before: TemporalFact, after: TemporalFact) -> bool:
 
 
 def _date_event(before: Any, after: Any) -> EventType:
-    try:
-        left = datetime.fromisoformat(str(before).replace("Z", "+00:00"))
-        right = datetime.fromisoformat(str(after).replace("Z", "+00:00"))
-        return "unchanged" if left == right else "postponed" if right > left else "advanced"
-    except (ValueError, TypeError):
+    """截止日期/日期字段的变化方向：不变 / 推迟 / 提前 / 读不懂。
+
+    ★ 2026-12-04 修：原来直接 `fromisoformat` 两个值再比较。只要一个带时区、
+    一个不带（站点换了写法、旧数据与新数据混在一处），比较就抛 TypeError，
+    被下面的 except 吞成 **`field_changed`** —— 也就是把「同一个时刻的两种写法」
+    报成「日期字段变了」。
+
+    实测（修复前）：
+
+        2026-12-05T10:00:00  vs  2026-12-05T10:00:00+00:00  ->  field_changed（错）
+        2026-12-05T10:00:00+08:00 vs 2026-12-05T02:00:00+00:00 -> unchanged（对）
+
+    用户看到的是「截止日期变了」这种**假业务事件**。判据与全仓其它持久化时间一致：
+    naive 按 UTC 解释（`parse_iso_utc`），真正读不懂的才退回 `field_changed`。
+    """
+    left = parse_iso_utc(before)
+    right = parse_iso_utc(after)
+    if left is None or right is None:
         return "field_changed"
+    return "unchanged" if left == right else "postponed" if right > left else "advanced"
 
 
 class EntityRegistry:
