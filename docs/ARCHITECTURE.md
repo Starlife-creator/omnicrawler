@@ -86,4 +86,4 @@ Registry 分类型保存 factory；同类型名称唯一。工厂支持 `(config
 - `tools/gates/check_minimal_install.py` 验证核心包在无 extras 环境可导入，且 CLI 帮助不会加载浏览器、PDF、OCR 或云存储运行时。
 - `tools/gates/check_extra_install.py` 在 CI 中按 feature profile 隔离安装并验证声明的 extras。
 - `schemas/sdk-public-api.json` 是公共 SDK 导出快照；有意变更公共 API 时需同步版本策略和快照。
-- `packaging/artifact-budgets.json` 保存三平台 Standard 产物的体积上限；发布构建会生成体积报告，并拒绝 Standard 包混入重型依赖。
+- `packaging/artifact-budgets.json` 保存三平台便携包的体积上限；发布构建会生成体积报告，并拒绝便携包混入重型依赖。

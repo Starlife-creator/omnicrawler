@@ -357,7 +357,7 @@ self_update:
   trusted_public_key: ""       # 留空 = 用随包内置信任根 configs/update_trust.pub.pem
                                # （也可写 PEM 文本 / PEM 文件路径 / base64 / "hex:"）
   edition: "Standard"          # 本机版本，用于选 (平台, 版本) 清单与资产键：Standard | Full
-                                # ★ Full 已停止构建（2026-12-04），但字段与客户端解析逻辑保留
+                                # ★ 2026-12-04 起 Full 已删除构建与 CI；此字段与客户端解析逻辑仍保留兼容
 ```
 
 - **feed_url 默认值**＝
@@ -386,13 +386,13 @@ self_update:
 - **更新源文档**：按**精度逐级回退**取——`<feed_url>/update-<平台>-<版本>.json` →
   `<feed_url>/update-<平台>.json` → `<feed_url>/update.json`，命中哪个报哪个
   （`feed_document` 字段）。为什么分文件名而不是在文档里分键：`payload.files` 是**扁平**的
-  逐文件哈希，而三平台载荷（`.exe/.dll` vs ELF/`.so`）与 Standard/Full 的 `runtime/`、OCR
+  逐文件哈希，而三平台载荷（`.exe/.dll` vs ELF/`.so`）与不同 edition 的 `runtime/`、OCR
   载荷都不同 ⇒ 一份清单只可能描述一个 (平台, 版本)。后两层是兼容路径。
   字段：`version` / `published_at` / `notes` / `platform`（可选）/ `edition`（可选）/
   `auto_apply`（可选，缺省 true）/ `assets` / 可选的 `payload` / `signature`。
   - `platform` / `edition`：清单**自述**的平台与版本。客户端会**交叉校验**：声明了就必须与
     本机一致，否则**拒绝使用**（否则 Windows 客户端可能拿 Linux 的清单把 ELF/`.so` 覆盖进来，
-    或把 Full 的清单套在 Standard 安装上）。留空＝不校验（兼容只发一份粗粒度清单的老更新源）。
+    或把别的 edition 的清单套到本机安装上）。留空＝不校验（兼容只发一份粗粒度清单的老更新源）。
   - `assets.{<平台>-<版本>}`：整包资源 `{name, sha256, size}`（`name` 是**相对基址**的文件名）；全量用。
   - `payload.base_url`：载荷基址（留空＝feed 基址）。
   - `payload.files`：**逐文件清单** `{"<相对路径>": {sha256, size}}` ——

@@ -399,7 +399,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("downloaded", type=Path, help="directory holding the downloaded artifacts")
     parser.add_argument("--platform", choices=sorted(_PLATFORM_TOKENS), required=True)
-    parser.add_argument("--edition", choices=["Standard", "Full"], default="Full")
+    # ★ 2026-12-04：Full 已删除。默认改为 Standard ——
+    #   原默认 `Full` 在当前下永远找不到包（不带 --edition 时必失败）。
+    #   `Full` 仍在 choices 里，是为了读取历史产物时不报参数错误。
+    parser.add_argument("--edition", choices=["Standard", "Full"], default="Standard")
     parser.add_argument("--manifest", type=Path, help="also write the manifest JSON here")
     parser.add_argument(
         "--extract-dir", type=Path, help="extract here instead of a temp dir (debugging)"

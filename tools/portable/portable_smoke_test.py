@@ -312,7 +312,7 @@ def _capability_available(report: dict | None, key: str) -> bool:
     return bool(report.get(key))
 
 
-def run_smoke_test(release_dir: Path, edition: str = "Full") -> None:
+def run_smoke_test(release_dir: Path, edition: str = "Standard") -> None:
     import os as _os
     _env = {**_os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     executable = _resolve_executable(release_dir)
@@ -387,7 +387,10 @@ def run_smoke_test(release_dir: Path, edition: str = "Full") -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("release_dir", type=Path, nargs="?")
-    parser.add_argument("--edition", choices=["Standard", "Full"], default="Full")
+    # ★ 2026-12-04：Full 已删除。留着 `Full` 作 choices 会让人以为它还存在；
+    #   默认改为 Standard（唯一形态），但**参数保留**
+    #   —— `--edition` 还被构建脚本传入，且能力判定已改为「探测实际能力」不看版本名。
+    parser.add_argument("--edition", default="Standard")
     # 等价性对账：拿两份能力报告比对，验证「Standard 全装齐 == Full」。
     # 与冒烟分开，因为它只读 JSON、不需要运行产物。
     parser.add_argument(

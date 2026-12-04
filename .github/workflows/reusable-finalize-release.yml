@@ -308,9 +308,9 @@ jobs:
             echo "3. 首次启动会在 \`~/Library/Application Support/OmniCrawler\` 建配置与缓存。"
             echo "   卸载 = 把 \`.app\` 拖进废纸篓，再按需删掉上面那个目录。"
             echo
-            echo "> 需要 Tesseract / PaddleOCR 等 OCR 能力时，用 \`omnicrawler components import\` 加装对应组件，"
-            echo "> 或从源码安装 full 依赖集。完整能力的冻结包（Full）只在 CI 构建用于兼容性回归，"
-            echo "> 不挂到公开 Release。"
+            echo "> 需要 Tesseract / PaddleOCR 等 OCR 能力时，用 \`omnicrawler components install\` 加装对应组件："
+            echo "> \`omnicrawler components install ocr-paddle\` / \`tesseract-chi-sim\`。"
+            echo "> （Full Edition 已于 2026-12-04 停止构建并删除，那些能力全部改为按需装组件。）"
             echo
             echo "### 从旧版本升级"
             echo
@@ -360,7 +360,7 @@ jobs:
               echo
               cat "${manifests[@]}"
               echo
-              echo "替代路径：下载对应平台 Standard 包，使用 omnicrawler components import 加装 OCR 组件；或源码安装 full 依赖集获得完整能力。"
+              echo "替代路径：下载对应平台便携包，用 `omnicrawler components install ocr-paddle` / `tesseract-chi-sim` 加装 OCR 能力。"
             fi
           } > "$BODY"
           echo "── RELEASE_BODY.md ──"

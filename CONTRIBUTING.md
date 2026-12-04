@@ -208,18 +208,11 @@ DCO 静态检查，不 import 或执行投稿插件。维护者人工固定 mani
 # 当前版本号由源码决定，不要手动传入版本号
 $python = "$PWD\.venv\Scripts\python.exe"
 
-# Standard 便携 ZIP
-.\build_windows.ps1 -Offline -Edition Standard -BuilderPythonPath $python `
-  -BuildRootPath "$PWD\artifacts\build\{version}-standard-r1" `
+# 便携 ZIP（2026-12-04 起只有这一种形态，`-Edition` 参数仍可省略）
+.\build_windows.ps1 -Offline -BuilderPythonPath $python `
+  -BuildRootPath "$PWD\artifacts\build\{version}-r1" `
   -ReleaseOutputPath "$PWD\artifacts\release\{version}" `
   -BrowserCachePath "$PWD\build_cache\browsers"
-
-# Full 便携 ZIP
-.\build_windows.ps1 -Offline -Edition Full -BuilderPythonPath $python `
-  -BuildRootPath "$PWD\artifacts\build\{version}-full-r1" `
-  -ReleaseOutputPath "$PWD\artifacts\release\{version}" `
-  -BrowserCachePath "$PWD\build_cache\browsers" `
-  -RuntimeCachePath "$PWD\build_cache\runtime"
 
 # 源码 ZIP + wheel
 .\.venv\Scripts\python.exe tools\builders\build_source_archive.py

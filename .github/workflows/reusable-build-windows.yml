@@ -84,7 +84,7 @@ jobs:
 
       # ── 便携包（2026-12-04 起只有 Standard：Full 构建路径已删）─────────
       # 首次构建（无浏览器缓存）走联网下载；命中缓存则跳过下载直接复制。
-      - name: 构建 Standard 便携包
+      - name: 构建便携包
         shell: pwsh
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/playwright

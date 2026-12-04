@@ -11,18 +11,18 @@ A: 确保解压到普通可写目录（如 D:\OmniCrawler），不要直接在 Z
 A: 便携版已内置。源码版运行 `python -m playwright install chromium`。
 
 **Q: OCR 不可用？**
-A: Standard 版不含 OCR 运行时。**从市场装组件**即可：
+A: 便携包不含 OCR 运行时。**从市场装组件**即可：
 
 ```bash
 omnicrawler components install ocr-paddle      # PaddleOCR（重型，约 515 MB）
 omnicrawler components install tesseract-chi-sim  # Tesseract 中文语言包
 ```
 
-文本 PDF 无需 OCR 也可提取。★ Full 版从 2026-11-19 起已不再构建/发布，
-那些能力全部改为按需装组件。
+文本 PDF 无需 OCR 也可提取。★ Full 版从 2026-11-19 起已不再构建，
+2026-12-04 起**构建代码也已删除**；那些能力全部改为按需装组件。
 
 **Q: 提示缺少 Python 或 CLI？**
-A: Standard 便携版无需安装 Python（2026-11-19 起对外只发 Standard 一个包；需要 Full 级能力时按需装 OCR 组件，见 [安装指南](INSTALLATION.md)）。源码版需 Python 3.12+：Windows 运行 `setup_windows.bat`（默认 `full + dev`，`-Minimal` 只装 `html,gui`），Linux/macOS 运行 `./setup_linux.sh` / `./setup_macos.command`（默认 `standard` 档，`OMNICRAW_PROFILE=full` 切换全量依赖，详见 [安装指南](INSTALLATION.md) 档位表）。各档位的 extras 组合以 `constraints/profiles.toml` 为唯一真源，由 `tools/gates/check_build_profiles.py` 校验脚本与声明一致。
+A: 便携版无需安装 Python（只发一个包；需要 OCR 类能力时按需装组件，见 [安装指南](INSTALLATION.md)）。源码版需 Python 3.12+：Windows 运行 `setup_windows.bat`（默认 `full + dev`，`-Minimal` 只装 `html,gui`），Linux/macOS 运行 `./setup_linux.sh` / `./setup_macos.command`（默认 `standard` 档，`OMNICRAW_PROFILE=full` 切换全量依赖，详见 [安装指南](INSTALLATION.md) 档位表）。各档位的 extras 组合以 `constraints/profiles.toml` 为唯一真源，由 `tools/gates/check_build_profiles.py` 校验脚本与声明一致。
 
 ---
 

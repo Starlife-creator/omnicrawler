@@ -170,7 +170,8 @@ mkdir -p "$RELEASE_ROOT"
 cp -rL "$BUILT_FOLDER/." "$RELEASE_ROOT/"
 cp -r "$BROWSERS_ROOT" "$RELEASE_ROOT/browsers"
 cp "$PROJECT_ROOT/README.md" "$PROJECT_ROOT/LICENSE" "$PROJECT_ROOT/packaging/THIRD_PARTY_NOTICES.md" "$RELEASE_ROOT/"
-echo "OmniCrawler $EDITION portable edition" > "$RELEASE_ROOT/EDITION.txt"
+# ★ 2026-12-04：包名去了 `-Standard`，EDITION.txt 也跟着去掉。
+echo "OmniCrawler portable edition" > "$RELEASE_ROOT/EDITION.txt"
 for directory in configs examples market; do
   cp -r "$PROJECT_ROOT/$directory" "$RELEASE_ROOT/"
 done

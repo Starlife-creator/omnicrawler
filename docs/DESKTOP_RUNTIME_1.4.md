@@ -44,7 +44,7 @@ omnicrawler workspace -c task.yaml rollback --target <workspace>/snapshots/snaps
 Standard：GUI、CLI、Worker、HTTP/HTML/REST、Chromium/Playwright、PDF文本、基础导出。
 
 ★ **2026-12-04：Full Edition 构建路径已删除**。它从 v1.2.0 起从未发布（所有 Release 的
-Full 资产数为 0），也没有 CI 构建它。以前它“在 Standard 上增加 Selenium、Tesseract、
+Full 资产数为 0），也没有 CI 构建它。以前它“在基础便携包上增加 Selenium、Tesseract、
 PaddleOCR 离线模型”的那些能力，现在**全部由签名组件提供**：
 
 | 能力 | 组件 |

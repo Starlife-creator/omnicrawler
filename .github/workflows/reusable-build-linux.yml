@@ -92,7 +92,7 @@ jobs:
           path: .cache/playwright
           key: playwright-linux-${{ steps.playwright-version.outputs.version }}
 
-      - name: 构建 Standard 便携包
+      - name: 构建便携包
         shell: bash
         run: |
           browserArgs=()

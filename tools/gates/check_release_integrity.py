@@ -854,7 +854,12 @@ def _check_portable_archive(
         archive_path.name,
         re.IGNORECASE,
     )
-    filename_edition = filename_match.group(1).title() if filename_match else None
+    # ★ 2026-12-04：新名无 edition 段 ⇒ group(1) 为 None，不能直接 .title()
+    filename_edition = (
+        filename_match.group(1).title()
+        if filename_match and filename_match.group(1)
+        else None
+    )
     if expected_edition is not None:
         expected_edition = expected_edition.title()
         if expected_edition not in {"Standard", "Full"}:
@@ -872,8 +877,13 @@ def _check_portable_archive(
             edition_entry, limit=4096, label="EDITION.txt", errors=errors,
         )
         if edition_text is not None:
-            match = re.fullmatch(r"OmniCrawler (Standard|Full) portable edition\s*", edition_text)
+            # ★ 2026-12-04：EDITION.txt 不再带版本名（只有一个 edition）。
+            #   同时接受旧格式（1.2.7 及以前已发布的包里写的是 `OmniCrawler Standard portable edition`）。
+            match = re.fullmatch(
+                r"OmniCrawler(?: (Standard|Full))? portable edition\s*", edition_text
+            )
             if match:
+                # 新格式无 edition 段 ⇒ None，后面会归一到当前唯一 edition
                 declared_edition = match.group(1)
             else:
                 errors.append(f"invalid portable edition marker: {edition_text.strip()!r}")

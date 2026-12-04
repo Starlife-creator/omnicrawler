@@ -123,6 +123,7 @@ def _write_portable(
     corrupt_hash: bool = False,
     unverified_models: bool = False,
     extra_files: dict[str, bytes] | None = None,
+    files: dict[str, bytes] | None = None,
 ) -> None:
     files: dict[str, bytes] = {
         "OmniCrawler.exe": b"MZ-gui",
@@ -130,7 +131,12 @@ def _write_portable(
         "omnicrawler-worker.exe": b"MZ-worker",
         "_internal/python312.dll": b"runtime",
         "PORTABLE.flag": b"",
-        "EDITION.txt": f"OmniCrawler {edition} portable edition\n".encode(),
+        # ★ 2026-12-04：edition 为空时写新格式（不带版本名）
+        "EDITION.txt": (
+            f"OmniCrawler {edition} portable edition\n"
+            if edition
+            else "OmniCrawler portable edition\n"
+        ).encode(),
         "CAPABILITIES.json": b"{}",
         "SBOM.json": b"{}",
         "THIRD_PARTY_NOTICES.md": b"notices",
@@ -179,6 +185,22 @@ def _write_portable(
         for name, content in files.items():
             archive.writestr(f"OmniCrawler/{name}", content)
 
+
+def test_portable_zip_accepts_edition_less_names(tmp_path):
+    """★★ 2026-12-04：包名去掉 `-Standard`、EDITION.txt 去掉版本名后必须同样通过。
+
+    同时验证**旧名仍可用**（1.2.7 及以前已发布的资产不能因改名而验不过。
+    """
+    # 新格式：包名无 edition 段 + EDITION.txt 无版本名
+    new_archive = tmp_path / "OmniCrawler-2.2.0-Windows-Portable.zip"
+    files: dict[str, bytes] = {}
+    _write_portable(new_archive, "", files=files)
+    assert check_portable_zip(new_archive, verify_payloads=True) == []
+
+    # 旧格式：包名带 edition + EDITION.txt 带版本名
+    old_archive = tmp_path / "OmniCrawler-2.1.0-Windows-Portable-Standard.zip"
+    _write_portable(old_archive, "Standard")
+    assert check_portable_zip(old_archive, verify_payloads=True) == []
 
 def test_portable_zip_accepts_standard_and_full_editions(tmp_path):
     for edition in ("Standard", "Full"):

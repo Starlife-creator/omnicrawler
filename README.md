@@ -44,7 +44,9 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 2. 双击 `OmniCrawler.exe`；若没有窗口出现（例如 exe 被杀软首次扫描拦下，或文件缺失），再双击 `OmniCrawler-Launcher.bat` 查看中文报错
 3. 在任务工作台确认自动草稿 → 试跑 3 页 → 正式运行
 
-Standard 版：GUI + Chromium + 常规采集。Full 版：额外含 ChromeDriver + 双 OCR 引擎。
+便携包内含 GUI + 内置 Chromium + 常规采集能力。
+ChromeDriver / Tesseract / PaddleOCR 等重依赖**按需从市场装组件**（见 [安装指南](docs/INSTALLATION.md)）；
+★ 2026-12-04 起已不再区分 Standard / Full 两个版本。
 
 ### 源码安装
 
@@ -475,11 +477,9 @@ run_windows.bat                       # 启动 CLI
 
 ```bash
 # Linux：在 x86_64 / aarch64 上执行
-./build_linux.sh                     # Standard
-./build_linux.sh --edition Full      # Full（OCR 依赖系统 tesseract）
+./build_linux.sh                     # 便携包
 # macOS：只能在 macOS 上执行（PyInstaller 不支持交叉编译）
-./build_macos.sh                     # Standard（ad-hoc 签名 .app → dmg）
-./build_macos.sh --edition Full
+./build_macos.sh                     # 便携包（ad-hoc 签名 .app → dmg）
 ```
 
 ### 提交前自检

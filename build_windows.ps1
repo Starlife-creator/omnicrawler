@@ -315,7 +315,8 @@ $launcherText = [regex]::Replace($launcherText, '(\r?\n)', "`r`n")
 foreach ($file in @('packaging\PORTABLE_README.txt', 'packaging\THIRD_PARTY_NOTICES.md', 'README.md', 'LICENSE')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $file) -Destination $releaseRoot
 }
-"OmniCrawler $Edition portable edition" |
+# ★ 2026-12-04：包名去了 `-Standard`，EDITION.txt 也跟着去掉。
+"OmniCrawler portable edition" |
     ForEach-Object { [IO.File]::WriteAllText((Join-Path $releaseRoot 'EDITION.txt'), $_, (New-Object Text.UTF8Encoding($false))) }
 foreach ($directory in @('configs', 'examples', 'market')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $directory) -Destination $releaseRoot -Recurse
