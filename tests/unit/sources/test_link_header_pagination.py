@@ -159,3 +159,57 @@ def test_discovery_body_is_required_for_link_header(tmp_path: Path) -> None:
     assert bare.requires_discovery_body(
         CrawlRequest("https://api.example.org/items")
     ) is False
+
+
+@pytest.mark.parametrize("kind", ["crawl", "static_html", "focused", "incremental", "browser"])
+def test_link_header_works_for_html_source_kinds(tmp_path: Path, kind: str) -> None:
+    """★★ `link-header` 是 **HTTP 层**机制，不该只对 `rest`/`graphql` 生效。
+
+    普通 HTML 列表页也常用 `Link: rel="next"` 翻页（WordPress / Ghost / 多数 CMS 的
+    /page/N 列表）。此前这一支只在 rest/graphql 下调用，于是给 `kind: crawl` 配
+    `type: link-header` **完全不生效、也不报错** —— 与「翻页配置没写」表现一模一样。
+
+    ★ 反向：游标（`next_path`）**不应**对 HTML 生效（它要求 JSON 响应体），
+    这一条由 `test_cursor_stays_rest_only` 钉住。
+    """
+    value = {
+        "project": {"name": f"lh-{kind}", "workspace": str(tmp_path / f"ws-{kind}")},
+        "source": {"kind": kind, "seeds": ["https://site.test/list"],
+                   "pagination": {"type": "link-header"}},
+        "http": {"resolve_dns": False, "respect_robots": False},
+    }
+    path = tmp_path / f"{kind}.yaml"
+    path.write_text(yaml.safe_dump(value), encoding="utf-8")
+    source = GenericSource(load_config(path))
+
+    body = b'<html><body><a href="/a">a</a></body></html>'
+    result = FetchResult(
+        CrawlRequest("https://site.test/list", meta={"root_url": "https://site.test/list"}),
+        "https://site.test/list", 200,
+        {"content-type": "text/html", "link": '<https://site.test/list?page=2>; rel="next"'},
+        body, 0.05,
+    )
+    children = source.discover(result)
+    urls = [item.url for item in children]
+    assert "https://site.test/list?page=2" in urls, f"{kind} 没有跟随 Link 头：{urls}"
+    assert result.meta["pagination_diagnostic"]["pagination_kind"] == "link-header"
+
+
+def test_cursor_stays_rest_only(tmp_path: Path) -> None:
+    """★ 反向对照：游标要求 JSON 响应体，对 HTML 来源不应生效（否则产生解析噪音）。"""
+    value = {
+        "project": {"name": "cursor-html", "workspace": str(tmp_path / "ws2")},
+        "source": {"kind": "crawl", "seeds": ["https://site.test/list"],
+                   "pagination": {"next_path": "$.next", "parameter": "cursor"}},
+        "http": {"resolve_dns": False, "respect_robots": False},
+    }
+    path = tmp_path / "cursor-html.yaml"
+    path.write_text(yaml.safe_dump(value), encoding="utf-8")
+    source = GenericSource(load_config(path))
+    result = FetchResult(
+        CrawlRequest("https://site.test/list", meta={"root_url": "https://site.test/list"}),
+        "https://site.test/list", 200, {"content-type": "text/html"},
+        b"<html><body><a href='/a'>a</a></body></html>", 0.05,
+    )
+    source.discover(result)
+    assert "pagination_diagnostic" not in result.meta, "HTML 来源不该跑 JSON 游标解析"

@@ -231,7 +231,16 @@ class GenericSource:
                             "fingerprint": child.fingerprint, "url": child.url, "kind": child.kind,
                             "depth": child.depth, "decision": "follow_filter", "reason": "source.follow_xpath",
                         })
+        # ★ 2026-12-04 修：`link-header` 是 **HTTP 层**的机制，与来源类型无关 ——
+        #   普通 HTML 列表页也常用 `Link: rel="next"` 翻页（WordPress / Ghost / 多数 CMS 的
+        #   REST 列表、以及不少站点的 /page/N）。此前这一支只在 rest/graphql 下调用，
+        #   于是给 `kind: crawl` 配 `type: link-header` **完全不生效、也不报错** ——
+        #   与「翻页配置没写」表现一模一样（只抓第一页，运行成功）。
+        #   游标（`next_path`）仍只对 rest/graphql 生效：它要求 **JSON 响应体**，
+        #   对 HTML 页面无意义（真去解析会得到 invalid_pagination_response 的噪音）。
         if self.kind in {"rest", "graphql"}:
+            discovered.extend(self._discover_api_next(result))
+        elif _is_link_header_pagination(self.source.get("pagination", {})):
             discovered.extend(self._discover_api_next(result))
         return discovered
 
