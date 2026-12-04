@@ -391,6 +391,15 @@ GATES: tuple[Gate, ...] = (
         ci_note="需要市场 checkout（CI 由 checkout_market.py 拷到同级目录）；缺失时显式跳过。",
     ),
     Gate(
+        name="check_market_snapshot_freshness",
+        args=("tools/gates/check_market_snapshot_freshness.py",),
+        sets=_STATIC,
+        description="主仓 market/ 快照与市场仓的一致性（**警告型**，永不判红）",
+        script="tools/gates/check_market_snapshot_freshness.py",
+        requires_file="../OmniCrawler-market",
+        ci_note="需要市场兄弟仓；CI 常态无兄弟仓 → 显式跳过。有差异只打 warning（维护者 2026-12-04 裁定）。",
+    ),
+    Gate(
         name="check_agent_surface",
         args=("tools/gates/check_agent_surface.py", "--check"),
         sets=_STATIC,
