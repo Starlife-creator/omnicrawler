@@ -68,9 +68,9 @@ def test_discover_records_declared_canonical(tmp_path: Path) -> None:
     """装配层：`discover()` 必须把它写进 `result.meta`（诊断要读得到）。"""
     source = _source(tmp_path)
     body = (
-        '<html><head><link rel="canonical" href="https://site.test/news/123"></head>'
-        '<body><a href="/a">a</a></body></html>'
-    ).encode()
+        b'<html><head><link rel="canonical" href="https://site.test/news/123"></head>'
+        b'<body><a href="/a">a</a></body></html>'
+    )
     result = FetchResult(
         CrawlRequest("https://site.test/m/news/123?utm_source=x", meta={"root_url": "https://site.test/"}),
         "https://site.test/m/news/123?utm_source=x",
