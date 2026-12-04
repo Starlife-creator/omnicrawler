@@ -402,6 +402,8 @@ class RobotsPolicy:
             self.crawl_delays.pop(origin, None)
             return
         self.crawl_delays[origin] = min(max(0.0, seconds), _MAX_CRAWL_DELAY_SECONDS)
+        # 与本类其它表同一纪律：无界字典会成为慢泄漏源（长时间跑多站点的监控任务）。
+        _bound_fifo(self.crawl_delays, _ROBOTS_CACHE_MAX_ORIGINS)
 
     def crawl_delay_for(self, url: str) -> float | None:
         """该地址所属 origin 声明的 `Crawl-delay`（没声明返回 `None`）。
