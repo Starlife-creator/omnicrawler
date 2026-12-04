@@ -48,6 +48,22 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 ChromeDriver / Tesseract / PaddleOCR 等重依赖**按需从市场装组件**（见 [安装指南](docs/INSTALLATION.md)）；
 ★ 2026-12-04 起已不再区分 Standard / Full 两个版本。
 
+### 仓根脚本速查
+
+仓根有 15 个 `.sh` / `.ps1` / `.bat`，名字相近但职责不同。**按用途分四组**：
+
+| 用途 | 脚本 | 说明 |
+|---|---|---|
+| **构建便携包** | `build_windows.ps1` · `build_linux.sh` · `build_macos.sh` | 产出可分发产物。参数见下方「便携包构建」 |
+| **装源码环境** | `install_windows.ps1` · `setup_windows.bat` · `setup_linux.sh` · `setup_macos.command` | 建 venv + 装依赖。`-Minimal` / `OMNICRAW_PROFILE` 控档位 |
+| **运行 CLI** | `run_windows.bat` · `run_linux.sh` · `run_macos.sh` | 已装环境后直接跑命令行 |
+| **运行 GUI** | `run_gui_windows.bat` · `run_gui_linux.sh` · `run_gui_macos.command` | 启动桌面界面 |
+| **运行工作台** | `run_workbench_windows.bat` · `run_workbench_linux.sh` | 直接进 PDF 工作台（需 `document-workbench` 插件） |
+
+> ★ 这些脚本**故意保留在仓根**：Windows 用户解压后就是找 `build_windows.ps1`，
+> 收进子目录会降低可用性。它们都用 `$PSScriptRoot` / `$(dirname $0)` 推仓库根，
+> 因此**必须从仓根运行**。
+
 ### 源码安装
 
 源码版支持 Python 3.13+；CI 覆盖 Windows/Linux/macOS（3.13 为构建与主测版本）。推荐使用当前可用的最新受支持 Python 版本。
