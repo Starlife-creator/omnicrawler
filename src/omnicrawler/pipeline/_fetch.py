@@ -92,6 +92,14 @@ class _PipelineFetch(_PipelineBase):
             declared = _crawl_delay(request.url)
             if declared is not None:
                 self.limiter.set_host_delay(request.url, declared)
+                # ★ 钳制过的站点要能被查到：写进请求 meta，
+                #   否则用户只会看到"变慢了"，无从解释。
+                clamp_reader = getattr(self.robots, "crawl_delay_clamp_for", None)
+                clamped = clamp_reader(request.url) if callable(clamp_reader) else None
+                if clamped is not None:
+                    request.meta["crawl_delay_clamped"] = {
+                        "declared": clamped[0], "effective": clamped[1],
+                    }
         updates = self.config.section("updates")
         discovery_body = getattr(getattr(self, "source", None), "requires_discovery_body", None)
         requires_body = (request.meta.get("rediscover") is True or request.meta.get("_require_extraction_body") is True

@@ -75,6 +75,9 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   ★ 同一篇文章的三个 `?utm_source=` 变体过去会**各抓一次**（实测）；
   名单**只含纯归因参数** —— `ref` / `from` / `source` / `spm` 在部分站点上参与内容选择，
   刻意不剥（宁可多抓一次，不可抓错页面）。设为 `false` 恢复旧行为。
+- `strip_extra_params`（默认 `[]`）：**按站点**补充"纯追踪"参数名（小写）。
+  遇到"这个站点的 `X` 参数确实只是追踪"时在这里显式加 —— 让那条判断成为
+  **有记录的站点知识**，而不是散落在源码里的特例。内置名单**只增不减**。
 - `focus_keywords`：根据 URL 与锚文本计分。
 
 ## http
@@ -86,9 +89,14 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `retry_max`：旧轨兼容别名，等价 `retries`，仅在未写 `retries` 时生效（非负整数，0 表示不重试）。
 - `respect_robots/robots_fail_closed/robots_cache_ttl_seconds/robots_max_bytes`。
   ★ `respect_robots` 现在**同时**读 `Crawl-delay`：站点声明的节奏会**抬高**该主机的
-  实际等待间隔（与 `delay_seconds` 取较大者，上限 60 秒）。此前只读 `Allow`/`Disallow`，
+  实际等待间隔（与 `delay_seconds` 取较大者）。此前只读 `Allow`/`Disallow`，
   即「能不能抓」尊重了、「抓多快」没尊重 —— 后者才是站点最容易因此封禁我们的一项。
   取该值**不额外发请求**（只读已缓存的 robots）。
+- `crawl_delay_cap_seconds`（默认 `60`）：`Crawl-delay` 的**上限**秒数。
+  **设为 `0` 表示不设上限**（完全照抄站点声明）。默认 60 的理由：真实站点偶有把
+  `Crawl-delay` 写成 3600 的（多数是配置错误），照抄会让一次采集停摆一小时。
+  ★ 被钳制时**打 WARNING 并记录**（站点声明 X 秒 → 按 Y 秒执行），
+  并写进该请求的 `meta["crawl_delay_clamped"]` —— 静默的"变慢"用户无法解释。
 - `max_redirects/max_response_bytes`。
 - `verify_tls`（默认 `true`）与 `tls_insecure_domains`：**TLS 校验降级必须是有作用域的**。
   这两个键共同构成一个开关，不能被单独使用：

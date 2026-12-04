@@ -55,6 +55,9 @@ class GenericSource:
         self.config = config
         self.source = config.section("source")
         self.kind = config.source_kind
+        #: 本次运行中「页面声明的 canonical 与自身 URL 不一致」的页数。
+        #: **只用于观测**：它不改变任何抓取行为（见 discover() 里的说明）。
+        self._canonical_mismatch_seen = 0
 
     def requires_discovery_body(self, request: CrawlRequest) -> bool:
         """翻页依据必须每轮都读到，**包括没有原始归档时**。
@@ -196,11 +199,29 @@ class GenericSource:
             declared_canonical = canonical_link(document)
             if declared_canonical:
                 result.meta["declared_canonical"] = declared_canonical
+                # ★ 2026-12-04：**只测量、不改变抓取**。
+                #   接 canonical 去重需要先知道命中率有多高 —— 现在是 0 数据。
+                #   改写 frontier 会破坏指纹与断点恢复（`CrawlRequest.fingerprint`
+                #   用 self.url，且 frontier 存的也是它），所以接线必须走
+                #   `mark_redirect_target_done` 那种 alias 形态，且需先有证据。
+                resolved_canonical = canonicalize_url(result.final_url, declared_canonical)
+                if resolved_canonical and resolved_canonical != canonicalize_url(
+                    result.final_url, result.final_url
+                ):
+                    self._canonical_mismatch_seen += 1
+                    result.meta["canonical_mismatch"] = True
             # ★ 2026-12-04：纯归因参数（utm_* / gclid / fbclid …）在**入队前**剥掉。
             #   实测：同一篇文章的三个 `?utm_source=...` 变体会被当成三条不同请求各抓一次。
             #   `quality.dupe_filter` 早就有这个逻辑，但它只接在**取值归一**上，
             #   采集入口没接 —— 于是"去重"只对已经拿到的值生效，对网络请求不生效。
-            strip_attribution = bool(self.config.section("crawl").get("dedupe_tracking_params", True))
+            crawl_section = self.config.section("crawl")
+            strip_attribution = bool(crawl_section.get("dedupe_tracking_params", True))
+            #: 维护者按站点补充的"纯追踪"参数（小写）。默认空 ⇒ 只剥内置名单。
+            extra_strip = frozenset(
+                str(item).strip().casefold()
+                for item in (crawl_section.get("strip_extra_params") or [])
+                if str(item).strip()
+            )
             # ★ 剥离后必须**再按最终 URL 去重一次**：`discover_links` 的去重发生在
             #   **原始 href** 上（三个不同的 `?utm_source=` 是三个不同字符串），
             #   剥完它们才变成同一个地址。少了这一步，三个变体仍会各自入队 ——
@@ -211,7 +232,7 @@ class GenericSource:
                 if not url:
                     continue
                 if strip_attribution:
-                    url = _strip_attribution(url)
+                    url = _strip_attribution(url, extra_strip)
                 key = f"{link_kind}|{url}"
                 if key in seen_targets:
                     continue
@@ -531,20 +552,29 @@ _ATTRIBUTION_PARAMS = frozenset({
 })
 
 
-def _strip_attribution(url: str) -> str:
-    """剥掉纯归因查询参数；**其余参数与顺序原样保留**（不排序、不改写）。"""
+def _strip_attribution(url: str, extra: frozenset[str] = frozenset()) -> str:
+    """剥掉纯归因查询参数；**其余参数与顺序原样保留**（不排序、不改写）。
+
+    Args:
+        url: 待处理地址。
+        extra: 调用方额外指定要剥的参数名（小写）。来自
+            `crawl.strip_extra_params` —— 用于"这个站点上某个参数确实只是追踪"
+            这类**站点级知识**。默认空 ⇒ 行为与 `_ATTRIBUTION_PARAMS` 一致。
+    """
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
         return url
     if not parts.query:
         return url
-    kept = [
-        (key, value)
-        for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-        if key.casefold() not in _ATTRIBUTION_PARAMS
-    ]
-    if len(kept) == len(urllib.parse.parse_qsl(parts.query, keep_blank_values=True)):
+    # ★ 合并两个来源：内置的纯归因名单 + 维护者按站点补充的名单。
+    #   两者都**只增不减**：内置的那些在已核实的站点上是安全的，
+    #   而"某个参数其实参与内容选择"的反例只能由**不加入**来避免，
+    #   不能由"运行时判断"来做（那会变成不可复现的行为）。
+    blocked = _ATTRIBUTION_PARAMS | extra
+    pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    kept = [(key, value) for key, value in pairs if key.casefold() not in blocked]
+    if len(kept) == len(pairs):
         return url
     query = urllib.parse.urlencode(kept)
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))

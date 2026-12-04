@@ -112,3 +112,43 @@ def test_content_selecting_params_are_never_stripped(tmp_path: Path) -> None:
         "https://site.test/a?source=archive",
         "https://site.test/a?source=live",
     }
+
+
+# ── ★ 2026-12-04：按站点补充"纯追踪"参数（默认空）─────────────────────
+
+
+def test_strip_extra_params_defaults_to_empty(tmp_path: Path) -> None:
+    """★ 默认空 ⇒ 行为与内置名单一致：`ref` / `source` 仍**不**剥。
+
+    这不是"漏了配置"，是刻意的保守：它们在部分站点上参与内容选择，
+    剥错会抓到**另一个页面**且不报错。
+    """
+    source = _source(tmp_path)
+    discovered = source.discover(_page("/a?ref=x", "/a?ref=y"))
+    assert {item.url for item in discovered} == {
+        "https://site.test/a?ref=x",
+        "https://site.test/a?ref=y",
+    }
+
+
+def test_strip_extra_params_adds_site_specific_knowledge(tmp_path: Path) -> None:
+    """维护者显式加 `ref` 之后，它就被剥掉并折叠成一条请求。"""
+    source = _source(tmp_path, {"strip_extra_params": ["ref"]})
+    discovered = source.discover(_page("/a?ref=x", "/a?ref=y"))
+    assert [item.url for item in discovered] == ["https://site.test/a"]
+
+
+def test_strip_extra_params_is_case_insensitive(tmp_path: Path) -> None:
+    source = _source(tmp_path, {"strip_extra_params": ["REF", "Utm_Source"]})
+    discovered = source.discover(_page("/a?ref=x", "/a"))
+    assert [item.url for item in discovered] == ["https://site.test/a"]
+
+
+def test_strip_extra_params_never_removes_builtin_safety(tmp_path: Path) -> None:
+    """★ 反向对照：加自定名单**不会**让内置归因参数重新变成"要抓"。
+
+    合并是"只增不减"：内置的那些在已核实站点上安全，不能被覆盖掉。
+    """
+    source = _source(tmp_path, {"strip_extra_params": ["whatever"]})
+    discovered = source.discover(_page("/a?utm_source=x", "/a"))
+    assert [item.url for item in discovered] == ["https://site.test/a"]

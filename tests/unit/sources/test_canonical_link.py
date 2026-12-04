@@ -91,3 +91,61 @@ def test_no_declaration_leaves_meta_untouched(tmp_path: Path) -> None:
     )
     source.discover(result)
     assert "declared_canonical" not in result.meta
+
+
+# ── ★ 2026-12-04：只测量"声明的 canonical 与自身 URL 不一致"，不改抓取 ──
+
+
+def test_canonical_mismatch_is_counted(tmp_path: Path) -> None:
+    """移动版/AMP 页声明桌面版为 canonical ⇒ 记一次不一致。
+
+    ★ 这一步**只测量**。接 canonical 去重会破坏指纹与断点恢复
+    （`CrawlRequest.fingerprint` 用 self.url，frontier 存的也是它），
+    所以先要有命中率数据，再决定要不要按 alias 形态接线。
+    """
+    source = _source(tmp_path)
+    body = (
+        b'<html><head><link rel="canonical" href="https://site.test/p2"></head>'
+        b'<body><a href="/a">a</a></body></html>'
+    )
+    result = FetchResult(
+        CrawlRequest("https://site.test/m/p2", meta={"root_url": "https://site.test/"}),
+        "https://site.test/m/p2", 200, {"content-type": "text/html"}, body, 0.05,
+    )
+    source.discover(result)
+    assert result.meta.get("canonical_mismatch") is True
+    assert source._canonical_mismatch_seen == 1
+
+
+def test_canonical_equal_to_self_is_not_counted(tmp_path: Path) -> None:
+    """★ 反向对照：声明与自身相同（含相对写法解析后相同）⇒ **不**计数。"""
+    source = _source(tmp_path)
+    for url, canonical in (
+        ("https://site.test/p1", "https://site.test/p1"),
+        ("https://site.test/p3", "/p3"),
+    ):
+        body = f'<html><head><link rel="canonical" href="{canonical}"></head></html>'.encode()
+        result = FetchResult(
+            CrawlRequest(url, meta={"root_url": "https://site.test/"}),
+            url, 200, {"content-type": "text/html"}, body, 0.05,
+        )
+        source.discover(result)
+        assert "canonical_mismatch" not in result.meta, f"{url} 不该被计为不一致"
+    assert source._canonical_mismatch_seen == 0
+
+
+def test_measurement_does_not_change_fetch_behaviour(tmp_path: Path) -> None:
+    """★★ 判据：测量**不得**改变实际抓取 —— 链接集合与修前逐字一致。"""
+    source = _source(tmp_path)
+    body = (
+        b'<html><head><link rel="canonical" href="https://site.test/other"></head>'
+        b'<body><a href="/a">a</a><a href="/b">b</a></body></html>'
+    )
+    result = FetchResult(
+        CrawlRequest("https://site.test/p", meta={"root_url": "https://site.test/"}),
+        "https://site.test/p", 200, {"content-type": "text/html"}, body, 0.05,
+    )
+    children = source.discover(result)
+    assert [item.url for item in children] == ["https://site.test/a", "https://site.test/b"], (
+        "测量不得过滤/改写链接"
+    )

@@ -348,3 +348,106 @@ def test_market_gate_fails_when_a_plugin_needs_an_unprovided_component_capabilit
         "门槛没有检查「插件要求的组件能力无人提供」—— check_market() 没有被调用。"
         "这类组合发出去后，用户装完插件只会在运行期 ImportError/ModuleNotFoundError。"
     )
+
+
+# --------------------------------------------------------------------------
+# ★ 2026-12-04：失败项必须**分级**，不能混成一句「未通过 N 项」
+# --------------------------------------------------------------------------
+
+
+def test_failures_are_split_into_substantive_and_form(tmp_path: Path) -> None:
+    """缺 README 属**形式项**，哈希不符属**实质问题** —— 两者不能同组。
+
+    分级的判据是**后果**：实质问题会让用户装上坏东西或直接失败；
+    形式项只影响"容易理解和复用"。混在一起输出「必须修，否则装不上」，
+    会让维护者去"修"一个其实能装的东西。
+    """
+    market, entry = _build_market(tmp_path)
+    entry["package_manifest_sha256"] = "0" * 64
+    (market / "plugins/demo/README.md").unlink()
+    evidence = gates_evidence(entry, market)
+
+    assert "package_manifest_sha256" in evidence["failed_substantive"]
+    assert "readme_present" in evidence["failed_form"]
+    # 两组不得交叉
+    assert not set(evidence["failed_substantive"]) & set(evidence["failed_form"])
+
+
+def test_undeclared_fields_with_complete_rail_are_not_substantive(tmp_path: Path) -> None:
+    """★★ **有完整签名轨**、只是 catalog 条目没声明整包字段 ⇒ 不算实质问题。
+
+    这正是市场里 12 个条目的真实形态：整包文件好好地在盘上，只是条目没引用。
+    把它们报成"必须修，否则装不上"是最坏的一种误导。
+    """
+    market, entry = _build_market(tmp_path)
+    # 退掉整包声明，但保留 legacy 轨（creator.sig + creator.identity 都在）
+    for field in (
+        "package_manifest_file",
+        "creator_package_signature_file",
+        "maintainer_package_signature_file",
+        "package_manifest_sha256",
+    ):
+        entry.pop(field, None)
+    evidence = gates_evidence(entry, market)
+
+    assert evidence["complete_signed_rail"] is True, "legacy 轨完整 ⇒ 有可用签名轨"
+    assert evidence["failed_substantive"] == [], evidence["failed_substantive"]
+    assert "file:package_manifest_file" in evidence["failed_undeclared"], evidence["failed_undeclared"]
+
+
+def test_undeclared_without_any_rail_is_substantive(tmp_path: Path, monkeypatch) -> None:
+    """★ 反向对照：**没有任何完整签名轨**时，缺字段就是实质问题 —— 那样真的装不上。"""
+    market, entry = _build_market(tmp_path)
+    # 同时拆掉 legacy 轨与整包轨
+    (market / "plugins/demo/creator.sig").unlink()
+    (market / "plugins/demo/package.manifest.json").unlink()
+    evidence = gates_evidence(entry, market)
+
+    assert evidence["complete_signed_rail"] is False
+    assert evidence["failed_substantive"], "没有任何完整轨时必须报实质问题"
+
+
+def test_unregistered_legacy_rail_is_a_real_failure(tmp_path: Path) -> None:
+    """★★ 未登记的 legacy 轨 ⇒ 判错（必须显式登记理由）。
+
+    登记表不是为了豁免，是为了**防重新发现**：不写下来的话，下一轮维护者会把
+    这 6 个当成"漏了整包签名"重新排查一遍。
+    """
+    from tools.gates import check_market_content as gate
+
+    market, entry = _build_market(tmp_path)
+    for field in (
+        "package_manifest_file",
+        "creator_package_signature_file",
+        "maintainer_package_signature_file",
+        "package_manifest_sha256",
+    ):
+        entry.pop(field, None)
+    # ★ 判据看**盘上的文件**：真正的 legacy 轨插件没有整包清单。
+    #   只删条目字段（文件还在盘上）是"声明不全"，不是"用了旧协议" ——
+    #   这两种情况的处置完全不同，用例必须把前者排除掉。
+    (market / "plugins/demo/package.manifest.json").unlink()
+    (market / "plugins/demo/package.manifest.creator.sig").unlink()
+    # 「demo」不在登记表里 ⇒ 必须被抓到
+    assert gate.legacy_rail_unregistered(entry, market) is True
+    evidence = gates_evidence(entry, market)
+    assert "legacy_creator_rail_unregistered" in evidence["failed_substantive"]
+
+    # 登记之后就不再报（证明登记真的起作用，而不是恒真）
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setitem(gate._LEGACY_CREATOR_RAIL, "demo", "测试用：已登记")
+    try:
+        assert gate.legacy_rail_unregistered(entry, market) is False
+        assert "legacy_creator_rail_unregistered" not in gates_evidence(entry, market)["failed_checks"]
+    finally:
+        monkeypatch.undo()
+
+
+def test_reviewed_entries_are_untouched_by_the_split(tmp_path: Path) -> None:
+    """★ 反向对照：分级不能把**完全合规**的条目判坏。"""
+    market, entry = _build_market(tmp_path)
+    evidence = gates_evidence(entry, market)
+    assert evidence["passed"] is True
+    assert evidence["failed_substantive"] == []
+    assert evidence["failed_form"] == []
+    assert evidence["failed_undeclared"] == []

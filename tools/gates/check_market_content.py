@@ -123,6 +123,52 @@ def _declares_network(entry: dict[str, Any]) -> bool:
     return bool(entry.get("domains"))
 
 
+def _declaration_gaps(entry: dict[str, Any]) -> set[str]:
+    """返回「**没声明**（而不是声明了但文件缺失）」的检查名集合。
+
+    区分的理由：这两件事的后果完全不同。
+
+    * **没声明** —— catalog 条目没写这个字段。条目仍可能靠**另一条完整签名轨**
+      正常安装（catalog_lib.build 明确接受 has_sig or has_creator_rail）。
+      这是**声明不完整**，不是内容坏了；
+    * **声明了但缺失** —— 条目说"包清单在这"，而那个文件不在 / 哈希不符。
+      那是**内容真的坏了**，装上去必然验不过。
+
+    混淆两者的代价是：维护者看到"必须修，否则装不上"，去修一个其实能装的东西。
+    """
+    gaps: set[str] = set()
+    for field in REQUIRED_FILE_FIELDS:
+        if not str(entry.get(field, "") or ""):
+            gaps.add(f"file:{field}")
+    if not str(entry.get("package_manifest_file", "") or "") or not str(
+        entry.get("package_manifest_sha256", "") or ""
+    ):
+        gaps.add("package_manifest_sha256")
+    for field in ("signature_file", "creator_signature_file", "maintainer_package_signature_file"):
+        if not str(entry.get(field, "") or ""):
+            gaps.add(f"signature_nonempty:{field}")
+    return gaps
+
+
+def _has_any_complete_rail(entry: dict[str, Any], market: Path) -> bool:
+    """条目是否至少有一条**完整可用**的签名轨（整包 或 legacy 单文件）。
+
+    与 catalog_lib.build 的判据同源：has_sig or has_creator_rail。
+    有完整轨 ⇒ "没声明整包字段"只是声明不全，不影响安装。
+    """
+    def _ok(path_rel: str) -> bool:
+        return bool(path_rel) and (market / path_rel).is_file()
+
+    package_rail = (
+        _ok(str(entry.get("package_manifest_file", "") or ""))
+        and _ok(str(entry.get("creator_package_signature_file", "") or ""))
+    )
+    legacy_rail = _ok(str(entry.get("creator_signature_file", "") or "")) and _ok(
+        str(entry.get("creator_identity_file", "") or "")
+    )
+    return package_rail or legacy_rail
+
+
 def _check_plugin(entry: dict[str, Any], market: Path) -> dict[str, bool]:
     """对单个 catalog 条目执行可机器判定的检查；返回 检查名 → 是否通过。"""
     checks: dict[str, bool] = {}
@@ -169,14 +215,125 @@ def _check_plugin(entry: dict[str, Any], market: Path) -> dict[str, bool]:
     return checks
 
 
+#: **legacy 创作者签名轨**的**已登记清单**：这些插件只有 `plugin.py` 上的 `creator.sig`
+#: （单文件签名），没有整包 `package.manifest.json`。
+#:
+#: ★ 2026-12-04 登记。这不是缺陷：`catalog_lib.build` 的判据是
+#:   `has_sig or has_creator_rail`，两条轨**任一完整**即可安装。
+#:   它们是在"整包清单协议"之前发布的，按字节不可变的纪律不回改。
+#:
+#: 登记的目的不是"豁免"而是**防重新发现**：不写下来的话，下一轮维护者会把
+#: 这 6 个当成"漏了整包签名"重新排查一遍 —— 本仓已经为同类事浪费过多轮。
+#:
+#: **判据**：清单外的插件若没有整包清单、只有 legacy 轨 ⇒ **判错**。
+#: 这样"新增一个 legacy 轨插件"必须显式登记理由，不能悄悄混进来。
+_LEGACY_CREATOR_RAIL: dict[str, str] = {
+    "csv-to-records": "整包清单协议之前发布；单文件 creator.sig + creator.identity 完整可验",
+    "date-normalizer": "同上",
+    "html-to-text": "同上",
+    "robots-preflight": "同上",
+    "text-dedupe": "同上",
+    "url-canonicalizer": "同上",
+}
+
+#: **形式项**：影响"这个条目声明得完不完整"，不影响"这份内容有没有问题"。
+#:
+#: ★ 2026-12-04 分级。此前两类混在 `failed_checks` 里，输出成一句
+#:   「未通过 7 项」，维护者第一反应必然是"签名坏了" —— 而 18 个条目里
+#:   有 12 个的真实情况是「catalog 条目没声明整包字段」，文件**好好地在盘上**。
+#:   一个会误导人的门禁比没有门禁更糟：它训练人忽略输出。
+_FORM_CHECK_NAMES = frozenset({"readme_present", "tests_present"})
+
+
+def classify_failures(
+    failed: list[str],
+    *,
+    declaration_gaps: set[str] | None = None,
+    has_complete_rail: bool = False,
+) -> tuple[list[str], list[str], list[str]]:
+    """把失败项分成 `(substantive, form, undeclared)` 三组。
+
+    * **substantive** —— 内容/签名**真的有问题**：声明的文件不存在、哈希对不上、
+      签名为空、许可不在白名单、离线导入不安全。这一类必须修，否则装不上或验不过；
+    * **form** —— 只是"没补齐"：缺 README、缺 tests。不影响能否安装与验签；
+    * **undeclared** —— catalog 条目**没声明**某个整包字段，而条目**已有一条完整签名轨**。
+      这是"声明不完整"，不是内容坏了：catalog_lib.build 接受 has_sig or has_creator_rail，
+      用户装得上去。
+
+    判据是**后果**而不是"重要程度"：
+    substantive 会让用户装上坏东西或直接失败；
+    form/undeclared 都只影响"容易理解和复用"或"声明完备性"。
+
+    ★ 2026-12-04：第二、三组分开是必须的。此前把 undeclared 归进 substantive，
+    输出成"必须修，否则装不上" —— 而 18 个条目里有 12 个的整包字段**文件都在盘上**，
+    只是 catalog 条目没引用。让维护者去"修"一个能装的东西，是最坏的一种误导。
+    """
+    gaps = declaration_gaps or set()
+    form: list[str] = []
+    undeclared: list[str] = []
+    substantive: list[str] = []
+    for name in failed:
+        if name in _FORM_CHECK_NAMES:
+            form.append(name)
+        elif has_complete_rail and name in gaps:
+            # 有完整签名轨 + 只是没声明 ⇒ 不影响安装，不算实质问题。
+            undeclared.append(name)
+        else:
+            substantive.append(name)
+    return substantive, form, undeclared
+
+
+def legacy_rail_unregistered(entry: dict[str, Any], market: Path) -> bool:
+    """该条目是否**只有 legacy 轨、且没有登记**在 `_LEGACY_CREATOR_RAIL` 里。
+
+    判据：整包清单不可用（缺文件或缺签名），但 legacy 轨（creator.sig + creator.identity）
+    完整 ⇒ 这是"旧轨"，必须显式登记。未登记 ⇒ 判错，让新增的 legacy 轨插件必须
+    写出理由，而不是悄悄混进来。
+    """
+    plugin_id = str(entry.get("id", ""))
+    if plugin_id in _LEGACY_CREATOR_RAIL:
+        return False
+    plugin_dir = market / "plugins" / plugin_id
+    # ★ 判据看**盘上的文件**，不看 catalog 条目有没有声明 ——
+    #   条目声明不全是一回事（已由 `_declaration_gaps` 处理），
+    #   "到底有没有整包清单"是另一回事。混为一谈会把"忘了写字段"
+    #   误报成"用了旧协议"。
+    has_package_rail = (plugin_dir / "package.manifest.json").is_file() and (
+        plugin_dir / "package.manifest.creator.sig"
+    ).is_file()
+    if has_package_rail:
+        return False
+    has_legacy_rail = (plugin_dir / "creator.sig").is_file() and (
+        plugin_dir / "creator.identity"
+    ).is_file()
+    return has_legacy_rail
+
+
 def gates_evidence(entry: dict[str, Any], market: Path) -> dict[str, Any]:
     """产出该条目的门禁证据（可直接写进 catalog 的 ``gates_evidence``）。"""
     checks = _check_plugin(entry, market)
+    failed = sorted(name for name, ok in checks.items() if not ok)
+    complete_rail = _has_any_complete_rail(entry, market)
+    if legacy_rail_unregistered(entry, market):
+        # ★ 新增的 legacy 轨插件必须显式登记理由（见 `_LEGACY_CREATOR_RAIL`）。
+        #   不判红的话，"再用一次旧协议"就永远不会被看见 —— 而整包清单协议
+        #   是有明确理由才引入的（见 `package_manifest.py` 的签名载荷说明）。
+        failed = sorted({*failed, "legacy_creator_rail_unregistered"})
+    substantive, form, undeclared = classify_failures(
+        failed,
+        declaration_gaps=_declaration_gaps(entry),
+        has_complete_rail=complete_rail,
+    )
     return {
         "checks": checks,
         "needs_network": _declares_network(entry),
         "passed": all(checks.values()),
-        "failed_checks": sorted(name for name, ok in checks.items() if not ok),
+        "complete_signed_rail": complete_rail,
+        "failed_checks": failed,
+        # ★ 分级输出：让读者一眼分清「坏了」「没齐」「没声明但有完整轨」。
+        "failed_substantive": substantive,
+        "failed_form": form,
+        "failed_undeclared": undeclared,
         "checked_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "gate": "tools/gates/check_market_content.py",
     }
@@ -255,11 +412,29 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"市场内容质量：{len(plugins)} 个插件，机器证据支持 reviewed 的 {len(reviewed)} 个")
     for name, item in sorted(plugins.items()):
-        failed = item["evidence"]["failed_checks"]
-        mark = "通过" if not failed else f"未通过 {len(failed)} 项"
+        evidence = item["evidence"]
+        failed = evidence["failed_checks"]
+        substantive = evidence.get("failed_substantive") or []
+        form = evidence.get("failed_form") or []
+        undeclared = evidence.get("failed_undeclared") or []
+        if not failed:
+            mark = "通过"
+        elif substantive:
+            # 只有这一类是真的"坏了"：文件缺失 / 哈希不符 / 签名为空 / 许可越界。
+            mark = f"**实质问题 {len(substantive)} 项**"
+        else:
+            # 没有实质问题：剩下的都是"声明不全"或"没补齐"，不影响安装。
+            mark = f"声明/形式待补 {len(undeclared) + len(form)} 项"
         print(f"  {name:<24} {item['derived_review_depth']:<14} {mark}")
-        if failed:
-            print(f"      未通过项：{', '.join(failed)}")
+        if substantive:
+            print(f"      实质问题（必须修，否则装不上或验不过）：{', '.join(substantive)}")
+        if undeclared:
+            print(
+                "      声明不全（已有完整签名轨，不影响安装；要补的是 catalog 条目里的字段）："
+                + ", ".join(undeclared)
+            )
+        if form:
+            print(f"      待补形式项（不影响安装与验签）：{', '.join(form)}")
 
     if args.json_path:
         target = Path(args.json_path)

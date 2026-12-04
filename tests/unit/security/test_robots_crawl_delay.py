@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from omnicrawler.security.policy import HostRateLimiter
 
 
@@ -137,3 +139,102 @@ def test_fetch_stage_applies_the_declared_delay() -> None:
     source = textwrap.dedent(inspect.getsource(module._PipelineFetch._fetch_checked_impl))
     assert "crawl_delay_for" in source, "抓取阶段没有读 robots 的 Crawl-delay"
     assert "set_host_delay" in source, "读到了却没有交给限速器"
+
+
+# ── ★ 2026-12-04：上限可配 + 钳制必须可见 ───────────────────────────────
+
+
+def _policy_with_cap(tmp_path: Path, cap):
+    import yaml
+
+    from omnicrawler.core.config import load_config
+
+    value = {
+        "project": {"name": "cap", "workspace": str(tmp_path / "ws")},
+        "source": {"kind": "static_html", "seeds": ["https://site.test/"]},
+        "http": {
+            "resolve_dns": False,
+            "respect_robots": True,
+            "delay_seconds": 1.0,
+            "crawl_delay_cap_seconds": cap,
+        },
+    }
+    path = tmp_path / "cap.yaml"
+    path.write_text(yaml.safe_dump(value), encoding="utf-8")
+    from omnicrawler.security.policy import RobotsPolicy
+
+    return RobotsPolicy(load_config(path))
+
+
+@pytest.mark.parametrize(
+    "cap,declared,expected",
+    [
+        (None, 3600, 60.0),      # 缺省上限 60
+        (120, 3600, 120.0),      # 显式上限
+        (120, 30, 30.0),         # 未超上限：原值
+        (0, 3600, 3600.0),       # ★ 0 = 不设上限（完全照抄站点声明）
+        (-1, 3600, 3600.0),      # 负数同 0
+        ("bad", 3600, 60.0),     # 配置写坏 ⇒ 回落默认（不能失去保护）
+    ],
+)
+def test_cap_semantics(tmp_path: Path, cap, declared: int, expected: float) -> None:
+    policy = _policy_with_cap(tmp_path, cap)
+    import urllib.robotparser
+
+    parser = urllib.robotparser.RobotFileParser("https://site.test/robots.txt")
+    parser.parse(["User-agent: *", f"Crawl-delay: {declared}"])
+    policy._record_crawl_delay("https://site.test", parser)
+    assert policy.crawl_delay_for("https://site.test/x") == pytest.approx(expected)
+
+
+def test_clamp_is_visible_not_silent(tmp_path: Path, caplog) -> None:
+    """★★ 钳制**必须**打 WARNING 并记进 `crawl_delay_clamps`。
+
+    静默的"变慢"用户无法解释：「我配了 delay_seconds=1，为什么每页等一分钟？」
+    而维护者也无从判断该调上限还是接受站点就是慢。
+    """
+    import logging
+    import urllib.robotparser
+
+    policy = _policy_with_cap(tmp_path, 60)
+    parser = urllib.robotparser.RobotFileParser("https://site.test/robots.txt")
+    parser.parse(["User-agent: *", "Crawl-delay: 3600"])
+
+    with caplog.at_level(logging.WARNING):
+        policy._record_crawl_delay("https://slow.test", parser)
+
+    assert any("Crawl-delay" in record.getMessage() for record in caplog.records), (
+        "钳制必须留下 WARNING"
+    )
+    clamped = policy.crawl_delay_clamp_for("https://slow.test/x")
+    assert clamped == (3600.0, 60.0), clamped
+
+
+def test_no_clamp_no_warning_and_no_record(tmp_path: Path, caplog) -> None:
+    """★ 反向对照：未超上限时**不得**出现钳制警告，也不该留钳制记录。"""
+    import logging
+    import urllib.robotparser
+
+    policy = _policy_with_cap(tmp_path, 60)
+    parser = urllib.robotparser.RobotFileParser("https://site.test/robots.txt")
+    parser.parse(["User-agent: *", "Crawl-delay: 5"])
+
+    with caplog.at_level(logging.WARNING):
+        policy._record_crawl_delay("https://fast.test", parser)
+
+    assert not [r for r in caplog.records if "Crawl-delay" in r.getMessage()], (
+        "未超上限不该报钳制"
+    )
+    assert policy.crawl_delay_clamp_for("https://fast.test/x") is None
+
+
+def test_cap_zero_means_no_clamp(tmp_path: Path) -> None:
+    """★ `cap=0` 是维护者显式要求"完全照抄站点声明"。"""
+    import urllib.robotparser
+
+    policy = _policy_with_cap(tmp_path, 0)
+    parser = urllib.robotparser.RobotFileParser("https://site.test/robots.txt")
+    parser.parse(["User-agent: *", "Crawl-delay: 3600"])
+    policy._record_crawl_delay("https://slow.test", parser)
+    assert policy.crawl_delay_for("https://slow.test/x") == pytest.approx(3600.0)
+    assert policy.crawl_delay_clamp_for("https://slow.test/x") is None

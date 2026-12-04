@@ -54,6 +54,13 @@ DEFAULTS: dict[str, Any] = {
         #   `ref` / `from` / `source` / `spm` 虽然也常见，但在部分站点上确实参与内容
         #   选择（如 `?source=archive`），**不纳入**：宁可多抓一次，不可抓错页面。
         "dedupe_tracking_params": True,
+        # ★ 2026-12-04：**按站点**补充"纯追踪"参数（小写），默认空。
+        #   内置名单只收纯归因的那几个（utm_* / gclid / fbclid …）；
+        #   `ref` / `from` / `source` / `spm` 刻意**不**内置 —— 它们在部分站点上
+        #   确实参与内容选择，剥错会抓到**另一个页面**且不报错。
+        #   遇到"这个站点的 X 参数确实只是追踪"的情况，在这里显式加，
+        #   让那条判断成为有记录的站点知识，而不是散落在源码里的特例。
+        "strip_extra_params": [],
     },
     "http": {
         "engine": "urllib",
@@ -66,6 +73,11 @@ DEFAULTS: dict[str, Any] = {
         "auto_browser_fallback": True,
         "respect_robots": True, "robots_fail_closed": True,
         "robots_cache_ttl_seconds": 3600, "robots_max_bytes": 2_000_000,
+        # ★ 2026-12-04：robots `Crawl-delay` 的上限（秒）。默认 60；**设为 0 表示不设上限**
+        #   （完全照抄站点声明）。存在的理由：站点偶有把 `Crawl-delay` 写成 3600 的
+        #   （多数是配置错误），照抄会让一次采集停摆一小时；但它必须**可调**，
+        #   因为"要多保守"是策略决定，不该写死在代码里。
+        "crawl_delay_cap_seconds": 60,
         "verify_tls": True, "max_response_bytes": 50_000_000,
         # P2-5：关闭 TLS 校验时必须点名的免校验主机（作用域收紧，见 security/tls_scope.py）。
         "tls_insecure_domains": [],

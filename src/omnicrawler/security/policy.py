@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import math
 import re
 import socket
 import threading
@@ -78,10 +79,32 @@ def classify_robots_error(exc: Exception) -> tuple[str, str]:
 _DNS_CACHE_MAX_HOSTS = 512
 _HOST_RATE_MAX_HOSTS = 1024
 
-#: robots `Crawl-delay` 的上限（秒）。真实站点偶有写成 3600 的，
+#: robots `Crawl-delay` 的**默认**上限（秒）。真实站点偶有写成 3600 的，
 #: 照抄会让一次采集停摆一小时 —— 那是「严格到不可用」，与安全无关。
-_MAX_CRAWL_DELAY_SECONDS = 60.0
+#:
+#: ★ 2026-12-04：可经 `http.crawl_delay_cap_seconds` 覆盖。写死常量的问题是
+#:   「维护者想放宽只能改代码」，而这是策略决定、不是实现细节。
+DEFAULT_MAX_CRAWL_DELAY_SECONDS = 60.0
 _ROBOTS_CACHE_MAX_ORIGINS = 512
+
+
+def _parse_crawl_delay_cap(value: Any) -> float | None:
+    """解析 `http.crawl_delay_cap_seconds`；`None` 表示不设上限。
+
+    判据：
+    * 缺省 / `None` ⇒ 默认 60 秒（`DEFAULT_MAX_CRAWL_DELAY_SECONDS`）；
+    * `0` 或负数 ⇒ **不设上限**（维护者显式要求完全照抄站点声明）；
+    * 非数字 ⇒ 回落到默认值（配置错误不该让抓取失去保护）。
+    """
+    if value is None:
+        return DEFAULT_MAX_CRAWL_DELAY_SECONDS
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_CRAWL_DELAY_SECONDS
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return seconds
 
 
 def _bound_fifo(table: dict[Any, Any], capacity: int) -> None:
@@ -299,6 +322,11 @@ class RobotsPolicy:
         self._opener_lock = threading.Lock()
         #: origin → 该站点声明的 `Crawl-delay`（秒）。只由 `_record_crawl_delay` 写。
         self.crawl_delays: dict[str, float] = {}
+        #: `http.crawl_delay_cap_seconds`：上限（秒）。缺省 60；显式 `0` 表示**不设上限**。
+        self.crawl_delay_cap = _parse_crawl_delay_cap(http.get("crawl_delay_cap_seconds"))
+        #: 被钳制过的 origin → (站点声明值, 生效值)。**供诊断与测试读取**。
+        #: 存在的意义：钳制本身是静默行为，而静默的"变慢"用户无法解释。
+        self.crawl_delay_clamps: dict[str, tuple[float, float]] = {}
         #: A-P2-7：最近一次 robots 加载失败的分类诊断（类型 / 摘要 / 判定结果），供测试与排障读取。
         self.last_error: dict[str, str | bool] | None = None
 
@@ -386,8 +414,11 @@ class RobotsPolicy:
 
         * 只读**本仓 UA 对应的那一条**（`crawl_delay(user_agent)`），不做跨 UA 推断；
         * 解析不出 / 没声明 ⇒ 返回 `None`（**不猜一个默认值**）；
-        * 上限钳制在 60 秒：真实站点的 `Crawl-delay` 偶有写成 3600 的，
-          照抄会让一次采集停摆一小时 —— 那是"严格到不可用"，与安全无关。
+        * 上限由 `http.crawl_delay_cap_seconds` 控制（默认 60 秒；`0` 表示不设上限）：
+          真实站点的 `Crawl-delay` 偶有写成 3600 的，照抄会让一次采集停摆一小时 ——
+          那是"严格到不可用"，与安全无关；
+        * ★ **被钳制时打 WARNING 并记进 `crawl_delay_clamps`**：静默的"变慢"
+          用户无法解释，维护者也无从判断该调上限还是接受站点就是慢。
         """
         try:
             value = parser.crawl_delay(self.user_agent)
@@ -401,9 +432,36 @@ class RobotsPolicy:
         except (TypeError, ValueError):
             self.crawl_delays.pop(origin, None)
             return
-        self.crawl_delays[origin] = min(max(0.0, seconds), _MAX_CRAWL_DELAY_SECONDS)
+        declared = max(0.0, seconds)
+        cap = self.crawl_delay_cap
+        effective = declared if cap is None else min(declared, cap)
+        self.crawl_delays[origin] = effective
+        if effective < declared:
+            # ★ 2026-12-04：钳制**必须可见**。
+            #   静默的"变慢"用户无法解释：「我配了 delay_seconds=1，为什么每页等一分钟？」
+            #   而维护者也需要知道「这个站点声明了 3600，我按上限执行」这件事，
+            #   否则他无从判断该调 cap 还是该承认站点就是慢。
+            self.crawl_delay_clamps[origin] = (declared, effective)
+            LOGGER.warning(
+                "robots.txt 声明 Crawl-delay=%g 秒，超过上限 %g 秒；按 %g 秒执行 [%s]。"
+                "（上限由 http.crawl_delay_cap_seconds 控制，设为 0 表示不设上限）",
+                declared, cap, effective, origin,
+            )
+        else:
+            self.crawl_delay_clamps.pop(origin, None)
         # 与本类其它表同一纪律：无界字典会成为慢泄漏源（长时间跑多站点的监控任务）。
         _bound_fifo(self.crawl_delays, _ROBOTS_CACHE_MAX_ORIGINS)
+        _bound_fifo(self.crawl_delay_clamps, _ROBOTS_CACHE_MAX_ORIGINS)
+
+    def crawl_delay_clamp_for(self, url: str) -> tuple[float, float] | None:
+        """该地址所属 origin 是否**被钳制**过；返回 `(站点声明, 生效值)`，未钳制返回 `None`。
+
+        ★ 只读缓存，不触发网络请求（与 crawl_delay_for 同一纪律）。
+        存在的意义：钳制会改变实际抓取节奏，用户必须能查到「为什么变慢了」。
+        """
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        return self.crawl_delay_clamps.get(origin)
 
     def crawl_delay_for(self, url: str) -> float | None:
         """该地址所属 origin 声明的 `Crawl-delay`（没声明返回 `None`）。
