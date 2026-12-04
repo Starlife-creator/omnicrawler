@@ -50,6 +50,11 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   sitemap 常有 5 万条而 `max_pages` 只给 100 时，"抓哪 100 条"不再由文档顺序决定）；
   `lastmod` 写进 `meta["sitemap_lastmod"]` 供增量与诊断读取。
   两者都容错（缺失 / 非数字 / 越界 ⇒ 忽略该字段，不猜）。嵌套地图 `<sitemapindex>` 一并支持。
+- `kind: feed`：**读条目发布时间**（2026-12-04 起）。RSS 的 `<pubDate>`、
+  Atom 的 `<published>`/`<updated>` 取第一个非空，写进 `meta["sitemap_lastmod"]`
+  （与 sitemap 同名字段：两者语义都是"这条内容何时更新过"）。
+  Atom 的属性式 `<link href>`（优先 `rel="alternate"`）与 RSS 的文本式 `<link>` 都认。
+  没有日期就不写该键（不塞空串）。
 - `query/query_file/variables`：GraphQL。
 - `login`：`url/method/content_type/fields/headers`，先登录再复用 Cookie。
 - `max_messages/duration_seconds/subscribe`：流式来源的硬边界。

@@ -323,12 +323,35 @@ class GenericSource:
                     urls.append(loc)
                     sitemap_hints[loc] = (lastmod, priority if priority is not None else 0.0)
         else:
-            for node in root.iter():
-                name = node.tag.rsplit("}", 1)[-1].lower()
-                if name == "link":
-                    value = node.attrib.get("href") or (node.text or "")
-                    if value.strip():
-                        urls.append(value.strip())
+            # ★ 2026-12-04：feed（RSS/Atom）的**发布时间**同样要读。
+            #   它与 sitemap 的 `<lastmod>` 是同一件事：站点在告诉我们"哪条更新"。
+            #   此前只取 `<link>`，于是 `crawl.max_pages` 截断时，抓到的是
+            #   **文档顺序的前 N 条** —— 对按期倒序的 feed 通常没问题，
+            #   但不少 feed 是按创建时间或人工编排，用户拿到的是"最老的一批"。
+            feed_dates: dict[str, str] = {}
+            for entry in root.iter():
+                tag = entry.tag.rsplit("}", 1)[-1].lower()
+                if tag not in {"item", "entry"}:
+                    continue
+                link = ""
+                published = ""
+                for child in entry:
+                    child_tag = child.tag.rsplit("}", 1)[-1].lower()
+                    text = (child.text or "").strip()
+                    if child_tag == "link":
+                        # RSS: <link>文本</link>；Atom: <link href="..."/>（可能多个 rel）
+                        rel = str(child.attrib.get("rel", "")).strip().lower()
+                        href = str(child.attrib.get("href", "")).strip()
+                        if href and rel in {"", "alternate"} and not link:
+                            link = href
+                        elif text and not link:
+                            link = text
+                    elif child_tag in {"pubdate", "published", "updated"} and text and not published:
+                        published = text
+                if link:
+                    urls.append(link)
+                    if published:
+                        feed_dates[link] = published
         requests: list[CrawlRequest] = []
         for value in dict.fromkeys(urls):
             url = canonicalize_url(result.final_url, value)
@@ -340,6 +363,12 @@ class GenericSource:
             }
             if lastmod:
                 meta["sitemap_lastmod"] = lastmod
+            elif self.kind == "feed":
+                feed_date = feed_dates.get(value, "")
+                if feed_date:
+                    # 与 sitemap 的 lastmod **同名字段**：两者语义相同（这条内容何时更新过），
+                    # 用两个键会让增量与诊断各写一份判断。
+                    meta["sitemap_lastmod"] = feed_date
             requests.append(CrawlRequest(
                 url, depth=result.request.depth + 1, parent_url=result.final_url,
                 # ★ `priority` 直接进 CrawlRequest：frontier 与调度按它排序
