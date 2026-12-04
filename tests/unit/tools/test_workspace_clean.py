@@ -174,3 +174,62 @@ def test_file_permission_error_still_fails(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(module, "_remove", refuse)
     code = module.main(["--root", str(root), "--apply"])
     assert code != 0, "文件上的权限错误必须判红"
+
+
+def test_unreadable_dir_reports_unknown_size_not_zero(tmp_path: Path, monkeypatch) -> None:
+    r"""★★ **读不到的目录不能报 0 B** —— 那会让人以为它是空的。
+
+    实测教训（2026-12-04）：用户在普通 PowerShell 里看到 `.tmp\pytest-of-Lenovo`
+    有 **3032 个文件**，而本工具报 **0 B** —— 因为 `_size_of` 在 `OSError` 时返 0。
+
+    ★ 本机沙箱读不了那些目录，于是「测不了」被当成了「是空的」。
+    这两件事不能合并成一个 0。现返 `None` → 展示为「大小未知」。
+    """
+    module = _load()
+    root = _workspace(tmp_path, ".tmp|temp|yes|临时")
+    (root / ".tmp").mkdir()
+    (root / ".tmp" / "a.bin").write_bytes(b"x")
+
+    original = module._size_of
+
+    def unreadable(path):
+        # 模拟「目录不可读」：返 None。不要挡住真实路径上的正常计算。
+        return None if path.name == ".tmp" else original(path)
+
+    monkeypatch.setattr(module, "_size_of", unreadable)
+    targets, problems = module.plan(root)
+
+    assert not problems
+    assert len(targets) == 1
+    _entry, _path, size = targets[0]
+    assert size == -1, f"读不到的目录应标记为 -1（未知），实得 {size}"
+
+
+def test_size_of_uses_os_walk_so_unreadable_dirs_are_detected(tmp_path: Path, monkeypatch) -> None:
+    """★★ `_size_of` 必须用 `os.walk(onerror=...)`，**不能用 `Path.rglob`**。
+
+    实测（2026-12-04）：`Path.rglob` 对**不可读子目录是静默跳过**的，
+    不抛 `PermissionError` ⇒ 任你 `except` 写得再对也永远不会触发。
+
+    所以守卫要钉的是「**用㄂个遍历原语**」，不是「有没有 except」。
+    """
+    module = _load()
+    target = tmp_path / "mixed"
+    target.mkdir()
+    (target / "ok.bin").write_bytes(b"12345")
+    blocked = target / "blocked"
+    blocked.mkdir()
+    (blocked / "hidden.bin").write_bytes(b"x" * 999)
+
+    # 模拟真实 `os.walk` 形态：先 yield 一层能看见的，再因不可读目录调 onerror。
+    def fake_walk(top, onerror=None, followlinks=False):
+        yield (str(top), ["blocked"], ["ok.bin"])
+        if onerror is not None:
+            onerror(PermissionError(13, "Access is denied"))
+
+    monkeypatch.setattr(module.os, "walk", fake_walk)
+
+    assert module._size_of(target) is None, (
+        "子目录读不到时必须返 None（未知），不能只算能看见的那一部分"
+    )
+
