@@ -83,6 +83,15 @@ class _PipelineFetch(_PipelineBase):
             raise PermissionError(reason)
         if not self.robots.allowed(request.url):
             raise PermissionError("robots.txt不允许抓取此地址，或robots检查失败且配置为fail-closed")
+        # ★ 2026-12-04：站点声明的 `Crawl-delay` 落到限速器上。
+        #   本仓一直只读 Allow/Disallow（"能不能抓"），**从没读过节奏**（"抓多快"）——
+        #   而后者才是站点最容易因此封禁我们的那一项。
+        #   只在 robots 已加载后读（上一次 allowed() 已保证），**不额外发请求**。
+        _crawl_delay = getattr(self.robots, "crawl_delay_for", None)
+        if callable(_crawl_delay):
+            declared = _crawl_delay(request.url)
+            if declared is not None:
+                self.limiter.set_host_delay(request.url, declared)
         updates = self.config.section("updates")
         discovery_body = getattr(getattr(self, "source", None), "requires_discovery_body", None)
         requires_body = (request.meta.get("rediscover") is True or request.meta.get("_require_extraction_body") is True

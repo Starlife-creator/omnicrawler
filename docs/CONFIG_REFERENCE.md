@@ -72,6 +72,10 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `retry_on_status`：发生重试的状态码列表，默认 `[408, 425, 429, 500, 502, 503, 504]`；设为空数组 `[]` 表示不重试任何 HTTP 状态码。
 - `retry_max`：旧轨兼容别名，等价 `retries`，仅在未写 `retries` 时生效（非负整数，0 表示不重试）。
 - `respect_robots/robots_fail_closed/robots_cache_ttl_seconds/robots_max_bytes`。
+  ★ `respect_robots` 现在**同时**读 `Crawl-delay`：站点声明的节奏会**抬高**该主机的
+  实际等待间隔（与 `delay_seconds` 取较大者，上限 60 秒）。此前只读 `Allow`/`Disallow`，
+  即「能不能抓」尊重了、「抓多快」没尊重 —— 后者才是站点最容易因此封禁我们的一项。
+  取该值**不额外发请求**（只读已缓存的 robots）。
 - `max_redirects/max_response_bytes`。
 - `verify_tls`（默认 `true`）与 `tls_insecure_domains`：**TLS 校验降级必须是有作用域的**。
   这两个键共同构成一个开关，不能被单独使用：

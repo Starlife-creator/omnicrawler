@@ -77,6 +77,10 @@ def classify_robots_error(exc: Exception) -> tuple[str, str]:
 # ── A-P3-1：无界内存表容量上限（FIFO 淘汰最旧条目），防止海量域名 / 循环键撑大堆。 ──
 _DNS_CACHE_MAX_HOSTS = 512
 _HOST_RATE_MAX_HOSTS = 1024
+
+#: robots `Crawl-delay` 的上限（秒）。真实站点偶有写成 3600 的，
+#: 照抄会让一次采集停摆一小时 —— 那是「严格到不可用」，与安全无关。
+_MAX_CRAWL_DELAY_SECONDS = 60.0
 _ROBOTS_CACHE_MAX_ORIGINS = 512
 
 
@@ -194,16 +198,42 @@ class NetworkTargetPolicy:
 
 
 class HostRateLimiter:
+    """按主机限速。**每台主机可以有各自的下限**（robots `Crawl-delay`）。"""
+
     def __init__(self, delay_seconds: float) -> None:
         self.delay = max(0.0, delay_seconds)
         self._last: dict[str, float] = {}
+        #: 每台主机的**额外下限**（秒）。由 robots `Crawl-delay` 设置。
+        self._host_delay: dict[str, float] = {}
         self._lock = threading.Lock()
+
+    def set_host_delay(self, url: str, seconds: float | None) -> None:
+        """把某台主机的限速下限设为 *seconds*（`None` 表示清除）。
+
+        ★ 只**提高**、不降低：站点声明 `Crawl-delay: 10` 而配置写 `delay_seconds: 1`
+        时，必须按 10 秒走 —— 否则「尊重 robots」只尊重了允许路径，没尊重**节奏**，
+        而后者恰恰是站点最容易因此封禁我们的那一项。
+        反过来（站点声明 0.1、配置写 1）仍按配置的 1 —— 用户的配置是下限。
+        """
+        host = (urlsplit(url).hostname or "").lower()
+        if not host:
+            return
+        with self._lock:
+            if seconds is None or seconds <= 0:
+                self._host_delay.pop(host, None)
+            else:
+                self._host_delay[host] = float(seconds)
+            _bound_fifo(self._host_delay, _HOST_RATE_MAX_HOSTS)
+
+    def _delay_for(self, host: str) -> float:
+        """该主机的实际等待间隔（配置值与 robots 声明的**较大者**）。"""
+        return max(self.delay, self._host_delay.get(host, 0.0))
 
     def wait(self, url: str) -> None:
         host = (urlsplit(url).hostname or "").lower()
         with self._lock:
             now = time.monotonic()
-            scheduled = max(now, self._last.get(host, 0.0) + self.delay)
+            scheduled = max(now, self._last.get(host, 0.0) + self._delay_for(host))
             # Reserve this host's slot while holding the lock, then sleep outside it.
             # Otherwise one delayed host serializes requests to every other host.
             self._last[host] = scheduled
@@ -267,6 +297,8 @@ class RobotsPolicy:
         self._opener = opener
         self._egress = egress
         self._opener_lock = threading.Lock()
+        #: origin → 该站点声明的 `Crawl-delay`（秒）。只由 `_record_crawl_delay` 写。
+        self.crawl_delays: dict[str, float] = {}
         #: A-P2-7：最近一次 robots 加载失败的分类诊断（类型 / 摘要 / 判定结果），供测试与排障读取。
         self.last_error: dict[str, str | bool] | None = None
 
@@ -324,6 +356,7 @@ class RobotsPolicy:
                 with opener.open(request, timeout=self.timeout) as response:
                     body = read_bounded(response, self.max_bytes, egress=self._egress, label="robots.txt")
             parser.parse(body.decode("utf-8", errors="replace").splitlines())
+            self._record_crawl_delay(origin, parser)
             return parser
         except urllib.error.HTTPError as exc:
             # 4xx 视为站点未配置 robots（允许）；5xx 按 fail_closed 语义收敛。
@@ -337,6 +370,48 @@ class RobotsPolicy:
             allowed = not self.fail_closed
             self._record_robots_outcome(origin, kind, detail, allowed)
             return allowed
+
+    #: 该 origin 声明的 `Crawl-delay`（秒）；没声明或解析不出就**不登记**。
+    def _record_crawl_delay(self, origin: str, parser: urllib.robotparser.RobotFileParser) -> None:
+        """读 robots 的 `Crawl-delay` 并登记到 `self.crawl_delays`（按 origin 键）。
+
+        ## 为什么要读它
+
+        本仓一直只读 `Allow`/`Disallow`（`can_fetch`），**从没读过 `Crawl-delay`**。
+        而站点用它表达的是「别抓太快」—— 那是比"能不能抓"更容易导致**封禁**的一项。
+        实测 `urllib.robotparser` 本来就解析了它（`parser.crawl_delay(agent)`），
+        只是没人读。
+
+        ## 判据
+
+        * 只读**本仓 UA 对应的那一条**（`crawl_delay(user_agent)`），不做跨 UA 推断；
+        * 解析不出 / 没声明 ⇒ 返回 `None`（**不猜一个默认值**）；
+        * 上限钳制在 60 秒：真实站点的 `Crawl-delay` 偶有写成 3600 的，
+          照抄会让一次采集停摆一小时 —— 那是"严格到不可用"，与安全无关。
+        """
+        try:
+            value = parser.crawl_delay(self.user_agent)
+        except Exception:  # noqa: BLE001 - robots 文件来自不可信站点，解析异常不该中断
+            value = None
+        if value is None:
+            self.crawl_delays.pop(origin, None)
+            return
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError):
+            self.crawl_delays.pop(origin, None)
+            return
+        self.crawl_delays[origin] = min(max(0.0, seconds), _MAX_CRAWL_DELAY_SECONDS)
+
+    def crawl_delay_for(self, url: str) -> float | None:
+        """该地址所属 origin 声明的 `Crawl-delay`（没声明返回 `None`）。
+
+        ★ 只读**已缓存**的 robots 结果：本方法**不触发**网络请求。
+        调用方应在 `allowed(url)` 之后读它（那次调用已保证 robots 已加载）。
+        """
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        return self.crawl_delays.get(origin)
 
     #: 4xx 的 robots.txt 是**正常情况**（站点没有配 robots），不是"加载失败"。
     #: ★ 2026-11-27 实测：books.toscrape / quotes.toscrape 都返回 404，
