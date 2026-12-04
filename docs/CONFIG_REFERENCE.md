@@ -45,6 +45,11 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   ★ 表单里 `location` 渲染为**下拉**（选项即契约的 `choices`，见 `core/pagination.py` 的
   `PAGE_SHAPE`）；`payload` 仍**不在表单**里 —— 它属**透传字段**，从配置加载后**原样保留**，
   需要请求体请手写 YAML（`task_canvas_draft`）。
+- `kind: sitemap`：**读 `<priority>` 与 `<lastmod>`**（2026-12-04 起）。
+  `priority` 归一进 `[0, 1]` 并写入每条 `CrawlRequest.priority`（影响入队次序：
+  sitemap 常有 5 万条而 `max_pages` 只给 100 时，"抓哪 100 条"不再由文档顺序决定）；
+  `lastmod` 写进 `meta["sitemap_lastmod"]` 供增量与诊断读取。
+  两者都容错（缺失 / 非数字 / 越界 ⇒ 忽略该字段，不猜）。嵌套地图 `<sitemapindex>` 一并支持。
 - `query/query_file/variables`：GraphQL。
 - `login`：`url/method/content_type/fields/headers`，先登录再复用 Cookie。
 - `max_messages/duration_seconds/subscribe`：流式来源的硬边界。

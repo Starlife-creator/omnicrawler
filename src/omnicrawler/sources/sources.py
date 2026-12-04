@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import random
 import re
 import urllib.parse
@@ -274,10 +275,53 @@ class GenericSource:
         except (ParseError, ValueError):
             return []
         urls: list[str] = []
+        #: sitemap 里每个 `<url>` 的 (lastmod, priority)，按 loc 索引 —— 用于排序。
+        sitemap_hints: dict[str, tuple[str, float]] = {}
         if self.kind == "sitemap":
-            for node in root.iter():
-                if node.tag.rsplit("}", 1)[-1].lower() == "loc" and node.text:
-                    urls.append(node.text.strip())
+            # ★ 2026-12-04：**读 `<lastmod>` 与 `<priority>`**。
+            #
+            #   此前只取 `<loc>`，两个字段全部丢弃。后果在大站上很直接：
+            #   sitemap 常有 5 万条、而 `crawl.max_pages` 只给 100 时，
+            #   实际抓哪些页**完全由文档顺序决定** —— 也就是"随机"。
+            #   而 sitemap 的 `priority` 与 `lastmod` 正是站点告诉我
+            #   「哪些页更重要 / 更新更近」的**唯一标准说法**。
+            #
+            #   判据：
+            #   * `priority` 归一到 0..1，只影响**入队优先级**（不影响是否抓）；
+            #   * `lastmod` 写进 `meta["sitemap_lastmod"]`，供增量与诊断使用；
+            #   * 两者都**容错**：缺失 / 非数字 / 越界 ⇒ 忽略该字段，不猜。
+            # ★ **必须同时认 `<url>` 与 `<sitemap>`**：后者是 sitemapindex（嵌套地图）的条目，
+            #   它同样以 `<loc>` 给出子地图地址。第一版只认 `<url>`，于是 **sitemapindex
+            #   一条都发现不了** —— 已被 `test_sitemapindex_still_works` 当场抓到
+            #   （那条用例是故意留的反向对照，正是为了防这次这种"改一处坏另一处"）。
+            for url_node in root.iter():
+                if url_node.tag.rsplit("}", 1)[-1].lower() not in {"url", "sitemap"}:
+                    continue
+                loc = ""
+                lastmod = ""
+                priority: float | None = None
+                for child in url_node:
+                    name = child.tag.rsplit("}", 1)[-1].lower()
+                    text = (child.text or "").strip()
+                    if name == "loc" and text:
+                        loc = text
+                    elif name == "lastmod" and text:
+                        lastmod = text
+                    elif name == "priority" and text:
+                        try:
+                            declared_priority = float(text)
+                        except ValueError:
+                            priority = None
+                        else:
+                            priority = (
+                                declared_priority
+                                if math.isfinite(declared_priority)
+                                and 0.0 <= declared_priority <= 1.0
+                                else None
+                            )
+                if loc:
+                    urls.append(loc)
+                    sitemap_hints[loc] = (lastmod, priority if priority is not None else 0.0)
         else:
             for node in root.iter():
                 name = node.tag.rsplit("}", 1)[-1].lower()
@@ -288,11 +332,22 @@ class GenericSource:
         requests: list[CrawlRequest] = []
         for value in dict.fromkeys(urls):
             url = canonicalize_url(result.final_url, value)
-            if url:
-                requests.append(CrawlRequest(
-                    url, depth=result.request.depth + 1, parent_url=result.final_url,
-                    meta={"root_url": result.request.meta.get("root_url", result.request.url)},
-                ))
+            if not url:
+                continue
+            lastmod, priority = sitemap_hints.get(value, ("", 0.0))
+            meta: dict[str, Any] = {
+                "root_url": result.request.meta.get("root_url", result.request.url),
+            }
+            if lastmod:
+                meta["sitemap_lastmod"] = lastmod
+            requests.append(CrawlRequest(
+                url, depth=result.request.depth + 1, parent_url=result.final_url,
+                # ★ `priority` 直接进 CrawlRequest：frontier 与调度按它排序
+                #   （`crawl.strategy=priority` 时是主排序键；bfs 下作为同深度内的次序）。
+                #   范围仍在 [0, 1]，与站点声明同量纲。
+                priority=priority,
+                meta=meta,
+            ))
         return requests
 
     def _discover_link_header_next(self, request_result: FetchResult, pagination: Mapping[str, Any]) -> list[CrawlRequest]:
