@@ -26,7 +26,6 @@
 - [GUI 状态加载线程边界](GUI_STATE_LOADING.md)：直连点位基线、后台迁移触发条件与线程纪律。
 - [MainWindow 拆分迁移计划](MAINWINDOW_REFACTOR.md)：组合根上帝对象的委派拆分路线与门禁口径。
 - [能力成熟度矩阵](CAPABILITY_MATURITY.md)
-- [能力强度与依赖利用实施](DEPENDENCY_DEPTH_IMPLEMENTATION.md)：证据、OCR、浏览器与桥接契约的落地和验收边界。
 - [支持矩阵](SUPPORT_MATRIX.md)
 - [兼容与回滚](COMPATIBILITY_1.2.7.md)
 
@@ -130,12 +129,13 @@
 
 ### 归档入口（顶层桩页）
 
-以下三篇正文已冻结进 `archive/2026-10-04-before-comprehensive/docs/`，顶层只保留**入口桩页**
+以下四篇正文已冻结进 `archive/`，顶层只保留**入口桩页**
 （抬头标注「维护状态：归档入口」），供历史链接与工具链（版本刷新、一致性门禁、用例）继续解析：
 
 - [1.2.7 实机问题优化记录](LOCAL_OPTIMIZATION_2026-10-02.md)
 - [2026-10-03 专项优化执行记录](OPTIMIZATION_EXECUTION_2026-10-03.md)
 - [2026-10-03 专项优化基线](OPTIMIZATION_BASELINE_2026-10-03.md)
+- [能力强度与依赖利用实施](DEPENDENCY_DEPTH_IMPLEMENTATION.md)：证据、OCR、浏览器与桥接契约的落地和验收边界。（2026-12-04 归档）
 
 ## 维护约定
 
