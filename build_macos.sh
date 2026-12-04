@@ -208,10 +208,10 @@ touch "$APP_BUNDLE/Contents/MacOS/PORTABLE.flag"
 # browsers 不放 .app 内（在 .app 同级 release 根，见组装段），.app 只含
 # PyInstaller 产物 + runtime + PORTABLE.flag，--deep 递归无 Chromium 复杂
 # bundle 干扰，直接整体签名即可。
-# ★ W4.1（2026-09-16，CI 实测 Full 版失败）：修 `_ssl` 的 OpenSSL 依赖指向。
-#   cv2 自带一份同名的 `libcrypto.3.dylib`，PyInstaller 会让 `_ssl` 绑到它的副本 ⇒
-#   符号不匹配（`_X509_STORE_get1_objects` 缺失）⇒ ssl 不可用。必须在**最终 codesign 之前**
-#   改（改 Mach-O 会破坏签名封条）。脚本只在依赖确实指向别的包副本时才动手，改不动就非零退出。
+# ★ W4.1（2026-09-16，当时的 Full 版 CI 实测）：`_ssl` 的 OpenSSL 依赖指向问题。
+#   当时 cv2 自带一份同名 `libcrypto.3.dylib`，`_ssl` 绑到它的副本 ⇒ 符号不匹配。
+#   ★ 2026-12-04：Full 已删，Standard spec 的 excludes 已含 `cv2` ⇒ 这个冲突不再存在，
+#   治疗工具 `fix_macos_bundle_openssl.py` 也随之删除。此处仅保留历史说明。
 echo "codesign (ad-hoc): $APP_BUNDLE"
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE" \
@@ -303,7 +303,7 @@ else
   # 排除运行期 logs/（与 RUNTIME-MANIFEST 排除规则一致，同 Linux tar 打包）
   tar -czf "$TAR_ARCHIVE" -C "$BUILD_ROOT/release" --exclude='OmniCrawler/logs' OmniCrawler
   echo "Portable archive: $TAR_ARCHIVE"
-  # P5：macOS tar.gz 回退产物跑容器级深校验（mac 平台弱 Full：不要求 Paddle）
+  # P5：macOS tar.gz 回退产物跑容器级深校验
   "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/gates/check_release_integrity.py" "$PROJECT_ROOT" \
     --portable-tar "$TAR_ARCHIVE" --portable-platform mac --portable-deep \
     || { echo "macOS portable tar.gz 深校验失败" >&2; exit 1; }
