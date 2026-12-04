@@ -135,14 +135,26 @@ class MonitorRule:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MonitorRule:
+        """从持久化字典恢复规则；**时间戳统一成 aware UTC**。
+
+        ★ 2026-12-04 修：这里原来直接用 `datetime.fromisoformat`。QSettings 里的
+        规则是字符串面（旧版本写的、手改的、别的工具写的都可能**不带时区**），
+        解析出来是 naive，而 `check_rule` 第一件事就是
+
+            elapsed = (now - rule.last_checked).total_seconds()
+
+        `now` 是 aware UTC ⇒ TypeError。`check_all` 把每条规则的异常都吞成
+        `status="failed"`，于是**整条监控规则每轮静默失败**，界面上只剩一个
+        「检查失败」，看不出是时间戳少了 `+00:00`。
+
+        与 2026-12-02 修 `add_rule` 的基线恢复路径是同一个判据：**持久化面的
+        时间戳一律先过 `parse_iso_utc`**（naive 按 UTC 解释，与 `utcnow()` 一致）。
+        """
         data = dict(data)
         for key in ("created_at", "last_checked", "last_notified"):
             val = data.get(key)
             if isinstance(val, str):
-                try:
-                    data[key] = datetime.fromisoformat(val)
-                except ValueError:
-                    data[key] = None
+                data[key] = parse_iso_utc(val)
         return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
 
 

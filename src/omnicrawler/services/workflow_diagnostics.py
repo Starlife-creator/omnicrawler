@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
 from typing import Any
 
 from ..core.config import AppConfig
+from ..core.utils import parse_iso_utc
 from ..templates.capture import config_digest
 
 
@@ -122,10 +122,17 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
         digest = json.loads(setup[0]).get("config_sha256") if setup else None
         duration = None
         if row["finished_at"]:
-            try:
-                duration = (datetime.fromisoformat(row["finished_at"]) - datetime.fromisoformat(row["started_at"])).total_seconds()
-            except ValueError:
-                pass
+            # ★ 2026-12-04 修：这里原来直接 `fromisoformat` 两个列再相减。
+            #   `runs.started_at` / `finished_at` 是 SQLite 里的**持久化面**——
+            #   旧版本、迁移、手工修库都可能留下**不带时区**的值。两个值只要一个
+            #   naive、一个 aware 就抛 TypeError，而这里只接 ValueError ⇒ 异常会
+            #   冲出 `describe()`（外层只接 sqlite3.Error），把整个诊断面板变成
+            #   一次崩溃。判据与 `change_detector` / `record_notification_policy`
+            #   同源：持久化时间戳先过 `parse_iso_utc`（naive 按 UTC 解释）。
+            started = parse_iso_utc(row["started_at"])
+            finished = parse_iso_utc(row["finished_at"])
+            if started is not None and finished is not None:
+                duration = (finished - started).total_seconds()
         return {"state": "observed", "run_id": identity, "status": row["status"],
                 "started_at": row["started_at"], "finished_at": row["finished_at"], "duration_seconds": duration,
                 "config_match": "unknown" if not digest else "matching" if digest == config_digest(config) else "stale",

@@ -158,3 +158,64 @@ def test_legacy_baseline_without_last_notified_key_is_accepted(tmp_path: Path) -
     same_rule.rule_id = rule.rule_id
     restored.add_rule(same_rule)  # 不抛 ⇒ 通过
     assert same_rule.last_notified is None
+
+# ── ★ 2026-12-04：规则本身的时间戳（与上面的「基线里的时间戳」是两回事） ──
+
+def test_from_dict_normalises_naive_rule_timestamps(tmp_path: Path) -> None:
+    """★★ 规则 JSON 里的 `last_checked` / `last_notified` / `created_at` 都必须读成 aware。
+
+    旧实现直接 `datetime.fromisoformat`：QSettings 里的规则是字符串面（旧版本写的、
+    手改的、别的工具写的都可能不带时区），解析成 naive ⇒ `check_rule` 第一句
+    `(now - rule.last_checked)` 抛 TypeError；而 `check_all` 把每条规则的异常都吞成
+    `status="failed"`，于是**整条规则每轮静默失败**，界面上只有一个「检查失败」。
+
+    判据不是「有没有 except」，而是**读出来的值必须能直接与 `now(UTC)` 相减**。
+    """
+    from omnicrawler.scheduling.change_detector import MonitorRule
+
+    raw = {
+        "url": "https://example.test/page",
+        "name": "naive",
+        "rule_id": "naive01",
+        "check_interval": 3600,
+        "created_at": "2026-12-01T10:00:00",
+        "last_checked": "2026-12-01T10:00:00",
+        "last_notified": "2026-11-30T10:00:00",
+    }
+    rule = MonitorRule.from_dict(raw)
+
+    for name in ("created_at", "last_checked", "last_notified"):
+        value = getattr(rule, name)
+        assert value is not None, name
+        assert value.tzinfo is not None, f"{name} 仍是 naive"
+        # 核心断言：能与 aware now 相减（旧实现正是在这里抛 TypeError）。
+        assert isinstance((datetime.now(UTC) - value).total_seconds(), float)
+
+
+def test_from_dict_uses_the_shared_iso_helper() -> None:
+    """★ 装配守卫：`from_dict` 必须走 `parse_iso_utc`，不得退回 `datetime.fromisoformat`。
+
+    只测行为不够 —— 上面那条喂 aware 值时同样绿。这条钉住**用哪个 helper**，
+    改回去立刻红（与 2026-12-02 那批守卫同一判据）。
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    from omnicrawler.scheduling.change_detector import MonitorRule
+
+    source = textwrap.dedent(inspect.getsource(MonitorRule.from_dict))
+    tree = ast.parse(source)
+
+    calls = {
+        ast.unparse(node.func)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+    }
+    assert "parse_iso_utc" in calls, f"from_dict 没调 parse_iso_utc，实际调用: {sorted(calls)}"
+    # ★ 必须看 AST，不能看源码文本：函数 docstring 里就写着
+    #   「不能直接 datetime.fromisoformat」—— 按文本判会**恒红**，
+    #   而按文本判「包含 parse_iso_utc」又会**恒绿**（注释里也有）。
+    #   2026-12-04 第一版就是这么写的，装回缺口后仍然……红得毫无信息量。
+    assert "datetime.fromisoformat" not in calls
+

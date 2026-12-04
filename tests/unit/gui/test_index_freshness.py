@@ -115,6 +115,29 @@ def test_parse_returns_zero_for_garbage() -> None:
     assert parse_generated_at(None) == 0.0
 
 
+def test_naive_generated_at_is_read_as_utc_not_local() -> None:
+    """★★ 不带时区的 `generated_at` 必须按 **UTC** 解释，不能按本机时区。
+
+    实测（2026-12-04）：第三方市场仓（用户自己配的镜像）的 catalog 不一定带时区。
+    `datetime.timestamp()` 对 naive 值按**本地时区**解释 ⇒ UTC+8 的机器上，
+    「索引已 N 小时未更新」会系统性偏 8 小时：刚更新的索引可能被判成 stale，
+    真正过期的可能被判成 fresh，而且**不报任何错**。
+
+    判据：同一个墙上时间，带 `Z` 与不带时区必须解析成**同一个 epoch**。
+    """
+    with_z = parse_generated_at("2026-11-18T16:28:59Z")
+    naive = parse_generated_at("2026-11-18T16:28:59")
+    assert naive == with_z, f"naive 被按本地时区解释：{naive} != {with_z}"
+    assert naive > 0
+
+
+def test_naive_generated_at_is_not_mistaken_for_stale() -> None:
+    """★ 用户可见后果：naive 的「刚更新」索引不能被算成过期。"""
+    naive_recent = datetime.fromtimestamp(_NOW - 3600, UTC).replace(tzinfo=None).isoformat()
+    state, note = index_freshness(naive_recent, now=_NOW)
+    assert state == "fresh", f"1 小时前的 naive 时间戳被判成 {state}（{note}）"
+
+
 def test_freshness_of_sources_skips_failed() -> None:
     """失败源不参与新鲜度——它们已有 error 说明。"""
     aggregated = {

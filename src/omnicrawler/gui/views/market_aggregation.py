@@ -27,6 +27,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from ...core.utils import parse_iso_utc
 from ...i18n import _
 
 
@@ -148,18 +149,19 @@ AGING_AFTER_SECONDS = 12 * 3600
 
 
 def parse_generated_at(value: Any) -> float:
-    """把 catalog 的 `generated_at` 解析成 epoch 秒；无法解析返回 0。"""
-    text = str(value or "").strip()
-    if not text:
-        return 0.0
-    try:
-        from datetime import datetime
+    """把 catalog 的 `generated_at` 解析成 epoch 秒；无法解析返回 0。
 
-        # catalog 用 ISO 8601 带时区（如 2026-11-18T16:28:59+00:00）
-        normalized = text.replace("Z", "+00:00")
-        return datetime.fromisoformat(normalized).timestamp()
-    except (ValueError, TypeError):
+    ★ 2026-12-04 修：这里原来直接 `fromisoformat`. catalog 可能来自**第三方市场仓**
+    （用户自己配的镜像），它的 `generated_at` 不一定带时区。不带时区时
+    `datetime.timestamp()` 会按**本机本地时区**解释 —— 一个 UTC+8 的用户看到的
+    「索引已 N 小时未更新」会系统性地偏 8 小时（可能把刚更新的索引判成 stale，
+    也可能把一个真正过期的索引判成 fresh），而且**不会报任何错**。
+    与全仓其它持久化时间的判据一致：naive 按 UTC 解释（`parse_iso_utc`）。
+    """
+    parsed = parse_iso_utc(value)
+    if parsed is None:
         return 0.0
+    return parsed.timestamp()
 
 
 def index_freshness(

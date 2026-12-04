@@ -92,6 +92,46 @@ def test_watched_boolean_to_zero_change_is_retained_and_notified(tmp_path):
         assert type(notice["details"]["after"]["price"]) is int
 
 
+def test_naive_last_enqueued_at_does_not_break_the_observation(tmp_path):
+    """★★ 持久化面里**不带时区**的 `last_enqueued_at` 不能把整条记录写入打断。
+
+    实测（2026-12-04）：把 stage_checkpoints 里的 `last_enqueued_at` 改成
+    `2026-12-04T09:59:00`（模拟旧版本 / 手改 / 外部工具写的值），下一次观测直接
+
+        TypeError: can't subtract offset-naive and offset-aware datetimes
+
+    而这一行没有 try/except ⇒ 异常打断 `track_semantic_changes` 的事务：
+    用户看到的是「这一轮抓到的记录没进库」，不是「时间戳格式不对」。
+    `change_detector` 的基线恢复 2026-12-02 已经修过同一形态，这里是遗漏的那一处。
+    """
+    policy = {"cooldown_seconds": 60}
+    path = tmp_path / "state.sqlite3"
+    with StateStore(path) as store:
+        _observe(store, 100, policy)
+        _observe(store, 80, policy)
+        rows = store.rows(
+            "SELECT run_id,idempotency_key,payload_json FROM stage_checkpoints "
+            "WHERE stage='record_notification_policy'"
+        )
+        touched = 0
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if payload.get("last_enqueued_at"):
+                payload["last_enqueued_at"] = payload["last_enqueued_at"].replace("+00:00", "").replace(".000000", "")
+                store.conn.execute(
+                    "UPDATE stage_checkpoints SET payload_json=? WHERE run_id=? AND idempotency_key=? "
+                    "AND stage='record_notification_policy'",
+                    (json.dumps(payload), row["run_id"], row["idempotency_key"]),
+                )
+                touched += 1
+        store.conn.commit()
+        assert touched, "用例前提不成立：没有任何带 last_enqueued_at 的检查点"
+
+        # 旧实现在这里抛 TypeError；修好后必须正常落一条观测。
+        _observe(store, 70, policy)
+        assert len(store.rows("SELECT * FROM entity_observations")) == 3
+
+
 def test_confirmation_uses_same_numeric_semantics_as_changes(tmp_path):
     policy = {"confirmations": 2}
     with StateStore(tmp_path / "state.sqlite3") as store:

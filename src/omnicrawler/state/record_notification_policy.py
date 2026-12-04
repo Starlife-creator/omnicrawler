@@ -4,11 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from datetime import datetime
 from typing import Any
 
 from ..core.models import ExtractedRecord
-from ..core.utils import json_text
+from ..core.utils import json_text, parse_iso_utc
 from ..quality.business_events import mapped_events
 from ..quality.notification_rules import threshold_reason, validate_policy
 from ..quality.semantic_changes import (
@@ -74,8 +73,16 @@ def evaluate_policy(connection: sqlite3.Connection, run_id: str, record: Extract
     if not reason and state["candidate_count"] < policy.get("confirmations", 1):
         reason = "awaiting_confirmation"
     if not reason and state["last_enqueued_at"] is not None:
-        elapsed = (datetime.fromisoformat(now) - datetime.fromisoformat(state["last_enqueued_at"])).total_seconds()
-        if elapsed < policy.get("cooldown_seconds", 0):
+        # ★ 2026-12-04 修：`last_enqueued_at` 来自 stage_checkpoints 的 payload_json，
+        #   是**持久化面**（旧版本 / 手改 / 外部工具都可能写成不带时区）。直接
+        #   `fromisoformat` 得 naive，与本行的 aware `now` 相减抛 TypeError ——
+        #   而这一行没有 try/except，异常会打断整条记录写入事务：用户看到的是
+        #   「这一轮抓到的记录没进库」，而不是「时间戳格式不对」。
+        #   与 `change_detector` 的基线恢复同一判据：持久化时间戳先过 parse_iso_utc。
+        previous_at = parse_iso_utc(state["last_enqueued_at"])
+        current_at = parse_iso_utc(now)
+        elapsed = None if previous_at is None or current_at is None else (current_at - previous_at).total_seconds()
+        if elapsed is not None and elapsed < policy.get("cooldown_seconds", 0):
             reason = "cooldown"
     if not reason:
         state["baseline"] = record.data

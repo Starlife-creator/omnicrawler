@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 
 import pytest
@@ -157,6 +158,46 @@ def test_acl_protected_dir_is_skipped_not_failed(tmp_path: Path, monkeypatch) ->
     assert (root / ".tmp").exists(), "被测对象不该真的被删"
 
 
+def test_reclaimed_bytes_exclude_skipped_entries(tmp_path: Path, monkeypatch, capsys) -> None:
+    """★★ 报出来的回收量必须是**真删掉的**字节，不能把跳过的也算进去。
+
+    实测（2026-12-04）：原实现打印 `_human(total)` —— `total` 是**所有待删条目**的
+    大小之和，被 ACL 跳过、仍留在盘上的目录也在里面。于是
+
+        [OK] 已清理 N 项，回收 568 MB
+
+    而实际一个字节都没少。用户下一次清理时会照着这个数字估可用空间。
+    """
+    module = _load()
+    root = _workspace(tmp_path, ".tmp|temp|yes|a\n.stuck|temp|yes|b\n")
+    (root / ".tmp").mkdir()
+    (root / ".tmp" / "a.bin").write_bytes(b"x" * 1000)
+    (root / ".stuck").mkdir()
+    (root / ".stuck" / "b.bin").write_bytes(b"x" * 5000)
+
+    original_remove = module._remove
+
+    def half_refuse(path: Path) -> None:
+        if path.name == ".stuck":
+            raise PermissionError(13, "Access is denied")
+        original_remove(path)
+
+    monkeypatch.setattr(module, "_remove", half_refuse)
+    assert module.main(["--root", str(root), "--apply"]) == 0
+
+    out = capsys.readouterr().out
+    assert not (root / ".tmp").exists()
+    assert (root / ".stuck").exists()
+    summary = [line for line in out.splitlines() if "已清理" in line]
+    assert summary, out
+    # ★ 判据放在**汇总行**上：不得出现 KB 量级（真删的只有 1000 B）。
+    #   第一版写的是「不得出现 6.0 KB」—— 而 6000 B 会被 `_human` 格式化成
+    #   **5.9 KB**，于是装回缺口后照样绿（反向断言当场抓到）。守卫要按**量级**判，
+    #   不要猜格式化后的具体数字。
+    assert "KB" not in summary[0], summary[0]
+    assert "1000 B" in summary[0], summary[0]
+
+
 def test_file_permission_error_still_fails(tmp_path: Path, monkeypatch) -> None:
     """★ 反向对照：**文件**上的 PermissionError 仍必须判红。
 
@@ -227,7 +268,19 @@ def test_size_of_uses_os_walk_so_unreadable_dirs_are_detected(tmp_path: Path, mo
         if onerror is not None:
             onerror(PermissionError(13, "Access is denied"))
 
-    monkeypatch.setattr(module.os, "walk", fake_walk)
+    # ★ 只替换**本工具的遍历入口**（`module._WALK`），不要替换全局 `os.walk`：
+    #   `shutil.rmtree` 内部也调 `os.walk(topdown=...)`，换掉全局会让本轮测试的
+    #> teardown（`remove_work_dir`）拿到这个不认 `topdown` 的假实现，
+    #> 于是全量套件报 1 个 `TypeError: got an unexpected keyword argument 'topdown'`
+    #> 的「ERROR at teardown」—— 与被测对象毫无关系（2026-12-04 实测）。
+    original_walk = os.walk
+    monkeypatch.setattr(module, "_WALK", fake_walk)
+
+    # ★ 反向对照：标准库的 `os.walk` 必须**原样未动**。守卫被写成
+    #   `monkeypatch.setattr(module.os, "walk", ...)` 时，`shutil.rmtree`（测试收尾
+    #   删 `work/`）会拿到这个不认 `topdown` 的假实现 ⇒ 全量套件报
+    #   「ERROR at teardown」。这条断言让「污染进程级标准库」当场变红。
+    assert os.walk is original_walk, "测试不得替换全局 os.walk（会污染 shutil.rmtree）"
 
     assert module._size_of(target) is None, (
         "子目录读不到时必须返 None（未知），不能只算能看见的那一部分"
