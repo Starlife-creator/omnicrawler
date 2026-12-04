@@ -119,10 +119,16 @@ def test_artifact_contract_connects_builders_to_finalizer() -> None:
 
 
 def test_windows_build_refreshes_verified_asset_caches() -> None:
+    """浏览器缓存回写必须走已校验的同步函数。
+
+    ★ 2026-12-04：Full Edition 构建路径已删，`$runtimeRoot` 与它的缓存回写也一并消失。
+    剩下的只有浏览器一条 —— 它是 Standard 也需要的（便携包内置 Chromium）。
+    """
     script = (PROJECT_ROOT / "build_windows.ps1").read_text(encoding="utf-8")
     assert "function Sync-VerifiedTreeToCache" in script
     assert "Sync-VerifiedTreeToCache $browsersRoot $BrowserCachePath 'Browser'" in script
-    assert "Sync-VerifiedTreeToCache $runtimeRoot $RuntimeCachePath 'Runtime asset'" in script
+    # ★ 反向：不得再出现已删的 runtime 缓存回写
+    assert "$runtimeRoot" not in script, "runtime 缓存回写应随 Full 一起删除"
     assert '$backup = "$resolvedDestination.backup"' in script
     assert "Move-Item -LiteralPath $resolvedDestination -Destination $backup" in script
     assert "Move-Item -LiteralPath $backup -Destination $resolvedDestination" in script

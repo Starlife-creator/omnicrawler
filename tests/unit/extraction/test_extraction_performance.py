@@ -57,12 +57,26 @@ def test_large_list_page_analysis_stays_within_budget() -> None:
     ★ 阈值刻意宽松到「机器慢 5 倍也不会红」——它守的是**数量级**，不是毫秒数。
       实测改前 178 ms、改后 59 ms；预算 1200 ms 给足余量。
     """
+    # ★★ 2026-12-04（CI 实测）：单次计时在共享 runner 上会被噪声击中 ——
+    #   Windows runner 实测一次 1323 ms（超预算），而同一代码本机 best-of-3 仅 54 ms；
+    #   同一 PR 的 ubuntu 与 macos 均**通过**。那不是回归，是「一次计时碰上 runner 卡顿」。
+    #
+    #   改为 **best-of-3**：取三次里最快的一次。这不削弱守卫 ——
+    #   它守的是「重复做 N 遍」形态，那种回归会让**每一次**都超预算，best-of-3 必然红；
+    #   而「一次卡顿」不再误报。
     html = _fixture("scrapethissite_simple.html")
-    started = time.perf_counter()
-    analysis = analyze_page(html, "https://www.scrapethissite.com/pages/simple/")
-    elapsed_ms = (time.perf_counter() - started) * 1000
-    assert analysis.fields, "分析没产出字段 —— 先确认功能没坏，再谈性能"
-    assert elapsed_ms < _BUDGET_MS, f"分析耗时 {elapsed_ms:.0f} ms，超过预算 {_BUDGET_MS} ms"
+    analysis = None
+    best_ms = float("inf")
+    for _ in range(3):
+        started = time.perf_counter()
+        analysis = analyze_page(html, "https://www.scrapethissite.com/pages/simple/")
+        best_ms = min(best_ms, (time.perf_counter() - started) * 1000)
+    assert analysis is not None and analysis.fields, (
+        "分析没产出字段 —— 先确认功能没坏，再谈性能"
+    )
+    assert best_ms < _BUDGET_MS, (
+        f"分析耗时 {best_ms:.0f} ms（best-of-3），超过预算 {_BUDGET_MS} ms"
+    )
 
 
 def test_field_tables_are_unchanged_by_the_speedups() -> None:
