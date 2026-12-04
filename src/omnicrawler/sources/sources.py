@@ -15,8 +15,10 @@ import io
 import json
 import logging
 import random
+import re
 import urllib.parse
 import zlib
+from collections.abc import Mapping
 from typing import Any
 from xml.etree.ElementTree import ParseError
 
@@ -54,8 +56,18 @@ class GenericSource:
         self.kind = config.source_kind
 
     def requires_discovery_body(self, request: CrawlRequest) -> bool:
-        """Cursor continuation must be read every cycle, including without raw archives."""
-        return request.kind != "asset" and bool(self.source.get("pagination", {}).get("next_path"))
+        """翻页依据必须每轮都读到，**包括没有原始归档时**。
+
+        ★ 2026-12-04：补上 `link-header`。它的依据是**响应头**，而 `FetchResult.headers`
+        在不归档响应的路径上同样可用 —— 漏掉这一支会让「只有响应头给下一页」的接口
+        每轮都拿不到 Link 头，表现与「翻页配置没写」完全一样（抓一页就"成功"）。
+        """
+        if request.kind == "asset":
+            return False
+        pagination = self.source.get("pagination", {})
+        if _is_link_header_pagination(pagination):
+            return True
+        return bool(pagination.get("next_path"))
 
     def seed(self) -> list[CrawlRequest]:
         if self.kind == "file" and self.source.get("local_files") is not None:
@@ -251,8 +263,70 @@ class GenericSource:
                 ))
         return requests
 
+    def _discover_link_header_next(self, request_result: FetchResult, pagination: Mapping[str, Any]) -> list[CrawlRequest]:
+        """`type: link-header`：按响应头 `Link: <...>; rel="next"` 生成下一页请求。
+
+        ## 为什么这条通道值得单独存在
+
+        GitHub / GitLab / EuropePMC / Elasticsearch 等大量 REST API 的分页链接**只在响应头**里。
+        此前本项目只有两条路：猜页码上限（`type: page`, `end: 10` —— 猜少了丢数据、
+        猜多了打空页），或从 JSON 体里找游标字段（`next_path`）。两者都拿不到 Link 头，
+        于是这类接口**只能抓第一页**，而运行会成功 —— 用户看到的是"采集完成"。
+
+        ## 判据（与游标通道逐条对齐，不另立一套）
+
+        1. **只认配置里声明的 rel**（缺省 `next`），不从页面/正文里找；
+        2. **必须是绝对 http(s) 地址**：相对地址按 `result.final_url` 补全，补不出即停；
+        3. **重复地址判停并报错**（`repeated_continuation`）：服务端给回已访问过的下一页，
+           说明循环了 —— 静默停会让"少了几页"看起来像"本来就只有这些"；
+        4. **历史长度上限**与游标通道一致（2000），防无界内存；
+        5. 诊断写进 `pagination_diagnostic`，与游标通道同一个键名，诊断面板无需分叉。
+        """
+        diagnostic: dict[str, Any] = {
+            "pagination_kind": "link-header",
+            "pages_seen": request_result.request.depth + 1,
+        }
+        request_result.meta["pagination_diagnostic"] = diagnostic
+        rel = str(pagination.get("rel") or "next").strip().lower()
+        header_value = _header_value(request_result.headers, "link")
+        diagnostic["link_rel"] = rel
+        if not header_value:
+            diagnostic["stop_reason"] = "no_link_header"
+            return []
+        relations = _parse_link_header(header_value)
+        target = relations.get(rel, "")
+        if not target:
+            # ★ 与「没有下一页」是同一条判据：Link 头存在但没有声明的 rel ⇒ 遍历结束。
+            diagnostic["stop_reason"] = "no_matching_rel"
+            return []
+        url = canonicalize_url(request_result.final_url, target)
+        if not url:
+            diagnostic["stop_reason"] = "invalid_next_url"
+            raise ValueError(f"Link 头的 rel={rel} 不是可用的 http(s) 地址: {target!r}")
+        child = CrawlRequest(
+            url, method=request_result.request.method, headers=dict(request_result.request.headers),
+            body=request_result.request.body, kind=request_result.request.kind,
+            render=request_result.request.render, priority=request_result.request.priority,
+            depth=request_result.request.depth + 1, parent_url=request_result.final_url,
+            meta={**request_result.request.meta, "_api_pagination_generated": True},
+        )
+        seen = list(request_result.request.meta.get("_api_pagination_seen", []))
+        if request_result.request.fingerprint not in seen:
+            seen.append(request_result.request.fingerprint)
+        if child.fingerprint in seen:
+            diagnostic["stop_reason"] = "repeated_continuation"
+            raise ValueError("Link 头返回了已访问过的下一页；不能确认已完整遍历")
+        if len(seen) >= 2000:
+            diagnostic["stop_reason"] = "pagination_history_limit"
+            raise ValueError("分页跟踪达到上限；不能确认已完整遍历")
+        child.meta["_api_pagination_seen"] = seen
+        diagnostic["stop_reason"] = "next_request_generated"
+        return [child]
+
     def _discover_api_next(self, result: FetchResult) -> list[CrawlRequest]:
         pagination = self.source.get("pagination", {})
+        if _is_link_header_pagination(pagination):
+            return self._discover_link_header_next(result, pagination)
         next_path = pagination.get("next_path")
         if not next_path:
             return []
@@ -298,6 +372,55 @@ class GenericSource:
         child.meta["_api_pagination_seen"] = seen
         diagnostic["stop_reason"] = "next_request_generated"
         return [child]
+
+
+#: HTTP `Link` 头里的一个关系段：`<url>; rel="next"`（RFC 8288 的常见形态）。
+#:
+#: 刻意**不用** `urllib.request.parse_header_links`：那个函数在**整头**上有
+#: 未闭合尖括号 / 多余分号时会直接抛 ValueError，而 Link 头来自**不可信响应**。
+#: 这里的判据是「能认出几段就用几段」，认不出的一律跳过 —— 与
+#: `discover_links` 对畸形 href 的态度一致：一条坏链接不该让整轮采集失败。
+_LINK_SEGMENT_RE = re.compile(r"<([^<>]*)>\s*((?:;[^,;]*)*)")
+
+
+def _parse_link_header(value: str) -> dict[str, str]:
+    """把 `Link` 头解析成 {rel: url}。**只保留首个**同名 rel（后者覆盖前者是错的）。"""
+    relations: dict[str, str] = {}
+    for match in _LINK_SEGMENT_RE.finditer(value or ""):
+        target, params = match.group(1).strip(), match.group(2)
+        rel = ""
+        rel_match = re.search(r'rel\s*=\s*"?([^";]+)"?', params, flags=re.I)
+        if rel_match:
+            rel = rel_match.group(1).strip().lower()
+        if not target or not rel:
+            continue
+        # 一个 Link 段可以带多个 rel（空格分隔，如 rel="next last"）：每个都记上。
+        for name in rel.split():
+            relations.setdefault(name, target)
+    return relations
+
+
+def _header_value(headers: Any, name: str) -> str:
+    """按名字取响应头（大小写不敏感）。缺失返回空串。"""
+    if not isinstance(headers, Mapping):
+        return ""
+    wanted = name.strip().lower()
+    for key, value in headers.items():
+        if str(key).strip().lower() == wanted:
+            return str(value or "")
+    return ""
+
+
+def _is_link_header_pagination(pagination: Any) -> bool:
+    """该分页配置是否按响应头 `Link: rel="next"` 翻页。
+
+    判定只看**显式声明**：`type` 是 `link-header` / `link` / `link_header`。
+    ★ 不按「有没有 Link 头」动态判定 —— 那会让同一份配置在不同站点上行为不同，
+    而分页语义必须是配置说了算（否则"少抓了几页"永远无法复现）。
+    """
+    if not isinstance(pagination, Mapping):
+        return False
+    return str(pagination.get("type") or "").strip().lower() in {"link-header", "link", "link_header"}
 
 
 #: sitemap 允许的最大解压体积。sitemaps.org 规定单文件解压后不超过 50 MB；

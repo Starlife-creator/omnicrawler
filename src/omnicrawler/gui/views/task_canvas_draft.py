@@ -61,6 +61,8 @@ def _pagination_field_label(name: str) -> str:
             # 不是 POST 时该设置会被忽略，页码改走 URL query。
             "location": "参数位置（仅 POST 生效）",
             "next_path": "下一页字段（JSONPath）",
+            # ★ 2026-12-04：响应头分页只需选择「跟哪个 rel」，没有页码也不猜字段。
+            "rel": "Link 头里的关系（缺省 next）",
         }.get(name, name)
     )
 
@@ -74,13 +76,20 @@ def _pagination_field_placeholder(name: str) -> str:
             "end": "1",
             "step": "1；偏移式接口填每页条数",
             "next_path": "$.next",
+            "rel": "next",
         }.get(name, "")
     )
 
 
 def _pagination_shape_label(key: str) -> str:
     """分页方式下拉的文案（形状 key 来自契约）。"""
-    return _({"page": "按页码 / 偏移", "cursor": "按游标 / 下一页值"}.get(key, key))
+    return _(
+        {
+            "page": "按页码 / 偏移",
+            "cursor": "按游标 / 下一页值",
+            "link-header": "按响应头 Link（rel=next）",
+        }.get(key, key)
+    )
 #: 下拉里代表"形状未知、原样保留"的哨兵值（插件可自带 type）。
 _PAGINATION_KEEP = "__keep__"
 

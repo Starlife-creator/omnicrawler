@@ -27,7 +27,12 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `kind`：`static_html`、`crawl`、`focused`、`incremental`、`url_list`、`rest`、`graphql`、`form`、`sitemap`、`feed`、`browser`、`file`、`media`、`websocket`、`sse`、`long_poll`、`redis`、`scrapy`，或插件注册名称。
 - `seeds`：URL 字符串，或含 `url/method/headers/payload/render/kind` 的对象。
 - `method/headers/params/payload/content_type`：API 或表单请求参数。
-- `pagination`：页码型使用 `type: page`、`parameter/start/end`；服务端 next URL 使用 `next_path`。
+- `pagination`：页码型使用 `type: page`、`parameter/start/end`；服务端 next URL 使用 `next_path`；
+  **响应头型**使用 `type: link-header`（可选 `rel`，缺省 `next`）—— 直接从
+  `Link: <...>; rel="next"` 取下一页地址，不猜页码、不找字段（GitHub / GitLab /
+  EuropePMC / Elasticsearch 等只给响应头的接口只能这样翻页）。
+  ★ 两种来源**互斥**：`type: link-header` 时再写 `next_path` 会被校验拒绝 ——
+  否则 JSON 里那个字段会变成「看起来生效、实际被忽略」的死键。
   ★ **`location`（`query` ／ `body`，缺省 `query`）** 是分页参数**发到哪里**。
   **真实前置＝该种子请求的 `method` 为 `POST`**（`sources.py` 的判断是
   `template.method == "POST" and pagination.get("location") == "body"`）：不是 POST 时这一支

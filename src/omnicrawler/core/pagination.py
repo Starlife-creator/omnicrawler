@@ -86,8 +86,26 @@ CURSOR_SHAPE = PaginationShape(
     ),
 )
 
+#: HTTP `Link: <...>; rel="next"` 式：**下一页地址由响应头给出**，不需要猜页码或字段路径。
+#:
+#: ★ 2026-12-04 新增。这是 HTTP 标准载体（RFC 8288），GitHub / GitLab / EuropePMC /
+#:   Elasticsearch / 大量 REST API 都用它翻页；此前本项目只能「猜页码上限」或
+#:   「从 JSON 里找一个游标字段」，遇到只给响应头的接口就**只能抓第一页**，
+#:   而运行会**成功** —— 产物看起来正常，实际少了一大半数据。
+#:
+#: 为什么单独成形状而不是复用游标：游标的语义是「同一个查询参数的下一个状态」，
+#: 而这里是「服务端给出完整 URL」。把两者混成一处会让 `parameter` 变成有时必填、
+#: 有时必须为空，正是本模块要消灭的那类歧义。
+LINK_HEADER_SHAPE = PaginationShape(
+    key="link-header",
+    aliases=("link", "link_header"),
+    fields=(
+        PaginationField("rel", TEXT, default="next"),
+    ),
+)
+
 #: 全部已知形状（顺序即 GUI 下拉里的顺序）。
-SHAPES: tuple[PaginationShape, ...] = (PAGE_SHAPE, CURSOR_SHAPE)
+SHAPES: tuple[PaginationShape, ...] = (PAGE_SHAPE, CURSOR_SHAPE, LINK_HEADER_SHAPE)
 
 #: 由契约管理的字段名集合：GUI 用它判断"哪些键归表单所有"，写回时清理另一形状的残留。
 FIELD_NAMES: frozenset[str] = frozenset(field.name for shape in SHAPES for field in shape.fields)
@@ -160,6 +178,18 @@ def validate_pagination(pagination: Any) -> list[str]:
         location = str(pagination.get("location") or "query").strip()
         if location not in {"query", "body"}:
             errors.append("source.pagination.location只能是query或body")
+        return errors
+
+    if shape is LINK_HEADER_SHAPE:
+        # ★ 2026-12-04：`type: link-header` 与 `next_path` 是**互斥**的两种来源。
+        #   同时给会让人分不清「到底听谁的」——运行期只会读响应头，JSON 里的那个字段
+        #   会变成一条**看起来生效、实际被忽略**的配置。
+        if not str(pagination.get("rel") or "next").strip():
+            errors.append("source.pagination.rel不能为空（Link 头里要跟哪个关系，缺省 next）")
+        if str(pagination.get("next_path") or "").strip():
+            errors.append(
+                "source.pagination.type=link-header 时不要再给 next_path（下一页地址由响应头给出）"
+            )
         return errors
 
     if not str(pagination.get("next_path") or "").strip():

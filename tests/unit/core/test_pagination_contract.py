@@ -28,6 +28,7 @@ from omnicrawler.core.models import CrawlRequest, FetchResult
 from omnicrawler.core.pagination import (
     CURSOR_SHAPE,
     FIELD_NAMES,
+    LINK_HEADER_SHAPE,
     PAGE_SHAPE,
     SHAPES,
     detect_shape,
@@ -63,11 +64,13 @@ def _config(tmp_path: Path, source: dict) -> object:
 
 
 def test_declared_shapes_cover_page_and_cursor() -> None:
-    assert {shape.key for shape in SHAPES} == {"page", "cursor"}
+    assert {shape.key for shape in SHAPES} == {"page", "cursor", "link-header"}
     # `next` 与 `cursor` 是同一形状的两种写法（引擎对二者的处理完全相同）。
     assert shape_for_type("next") is CURSOR_SHAPE
     assert shape_for_type("cursor") is CURSOR_SHAPE
     assert shape_for_type("page") is PAGE_SHAPE
+    assert shape_for_type("link") is LINK_HEADER_SHAPE
+    assert shape_for_type("link_header") is LINK_HEADER_SHAPE
     # 未知取值必须返回 None：插件自带的形状不能被核心改写。
     assert shape_for_type("scroll") is None
     assert shape_for_type(None) is None
