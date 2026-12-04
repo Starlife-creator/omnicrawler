@@ -131,3 +131,46 @@ def test_real_manifest_protects_recover_tmp() -> None:
     assert "OmniCrawler" not in names
     assert "memory" not in names
     assert "user-test-runs" not in names
+
+
+def test_acl_protected_dir_is_skipped_not_failed(tmp_path: Path, monkeypatch) -> None:
+    """★★ 受 ACL 保护的目录归入 `[SKIP]`，**不判红**。
+
+    实测（2026-12-04）：工作区根上有 `Everyone:(CI)(DENY)(DC)`，于是部分**历史**目录
+    `rmtree` 得 `PermissionError` —— 而新建的同名目录却删得掉。
+
+    ★ 那是**环境边界**，不是工具故障。报 `[FAIL]` 会让人以为工具坏了，
+    于是去 `takeown` / 提权 —— 为了删 0 字节空壳而扩大权限，风险远大于收益。
+    """
+    module = _load()
+    root = _workspace(tmp_path, ".tmp|temp|yes|临时")
+    (root / ".tmp").mkdir()
+    (root / ".tmp" / "a.bin").write_bytes(b"x")
+
+    def refuse(_path):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(module, "_remove", refuse)
+    code = module.main(["--root", str(root), "--apply"])
+
+    assert code == 0, "ACL 保护不应被判成失败"
+    assert (root / ".tmp").exists(), "被测对象不该真的被删"
+
+
+def test_file_permission_error_still_fails(tmp_path: Path, monkeypatch) -> None:
+    """★ 反向对照：**文件**上的 PermissionError 仍必须判红。
+
+    上一条把「目录 + PermissionError」归为 skip。若不加区分，
+    真正的权限问题会被一并吃掉 —— 那就把守卫变成了遮羞布。
+    """
+    module = _load()
+    root = _workspace(tmp_path, ".tmp|temp|yes|临时")
+    target = root / ".tmp"
+    target.write_bytes(b"x")  # 文件，不是目录
+
+    def refuse(_path):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(module, "_remove", refuse)
+    code = module.main(["--root", str(root), "--apply"])
+    assert code != 0, "文件上的权限错误必须判红"
