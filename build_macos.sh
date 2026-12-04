@@ -289,7 +289,8 @@ done
 
 # ---- 打包 dmg（失败回退 tar.gz） ----------------------------------------------
 mkdir -p "$RELEASE_OUTPUT"
-DMG_ARCHIVE="$RELEASE_OUTPUT/OmniCrawler-$APP_VERSION-macOS-Portable-$EDITION.dmg"
+# ★ 2026-12-04：Full 已删，只剩一个 edition ⇒ 文件名不再带 `-Standard`。
+DMG_ARCHIVE="$RELEASE_OUTPUT/OmniCrawler-$APP_VERSION-macOS-Portable.dmg"
 # -srcfolder 指向父目录，使 dmg 卷内含 OmniCrawler/ 顶层文件夹（与 Windows zip /
 # Linux tar.gz 的顶层 OmniCrawler/ 对齐）；tar.gz 回退同理。
 if hdiutil create -volname "OmniCrawler" -srcfolder "$BUILD_ROOT/release" \
@@ -299,7 +300,7 @@ if hdiutil create -volname "OmniCrawler" -srcfolder "$BUILD_ROOT/release" \
   [[ -s "$DMG_ARCHIVE" ]] || { echo "dmg 产物为空" >&2; exit 1; }
 else
   echo "[WARN] hdiutil 失败，回退 tar.gz"
-  TAR_ARCHIVE="$RELEASE_OUTPUT/OmniCrawler-$APP_VERSION-macOS-Portable-$EDITION.tar.gz"
+  TAR_ARCHIVE="$RELEASE_OUTPUT/OmniCrawler-$APP_VERSION-macOS-Portable.tar.gz"
   # 排除运行期 logs/（与 RUNTIME-MANIFEST 排除规则一致，同 Linux tar 打包）
   tar -czf "$TAR_ARCHIVE" -C "$BUILD_ROOT/release" --exclude='OmniCrawler/logs' OmniCrawler
   echo "Portable archive: $TAR_ARCHIVE"

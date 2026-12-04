@@ -27,7 +27,7 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 
 ```powershell
 # Windows PowerShell
-Get-FileHash .\OmniCrawler-1.2.0-Windows-Portable-Standard.zip -Algorithm SHA256
+Get-FileHash .\OmniCrawler-1.2.0-Windows-Portable.zip -Algorithm SHA256
 # 与 SHA256SUMS.txt 里对应那行比对
 ```
 
@@ -70,7 +70,7 @@ gpg --verify SHA256SUMS.txt.sig SHA256SUMS.txt
 ### 3. 验证 SLSA 构建来源（不需要导入任何密钥）
 
 ```bash
-gh attestation verify OmniCrawler-1.2.0-Linux-Portable-Standard.tar.xz --owner Starlife-creator
+gh attestation verify OmniCrawler-1.2.0-Linux-Portable.tar.xz --owner Starlife-creator
 ```
 
 这条证明「这个文件确实由本仓库的 GitHub Actions 在指定提交上构建」。

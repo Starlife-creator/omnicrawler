@@ -23,7 +23,7 @@ issue #88 的第一片：把「检查更新」的判据集中到一处，并把�
       "notes": "本版要点……",
       "assets": {
         "windows-standard": {
-          "name": "OmniCrawler-<X.Y.Z>-Windows-Portable-Standard.zip",
+          "name": "OmniCrawler-<X.Y.Z>-Windows-Portable.zip",
           "sha256": "<64 位十六进制>",
           "size": 123456789
         }

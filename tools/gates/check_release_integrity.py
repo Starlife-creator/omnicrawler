@@ -848,7 +848,9 @@ def _check_portable_archive(
     #   "文件名 edition 与声明 edition 一致"这条检查在 Linux 上**静默失效**
     #   （`EDITION.txt` 的校验仍在下方，所以不是漏洞，但是一条哑掉的判据）。
     filename_match = re.search(
-        rf"{platform_label}-Portable-(Standard|Full)\.(zip|tar\.gz|tar\.xz|dmg)$",
+        # ★ 2026-12-04：包名去掉 `-Standard` 后，edition 段变成**可选**。
+        #   同时接受旧名（1.2.7 及以前已发布的资产仍带 Standard）。
+        rf"{platform_label}-Portable(?:-(Standard|Full))?\.(?:zip|tar\.gz|tar\.xz|dmg)$",
         archive_path.name,
         re.IGNORECASE,
     )
@@ -875,9 +877,11 @@ def _check_portable_archive(
                 declared_edition = match.group(1)
             else:
                 errors.append(f"invalid portable edition marker: {edition_text.strip()!r}")
+    # ★ 2026-12-04：包名不再带 edition 段 ⇒ 文件名侧为 None 是**正常**的。
+    #   只要求「声明了什么就必须与声明一致」，不要求必须能从文件名推出来。
     edition = expected_edition or filename_edition or declared_edition
     if edition is None:
-        errors.append("portable edition could not be determined")
+        edition = "Standard"  # 当前唯一 edition；仅用于后续一致性比对，不参与命名
     for source, value in (("filename", filename_edition), ("EDITION.txt", declared_edition)):
         if edition and value and value != edition:
             errors.append(f"portable {source} declares {value}, expected {edition}")

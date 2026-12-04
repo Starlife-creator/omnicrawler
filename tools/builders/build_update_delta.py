@@ -29,7 +29,7 @@
 用法::
 
     python tools/builders/build_update_delta.py \\
-        --payload-archive dist/OmniCrawler-0.15.3-Linux-Portable-Standard.tar.xz \\
+        --payload-archive dist/OmniCrawler-0.15.3-Linux-Portable.tar.xz \\
         --version 0.15.3 --platform linux --edition standard \\
         --baseline-manifest 0.15.2=update-linux-standard.json \\
         --baseline-manifest 0.15.1=update-linux-standard.json \\

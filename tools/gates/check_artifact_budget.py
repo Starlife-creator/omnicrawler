@@ -19,7 +19,8 @@ def check_artifacts(
     if not isinstance(platform_budget, dict):
         return {}, [f"artifact budget has no platform {platform}"]
     pattern = re.compile(
-        rf"^OmniCrawler-.+-{re.escape(platform)}-Portable-(Standard|Full)\."
+        # ★ 2026-12-04：包名去掉 `-Standard`；同时接受旧名（已发布资产仍带 Standard）。
+        rf"^OmniCrawler-.+-{re.escape(platform)}-Portable(?:-(Standard|Full))?\."
         r"(?:zip|tar\.xz|tar\.gz|dmg)$",
         re.IGNORECASE,
     )
@@ -29,7 +30,12 @@ def check_artifacts(
             continue
         match = pattern.match(path.name)
         if match:
-            artifacts[match.group(1).title()] = path
+            # ★ 2026-12-04：包名去掉 `-Standard` 后，捕获组可能为 None。
+            #   按预算表声明的 edition 归一：新名（无段）算作预算表里唯一的那个。
+            raw = match.group(1)
+            key = raw.title() if raw else next(iter(platform_budget), "")
+            if key:
+                artifacts[key] = path
 
     report: dict[str, Any] = {"platform": platform, "artifacts": {}}
     errors: list[str] = []

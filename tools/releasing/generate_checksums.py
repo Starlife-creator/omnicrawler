@@ -37,9 +37,9 @@ except ModuleNotFoundError:  # Python < 3.11
 #: 日志报「以下类型的发行物未包含：...Linux-Portable-Full.tar.xz」）。
 #: 现在只要求 Standard —— 它是唯一对外产物。
 _PLATFORM_REQUIRED = {
-    "Windows-Portable": ("Windows-Portable-Standard.zip",),
-    "Linux-Portable": ("Linux-Portable-Standard.tar.xz",),
-    "macOS-Portable": ("macOS-Portable-Standard.dmg",),
+    "Windows-Portable": ("Windows-Portable.zip",),
+    "Linux-Portable": ("Linux-Portable.tar.xz",),
+    "macOS-Portable": ("macOS-Portable.dmg",),
 }
 
 
@@ -83,7 +83,7 @@ def _check_coverage(files: list[Path]) -> list[str]:
                 if pattern.casefold() not in filenames:
                     missing.append(pattern)
     if matched == 0:
-        missing.append("Portable-<Platform>-Standard.<ext>")
+        missing.append("Portable-<Platform>.<ext>")
 
     # 通用元数据：SBOM 按前缀匹配（平台 job 产出带平台名的 SBOM，如
     # omnicrawler-sbom-macos.cdx.json）。provenance 由聚合 release job 单独
@@ -133,7 +133,7 @@ def verify_manifest(directory: Path, manifest: Path) -> list[str]:
 def _example_artifact_name(files: list[Path], version: str) -> str:
     """挑一个**真实存在于本目录**的便携包名，作为核对示例（2026-11-28）。
 
-    修前这里写死 `OmniCrawler-{version}-Windows-Portable-Standard.zip`，
+    修前这里写死了一个 Windows 包名（2026-12-04 起包名去掉 `-Standard`），
     于是 `SHA256SUMS-linux.txt` 教 Linux 用户去哈希一个 Windows 包 ——
     照抄必然「文件不存在」。
 

@@ -140,15 +140,20 @@ def test_component_verification_replaces_capability_comparison() -> None:
 
 
 def test_exclusion_has_explanatory_comment() -> None:
-    """排除规则必须写明理由，否则后来者会当它是遗漏而"修好"。"""
+    """排除规则必须写明理由，否则后来者会当它是遗漏而"修好"。
+
+    ★ 2026-12-04：Full 的**构建路径已彻底删除**，「停发不停建」这个理由不再成立。
+    但那条 `case` 排除仍然保留作**双保险** —— 万一有人误塞进一个 Full 包，
+    也不会挂到公开 Release 上。所以理由说明要改为「构建已删 + 这里是双保险」。
+    """
     text = _finalize_text()
     loop_index = text.find("for f in *; do")
     before_loop = text[max(0, loop_index - 2000) : loop_index]
-    assert "停发不停建" in before_loop or "停发" in before_loop, (
+    assert "构建路径已彻底删除" in before_loop or "构建路径已删" in before_loop, (
         "排除规则缺少理由说明 —— 后来者可能把它当 bug 删掉"
     )
-    assert "试金石" in before_loop or "冻结" in before_loop, (
-        "未说明为什么不删 Full（它是冻结兼容性基准）"
+    assert "双保险" in before_loop or "误塞" in before_loop, (
+        "未说明为什么构建都删了还要保留这条排除"
     )
 
 def test_budget_table_has_no_full_entry() -> None:

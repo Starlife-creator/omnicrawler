@@ -11,7 +11,7 @@ src/omnicrawler/_version.py  →  __version__
            ↓
 build_windows.ps1（启动时立刻打印版本、产物命名使用该值）
            ↓
-OmniCrawler-{version}-Windows-Portable-{edition}.zip
+OmniCrawler-{version}-Windows-Portable.zip
 ```
 
 **因此：构建前不要改版本号。** 版本号就是你当前在开发的那个版本。
@@ -126,9 +126,9 @@ wheel 为独立产物：构建环境（`.venv`）**未预装 `build` 模块**，
 
 | # | 产物 | 路径模式 |
 |---|------|---------|
-| 1 | Standard 便携 ZIP | `artifacts/release/{version}/OmniCrawler-{version}-Windows-Portable-Standard.zip` |
+| 1 | 便携 ZIP（唯一形态） | `artifacts/release/{version}/OmniCrawler-{version}-Windows-Portable.zip` |
 | 2 | ~~Full 便携 ZIP~~（**2026-12-04 起不再构建**） | ~~`OmniCrawler-{version}-Windows-Portable-Full.zip`~~ |
 | 3 | 源码 ZIP + wheel | `artifacts/python/{version}/OmniCrawler-{version}-Source.zip` |
 | 4 | 完整便携目录（未压缩完整包） | `artifacts/build/{version}-{edition}-rN/release/OmniCrawler/` |
 
-> **关于"完整便携目录"（第 4 类产物）**：它**不是独立命令**，而是由运行 Standard（`-Edition Standard`）或 Full（`-Edition Full`）便携构建时**自动产出并保留的未压缩目录**——脚本先构建到该目录，再将其压缩为对应的 `OmniCrawler-{version}-Windows-Portable-{edition}.zip`（第 1/2 类）。构建结束后此目录不会被删除，可直接作为"压缩前的完整包"使用或分发。其中 `{version}-{edition}-rN` 的 `rN` 为构建轮次（如 `1.2.7-standard-r1`），与 `-BuildRootPath` 参数值一致。
+> **关于"完整便携目录"**：它**不是独立命令**，而是便携构建时**自动产出并保留的未压缩目录**——脚本先构建到该目录，再将其压缩为 `OmniCrawler-{version}-Windows-Portable.zip`。构建结束后此目录不会被删除，可直接作为"压缩前的完整包"使用或分发。构建轮次后缀形如 `-rN`，与 `-BuildRootPath` 参数值一致。

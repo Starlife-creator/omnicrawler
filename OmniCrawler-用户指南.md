@@ -75,7 +75,7 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 
 ### 方式一：Windows 便携版（推荐）
 
-1. 下载当前构建生成的 `OmniCrawler-1.2.7-Windows-Portable-Standard.zip`
+1. 下载当前构建生成的 `OmniCrawler-1.2.7-Windows-Portable.zip`
 2. 解压到普通可写目录（如 `D:\OmniCrawler`）
 3. 双击 `OmniCrawler.exe`；若没有窗口出现（例如 exe 被杀软首次扫描拦下，或文件缺失），再双击 `OmniCrawler-Launcher.bat` 查看中文报错
 

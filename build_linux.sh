@@ -13,7 +13,7 @@
 #   `omnicrawler components install ocr-paddle` / `tesseract-chi-sim`。
 #
 # 产物：
-#   OmniCrawler-<version>-Linux-Portable-<Edition>.tar.xz
+#   OmniCrawler-<version>-Linux-Portable.tar.xz
 # 暂存目录（未压缩完整包）：
 #   <BuildRoot>/release/OmniCrawler/
 # =============================================================================
@@ -265,7 +265,8 @@ fi
 # 单文件 2GiB 上限（run 32290393108/32299759729 上传被拒）；同样内容
 # tar.xz -6 实测 1714MB（余量 334MB），零内容删减、零功能变化。
 mkdir -p "$RELEASE_OUTPUT"
-RELEASE_ARCHIVE="$RELEASE_OUTPUT/OmniCrawler-$APP_VERSION-Linux-Portable-$EDITION.tar.xz"
+# ★ 2026-12-04：Full 已删，只剩一个 edition ⇒ 文件名不再带 `-Standard`。
+RELEASE_ARCHIVE="$RELEASE_OUTPUT/OmniCrawler-$APP_VERSION-Linux-Portable.tar.xz"
 # 打包 tar.xz：排除运行期 logs/（与 RUNTIME-MANIFEST 的排除规则一致——
 # create_runtime_manifest 不记录 logs/，深校验要求 tar 与 manifest 双向一致）。
 tar -cJf "$RELEASE_ARCHIVE" -C "$BUILD_ROOT/release" --exclude='OmniCrawler/logs' OmniCrawler

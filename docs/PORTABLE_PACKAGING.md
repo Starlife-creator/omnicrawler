@@ -73,7 +73,7 @@ src/omnicrawler/_version.py  →  __version__
   ② pyproject.toml project.version
   ③ 构建 venv 中 installed 的 omnicrawler-platform 版本
            ↓
-OmniCrawler-<version>-<Platform>-Portable-<Edition>.<ext>
+OmniCrawler-<version>-<Platform>-Portable.<ext>
 ```
 
 **因此：构建前不要改版本号。** 版本号变更用 `tools/releasing/bump_version.py` 独立操作，绝不在构建流程中混着改。
@@ -94,7 +94,7 @@ OmniCrawler-<version>-<Platform>-Portable-<Edition>.<ext>
 
 - 仅支持 x86_64 / aarch64（脚本内 `uname -m` 断言）。
 - 在隔离 venv（`<BuildRoot>/venv`）按 edition 安装运行时 extras + `build` extra（PyInstaller 打包工具；测试/lint 工具留在 `dev`，不进生产构建环境）后构建。
-- 产物为 `OmniCrawler-<version>-Linux-Portable-<Edition>.tar.xz`，解压后：
+- 产物为 `OmniCrawler-<version>-Linux-Portable.tar.xz`，解压后：
   - GUI：`OmniCrawler`
   - CLI：`omnicrawler`
   - worker：`omnicrawler-worker`
@@ -105,7 +105,7 @@ OmniCrawler-<version>-<Platform>-Portable-<Edition>.<ext>
 - 仅能在 macOS 上运行（PyInstaller 不支持交叉编译）。
 - 用 `OmniCrawler-macOS.spec`（BUNDLE）生成 `.app`，CLI/worker 两个 console 入口进 `Contents/MacOS`。
 - **ad-hoc 签名**：`codesign --force --deep --sign -`，无需开发者证书；但因未公证，Gatekeeper 会拦截首次打开——需右键 → 打开，或 `xattr -dr com.apple.quarantine`。
-- 产物为 `OmniCrawler-<version>-macOS-Portable-<Edition>.dmg`；`hdiutil` 失败时回退 tar.gz。
+- 产物为 `OmniCrawler-<version>-macOS-Portable.dmg`；`hdiutil` 失败时回退 tar.gz。
 - Tesseract 由 Homebrew 提供：`brew install tesseract tesseract-lang`。
 
 ## 发布链路

@@ -17,10 +17,10 @@
 用法::
 
     python tools/builders/build_update_manifest.py \\
-        --payload-dir dist/OmniCrawler-0.15.0-Windows-Portable-Standard \\
-        --previous-payload-dir dist/OmniCrawler-0.14.0-Windows-Portable-Standard \\
+        --payload-dir dist/OmniCrawler-0.15.0-Windows-Portable \\
+        --previous-payload-dir dist/OmniCrawler-0.14.0-Windows-Portable \\
         --version 0.15.0 \\
-        --asset windows-standard=dist/OmniCrawler-0.15.0-Windows-Portable-Standard.zip \\
+        --asset windows-standard=dist/OmniCrawler-0.15.0-Windows-Portable.zip \\
         --delta 0.14.0=dist/update-0.14.0-to-0.15.0.zip \\
         --key "C:\\path\\to\\update_signing_private.pem" \\
         --out dist/update.json

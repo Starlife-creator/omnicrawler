@@ -27,8 +27,7 @@ artifacts/
 
 | # | 产物类型 | 示例文件名 | 输出目录 |
 |---|---|---|---|
-| 1 | **Standard 便携包** | `OmniCrawler-{version}-Windows-Portable-Standard.zip` / 对应 Linux tar.gz / macOS dmg | `artifacts/release/{version}/` |
-| 2 | **Full 便携包** | `OmniCrawler-{version}-Windows-Portable-Full.zip` / 对应 Linux / macOS 文件 | `artifacts/release/{version}/` |
+| 1 | **便携包**（唯一形态） | `OmniCrawler-{version}-Windows-Portable.zip` / 对应 Linux tar.xz / macOS dmg | `artifacts/release/{version}/` |
 | 3 | **源码 ZIP** | `OmniCrawler-{version}-Source.zip` | `artifacts/python/{version}/` |
 | 4 | **完整便携目录**（压缩前）| `release/OmniCrawler/` | `artifacts/build/{version}-{edition}-rN/` |
 

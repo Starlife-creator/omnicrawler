@@ -5,9 +5,10 @@ name: release
 #   - workflow_dispatch → 手动构建验证，只保留 Actions artifacts，不创建 GitHub Release
 #
 # 产物（每个平台包都含 SHA256SUMS 校验和 + SBOM + provenance）：
-#   OmniCrawler-<version>-Windows-Portable-{Standard,Full}.zip
-#   OmniCrawler-<version>-Linux-Portable-{Standard,Full}.tar.xz
-#   OmniCrawler-<version>-macOS-Portable-{Standard,Full}.dmg
+#   OmniCrawler-<version>-Windows-Portable.zip
+#   OmniCrawler-<version>-Linux-Portable.tar.xz
+#   OmniCrawler-<version>-macOS-Portable.dmg
+#   （2026-12-04 起不再带 `-Standard`：Full 已删，只剩一个 edition）
 #   SHA256SUMS.txt / omnicrawler-sbom.cdx.json / omnicrawler-provenance.json
 #
 # 结构：三个平台构建 job 各自打包并上传 Actions artifact，聚合 release job

@@ -224,17 +224,18 @@ def test_download_table_rows_are_clickable_links() -> None:
     start = max(0, anchor - 900)
     block = workflow[start:anchor + 2500]
 
+    # ★ 2026-12-04：包名去掉 `-Standard`（Full 已删，只剩一个 edition）。
     for asset in (
-        "Windows-Portable-Standard.zip",
-        "Linux-Portable-Standard.tar.xz",
-        "macOS-Portable-Standard.dmg",
+        "Windows-Portable.zip",
+        "Linux-Portable.tar.xz",
+        "macOS-Portable.dmg",
     ):
         assert f"[OmniCrawler-${{TAG#v}}-{asset}]" in block, (
             f"{asset} 在下载表里不是 Markdown 链接（用户点不了）"
         )
 
     # ★ 反向：不得回退成反引号裹的纯文本
-    assert "| `OmniCrawler-${TAG#v}-Windows-Portable-Standard.zip` |" not in block, (
+    assert "| `OmniCrawler-${TAG#v}-Windows-Portable.zip` |" not in block, (
         "下载表又变回了点不了的纯文本"
     )
 

@@ -111,11 +111,20 @@ def find_archive(directory: Path, platform: str, *, edition: str = "") -> Path:
     在多数命名下），于是"验证 Standard"实际验的是 Full。
     """
     listing = sorted(p.name for p in directory.iterdir()) if directory.is_dir() else []
-    wanted = f"-Portable-{edition}." if edition else ""
+    # ★ 2026-12-04：包名去掉 `-Standard` 后，`-Portable.zip` 也成立。
+    #   同时接受旧名（1.2.7 及以前已发布的资产仍带 `-Standard`）。
+    wanted = ""
+    if edition:
+        # `-Portable-Standard.zip`（旧）或 `-Portable.zip`（新）
+        wanted = f"-Portable-{edition}."
     for pattern in _patterns_for(platform):
         matches = sorted(p for p in directory.glob(pattern) if p.is_file())
         if wanted:
-            matches = [p for p in matches if wanted in p.name]
+            filtered = [p for p in matches if wanted in p.name]
+            if not filtered and edition:
+                # 新名不带 edition 段：`OmniCrawler-<ver>-<OS>-Portable.<ext>`
+                filtered = [p for p in matches if "-Portable." in p.name]
+            matches = filtered
             if not matches:
                 continue
         if matches:

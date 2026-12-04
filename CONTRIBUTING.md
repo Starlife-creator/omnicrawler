@@ -231,8 +231,7 @@ $python = "$PWD\.venv\Scripts\python.exe"
 
 | # | 产物 | 典型路径 |
 |---|------|---------|
-| 1 | Standard 便携 ZIP | `artifacts/release/{version}/OmniCrawler-{version}-Windows-Portable-Standard.zip` |
-| 2 | Full 便携 ZIP | `artifacts/release/{version}/OmniCrawler-{version}-Windows-Portable-Full.zip` |
+| 1 | 便携 ZIP（唯一形态） | `artifacts/release/{version}/OmniCrawler-{version}-Windows-Portable.zip` |
 | 3 | 源码 ZIP + wheel | `artifacts/python/{version}/OmniCrawler-{version}-Source.zip` |
 | 4 | 完整便携目录（压缩前） | `artifacts/build/{version}-{edition}-rN/release/OmniCrawler/` |
 

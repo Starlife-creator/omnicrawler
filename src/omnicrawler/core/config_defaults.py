@@ -199,7 +199,8 @@ DEFAULTS: dict[str, Any] = {
         # 与 `services/updater.UpgradeManager` / `services/component_manager` 同一信任根语义。
         "trusted_public_key": "",
         # 资产键的版本后缀：Standard / Full（对齐发布资产命名
-        # `OmniCrawler-<ver>-<OS>-Portable-<Edition>`，键的完整形态为 `<platform>-<edition>`）。
+        # `OmniCrawler-<ver>-<OS>-Portable`（2026-12-04 起不带 edition 段），
+        # 键的完整形态仍为 `<platform>-<edition>`）。
         "edition": "Standard",
     },
     # AutoDataCleaner 值清洗：L1 幂等 + L2 规则默认开，L3（LLM）槽位默认关
