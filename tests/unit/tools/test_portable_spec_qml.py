@@ -18,11 +18,8 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SPECS = [
     "packaging/OmniCrawler-Standard.spec",
-    "packaging/OmniCrawler.spec",
     "packaging/OmniCrawler-Linux.spec",
-    "packaging/OmniCrawler-Linux-Full.spec",
     "packaging/OmniCrawler-macOS.spec",
-    "packaging/OmniCrawler-macOS-Full.spec",
 ]
 
 

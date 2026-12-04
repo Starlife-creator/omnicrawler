@@ -52,7 +52,7 @@ def _classify(paths: list[str]) -> tuple[str, str, list[str]]:
         "constraints/quality.txt",
         "src/omnicrawler/core/runtime_paths.py",
         "tools/builders/create_runtime_manifest.py",
-        "tools/prepare_windows_runtime.ps1",
+        "install_windows.ps1",
     ],
 )
 def test_build_chain_paths_force_rebuild(path: str) -> None:

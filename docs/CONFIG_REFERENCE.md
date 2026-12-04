@@ -357,6 +357,7 @@ self_update:
   trusted_public_key: ""       # 留空 = 用随包内置信任根 configs/update_trust.pub.pem
                                # （也可写 PEM 文本 / PEM 文件路径 / base64 / "hex:"）
   edition: "Standard"          # 本机版本，用于选 (平台, 版本) 清单与资产键：Standard | Full
+                                # ★ Full 已停止构建（2026-12-04），但字段与客户端解析逻辑保留
 ```
 
 - **feed_url 默认值**＝

@@ -16,7 +16,7 @@
 |---|---|---|
 | 基础 | YAML、静态 HTML、SQLite WAL、JSONL/CSV、模板、恢复 | 单元/集成测试与质量工作流 |
 | Standard | PySide6、Playwright Chromium、PDF 文本、Excel、异步 HTTP、流协议 | GUI/浏览器工作流与便携版冒烟 |
-| Full | Selenium、Tesseract、PaddleOCR 和离线模型 | Windows Full 依赖矩阵与便携版构建验证 |
+| ~~Full~~ | ~~Selenium、Tesseract、PaddleOCR 和离线模型~~ | **已删（2026-12-04）**：这些能力改由市场组件提供 |
 | 可选 | Redis、Scrapy、S3、DuckDB、Parquet、PostgreSQL、OpenSearch | 按依赖安装后通过 `omnicrawler capabilities` 检查 |
 | 显式例外 | 私网、代理、未拦截 Selenium、外部插件与外部 AI | 用户配置确认、出口审计与安全报告 |
 
@@ -43,7 +43,7 @@
 ## 发布包
 
 - Standard：GUI、Chromium 与常规采集能力。
-- Full：在 Standard 基础上增加 ChromeDriver、Tesseract、PaddleOCR 及离线模型运行时。
+- ~~Full~~：已删除。ChromeDriver / Tesseract / PaddleOCR 及离线模型改由市场组件安装（`ocr-paddle`、`tesseract-chi-sim`）。
 - 每个 Windows 构建会生成 `RELEASE-INFO.json`，记录 Edition、版本、文件规模、必需组件与运行时清单是否存在。
 - 构建流程还会生成 provenance 记录；缺少不可变 commit、tag、托管 CI 或已验证签名时必须标记为 `internal_candidate`，不得作为正式公开版本分发。
 - 本地 E2E 仅访问临时本机服务；核心链路和 Chromium 扩展均可复用，E2E 支撑代码覆盖率门禁为 >= 95%。

@@ -26,11 +26,8 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SPECS = [
     "packaging/OmniCrawler-Standard.spec",
-    "packaging/OmniCrawler.spec",
     "packaging/OmniCrawler-Linux.spec",
-    "packaging/OmniCrawler-Linux-Full.spec",
     "packaging/OmniCrawler-macOS.spec",
-    "packaging/OmniCrawler-macOS-Full.spec",
 ]
 
 #: 代码零 import、但 PyInstaller hook 会喂进来的 Qt 运行时。
@@ -42,7 +39,7 @@ _UNUSED_QT_MODULES = (
 
 
 def test_specs_exclude_qtwebengine() -> None:
-    """六份 spec 都必须排除 WebEngine —— 产品设计明确不用它。"""
+    """三份 spec 都必须排除 WebEngine —— 产品设计明确不用它。"""
     missing: list[str] = []
     for relative in _SPECS:
         path = _REPO_ROOT / relative

@@ -13,7 +13,7 @@
 | CI 冒烟 | ✅ 归档级 + 运行时 |
 | 组件验证 | ✅ **装齐市场组件并逐个跑通** |
 
-### 为什么不再构建 Full
+### 为什么不再构建 Full（已完全删除，2026-12-04）
 
 原先的做法是「停发不停建」——Full 不挂 Release 但每次照常构建，理由是
 它是 PyInstaller 冻结兼容性的试金石。**维护者 2026-11-19 裁定改为不构建**，
@@ -51,6 +51,10 @@
 守卫 `tests/unit/tools/test_standard_equivalence.py` 会断言
 「旧的 `compare-capabilities` 步骤与 `--edition Full` 都不得回来」。
 
+> ★ 2026-12-04：**Full 的构建代码本身也已删除**（三份 `*-Full.spec`、
+> 三个 `prepare_*_runtime` 脚本、三个构建脚本里的 Full 分支、`profiles.toml` 的
+> `build-full-*` 三档）。上面那条守卫仍在，现在它守的是“不要把它加回来”。
+
 本文是三平台便携包构建的**总纲**。各平台细节与历史沿革见：
 
 - Windows：`docs/WINDOWS_PACKAGING.md`（build_windows.ps1，两 Edition，含 OCR 运行时打包）
@@ -78,17 +82,11 @@ OmniCrawler-<version>-<Platform>-Portable-<Edition>.<ext>
 
 | 平台 | 脚本 | PyInstaller spec | 产物格式 | 运行时策略 |
 |---|---|---|---|---|
-| Windows | `build_windows.ps1` | `packaging/OmniCrawler[-Standard].spec` | ZIP（Standard/Full） | 捆绑 Chromium + ChromeDriver + Tesseract + PaddleOCR |
-| Linux | `build_linux.sh` | `packaging/OmniCrawler-Linux.spec` | tar.xz（Standard/Full） | 捆绑 Chromium；Tesseract 由系统包（apt/dnf）提供 |
-| macOS | `build_macos.sh` | `packaging/OmniCrawler-macOS.spec` | dmg（Standard/Full） | 捆绑 Chromium；Tesseract 由 Homebrew 提供 |
+| Windows | `build_windows.ps1` | `packaging/OmniCrawler-Standard.spec` | ZIP（Standard） | 捆绑 Chromium |
+| Linux | `build_linux.sh` | `packaging/OmniCrawler-Linux.spec` | tar.xz（Standard） | 捆绑 Chromium |
+| macOS | `build_macos.sh` | `packaging/OmniCrawler-macOS.spec` | dmg（Standard） | 捆绑 Chromium |
 
-三个 spec 共享同一套 datas / hiddenimports / excludes 取舍（Standard 范围排除 paddle/torch 等重型可选包、显式收集 lxml 与 playwright driver）。改动跨平台行为时，**四个 spec 必须同步修改**。
-
-**构建两种 ≠ 发布两种**（2026-11-28 补充）：Full 照常编译并跑通冒烟（它是 PyInstaller
-冻结兼容性的试金石 —— paddle/cv2/lxml/PySide6/playwright 同处一个冻结环境时的 hooks 与
-命名空间包冲突，只有全量构建能第一时间暴露），但**不挂公开 Release**：对外只发 Standard，
-消除用户面对双版本的选择困惑。需要 OCR 能力时用 `omnicrawler components import` 加装组件。
-Full 产物留在该次 CI run 的 Actions artifacts 里，供维护者做冻结兼容性回归。
+三个 spec 共享同一套 datas / hiddenimports / excludes 取舍（排除 paddle/torch 等重型可选包、显式收集 lxml 与 playwright driver）。改动跨平台行为时，**三个 spec 必须同步修改**。
 
 ## 平台差异说明
 
@@ -100,7 +98,6 @@ Full 产物留在该次 CI run 的 Actions artifacts 里，供维护者做冻结
   - GUI：`OmniCrawler`
   - CLI：`omnicrawler`
   - worker：`omnicrawler-worker`
-- Full 版的 OCR（Tesseract）依赖系统包：`tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim`（apt）或 `tesseract tesseract-langpack-*`（dnf）。
 - 服务器无桌面时用 CLI，不需要启动 GUI。
 
 ### macOS（build_macos.sh）

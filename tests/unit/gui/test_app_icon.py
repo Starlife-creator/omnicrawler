@@ -104,18 +104,19 @@ def test_main_py_wires_the_icon_calls() -> None:
     )
 
 
-def test_all_six_specs_declare_branding_datas() -> None:
-    """6 个 spec 都要带 branding 的 datas 行（app_icon 静默跳过缺失文件 ⇒ 只能在这里断言）。"""
+def test_all_three_specs_declare_branding_datas() -> None:
+    """3 个 spec 都要带 branding 的 datas 行（app_icon 静默跳过缺失文件 ⇒ 只能在这里断言）。
+
+    ★ 2026-12-04：Full Edition 构建路径已删（从未发布过、无 CI 构建），
+    以前的六份 spec 变三份。重依赖现由市场组件提供。
+    """
     specs_dir = _REPO_ROOT / "packaging"
     spec_names = (
-        "OmniCrawler.spec",
         "OmniCrawler-Standard.spec",
         "OmniCrawler-Linux.spec",
-        "OmniCrawler-Linux-Full.spec",
         "OmniCrawler-macOS.spec",
-        "OmniCrawler-macOS-Full.spec",
     )
-    assert spec_names and len(spec_names) == 6
+    assert spec_names and len(spec_names) == 3
     offenders: list[str] = []
     for name in spec_names:
         path = specs_dir / name

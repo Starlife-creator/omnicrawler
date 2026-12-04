@@ -2,16 +2,14 @@
 param(
     [switch]$SkipDependencyInstall,
     [switch]$SkipBrowserDownload,
-    [switch]$SkipRuntimeAssetDownload,
     [string]$BuilderPythonPath = '',
-    [ValidateSet('Standard', 'Full')][string]$Edition = 'Standard',
+    [ValidateSet('Standard')][string]$Edition = 'Standard',
     [string]$CodeSigningThumbprint = '',
     [switch]$RequireCodeSigning,
     [switch]$Offline,
     [string]$BuildRootPath = '',
     [string]$ReleaseOutputPath = '',
-    [string]$BrowserCachePath = '',
-    [string]$RuntimeCachePath = ''
+    [string]$BrowserCachePath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,7 +30,7 @@ if (-not [Environment]::Is64BitProcess) {
 $projectRoot = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 # Keep .NET's working directory in sync with the script location so that
 # [IO.Path]::GetFullPath() resolves relative path parameters (BuildRootPath,
-# ReleaseOutputPath, BrowserCachePath, RuntimeCachePath) against the project
+# ReleaseOutputPath, BrowserCachePath) against the project
 # root instead of a stale process CWD.  Without this, relative paths can be
 # resolved against the wrong directory (e.g. the user's home) on some shells.
 [Environment]::CurrentDirectory = $projectRoot
@@ -44,14 +42,13 @@ $buildRoot = if ($BuildRootPath) {
 $binaryRoot = Join-Path $buildRoot 'bin'
 $workRoot = Join-Path $buildRoot 'work'
 $browsersRoot = Join-Path $buildRoot 'browsers'
-$runtimeRoot = Join-Path $buildRoot 'runtime'
 $releaseRoot = Join-Path $buildRoot 'release\OmniCrawler'
 $releaseOutput = if ($ReleaseOutputPath) {
     [IO.Path]::GetFullPath($ReleaseOutputPath)
 } else {
     Join-Path $projectRoot 'release'
 }
-$specFile = Join-Path $projectRoot $(if ($Edition -eq 'Full') { 'packaging\OmniCrawler.spec' } else { 'packaging\OmniCrawler-Standard.spec' })
+$specFile = Join-Path $projectRoot 'packaging\OmniCrawler-Standard.spec'
 $builderVenv = Join-Path $env:TEMP "OmniCrawler-build-$($Edition.ToLower())-venv"
 $builderPython = if ($BuilderPythonPath) { $BuilderPythonPath } else { Join-Path $builderVenv 'Scripts\python.exe' }
 
@@ -61,14 +58,10 @@ if ($Offline) {
     }
     $SkipDependencyInstall = $true
     $SkipBrowserDownload = $true
-    $SkipRuntimeAssetDownload = $true
     # LiteLLM otherwise refreshes its model-cost map while PyInstaller imports
     # optional modules.  The bundled backup is sufficient for an offline build.
     $env:LITELLM_LOCAL_MODEL_COST_MAP = 'true'
     if (-not $BrowserCachePath) { $BrowserCachePath = Join-Path $projectRoot 'build_cache\browsers' }
-    if ($Edition -eq 'Full' -and -not $RuntimeCachePath) {
-        $RuntimeCachePath = Join-Path $projectRoot 'build_cache\runtime'
-    }
 }
 
 # =============================================================================
@@ -198,7 +191,7 @@ if (-not $SkipDependencyInstall) {
     if ($BuilderPythonPath -and $resolvedBuilder -ne $resolvedVenvPython) {
         throw '-BuilderPythonPath 指向非构建 venv 的解释器；自动安装会污染该系统 Python，请改用 -SkipDependencyInstall。'
     }
-    $extras = if ($Edition -eq 'Full') { 'full' } else { 'gui,html,pdf,pdf-write,document,browser,async-http,security' }
+    $extras = 'gui,html,pdf,pdf-write,document,browser,async-http,security'
     # C-#11：构建 venv 只装运行时 extras + `build`（PyInstaller 打包工具）；
     # 测试/lint 工具留在 `dev` extra，不进生产构建环境。`--no-dev` 同时排除 dev 依赖组。
     $syncArgs = @('sync', '--locked', '--no-dev', '--python', 'python', '--extra', 'build')
@@ -219,11 +212,7 @@ if (-not $SkipDependencyInstall) {
     if (-not $BuilderPythonPath) {
         throw '-SkipDependencyInstall requires -BuilderPythonPath.'
     }
-    if ($Edition -eq 'Full') {
-        & $builderPython -c 'import PyInstaller, paddleocr, selenium, PySide6, pyarrow, psycopg, opensearchpy, pdfplumber, pypdfium2'
-    } else {
-        & $builderPython -c 'import PyInstaller, PySide6, playwright, pdfplumber, pypdfium2, pypdf, reportlab, openpyxl, docx, pptx'
-    }
+    & $builderPython -c 'import PyInstaller, PySide6, playwright, pdfplumber, pypdfium2, pypdf, reportlab, openpyxl, docx, pptx'
     Assert-LastExit "The selected builder Python does not contain all $Edition dependencies."
 }
 
@@ -268,43 +257,26 @@ $chromeProbe = Get-ChildItem -LiteralPath $browsersRoot -Recurse -Filter 'chrome
 if (-not $chromeProbe) {
     throw "Bundled Chromium executable was not found under: $browsersRoot"
 }
+# ★★ 2026-12-04：`chromium_headless_shell` 的裁剪**从 `prepare_windows_runtime.ps1` 搬到这里**。
+#   那个脚本已随 Full Edition 构建路径删除，但它里面这段裁剪是**独立能力**：
+#   Playwright 的 `install chromium` 会同时装完整 Chromium 和裁剪版 headless shell
+#   （实测 269.6 MiB），我们只用完整版（每次 launch 都传 channel，见
+#   `browser_launch.launch_kwargs`），所以必须剔掉才不浪费体积。
+#   删 Full 时差点连带丢掉它 —— 守卫 `test_browser_headless_shell_removed.py` 当场报了红。
+$headlessShell = Get-ChildItem -LiteralPath $browsersRoot -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like 'chromium_headless_shell-*' }
+foreach ($shell in $headlessShell) {
+    Write-Host "Prune headless shell: $($shell.Name)"
+    Remove-Item -LiteralPath $shell.FullName -Recurse -Force
+}
+if (-not (Get-ChildItem -LiteralPath $browsersRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'chromium-*' -and $_.Name -notlike 'chromium_headless_shell-*' })) {
+    throw "Pruned headless shell but no full Chromium directory remains under: $browsersRoot"
+}
 if (-not $SkipBrowserDownload -and $BrowserCachePath) {
     Sync-VerifiedTreeToCache $browsersRoot $BrowserCachePath 'Browser'
 }
 
-if ($Edition -eq 'Full' -and -not $SkipRuntimeAssetDownload) {
-    & (Join-Path $projectRoot 'tools\prepare_windows_runtime.ps1') `
-        -Python $builderPython -RuntimeRoot $runtimeRoot -BrowsersRoot $browsersRoot `
-        -CacheRoot (Join-Path $buildRoot 'asset-cache')
-    Assert-LastExit 'Windows runtime preparation failed.'
-} elseif ($Edition -eq 'Full' -and $RuntimeCachePath) {
-    Copy-VerifiedTree $RuntimeCachePath $runtimeRoot 'Runtime asset'
-}
-if ($Edition -eq 'Full') {
-    foreach ($required in @(
-        (Join-Path $runtimeRoot 'selenium\chromedriver.exe'),
-        (Join-Path $runtimeRoot 'tesseract\tesseract.exe'),
-        (Join-Path $runtimeRoot 'tesseract\tessdata\eng.traineddata'),
-        (Join-Path $runtimeRoot 'tesseract\tessdata\chi_sim.traineddata'),
-        (Join-Path $runtimeRoot 'tesseract\tessdata\osd.traineddata'),
-        (Join-Path $runtimeRoot 'models\paddlex\omnicrawler-model-manifest.json')
-    )) {
-        if (-not (Test-Path -LiteralPath $required)) { throw "Runtime asset is missing: $required" }
-    }
-    # F8：语言包门禁——tessdata_fast 的 .traineddata 是未压缩的 Tesseract LSTM blob，
-    # 不是 gzip（早期 1F 8B 魔数检查会误杀有效文件，与 prepare_windows_runtime.ps1
-    # 同源修复）。只拒绝 HTML 错误页（GitHub 404/限流，以 '<' 开头）与过小残留。
-    foreach ($lang in @('eng', 'chi_sim', 'osd')) {
-        $trained = Join-Path $runtimeRoot "tesseract\tessdata\$lang.traineddata"
-        $bytes = [IO.File]::ReadAllBytes($trained)
-        if ($bytes.Length -lt 1024 -or $bytes[0] -eq 0x3C) {
-            throw "Tesseract language pack is not a valid traineddata blob: $trained"
-        }
-    }
-}
-if ($Edition -eq 'Full' -and -not $SkipRuntimeAssetDownload -and $RuntimeCachePath) {
-    Sync-VerifiedTreeToCache $runtimeRoot $RuntimeCachePath 'Runtime asset'
-}
 
 Reset-TemporaryDirectory $binaryRoot
 Reset-TemporaryDirectory $workRoot
@@ -332,9 +304,6 @@ if ($CodeSigningThumbprint) {
 Reset-TemporaryDirectory $releaseRoot
 Copy-Item -Path (Join-Path $builtFolder '*') -Destination $releaseRoot -Recurse -Force
 Copy-Item -LiteralPath $browsersRoot -Destination (Join-Path $releaseRoot 'browsers') -Recurse -Force
-if ($Edition -eq 'Full') {
-    Copy-Item -LiteralPath $runtimeRoot -Destination (Join-Path $releaseRoot 'runtime') -Recurse -Force
-}
 $launcher = Join-Path $projectRoot 'packaging\OmniCrawler-Launcher.bat'
 if (-not (Test-Path -LiteralPath $launcher)) { throw "Portable launcher is missing: $launcher" }
 # A3/D2：打包前强制转 CRLF——.gitattributes 声明 *.bat eol=crlf 是设计意图，

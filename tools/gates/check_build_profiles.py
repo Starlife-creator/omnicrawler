@@ -38,34 +38,25 @@ PROFILES_PATH = REPO_ROOT / "constraints" / "profiles.toml"
 # profile 名 → (脚本相对路径, 定位该档位 extras 字面量的正则, 说明)
 #
 # 正则必须**锚定到具体档位分支**，不能只匹配 `EXTRAS="..."`：setup_*.sh 里
-# minimal / standard / full 三个分支写法相同，只有分支标签能区分；构建脚本的
-# Full 分支可能在 `then` 与赋值之间夹注释行，故允许 `_COMMENT_GAP`。
+# minimal / standard / full 三个分支写法相同，只有分支标签能区分。
+#
+# ★ 2026-12-04：构建脚本的 Full Edition 分支已删（从未发布过、无 CI 构建），
+#   build-full-* 三档随之移除；build-standard* 的三处现在是**唯一**的 EXTRAS 赋值，
+#   故正则直接锚到行首即可（不再需要在 if/else 分支里定位）。
 _COMMENT_GAP = r"(?:\s*\n\s*#[^\n]*)?"
 
 PROFILE_SITES: dict[str, tuple[str, str]] = {
     "build-standard": (
         "build_linux.sh",
-        r'else\s*\n\s*EXTRAS="([^"]+)"',
+        r'(?m)^EXTRAS="([^"]+)"',
     ),
     "build-standard-macos": (
         "build_macos.sh",
-        r'else\s*\n\s*EXTRAS="([^"]+)"',
+        r'(?m)^EXTRAS="([^"]+)"',
     ),
     "build-standard-windows": (
         "build_windows.ps1",
-        r"\$extras = if \(\$Edition -eq 'Full'\) \{ '[^']+' \} else \{ '([^']+)' \}",
-    ),
-    "build-full-windows": (
-        "build_windows.ps1",
-        r"\$extras = if \(\$Edition -eq 'Full'\) \{ '([^']+)' \} else \{ '[^']+' \}",
-    ),
-    "build-full-linux": (
-        "build_linux.sh",
-        r'if \[\[ "\$EDITION" == "Full" \]\]; then' + _COMMENT_GAP + r'\s*\n\s*EXTRAS="([^"]+)"',
-    ),
-    "build-full-macos": (
-        "build_macos.sh",
-        r'if \[\[ "\$EDITION" == "Full" \]\]; then' + _COMMENT_GAP + r'\s*\n\s*EXTRAS="([^"]+)"',
+        r"\$extras = '([^']+)'",
     ),
     "setup-linux-minimal": (
         "setup_linux.sh",

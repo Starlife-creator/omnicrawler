@@ -35,15 +35,15 @@ _REPO = Path(__file__).resolve().parents[3]
 
 #: 所有会调用 `tools/*.py` 的构建与打包脚本。
 #:
-#: **为什么要包含 `packaging/`**：运行时准备脚本 `prepare_{linux,macos}_runtime.sh`
-#: 也调用工具脚本。第一次只扫了根目录三个构建脚本，漏掉它们 ⇒ 真实 CI 上
-#: Linux 构建在 `can't open file 'tools/download_and_smoke_test.py'` 处失败。
+#: ★ 2026-12-04：`packaging/prepare_{linux,macos}_runtime.sh` 与
+#: `tools/prepare_windows_runtime.ps1` 已随 Full Edition 构建路径删除。
+#: 它们曾是「也在调 tools/*.py、必须一并扫」的补充入口 —— 现在三个 build 脚本是全部。
+#: （那段历史教训仍有效：第一次只扫根目录三个构建脚本、漏掉 prepare 脚本，
+#: 真实 CI 上 Linux 构建在 `can't open file 'tools/download_and_smoke_test.py'` 处失败。）
 _BUILD_SCRIPTS = (
     "build_windows.ps1",
     "build_linux.sh",
     "build_macos.sh",
-    "packaging/prepare_linux_runtime.sh",
-    "packaging/prepare_macos_runtime.sh",
 )
 
 #: 匹配 `tools/<路径>.py`，正反斜杠都算（三个平台的写法不同）。
@@ -108,8 +108,6 @@ def test_scan_is_not_vacuous(script: str) -> None:
     | 脚本 | 实际调用 |
     |---|---|
     | `build_*.{sh,ps1}` | 10–12 个 |
-    | `packaging/prepare_linux_runtime.sh` | 2 个 |
-    | `packaging/prepare_macos_runtime.sh` | **1 个**（只调 `build_common.py`） |
 
     把阈值统一抬高会让阈值本身变成假红来源——那是守卫的判据错误，
     不是产品缺陷。这里只防「正则失效导致扫到 0 个」这一种情况。
@@ -123,8 +121,9 @@ def test_scan_is_not_vacuous(script: str) -> None:
 def test_all_platform_entrypoints_are_covered() -> None:
     """三个平台的**构建入口**都要在检查范围内。
 
-    不再断言「恰好 3 个脚本」——`packaging/prepare_*_runtime.sh` 也是入口，
-    以后还可能加。判据是「三个平台的构建入口都在」，而不是「数量对得上」。
+    ★ 2026-12-04：prepare 脚本已删，`_BUILD_SCRIPTS` 现在**恰好**是这三个。
+    判据仍是「三个平台的构建入口都在」而不是「数量对得上」——
+    以后加新入口时这条不用改。
     """
     covered = set(_existing_scripts())
     for entry in ("build_windows.ps1", "build_linux.sh", "build_macos.sh"):

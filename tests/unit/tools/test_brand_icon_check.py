@@ -41,9 +41,9 @@ def _module():
 # 静态：spec 的 icon= 接线
 # --------------------------------------------------------------------------
 
-_WIN_SPECS = ("OmniCrawler.spec", "OmniCrawler-Standard.spec")
-_MAC_SPECS = ("OmniCrawler-macOS.spec", "OmniCrawler-macOS-Full.spec")
-_LINUX_SPECS = ("OmniCrawler-Linux.spec", "OmniCrawler-Linux-Full.spec")
+_WIN_SPECS = ("OmniCrawler-Standard.spec",)
+_MAC_SPECS = ("OmniCrawler-macOS.spec",)
+_LINUX_SPECS = ("OmniCrawler-Linux.spec",)
 
 
 def _spec_text(name: str) -> str:

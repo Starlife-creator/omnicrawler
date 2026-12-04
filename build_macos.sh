@@ -11,7 +11,9 @@
 #
 # 用法：
 #   ./build_macos.sh                       # Standard 便携包
-#   ./build_macos.sh --edition Full
+#
+# ★ 2026-12-04：Full Edition 构建路径已删除（从未发布过、无 CI 构建）。
+#   重依赖改由市场组件提供；macOS 本就不打 Paddle（无稳定 wheel）。
 # =============================================================================
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -34,8 +36,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$EDITION" in
-  Standard|Full) ;;
-  *) echo "Edition must be Standard or Full, got: $EDITION" >&2; exit 2 ;;
+  Standard) ;;
+  *) echo "Edition must be Standard (Full Edition 构建路径已于 2026-12-04 删除)，got: $EDITION" >&2; exit 2 ;;
 esac
 
 PROJECT_ROOT="$(pwd)"
@@ -51,14 +53,7 @@ if [[ -z "$RELEASE_OUTPUT" ]]; then
 fi
 BUILDER_VENV="$BUILD_ROOT/venv"
 BUILDER_PYTHON="$BUILDER_VENV/bin/python"
-# 按 edition 选择 spec：Full 用不 excludes cv2/selenium 的真 Full spec（macOS 保留 paddle excludes）
-if [[ "$EDITION" == "Full" ]]; then
-  SPEC_FILE="$PROJECT_ROOT/packaging/OmniCrawler-macOS-Full.spec"
-  RUNTIME_ROOT="$BUILD_ROOT/runtime"
-else
-  SPEC_FILE="$PROJECT_ROOT/packaging/OmniCrawler-macOS.spec"
-  RUNTIME_ROOT=""
-fi
+SPEC_FILE="$PROJECT_ROOT/packaging/OmniCrawler-macOS.spec"
 
 # ---- 平台断言 ---------------------------------------------------------------
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -115,12 +110,7 @@ if ! command -v uv >/dev/null 2>&1; then
   echo "缺少 uv；请安装 constraints/quality.txt 固定的版本后再构建。" >&2
   exit 1
 fi
-if [[ "$EDITION" == "Full" ]]; then
-  # full-macos：full 去掉 paddleocr/paddlepaddle（macOS 无稳定 wheel）+ 显式 opencv
-  EXTRAS="full-macos"
-else
-  EXTRAS="gui,html,pdf,pdf-write,document,browser,async-http,security"
-fi
+EXTRAS="gui,html,pdf,pdf-write,document,browser,async-http,security"
 # C-#11：构建 venv 只装运行时 extras + `build`（PyInstaller 打包工具）；
 # 测试/lint 工具留在 `dev` extra，不进生产构建环境。`--no-dev` 同时排除 dev 依赖组。
 SYNC_ARGS=(sync --locked --no-dev --python "$FRAMEWORK_PYTHON" --extra build)
@@ -180,13 +170,17 @@ fi
 if [[ ! -d "$BROWSERS_ROOT" ]]; then
   echo "Bundled Chromium not found: $BROWSERS_ROOT" >&2; exit 1
 fi
-
-# ---- OCR 运行时制备（仅 Full：Tesseract/ChromeDriver，不制备 Paddle）---------
-if [[ "$EDITION" == "Full" ]]; then
-  echo "[Full] 制备 OCR 运行时 -> $RUNTIME_ROOT"
-  bash "$PROJECT_ROOT/packaging/prepare_macos_runtime.sh" \
-    --python "$BUILDER_PYTHON" --runtime-root "$RUNTIME_ROOT" --browsers-root "$BROWSERS_ROOT"
-fi
+# ★★ 2026-12-04：`chromium_headless_shell` 的裁剪从 `prepare_macos_runtime.sh` 搬到这里。
+#   那个脚本已随 Full Edition 构建路径删除，但这段裁剪是**独立能力**：
+#   Playwright 的 install chromium 会同时装完整 Chromium 和裁剪版 headless shell，
+#   我们只用完整版（每次 launch 都传 channel），必须剔掉才不浪费体积。
+#   守卫：tests/unit/tools/test_browser_headless_shell_removed.py
+for shell in "$BROWSERS_ROOT"/chromium_headless_shell-*; do
+  if [[ -d "$shell" ]]; then
+    echo "Prune headless shell: $(basename "$shell")"
+    rm -rf "$shell"
+  fi
+done
 
 # ---- PyInstaller 构建（.app bundle） -----------------------------------------
 rm -rf "$BINARY_ROOT" "$WORK_ROOT"
@@ -204,13 +198,6 @@ for required in Contents/MacOS/OmniCrawler Contents/MacOS/omnicrawler-cli Conten
   fi
 done
 
-# Full：把 OCR 运行时拷进 .app/Contents/MacOS/runtime（= application_dir()/runtime，
-# 运行时经 configure_runtime_environment 自动探测；在 ad-hoc 签名之前拷入，
-# 使整棵 dylib 树被下方 codesign --deep 统一重签）。
-if [[ "$EDITION" == "Full" && -d "$RUNTIME_ROOT" ]]; then
-  mkdir -p "$APP_BUNDLE/Contents/MacOS/runtime"
-  cp -R "$RUNTIME_ROOT/." "$APP_BUNDLE/Contents/MacOS/runtime/"
-fi
 # PORTABLE.flag 放 Contents/MacOS/（= application_dir()，冻结模式下
 # sys.executable 父目录），且须在 ad-hoc 签名前创建，否则 portable 判定失效
 # （v0.9.1 CI 实测）。browsers 不放 .app 内——放 .app 同级 release 根，
@@ -225,12 +212,6 @@ touch "$APP_BUNDLE/Contents/MacOS/PORTABLE.flag"
 #   cv2 自带一份同名的 `libcrypto.3.dylib`，PyInstaller 会让 `_ssl` 绑到它的副本 ⇒
 #   符号不匹配（`_X509_STORE_get1_objects` 缺失）⇒ ssl 不可用。必须在**最终 codesign 之前**
 #   改（改 Mach-O 会破坏签名封条）。脚本只在依赖确实指向别的包副本时才动手，改不动就非零退出。
-if [[ "$EDITION" == "Full" ]]; then
-  echo "[Full] 修正 _ssl 的 OpenSSL 依赖指向..."
-  "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/builders/fix_macos_bundle_openssl.py" "$APP_BUNDLE" \
-    || { echo "_ssl OpenSSL 依赖修正失败（ssl 可能不可用）" >&2; exit 1; }
-fi
-
 echo "codesign (ad-hoc): $APP_BUNDLE"
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE" \
@@ -287,17 +268,6 @@ done
 # macOS 曾遇 selenium 引擎挂起（BiDi 事件流不返回），OMNICRAWL_SMOKE_LIVE=1
 # 实时透传子进程日志，失败时 CI 能看到卡住前的最后输出。
 OMNICRAWL_SMOKE_LIVE=1 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/portable/portable_smoke_test.py" "$RELEASE_ROOT" --edition "$EDITION"
-
-# M6（Full）：产物内 OCR 运行时可调用冒烟（Tesseract/ChromeDriver；Paddle 不打包）
-if [[ "$EDITION" == "Full" ]]; then
-  echo "[Full] OCR 运行时冒烟..."
-  "$RELEASE_ROOT/OmniCrawler.app/Contents/MacOS/runtime/tesseract/tesseract" \
-    --tessdata-dir "$RELEASE_ROOT/OmniCrawler.app/Contents/MacOS/runtime/tesseract/tessdata" \
-    --list-langs >/dev/null 2>&1 || { echo "产物内 Tesseract 不可用" >&2; exit 1; }
-  "$RELEASE_ROOT/OmniCrawler.app/Contents/MacOS/runtime/selenium/chromedriver" --version >/dev/null 2>&1 \
-    || { echo "产物内 ChromeDriver 不可用" >&2; exit 1; }
-  echo "[Full] OCR 运行时冒烟通过"
-fi
 
 # 完整性清单：在新增 CAPABILITIES.json / RELEASE-INFO.json 之后生成，
 # 使清单覆盖这两个机器可读文件（与 Windows 同序：先加文件再刷清单）。

@@ -11,7 +11,7 @@ Linux 便携包**解压即可运行**，不需要任何安装步骤。本文讲�
 ## 快速开始
 
 ```bash
-tar -xJf OmniCrawler-<版本>-Linux-Portable-Full.tar.xz
+tar -xJf OmniCrawler-<版本>-Linux-Portable-Standard.tar.xz
 cd OmniCrawler
 ./installer/install-user.sh
 ```

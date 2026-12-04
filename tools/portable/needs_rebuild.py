@@ -43,9 +43,9 @@ BUILD_CHAIN_PATTERNS: tuple[str, ...] = (
     "constraints/",
     "pyproject.toml",
     "uv.lock",
-    "tools/prepare_windows_runtime.ps1",
-    "tools/prepare_linux_runtime.sh",
-    "tools/prepare_macos_runtime.sh",
+    # ★ 2026-12-04：三个 prepare_*_runtime 脚本已随 Full Edition 构建路径删除。
+    #   它们的职责（制备 OCR 运行时）现由市场组件承担；`chromium_headless_shell`
+    #   的裁剪已搬进三个 build 脚本本身。留在列表里只会产生「改了不存在的文件」的死条目。
     "tools/builders/",
     "tools/portable/prepare_",
     # ★ `src/omnicrawler/**` 全部由 PyInstaller 打进冻结包：

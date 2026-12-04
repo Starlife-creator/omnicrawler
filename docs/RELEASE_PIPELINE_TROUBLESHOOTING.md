@@ -27,9 +27,12 @@ push main
 
 | 产物 | 大小 | 格式要点 |
 |---|---|---|
-| Windows Full / Standard | 1878MB / 477MB | zip |
-| Linux Full / Standard | 1714MB / 379MB | **tar.xz**（tar.gz 曾 2095MB 超 GitHub 2GiB 上限） |
-| macOS Full / Standard | 1082MB / 825MB | dmg（hdiutil 失败回退 tar.gz） |
+| Windows Standard | 477MB | zip |
+| Linux Standard | 379MB | **tar.xz**（tar.gz 曾 2095MB 超 GitHub 2GiB 上限） |
+| macOS Standard | 825MB | dmg（hdiutil 失败回退 tar.gz） |
+
+> ★ 2026-12-04：Full 行已删。Full 的构建代码与 CI 构建均已移除
+>（从未发布过，重依赖改由市场组件提供）。
 | 配套 | - | provenance + SBOM×3 + **一份** SHA256SUMS.txt（+ `.sig`） |
 
 ---
@@ -81,7 +84,7 @@ macOS .app 构建是阶段 6 新增（e5fa11e），v0.8.0 只发过 Windows，**
   后续修正（650df33）：只排除真正的运行期日志目录（顶层 logs/ 与 Contents/MacOS/logs），
   botocore/data/logs、xet/logs 是合法服务数据，误排除导致 ZIP/tar 与 manifest 不一致。
 
-### 1.7 macOS Full 定位
+### 1.7 macOS Full 定位（历史：Full 已于 2026-12-04 删除）
 - paddle 无 Intel Mac 支持、M 系需 paddlepaddle-macos → macOS 走**弱 Full**：
   不打包 paddle，PaddleOCR 以 Transformers 后端替代；self-test 中 paddle_structure
   标记 skipped（2e5f0d2），深校验 `requires_paddle = platform != mac`。

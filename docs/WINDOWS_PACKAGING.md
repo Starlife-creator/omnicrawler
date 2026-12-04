@@ -62,7 +62,7 @@ OmniCrawler-{version}-Windows-Portable-{edition}.zip
 解释器（`-BuilderPythonPath`）+ 本地大资产缓存（`build_cache/browsers` 与
 `build_cache/runtime`）。Python wheel 依赖本身仍需在首次准备该解释器时联网安装一次。
 
-当依赖、Chromium 和 Full 版运行时资产已经在本地准备好时，使用 `-Offline`，而不是手工修改旧的
+当依赖与 Chromium 已经在本地准备好时，使用 `-Offline`，而不是手工修改旧的
 便携目录。该模式不创建环境、不安装依赖、不下载浏览器或模型；它会先验证指定 Python 的依赖矩阵，
 再将缓存复制到新的版本化暂存目录并执行完整打包校验。构建期间 LiteLLM 也被强制使用包内价格表，
 避免可选导入触发在线刷新。
@@ -75,7 +75,7 @@ $out = "$PWD\artifacts\release\1.2.7"
   -BuildRootPath "$PWD\artifacts\build\1.2.7-standard-r1" `
   -ReleaseOutputPath $out -BrowserCachePath "$PWD\build_cache\browsers"
 
-.\build_windows.ps1 -Offline -Edition Full -BuilderPythonPath $python `
+.\build_windows.ps1 -Offline -Edition Standard -BuilderPythonPath $python `
   -BuildRootPath "$PWD\artifacts\build\1.2.7-full-r1" `
   -ReleaseOutputPath $out -BrowserCachePath "$PWD\build_cache\browsers" `
   -RuntimeCachePath "$PWD\build_cache\runtime"
@@ -127,7 +127,7 @@ wheel 为独立产物：构建环境（`.venv`）**未预装 `build` 模块**，
 | # | 产物 | 路径模式 |
 |---|------|---------|
 | 1 | Standard 便携 ZIP | `artifacts/release/{version}/OmniCrawler-{version}-Windows-Portable-Standard.zip` |
-| 2 | Full 便携 ZIP | `artifacts/release/{version}/OmniCrawler-{version}-Windows-Portable-Full.zip` |
+| 2 | ~~Full 便携 ZIP~~（**2026-12-04 起不再构建**） | ~~`OmniCrawler-{version}-Windows-Portable-Full.zip`~~ |
 | 3 | 源码 ZIP + wheel | `artifacts/python/{version}/OmniCrawler-{version}-Source.zip` |
 | 4 | 完整便携目录（未压缩完整包） | `artifacts/build/{version}-{edition}-rN/release/OmniCrawler/` |
 

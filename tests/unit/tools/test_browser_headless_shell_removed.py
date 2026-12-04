@@ -34,14 +34,20 @@ import ast
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-#: **裁剪发生在 runtime prepare 脚本里**，不是 build_*.ps1/sh 本身：
-#: 浏览器由 Playwright `install chromium` 整体装进 BROWSERS_ROOT，
-#: 三个平台的 build 脚本都只是调用对应的 prepare_*_runtime 脚本。
-#: 因此判据只看 prepare 脚本——要求 build 脚本也出现该标记是错的口径。
+#: ★★ 2026-12-04：裁剪的落点**从 prepare_*_runtime 脚本搬到了 build_* 脚本本身**。
+#:
+#: 原因：三个 `prepare_*_runtime` 脚本随 Full Edition 构建路径一起删除了（它们只服务
+#: Full 分支，制备的是 Tesseract/ChromeDriver/Paddle 模型 —— 那些能力现在由市场组件
+#: 提供）。但这段 `chromium_headless_shell` 裁剪是**独立能力**，与 Full 无关：
+#: Playwright 的 `install chromium` 无论哪个 edition 都会同时装完整 Chromium 和
+#: 裁剪版 headless shell（269.6 MiB），我们只用完整版（每次 launch 都传 channel）。
+#:
+#: ★ 这条守卫在删 Full 时**当场报了红**，才没让这个裁剪被悄悄丢掉 ——
+#: 那正是它该干的事。现在判据指向新的落点（build 脚本）。
 _PRUNE_SCRIPTS = (
-    "tools/prepare_windows_runtime.ps1",
-    "packaging/prepare_linux_runtime.sh",
-    "packaging/prepare_macos_runtime.sh",
+    "build_windows.ps1",
+    "build_linux.sh",
+    "build_macos.sh",
 )
 
 

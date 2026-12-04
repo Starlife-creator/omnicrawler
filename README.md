@@ -460,15 +460,18 @@ run_windows.bat                       # 启动 CLI
 三平台构建总纲见 `docs/PORTABLE_PACKAGING.md`。各平台脚本：
 
 ```powershell
-# Windows：完整构建（Full 版，含全部分发资产）
-.\build_windows.ps1 -Edition Full
-# Standard 版
+# Standard 版（当前唯一对外发布形态）
 .\build_windows.ps1 -Edition Standard
-# 离线复用本地缓存（不访问网络，browser/runtime 走本地缓存）
-.\build_windows.ps1 -Edition Full -Offline -BuilderPythonPath .venv\Scripts\python.exe
+# 离线复用本地缓存（不访问网络，browser 走本地缓存）
+.\build_windows.ps1 -Edition Standard -Offline -BuilderPythonPath .venv\Scripts\python.exe
 # 显式产物目录（默认写入 release/，建议写进 artifacts/）
 .\build_windows.ps1 -Edition Standard -ReleaseOutputPath .\artifacts\release\1.2.7
 ```
+
+> ★ 2026-12-04：**Full Edition 构建路径已删除**。它从 v1.2.0 起从未发布过（所有 Release
+> 的 Full 资产数为 0），也没有任何 CI 构建它；它要提供的能力（PaddleOCR / Tesseract /
+> Selenium / Scrapy 等重依赖）现全部由市场组件覆盖。按需装：
+> `omnicrawler components install ocr-paddle` / `tesseract-chi-sim`。
 
 ```bash
 # Linux：在 x86_64 / aarch64 上执行

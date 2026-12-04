@@ -6,11 +6,11 @@
 
 > **2026-11-19 起：公开下载只有 Standard 一个包。**
 > 过去 Release 页同时提供 Standard 与 Full，现在不再双版并行——用户不需要在
-> 「哪个版本」上做选择。Full 仍在 CI 里每次构建并跑通冒烟，作为冻结兼容性的
+> 「哪个版本」上做选择。★ 2026-12-04：**Full 的构建代码与 CI 构建都已删除**
 > 回归基准，但不再对外发布（详见 [`PORTABLE_PACKAGING.md`](PORTABLE_PACKAGING.md)）。
 >
-> 需要 Full 级能力时：按需安装 OCR 组件（`omnicrawler components install-recipe`）
-> 与 PDF 工作台插件，达到与 Full 一致的状态。这条路径有 CI 对账守护——
+> 需要原先 Full 级的能力时：按需安装 OCR 组件（`omnicrawler components install-recipe`）
+> 与 PDF 工作台插件，达到与 Full 等价的状态。这条路径有 CI 对账守护——
 > 见 [`COMPONENTS.md`](COMPONENTS.md) 与 [`MARKET_ECOSYSTEM.md`](MARKET_ECOSYSTEM.md)。
 
 | 使用者 | 推荐方式 | 是否需要系统 Python | 默认能力 |
@@ -132,7 +132,7 @@ python -m omnicrawler.gui
    self_update:
      feed_url: ""                                   # 留空 = 默认更新源（GitHub 官方发布页，见下）
      trusted_public_key: ""                         # 留空 = 用随包内置信任根 configs/update_trust.pub.pem
-     edition: "Standard"                            # Standard | Full
+     edition: "Standard"                            # Standard | Full（Full 已停止构建，字段保留兼容）
    ```
 
    ★ **默认更新源**＝`https://github.com/Starlife-creator/omnicrawler/releases/latest/download`

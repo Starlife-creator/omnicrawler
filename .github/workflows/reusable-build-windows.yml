@@ -82,14 +82,7 @@ jobs:
           path: .cache/playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
-      - name: 缓存 OCR 运行时
-        id: runtime-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/runtime
-          key: ocr-runtime-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-${{ hashFiles('tools/prepare_windows_runtime.ps1', 'tools/releasing/download_and_smoke_test.py') }}
-
-      # ── Standard 便携包 ────────────────────────────────────────────
+      # ── 便携包（2026-12-04 起只有 Standard：Full 构建路径已删）─────────
       # 首次构建（无浏览器缓存）走联网下载；命中缓存则跳过下载直接复制。
       - name: 构建 Standard 便携包
         shell: pwsh
@@ -102,9 +95,8 @@ jobs:
           powershell -ExecutionPolicy Bypass -File build_windows.ps1 `
             -Edition Standard `
             -ReleaseOutputPath "$env:RUNNER_TEMP/artifacts" `
-            -SkipRuntimeAssetDownload @browserArgs
+            @browserArgs
 
-      # ── Full 便携包 ────────────────────────────────────────────────
       - name: 校验分版本体积预算
         shell: pwsh
         run: |

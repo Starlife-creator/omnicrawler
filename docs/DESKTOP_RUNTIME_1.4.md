@@ -43,8 +43,20 @@ omnicrawler workspace -c task.yaml rollback --target <workspace>/snapshots/snaps
 
 Standard：GUI、CLI、Worker、HTTP/HTML/REST、Chromium/Playwright、PDF文本、基础导出。
 
-Full：在 Standard 上增加 Selenium兼容、Tesseract、PaddleOCR离线模型、Office扩展、外部存储驱动和
-开发者工具。AI、额外OCR语言、行业模板、数据库驱动和插件 SDK 可作为签名组件安装。
+★ **2026-12-04：Full Edition 构建路径已删除**。它从 v1.2.0 起从未发布（所有 Release 的
+Full 资产数为 0），也没有 CI 构建它。以前它“在 Standard 上增加 Selenium、Tesseract、
+PaddleOCR 离线模型”的那些能力，现在**全部由签名组件提供**：
+
+| 能力 | 组件 |
+|---|---|
+| PaddleOCR 全套（约 515 MB） | `ocr-paddle` |
+| Tesseract 中文语言包 | `tesseract-chi-sim` |
+| 轻量 OCR（RapidOCR / EasyOCR / docTR） | `ocr-rapidocr` / `ocr-easyocr` / `ocr-doctr` |
+| 内置 Chromium 内核 | `browser/chromium-builtin`（随包） |
+
+`omnicrawler components install <id>` 安装；`component.json` 必须列出用途、版本、Edition、
+下载/磁盘大小、依赖、卸载影响和每个文件哈希；正式包必须通过受信 Ed25519
+公钥验证。本地开发包只有显式 `--allow-unsigned` 才能导入。
 
 组件包 `component.json` 必须列出用途、版本、Edition、下载/磁盘大小、依赖、卸载影响和每个文件哈希；
 正式包必须通过受信 Ed25519 公钥验证。本地开发包只有显式 `--allow-unsigned` 才能导入。
