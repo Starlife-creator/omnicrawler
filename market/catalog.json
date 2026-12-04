@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-01T12:33:48+00:00",
-  "sequence": 1791080281,
+  "generated_at": "2026-12-04T13:17:51+00:00",
+  "sequence": 1791080287,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -855,6 +855,51 @@
       "versions": {
         "1.1.0": {
           "sha256": "817371f180340b4e029069180f5da0333083bf67a4d201e8b1320f3391c78247"
+        }
+      }
+    },
+    {
+      "id": "microdata-to-records",
+      "name": "microdata-to-records",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "utility",
+      "plugin_types": [
+        "processor",
+        "parser"
+      ],
+      "summary": "schema.org microdata（itemscope/itemprop）转结构化记录，按规范解析属性取值",
+      "description_file": "plugins/microdata-to-records/listing.md",
+      "plugin_file": "plugins/microdata-to-records/plugin.py",
+      "signature_file": "plugins/microdata-to-records/plugin.py.sig",
+      "signature_algorithm": "ed25519",
+      "permissions": [],
+      "compatible_core": ">=0.7.0",
+      "license": "MIT",
+      "tags": [
+        "processor",
+        "parser",
+        "microdata",
+        "schema.org",
+        "structured-data"
+      ],
+      "updated_at": "2026-12-04",
+      "creator_signature_file": "plugins/microdata-to-records/creator.sig",
+      "creator_identity_file": "plugins/microdata-to-records/creator.identity",
+      "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/microdata-to-records/package.manifest.json",
+      "creator_package_signature_file": "plugins/microdata-to-records/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/microdata-to-records/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "5d6039a46bc691fc8daf7d0751887bbd48629e6722d8b631d25f6db0c31f16c4",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
+      "versions": {
+        "1.0.0": {
+          "sha256": "3aecd3497fd7af582dffd2dbb51565943b22a9516b65d58fa6ba2313f63da434"
         }
       }
     },
@@ -1902,6 +1947,36 @@
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
+      "id": "science/market/europepmc-literature",
+      "name": "Europe PMC 文献检索",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "science/literature",
+      "summary": "通过 Europe PMC 官方 REST API 检索生物医学文献（标题、作者、期刊、年份、DOI、PMID、被引次数），用响应体里的 nextCursorMark 游标翻页",
+      "description_file": "templates/science--market--europepmc-literature/listing.md",
+      "template_file": "templates/science--market--europepmc-literature/template.yaml",
+      "signature_file": "templates/science--market--europepmc-literature/template.yaml.sig",
+      "signature_algorithm": "ed25519",
+      "compatible_core": ">=0.15.0",
+      "license": "Europe PMC 元数据按开放获取条款提供；文献内容版权归各自出版方",
+      "tags": [
+        "Europe PMC",
+        "文献",
+        "生物医学",
+        "REST",
+        "游标分页",
+        "开放获取"
+      ],
+      "updated_at": "2026-12-04",
+      "creator_signature_file": "templates/science--market--europepmc-literature/creator.sig",
+      "creator_identity_file": "templates/science--market--europepmc-literature/creator.identity",
+      "package_manifest_file": "templates/science--market--europepmc-literature/package.manifest.json",
+      "creator_package_signature_file": "templates/science--market--europepmc-literature/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/science--market--europepmc-literature/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "b4200a65233babe04d60840b099e065ee1b24e4ca2eacc46e214ab39d7ff527e",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
+    },
+    {
       "id": "science/market/pubmed-eutils",
       "name": "PubMed 文献检索",
       "version": "1.0.0",
@@ -2071,6 +2146,35 @@
       "creator_package_signature_file": "templates/sites--market--github-public-issues/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/sites--market--github-public-issues/package.manifest.maintainer.sig",
       "package_manifest_sha256": "fba7308b9ec4483369a14b2982e5c79fb90b0326d658a2e418e32e8878642a0c",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
+    },
+    {
+      "id": "sites/market/gitlab-projects",
+      "name": "GitLab 公开项目",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "sites/development",
+      "summary": "通过 GitLab 官方 REST API 采集公开项目（名称、命名空间、星标、Fork、最近活动、仓库地址），按响应头 Link 指示的下一页自动翻页",
+      "description_file": "templates/sites--market--gitlab-projects/listing.md",
+      "template_file": "templates/sites--market--gitlab-projects/template.yaml",
+      "signature_file": "templates/sites--market--gitlab-projects/template.yaml.sig",
+      "signature_algorithm": "ed25519",
+      "compatible_core": ">=0.15.0",
+      "license": "GitLab API 条款；项目内容保留各自开源许可",
+      "tags": [
+        "GitLab",
+        "开源项目",
+        "REST",
+        "分页",
+        "Link 头"
+      ],
+      "updated_at": "2026-12-04",
+      "creator_signature_file": "templates/sites--market--gitlab-projects/creator.sig",
+      "creator_identity_file": "templates/sites--market--gitlab-projects/creator.identity",
+      "package_manifest_file": "templates/sites--market--gitlab-projects/package.manifest.json",
+      "creator_package_signature_file": "templates/sites--market--gitlab-projects/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/sites--market--gitlab-projects/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "ec65ee45a26c382b3b0b1a1fa2a4c35e0214664717dcd59ad230316af7c92834",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
