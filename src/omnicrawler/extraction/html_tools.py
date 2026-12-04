@@ -294,6 +294,45 @@ def discover_links(document: Any) -> list[tuple[str, str, str]]:
     return found
 
 
+def canonical_link(document: Any) -> str:
+    """取页面声明的规范地址（`<link rel="canonical" href="...">`）；没有则空串。
+
+    ## 为什么采集端要读它
+
+    同一个内容在真实站点上通常有**多条入口**：
+
+        /news/123                    ← 原始
+        /news/123?utm_source=x       ← 已由归因参数剥离解决
+        /news/123/                   ← 尾斜杠变体
+        /m/news/123                  ← 移动版
+        /amp/news/123                ← AMP 版
+
+    站点自己用 `rel="canonical"` 声明了「哪一条才是正式的」。跟随链接时不读它，
+    就会把同一篇正文按入口分别抓一遍 —— 这正是"跑了 50 页、结果一半是重复"的常见成因。
+
+    ## 判据
+
+    * **只认第一个** `link[rel=canonical]`（多个时规范要求取第一个，且多写通常意味配置错）；
+    * **只返回声明值**，由调用方做补全与作用域裁决 —— 本函数不做任何改写；
+    * 没有声明就返回空串（**不猜**：不拿 `og:url` 顶替，那是社交分享字段，语义不同）。
+    """
+    for node in select_nodes(document, 'link[rel="canonical"]'):
+        value = node_attr(node, "href")
+        if value and value.strip():
+            return value.strip()
+        # 缺 href 的声明是**坏声明**，跳过看下一个；直接 return "" 会把后面
+        # 那条有效声明一起丢掉（实测：`<link rel="canonical"><link rel="canonical" href=...>`）。
+    # rel 属性也可能写成多值（`rel="canonical alternate"`），大小写不敏感匹配一次。
+    for node in select_nodes(document, "link"):
+        rel = (node_attr(node, "rel") or "").lower().split()
+        if "canonical" in rel:
+            value = node_attr(node, "href")
+            if value and value.strip():
+                return value.strip()
+            break
+    return ""
+
+
 def _is_pseudo_protocol(value: str) -> bool:
     """S2.5.34：伪协议/空协议链接识别（javascript:、mailto:、tel:、void(0) 等）。"""
     lowered = value.strip().casefold()

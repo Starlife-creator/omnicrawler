@@ -29,7 +29,7 @@ from ..core.models import CrawlRequest, FetchResult
 from ..core.pagination import body_location_payload_error
 from ..core.utils import canonicalize_url
 from ..extraction.extractors import decode_body, json_path
-from ..extraction.html_tools import discover_links, parse_html_shared
+from ..extraction.html_tools import canonical_link, discover_links, parse_html_shared
 from ..fetching.http_client import encode_request_payload
 
 # B02-027：source.kind 单一真源。定义在 `sources/kinds.py`（**叶子模块**，无重依赖），
@@ -188,6 +188,13 @@ class GenericSource:
                 root = lxml_html.fromstring(decode_body(result))
                 allowed_links = {str(node.get("href")).strip() for node in root.xpath(follow_xpath)
                                  if hasattr(node, "get") and node.get("href")}
+            # ★ 2026-12-04：记录本页声明的规范地址。它回答的是「这一页的正式入口是哪个」，
+            #   用于诊断（"我抓到的 URL 与站点声明的规范地址不一致"）与后续去重。
+            #   **不在这里改写 frontier**：改写会让"抓到的 URL"与"用户给的 URL"对不上，
+            #   而断点恢复依赖前者。
+            declared_canonical = canonical_link(document)
+            if declared_canonical:
+                result.meta["declared_canonical"] = declared_canonical
             # ★ 2026-12-04：纯归因参数（utm_* / gclid / fbclid …）在**入队前**剥掉。
             #   实测：同一篇文章的三个 `?utm_source=...` 变体会被当成三条不同请求各抓一次。
             #   `quality.dupe_filter` 早就有这个逻辑，但它只接在**取值归一**上，
