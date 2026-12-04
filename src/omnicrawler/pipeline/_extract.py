@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import ExtractionError
-from ..core.models import FetchResult
+from ..core.models import CrawlRequest, FetchResult
 from ..extraction import extractors
 from ..extraction.api_discovery import write_discovery_bundle
 from ..extraction.topic_filter import evaluate_topic, filter_records
@@ -40,6 +40,68 @@ def _strip_placeholders(value: Any) -> Any:
         return re.sub(r"\s+", " ", cleaned)
     return value
 
+
+def _enqueue_processor_requests(
+    stage: Any, run_id: str, result: FetchResult, requests: Any, summary: dict[str, Any]
+) -> None:
+    """把 **processor / parser / extractor 返回的派生请求**入队。
+
+    ## 为什么此前是缺陷
+
+    `docs/PLUGIN_CONTRACT.md` 规定 `processor.process` 返回
+    `{"records": [...], "requests": [...], "artifact_path": null}`，适配器
+    （`plugins/plugin_subprocess_adapter.py`）也老实解析了 `requests` ——
+    但**管道从来没有读过它**。于是「解析这一页，再按结果去抓详情页」这条能力
+    只存在于契约文档里；实际行为是派生请求被静默丢弃，采集在第一层就结束。
+    用户按文档写插件，跑出来结果不对却查不到原因。
+
+    ## 判据（与 HTML 链接发现一致，不另立一套）
+
+    * 统一走 `stage.scope.allowed()`：作用域、`same_host`、域名白名单由既有策略裁决；
+    * 受 `crawl.max_depth` 约束（入队后仍受 max_pages 与既有 frontier 限流）；
+    * 去重交给 `state.enqueue()`；重复计数不算错误；
+    * 每条都写进 discover 步骤的 summary 与边表，用户能查到「这个请求是谁给的」；
+    * **不静默吞异常**：返回结构不对说明插件违反契约，应判错而不是当环境问题跳过。
+    """
+    if not requests:
+        return
+    try:
+        children = list(requests)
+    except TypeError as exc:
+        raise ExtractionError(
+            f"processor 返回的 requests 不是可迭代对象: {type(requests).__name__}"
+        ) from exc
+    root = result.request.meta.get("root_url") or result.final_url
+    summary.setdefault("discovered", 0)
+    summary.setdefault("enqueued", 0)
+    summary.setdefault("rejected", 0)
+    summary.setdefault("duplicates", 0)
+    edges: list[dict[str, Any]] = []
+    depth_limited = result.request.depth >= int(stage.config.section("crawl").get("max_depth", 3))
+    for child in children:
+        if not isinstance(child, CrawlRequest):
+            raise ExtractionError(
+                f"processor 返回的 requests 含非 CrawlRequest 项: {type(child).__name__}"
+            )
+        summary["discovered"] += 1
+        allowed, reason = stage.scope.allowed(child.url, str(root))
+        if not allowed:
+            decision = "scope_rejected"
+        elif depth_limited:
+            decision, reason = "depth_limit", "crawl.max_depth"
+        elif stage.state.enqueue(child):
+            decision, reason = "enqueued", ""
+        else:
+            decision, reason = "duplicate", "already in frontier"
+        summary[{"enqueued": "enqueued", "duplicate": "duplicates"}.get(decision, "rejected")] += 1
+        edges.append({
+            "fingerprint": child.fingerprint, "url": child.url, "kind": child.kind,
+            "depth": child.depth, "decision": decision,
+            "reason": reason or "processor.requests",
+            "parent_fingerprint": result.request.fingerprint, "parent_url": result.final_url,
+        })
+    if run_id and edges:
+        stage.state.save_discovery_edges(run_id, result.request.fingerprint, edges)
 
 class _PipelineExtract(_PipelineBase):
     def _handle_result(
@@ -173,6 +235,16 @@ class _PipelineExtract(_PipelineBase):
                                               parent_id="fetch:" + result.request.fingerprint) as summary:
                     outcome = processor.process(result)
                     summary["records"] = len(outcome.records)
+                    # ★ 2026-12-04 修：**插件返回的 `requests` 此前被直接丢弃**。
+                    #   `docs/PLUGIN_CONTRACT.md` 明写 processor 的返回是
+                    #   `{"records": [...], "requests": [...], "artifact_path": null}`，
+                    #   而管道只读了 records 与 artifact_path 从来没人用 ——
+                    #   于是「插件从这一页里发现更多要抓的地址」这条唯一的能力
+                    #   **写进了契约、却没有任何代码消费**。
+                    #   受影响的是解析器类插件（分页 JSON → 详情页、目录页 → 条目页）。
+                    _enqueue_processor_requests(
+                        self, run_id, result, outcome.requests, summary
+                    )
                 if persist_response:
                     self.regression_library.capture(
                         result, records=outcome.records, processor=processor_name,

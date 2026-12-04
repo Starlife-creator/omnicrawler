@@ -180,6 +180,11 @@ v2 背景表面是语义化底层槽位：插件可以选择 `application/worksp
   `{"records": [...], "requests": [...], "artifact_path": null}`。每条 record 使用
   `source_url / record_type / data / evidence`；响应正文使用 `body_b64`。宿主会移除原始请求体，
   并脱敏 Authorization、Cookie、X-Api-Key 等认证头。
+  ★ **`requests` 会被宿主真正入队**（2026-12-04 起）：`parser` / `extractor` 用它表达
+  「解析这一页后再抓这些地址」（列表页 → 详情页、目录 → 条目）。每一条与 HTML 链接发现
+  走**同一套**裁决：`crawl.same_host` / 域名白名单 / `allow_patterns` / `crawl.max_depth`
+  全部生效；重复项按 `duplicate` 计数，越界项按 `scope_rejected` 计入 discover 摘要。
+  返回非 `CrawlRequest` 项会被当作**契约违反**判错，不会被静默忽略。
 - `exporter.export` 接收 `{"run_id": "...", "options": {...}}` 并返回 JSON 对象。需要读取记录
   时声明并审批 `records:read`，优先通过 `omnicrawler_sdk.call("records.page", ...)` 分页获取；宿主不会
   把 StateStore 或工作区路径直接传入插件进程。
