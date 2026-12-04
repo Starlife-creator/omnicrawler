@@ -267,13 +267,18 @@ jobs:
             # ★ 2026-11-28：公开 Release **只发 Standard**（Full 停发不停建，见
             #   下方挂载阶段的排除逻辑）。此前这里写「（Standard/Full）」——
             #   而用户实际只能看到 Standard 资产，等于发布说明在承诺一个下载不到的包。
+            # ★★ 2026-12-04（用户反馈）：表里的文件名之前是**纯文本**，
+            #   用户看到一串模伏串却点不了。GitHub 的 Release 正文支持 Markdown，
+            #   那就应该直接变成**点一下就下载** 的链接 —— 链到**本次 tag** 的资产
+            #   （不是 `latest/`：那个在下一版发布后会指向别处，本页的说明就说不通了）。
+            REL_BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
             echo "### 我该下载哪个文件"
             echo
             echo "| 你的系统 | 下载这个 | 大致大小 |"
             echo "|---|---|---|"
-            echo "| Windows 10/11（64 位） | \`OmniCrawler-${TAG#v}-Windows-Portable-Standard.zip\` | 约 500 MB |"
-            echo "| Linux（x86_64） | \`OmniCrawler-${TAG#v}-Linux-Portable-Standard.tar.xz\` | 约 430 MB |"
-            echo "| macOS（Apple Silicon / Intel） | \`OmniCrawler-${TAG#v}-macOS-Portable-Standard.dmg\` | 约 850 MB |"
+            echo "| Windows 10/11（64 位） | [OmniCrawler-${TAG#v}-Windows-Portable-Standard.zip](${REL_BASE}/OmniCrawler-${TAG#v}-Windows-Portable-Standard.zip) | 约 500 MB |"
+            echo "| Linux（x86_64） | [OmniCrawler-${TAG#v}-Linux-Portable-Standard.tar.xz](${REL_BASE}/OmniCrawler-${TAG#v}-Linux-Portable-Standard.tar.xz) | 约 430 MB |"
+            echo "| macOS（Apple Silicon / Intel） | [OmniCrawler-${TAG#v}-macOS-Portable-Standard.dmg](${REL_BASE}/OmniCrawler-${TAG#v}-macOS-Portable-Standard.dmg) | 约 850 MB |"
             echo
             echo "其余资产（\`SHA256SUMS.txt\`、\`omnicrawler-sbom-*.json\`、\`omnicrawler-provenance.json\`、"
             echo "\`SIGNING-STATUS.json\`、\`update-*.unsigned.json\`）**不是给普通用户下载的** ——"

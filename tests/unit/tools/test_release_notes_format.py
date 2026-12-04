@@ -205,3 +205,41 @@ def test_first_duplicate_version_wins() -> None:
     assert section is not None
     assert section.date == "2026-01-01"
     assert "first" in "\n".join(section.groups["Fixed"])
+
+
+def test_download_table_rows_are_clickable_links() -> None:
+    """★★ 下载表里的文件名必须是**可点击的 Markdown 链接**。
+
+    用户反馈（`1.2.7` 发布页）：表里是一串模伏串，看得出文件名却点不了。
+    GitHub Release 正文本来就支持 Markdown —— 纯文本等于让用户自己去资产列表里找。
+
+    ★ 链接必须指向**本次 tag** 的资产，不能用 `latest/`：
+    那个在下一版发布后会指向别处，而本页的下载说明就说不通了。
+    """
+    workflow = _WORKFLOW.read_text(encoding="utf-8")
+    anchor = workflow.find("我该下载哪个文件")
+    assert anchor >= 0, "找不到下载指引小节"
+    # ★ 往前多取一段：`REL_BASE=` 在小节标题**之前**，
+    #   从标题开始切会把它切在外面，于是“链接基址”那条断言恒假。
+    start = max(0, anchor - 900)
+    block = workflow[start:anchor + 2500]
+
+    for asset in (
+        "Windows-Portable-Standard.zip",
+        "Linux-Portable-Standard.tar.xz",
+        "macOS-Portable-Standard.dmg",
+    ):
+        assert f"[OmniCrawler-${{TAG#v}}-{asset}]" in block, (
+            f"{asset} 在下载表里不是 Markdown 链接（用户点不了）"
+        )
+
+    # ★ 反向：不得回退成反引号裹的纯文本
+    assert "| `OmniCrawler-${TAG#v}-Windows-Portable-Standard.zip` |" not in block, (
+        "下载表又变回了点不了的纯文本"
+    )
+
+    # 链接基址必须是本次 tag
+    assert "releases/download/${TAG}" in block, "链接应指向本次 tag 的资产"
+    assert "releases/latest/download" not in block, (
+        "不应用 latest/：下一版发布后它会指向别处"
+    )
