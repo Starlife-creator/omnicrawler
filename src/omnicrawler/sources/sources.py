@@ -188,10 +188,26 @@ class GenericSource:
                 root = lxml_html.fromstring(decode_body(result))
                 allowed_links = {str(node.get("href")).strip() for node in root.xpath(follow_xpath)
                                  if hasattr(node, "get") and node.get("href")}
+            # ★ 2026-12-04：纯归因参数（utm_* / gclid / fbclid …）在**入队前**剥掉。
+            #   实测：同一篇文章的三个 `?utm_source=...` 变体会被当成三条不同请求各抓一次。
+            #   `quality.dupe_filter` 早就有这个逻辑，但它只接在**取值归一**上，
+            #   采集入口没接 —— 于是"去重"只对已经拿到的值生效，对网络请求不生效。
+            strip_attribution = bool(self.config.section("crawl").get("dedupe_tracking_params", True))
+            # ★ 剥离后必须**再按最终 URL 去重一次**：`discover_links` 的去重发生在
+            #   **原始 href** 上（三个不同的 `?utm_source=` 是三个不同字符串），
+            #   剥完它们才变成同一个地址。少了这一步，三个变体仍会各自入队 ——
+            #   本用例第一版就是这么发现问题的（`Left contains 2 more items`）。
+            seen_targets: set[str] = set()
             for href, label, link_kind in discover_links(document):
                 url = canonicalize_url(result.final_url, href)
                 if not url:
                     continue
+                if strip_attribution:
+                    url = _strip_attribution(url)
+                key = f"{link_kind}|{url}"
+                if key in seen_targets:
+                    continue
+                seen_targets.add(key)
                 path = urllib.parse.urlsplit(url).path.lower()
                 is_attachment = bool(extensions and path.endswith(extensions))
                 is_media = link_kind == "media"
@@ -398,6 +414,40 @@ def _parse_link_header(value: str) -> dict[str, str]:
         for name in rel.split():
             relations.setdefault(name, target)
     return relations
+
+
+#: **纯归因**查询参数：只用于统计来源，不参与内容选择。
+#:
+#: ★ 名单与 `quality.dupe_filter._TRACKING_PARAMS` **刻意不同**，不是漏同步：
+#: 那一份用于「取值归一」（宽一点无害 —— 值已经拿到了，剥掉只是让 URL 好看）；
+#: 这一份用于**决定要不要抓**，剥错了会抓到**另一个页面**。
+#: 所以只收纯归因的那几个（`utm_*` / `gclid` / `fbclid` / `msclkid` / `yclid` …）；
+#: `ref` / `from` / `source` / `spm` 在部分站点上确实参与内容选择，**不纳入**。
+_ATTRIBUTION_PARAMS = frozenset({
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "utm_id", "utm_name", "utm_cid", "utm_reader", "utm_referrer", "utm_social",
+    "gclid", "gclsrc", "dclid", "fbclid", "msclkid", "yclid", "twclid",
+    "igshid", "mc_cid", "mc_eid", "_hsenc", "_hsmi",
+})
+
+
+def _strip_attribution(url: str) -> str:
+    """剥掉纯归因查询参数；**其余参数与顺序原样保留**（不排序、不改写）。"""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url
+    if not parts.query:
+        return url
+    kept = [
+        (key, value)
+        for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if key.casefold() not in _ATTRIBUTION_PARAMS
+    ]
+    if len(kept) == len(urllib.parse.parse_qsl(parts.query, keep_blank_values=True)):
+        return url
+    query = urllib.parse.urlencode(kept)
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
 def _header_value(headers: Any, name: str) -> str:

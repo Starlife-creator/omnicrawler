@@ -57,6 +57,11 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `strategy`：`bfs`、`dfs`、`priority` 或 `random`。
 - `max_pages/max_depth/concurrency`：任务硬上限。
 - `same_host/allow_domains/allow_patterns/deny_patterns`：范围控制。
+- `dedupe_tracking_params`（默认 `true`）：链接发现时剥掉**纯归因**查询参数
+  （`utm_*` / `gclid` / `fbclid` / `msclkid` / `yclid` 等）再按最终 URL 去重。
+  ★ 同一篇文章的三个 `?utm_source=` 变体过去会**各抓一次**（实测）；
+  名单**只含纯归因参数** —— `ref` / `from` / `source` / `spm` 在部分站点上参与内容选择，
+  刻意不剥（宁可多抓一次，不可抓错页面）。设为 `false` 恢复旧行为。
 - `focus_keywords`：根据 URL 与锚文本计分。
 
 ## http

@@ -44,6 +44,16 @@ DEFAULTS: dict[str, Any] = {
         #   （见 security/policy.py 的 _BUILTIN_WRITE_GUARD_PATTERNS）：带「加入购物车 / 下单 /
         #   登出 / 删除」语义的 URL 默认不跟随，避免对第三方产生真实副作用（2026-09-18 走查 R1.4）。
         "allow_write_patterns": [],
+        # ★ 2026-12-04：链接发现时剥离**纯归因类**查询参数再入队。
+        #   实测：一篇 `/article/1?utm_source=newsletter` 与 `/article/1?utm_source=twitter`
+        #   会被当成两条不同请求 **各抓一次**（同一篇正文抓三遍），既浪费预算，
+        #   也对站点产生无谓负载。而 `quality.dupe_filter` 早就有剥离逻辑 ——
+        #   它只用在**取值归一**，没接到采集入口。
+        #
+        #   名单**刻意只含纯归因参数**（utm_* / gclid / fbclid / msclkid / yclid …）。
+        #   `ref` / `from` / `source` / `spm` 虽然也常见，但在部分站点上确实参与内容
+        #   选择（如 `?source=archive`），**不纳入**：宁可多抓一次，不可抓错页面。
+        "dedupe_tracking_params": True,
     },
     "http": {
         "engine": "urllib",

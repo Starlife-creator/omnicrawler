@@ -71,6 +71,14 @@ def _enqueue_processor_requests(
         raise ExtractionError(
             f"processor 返回的 requests 不是可迭代对象: {type(requests).__name__}"
         ) from exc
+    # ★ 先**整批校验**再入队：逐个校验会让「第 3 条不合规」时前 2 条已经进 frontier，
+    #   于是同一份坏输出在不同运行下留下不同的部分结果 —— 排查时最难对齐的那种。
+    #   契约违反是**整批**无效，不是"前面几条还算数"。
+    for child in children:
+        if not isinstance(child, CrawlRequest):
+            raise ExtractionError(
+                f"processor 返回的 requests 含非 CrawlRequest 项: {type(child).__name__}"
+            )
     root = result.request.meta.get("root_url") or result.final_url
     summary.setdefault("discovered", 0)
     summary.setdefault("enqueued", 0)
@@ -79,10 +87,6 @@ def _enqueue_processor_requests(
     edges: list[dict[str, Any]] = []
     depth_limited = result.request.depth >= int(stage.config.section("crawl").get("max_depth", 3))
     for child in children:
-        if not isinstance(child, CrawlRequest):
-            raise ExtractionError(
-                f"processor 返回的 requests 含非 CrawlRequest 项: {type(child).__name__}"
-            )
         summary["discovered"] += 1
         allowed, reason = stage.scope.allowed(child.url, str(root))
         if not allowed:

@@ -159,3 +159,20 @@ def test_pipeline_actually_calls_the_enqueue_helper() -> None:
 def test_empty_requests_is_a_no_op(stage: Any) -> None:
     assert _enqueue_processor_requests(stage, stage.run_id, stage.result, [], {}) is None
     assert _enqueue_processor_requests(stage, stage.run_id, stage.result, None, {}) is None
+
+
+def test_bad_item_does_not_leave_partial_enqueues(stage: Any) -> None:
+    """★★ 契约违反必须**整批**拒绝，不能"前几条已经进队列了"。
+
+    逐个校验的版本会让「第 3 条不合规」时前 2 条已入 frontier ——
+    同一份坏输出在不同运行下留下不同的部分结果，是排查时最难对齐的那种。
+    """
+    good = CrawlRequest("https://api.example.org/detail/1", depth=1, meta={"root_url": _ROOT_URL})
+    with pytest.raises(ExtractionError, match="CrawlRequest"):
+        _enqueue_processor_requests(
+            stage, stage.run_id, stage.result, [good, good, "not-a-request"], {}
+        )
+    assert stage.state.rows("SELECT url FROM frontier") == [], "整批拒绝时不应有任何一条入队"
+    assert stage.state.rows(
+        "SELECT * FROM stage_checkpoints WHERE stage='discovery_edge'"
+    ) == [], "整批拒绝时不应留下边记录"
