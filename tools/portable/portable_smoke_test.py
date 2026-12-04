@@ -12,6 +12,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from tools.console_io import safe_print  # noqa: E402
+
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
@@ -87,7 +93,7 @@ extract:
                 return
             for line in iter(handle.readline, ""):
                 collected[kind].append(line)
-                print(f"[smoke-{engine}-{kind}] {line}", file=_sys.stderr, end="")
+                safe_print(f"[smoke-{engine}-{kind}] {line}", file=_sys.stderr, end="")
             try:
                 handle.close()
             except Exception:
@@ -207,7 +213,7 @@ def _verify_windows_icon(exe: Path) -> None:
             f"(RT_GROUP_ICON={groups}, RT_ICON={frames}); "
             "the spec EXE(icon=...) wiring is broken"
         )
-    print(f"brand icon check: {exe.name} embeds {groups} icon group(s), {frames} frame(s)")
+    safe_print(f"brand icon check: {exe.name} embeds {groups} icon group(s), {frames} frame(s)")
 
 
 def _verify_macos_icon(release_dir: Path) -> None:
@@ -231,7 +237,7 @@ def _verify_macos_icon(release_dir: Path) -> None:
             f"brand icon check: Info.plist CFBundleIconFile={icon_file!r} does not match "
             f"bundled {[item.name for item in icns]}"
         )
-    print(f"brand icon check: {icns[0].name} present and referenced by CFBundleIconFile")
+    safe_print(f"brand icon check: {icns[0].name} present and referenced by CFBundleIconFile")
 
 
 def _verify_brand_icon(release_dir: Path, gui_exe: Path) -> None:
@@ -246,7 +252,7 @@ def _verify_brand_icon(release_dir: Path, gui_exe: Path) -> None:
     elif sys.platform == "darwin":
         _verify_macos_icon(release_dir)
     else:
-        print("brand icon check: skipped on linux (desktop-entry branding ships with I1b)")
+        safe_print("brand icon check: skipped on linux (desktop-entry branding ships with I1b)")
 
 
 def _probe_capabilities(executable: Path, release_dir: Path, env: dict[str, str]) -> dict | None:
@@ -358,7 +364,7 @@ def run_smoke_test(release_dir: Path, edition: str = "Standard") -> None:
                 # 各平台统一跳过 selenium 引擎冒烟：playwright 引擎不走 BiDi 拦截
                 # 故正常，已完整验证打包的 Chromium/ChromeDriver；运行时 selenium
                 # 有 guard 兜底 + watchdog fail-closed 快速报错。
-                print(
+                safe_print(
                     f"{sys.platform}: 跳过 selenium 引擎冒烟"
                     "（selenium 4.47 BiDi 平台 bug，见注释；与 edition 无关）"
                 )
@@ -375,7 +381,7 @@ def run_smoke_test(release_dir: Path, edition: str = "Standard") -> None:
                 raise RuntimeError(f"portable OCR self-test failed:\n{output[-10000:]}")
         else:
             # 跳过必须说明原因：产物里确实没有 OCR 能力（而非"忘了测"）。
-            print(
+            safe_print(
                 f"跳过 OCR 自检：该产物未声明 OCR 能力"
                 f"（edition={edition}，能力报告={'可读' if _capabilities else '不可读'}）"
             )
@@ -411,7 +417,7 @@ def main() -> int:
     if args.release_dir is None:
         parser.error("需要 release_dir（或改用 --compare-capabilities）")
     run_smoke_test(args.release_dir.resolve(), args.edition)
-    print(f"portable {args.edition} runtime smoke tests: OK")
+    safe_print(f"portable {args.edition} runtime smoke tests: OK")
     return 0
 
 
@@ -432,7 +438,7 @@ def _compare_capabilities(full_path: str, standard_full_path: str) -> int:
         "_std_equivalence", Path(__file__).resolve().parent / "standard_equivalence.py"
     )
     if _spec is None or _spec.loader is None:
-        print("无法加载 standard_equivalence 模块")
+        safe_print("无法加载 standard_equivalence 模块")
         return 2
     _module = _ilu.module_from_spec(_spec)
     # 必须先注册到 sys.modules：`@dataclass` 在求值类型注解时会查
@@ -447,28 +453,28 @@ def _compare_capabilities(full_path: str, standard_full_path: str) -> int:
     try:
         full_report = json.loads(Path(full_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"无法读取 Full 基准报告 {full_path}: {exc}")
+        safe_print(f"无法读取 Full 基准报告 {full_path}: {exc}")
         return 2
     try:
         standard_report = json.loads(Path(standard_full_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"无法读取 Standard 报告 {standard_full_path}: {exc}")
+        safe_print(f"无法读取 Standard 报告 {standard_full_path}: {exc}")
         return 2
 
     report = compare_capability_sets(full_report, standard_report)
-    print(render_report(report))
+    safe_print(render_report(report))
 
     if report.note:
         return 2
     if report.missing_in_standard:
-        print(
+        safe_print(
             f"\n✗ 等价性对账失败：Standard 全装齐后仍缺 "
             f"{len(report.missing_in_standard)} 项能力"
         )
         return 1
     if report.beyond_full:
-        print("\n⚠ 注意：Standard 的能力超出 Full 基准，建议更新 Full 构建")
-    print("\n✓ 等价性对账通过")
+        safe_print("\n⚠ 注意：Standard 的能力超出 Full 基准，建议更新 Full 构建")
+    safe_print("\n✓ 等价性对账通过")
     return 0
 
 

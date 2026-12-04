@@ -126,7 +126,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {rel}:{line}  不可编码字符={chars!r}")
             print(f"      {snippet}")
         print()
-        print("修法：帮助文本是控制台输出，改用 ASCII 能表示的符号（例如 ↔ → /、⇒ → 即）。")
+        # ★ 2026-12-04：这一行**本身**曾被判红 —— 它在"报问题"时打印不可编码字符，
+        #   于是一个报错路径自己会先崩（UnicodeEncodeError），用户只看见 traceback。
+        #   判据：报错文案不得使用它正在检查的那类字符。
+        print("修法：帮助文本是控制台输出，改用 ASCII 能表示的符号（例如 '<->' 代替双向箭头）。")
         return 1
 
     print(f"{OK_MARK} 所有 argparse 帮助文案都能被 cp936 编码")

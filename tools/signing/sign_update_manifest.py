@@ -41,13 +41,17 @@ from pathlib import Path
 from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(_REPO_ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT / "src"))
+# 打包（`omnicrawler.*`）与工具包（`tools.*`）都要在 sys.path 上：
+# 只加 src/ 会让 `from tools.console_io import ...` 报 ModuleNotFoundError。
+for _extra in (_REPO_ROOT / "src", _REPO_ROOT):
+    if str(_extra) not in sys.path:
+        sys.path.insert(0, str(_extra))
 
 from omnicrawler.services.update_feed import (  # noqa: E402
     canonical_feed_bytes,
     feed_filename,
 )
+from tools.console_io import safe_print  # noqa: E402
 
 #: 无签名清单的约定文件名（CI 用它挂到 Release 上）
 UNSIGNED_FILENAME = "update.unsigned.json"
@@ -162,7 +166,7 @@ def main() -> int:
 
     if args.platforms:
         if not args.unsigned_url_base:
-            print("[错误] --platforms 需要配合 --unsigned-url-base 使用", file=sys.stderr)
+            safe_print("[错误] --platforms 需要配合 --unsigned-url-base 使用", file=sys.stderr)
             return 2
         out_dir = Path(args.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -182,32 +186,32 @@ def main() -> int:
             except ValueError as exc:
                 if _is_not_found(exc):
                     missing.append(label)
-                    print(f"[跳过] {label}: 更新源没有 {name.replace('.json', '.unsigned.json')}")
+                    safe_print(f"[跳过] {label}: 更新源没有 {name.replace('.json', '.unsigned.json')}")
                     continue
-                print(f"[错误] {label}: {exc}", file=sys.stderr)
+                safe_print(f"[错误] {label}: {exc}", file=sys.stderr)
                 return 2
             target = out_dir / name
             body = (json.dumps(signed, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             target.write_bytes(body)
             signed_paths.append(target)
             files = signed.get("payload", {}).get("files") or {}
-            print(f"[完成] {label}: {target}（{len(body)} 字节 · 逐文件 {len(files)} 项）")
+            safe_print(f"[完成] {label}: {target}（{len(body)} 字节 · 逐文件 {len(files)} 项）")
         if not signed_paths:
-            print("[错误] 一份清单都没签成 ⇒ 检查 --unsigned-url-base 与发布是否完成", file=sys.stderr)
+            safe_print("[错误] 一份清单都没签成 ⇒ 检查 --unsigned-url-base 与发布是否完成", file=sys.stderr)
             return 2
         if missing and args.strict:
-            print(f"[错误] --strict：以下清单缺席 {missing}", file=sys.stderr)
+            safe_print(f"[错误] --strict：以下清单缺席 {missing}", file=sys.stderr)
             return 2
-        print(f"       下一步：把这 {len(signed_paths)} 份 update-*.json 作为 Release 资产上传。")
+        safe_print(f"       下一步：把这 {len(signed_paths)} 份 update-*.json 作为 Release 资产上传。")
         if missing:
-            print(f"       ★ 未签到（更新源没有）：{', '.join(missing)}")
+            safe_print(f"       ★ 未签到（更新源没有）：{', '.join(missing)}")
         return 0
 
     try:
         document, source = load_unsigned(path=args.unsigned, url=args.unsigned_url)
         signed = sign_document(document, Path(args.key))
     except ValueError as exc:
-        print(f"[错误] {exc}", file=sys.stderr)
+        safe_print(f"[错误] {exc}", file=sys.stderr)
         return 2
 
     out = Path(args.out)
@@ -216,10 +220,10 @@ def main() -> int:
     out.write_bytes(body)
 
     files = signed.get("payload", {}).get("files") or {}
-    print(f"[完成] 已签名 {source}")
-    print(f"       version = {signed.get('version')} · 逐文件清单 {len(files)} 项")
-    print(f"       输出 {out}（{len(body)} 字节 · sha256={hashlib.sha256(body).hexdigest()[:16]}…）")
-    print("       下一步：把该文件作为 Release 资产上传（与便携包并列），客户端即从 "
+    safe_print(f"[完成] 已签名 {source}")
+    safe_print(f"       version = {signed.get('version')} · 逐文件清单 {len(files)} 项")
+    safe_print(f"       输出 {out}（{len(body)} 字节 · sha256={hashlib.sha256(body).hexdigest()[:16]}…）")
+    safe_print("       下一步：把该文件作为 Release 资产上传（与便携包并列），客户端即从 "
           "<feed_url>/update.json 取到它。")
     return 0
 

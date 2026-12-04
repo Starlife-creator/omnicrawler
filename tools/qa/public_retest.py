@@ -30,6 +30,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from tools.console_io import safe_print  # noqa: E402
+
 # 固定 URL 子集（自选三家，只读、无反爬、结构稳定）
 STATIC_LIST = "https://books.toscrape.com/"
 PAGINATION = "https://quotes.toscrape.com/page/{page}/"
@@ -87,7 +93,7 @@ def _with_retry(label: str, action):
             return action()
         except Exception as exc:  # noqa: BLE001 - 重试后仍失败才抛出
             last = exc
-            print(f"  ! {label} 第 {attempt}/{ATTEMPTS} 次失败: {type(exc).__name__}: {exc}")
+            safe_print(f"  ! {label} 第 {attempt}/{ATTEMPTS} 次失败: {type(exc).__name__}: {exc}")
             if attempt < ATTEMPTS:
                 time.sleep(BACKOFF_SECONDS * attempt)
     raise RuntimeError(f"{label} 重试 {ATTEMPTS} 次仍失败: {last}")
@@ -136,7 +142,7 @@ def _crawl(work_dir: Path, name: str, seed: str, *, item_selector: str, fields: 
 
 def check_redirect_alias(work_dir: Path) -> dict[str, Any]:
     """① 真实 apex→www + http→https：交付记录的 source_url 必须是**确认后的最终 URL**。"""
-    print("\n[1/3] 重定向别名（http://iana.org/ -> https://www.iana.org/）")
+    safe_print("\n[1/3] 重定向别名（http://iana.org/ -> https://www.iana.org/）")
     records = _with_retry(
         "重定向抓取",
         lambda: _crawl(work_dir, "redirect", REDIRECT_APEX, item_selector="a",
@@ -150,13 +156,13 @@ def check_redirect_alias(work_dir: Path) -> dict[str, Any]:
         raise RuntimeError(
             f"source_url 不是确认后的最终 URL（别名未登记在精确最终 URL 上）: {bad[:5]}"
         )
-    print(f"  OK 交付 {len(records)} 条，source_url 全部落在 {REDIRECT_FINAL_PREFIX}")
+    safe_print(f"  OK 交付 {len(records)} 条，source_url 全部落在 {REDIRECT_FINAL_PREFIX}")
     return {"records": len(records), "source_urls": sources[:3], "a_sources": sources}
 
 
 def check_no_false_merge(work_dir: Path) -> dict[str, Any]:
     """② 同标题不同页面不误合并：作者名跨页重复，两页各 10 条都必须保留。"""
-    print("\n[2/3] 同标题不同页面不误合并（quotes 第 1、2 页，作者跨页重复）")
+    safe_print("\n[2/3] 同标题不同页面不误合并（quotes 第 1、2 页，作者跨页重复）")
     fields = '    text: {selector: "span.text"}\n    author: {selector: "small.author"}'
     pages: dict[int, list[dict[str, Any]]] = {}
     for page in (1, 2):
@@ -177,7 +183,7 @@ def check_no_false_merge(work_dir: Path) -> dict[str, Any]:
         raise RuntimeError(f"两页交付条数不一致（可能被合并/去重）: {counts}")
     if not overlap:
         raise RuntimeError("样本失效：两页没有重复作者 ⇒ 这条判据无法证明「不误合并」")
-    print(f"  OK 两页各 {counts[1]} 条；跨页重复作者 {len(overlap)} 个，未被合并")
+    safe_print(f"  OK 两页各 {counts[1]} 条；跨页重复作者 {len(overlap)} 个，未被合并")
     return {"counts": counts, "shared_authors": sorted(overlap)[:5],
             "distinct_authors": {p: len(a) for p, a in authors.items()}}
 
@@ -221,7 +227,7 @@ def check_resume_matches_uninterrupted(work_dir: Path) -> dict[str, Any]:
 
     判据落在**数据集**上（来源->条数 指纹 + 产品自报总数），不是单次 run 的导出文件。
     """
-    print("\n[3/3] 取消↔恢复 == 不中断（4 个固定 URL，各 10 条）")
+    safe_print("\n[3/3] 取消↔恢复 == 不中断（4 个固定 URL，各 10 条）")
     seeds = "\n".join(f"    - {PAGINATION.format(page=p)}" for p in (1, 2, 3, 4))
     fields = '    text: {selector: "span.text"}'
 
@@ -276,7 +282,7 @@ def check_resume_matches_uninterrupted(work_dir: Path) -> dict[str, Any]:
             "取消↔恢复与不中断运行的数据集不一致：\n"
             f"  不中断: {full}\n  恢复后: {resumed}"
         )
-    print(f"  OK 数据集一致：{full_total} 条 / {len(full)} 个来源，"
+    safe_print(f"  OK 数据集一致：{full_total} 条 / {len(full)} 个来源，"
           f"产品自报 totals.records={_status_totals(work_dir, partial_cfg)}")
     return {"records": full_total, "by_source": full,
             "status_totals_full": _status_totals(work_dir, full_cfg),
@@ -304,11 +310,11 @@ def main(argv: list[str] | None = None) -> int:
         manifest[name] = fn(args.work_dir)
 
     payload = json.dumps(manifest, ensure_ascii=True, indent=2, sort_keys=True)
-    print("\n" + payload)
+    safe_print("\n" + payload)
     if args.report:
         args.report.write_text(payload + "\n", encoding="utf-8")
-        print(f"report written: {args.report}")
-    print("public re-test: OK")
+        safe_print(f"report written: {args.report}")
+    safe_print("public re-test: OK")
     return 0
 
 

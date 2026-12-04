@@ -76,6 +76,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from tools.child_env import utf8_env  # noqa: E402
+from tools.console_io import safe_print  # noqa: E402
 
 #: 允许被测试改动/新增的路径前缀（相对主仓根）。
 #:
@@ -235,13 +236,13 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.baseline).write_text(
             "\n".join(sorted(current)) + "\n", encoding="utf-8"
         )
-        print(f"已记录基线（{len(current)} 项）到 {args.baseline}")
+        safe_print(f"已记录基线（{len(current)} 项）到 {args.baseline}")
         return 0
 
     if args.run:
         code = run_tests()
         if code != 0:
-            print(f"{BAD_MARK} 测试本身没有全通过，先修测试再看洁净度")
+            safe_print(f"{BAD_MARK} 测试本身没有全通过，先修测试再看洁净度")
             return 1
 
     paths = filter_allowed(dirty_paths(_git_status()))
@@ -259,20 +260,20 @@ def main(argv: list[str] | None = None) -> int:
                 if line.strip()
             }
         except OSError as exc:
-            print(f"{BAD_MARK} 读不到基线 {args.diff_baseline}：{exc}")
+            safe_print(f"{BAD_MARK} 读不到基线 {args.diff_baseline}：{exc}")
             return 2
         paths = [p for p in paths if p not in known]
         leaks = [p for p in leaks if p not in known]
 
     if not paths and not leaks:
-        print(f"{OK_MARK} 工作区干净：测试没有往仓库里写文件，也没有被忽略的残留")
+        safe_print(f"{OK_MARK} 工作区干净：测试没有往仓库里写文件，也没有被忽略的残留")
         return 0
 
     if leaks:
-        print(f"{BAD_MARK} 仓库里有 {len(leaks)} 处被忽略的残留（git status 看不见）：")
+        safe_print(f"{BAD_MARK} 仓库里有 {len(leaks)} 处被忽略的残留（git status 看不见）：")
         for path in leaks:
-            print(f"  - {path}")
-        print(
+            safe_print(f"  - {path}")
+        safe_print(
             "\n这些目录通常是「跑一次就多一个」，且被 .gitignore 覆盖，所以常规检查全看不见。\n"
             "  * `omnicrawler-landlock-*` ⇒ 原生 Landlock shim 的编译目录落进了源码树\n"
             "  * 仓库根 `tmp*` ⇒ tempfile.mkdtemp 在临时根不可用时回退到了 cwd\n"
@@ -280,10 +281,10 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if paths:
-        print(f"{BAD_MARK} 工作区有 {len(paths)} 处改动/新增：")
+        safe_print(f"{BAD_MARK} 工作区有 {len(paths)} 处改动/新增：")
         for path in paths:
-            print(f"  - {path}")
-    print(
+            safe_print(f"  - {path}")
+    safe_print(
         "\n测试不得往仓库里写文件。常见原因：\n"
         "  * 测试配置写 `workspace: work`（相对路径）⇒ 落到项目根，"
         "同进程测试共用一个目录\n"
