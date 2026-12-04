@@ -27,6 +27,37 @@
 - macOS 自动落地（`AUTO_APPLY_PLATFORMS = {windows, linux}`）。
 - 密钥进 CI（签名始终在维护者本机完成）。
 
+### English
+
+Fixed the **self-update chain**. Every defect on it shared one shape: the release side,
+the client and CI each looked fine on their own — they simply did not agree.
+None of them fail a test or block startup, yet clicking “check for updates” always fails.
+
+- **Linux full upgrade could never succeed.** `apply_archive()` unconditionally opened the
+  archive with `zipfile`, but the Linux artifact is `.tar.xz` — `BadZipFile: File is not a
+  zip file`. Added a tar adapter whose checks mirror the zip side one for one: path safety,
+  size caps, symlink/hardlink/device rejection, atomic rename, permission-bit round trip.
+- **A false-green test hid it.** The fixture built a *file named* `.tar.xz` whose *content was*
+  a zip: the test exercised zip while production ran tar. Now dispatch is by extension.
+- **The bundled trust root was unreachable in the portable layout.** Only `self.root` was
+  probed, but a portable bundle has no `pyproject.toml`, so the project root falls back to the
+  config file's directory (`work/`) and the trust root resolves to empty — self-update stayed
+  “disabled” forever. Now probed as `self.root` then `application_dir()`; still fail-closed.
+- **The release pipeline never checked for signed manifests.** CI only produces
+  `update-*.unsigned.json`, and the client rejects any document without a `signature` field.
+  Added a step that inspects the Release’s actual assets and warns with the exact signing
+  command. It never fabricates a signature — CI holds no key.
+- **“Check for updates” was hard to find and blocked by an unrelated dependency.** It lived
+  only in the tray menu and the Help menu, and required a loaded task config. Moved into the
+  **Settings** menu next to “re-detect environment”, with a minimal runtime config fallback.
+
+Behavior changes are corrections only: the trust root resolves in portable layouts, and
+Linux full upgrades land. No new CLI flags, no new config keys, no changes to task execution,
+workspace layout, evidence or export formats.
+
+Not in this release: macOS auto-apply (`.dmg` is not a zip, `browsers/` lives outside `.app`,
+and ad-hoc signing breaks on in-bundle edits), and keys in CI.
+
 
 ## 1.2.6 - 2026-12-03
 
