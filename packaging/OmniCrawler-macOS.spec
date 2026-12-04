@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 #
-# macOS 便携包 PyInstaller 规格（Standard 范围：GUI + CLI + worker + Chromium）。
+# macOS 便携包 PyInstaller 规格（GUI + CLI + worker + Chromium）。
 # 构建逻辑见 build_macos.sh。与 Linux 规格的差异：
 #   - GUI 以 .app bundle 交付（BUNDLE），CLI/worker 两个 console 入口放进
 #     Contents/MacOS，保持"双击 GUI / 终端用 CLI"两种启动方式。

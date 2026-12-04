@@ -13,11 +13,24 @@ OmniCrawler Windows 便携版
 请勿单独复制 OmniCrawler.exe 或 omnicrawler.exe。动态网页运行依赖同目录的
 browsers 文件夹，帮助依赖 docs 文件夹。
 
-Standard 版自包含 GUI、CLI、Python、HTTP/HTML、Playwright Chromium、PDF 原生
-文本、Excel、异步请求和系统凭据接口，适合大多数网页/API/PDF 文本任务。
+本包自包含 GUI、CLI、Python、HTTP/HTML、Playwright Chromium、PDF 原生文本、
+Excel、异步请求和系统凭据接口，适合大多数网页/API/PDF 文本任务。
 
-Full 版在 Standard 基础上增加 Selenium/ChromeDriver、PaddleOCR/Tesseract 离线 OCR、
-Parquet/DuckDB、Redis/Scrapy、S3/PostgreSQL/OpenSearch 等完整客户端能力。
+★ **2026-12-04 起不再区分 Standard / Full 两个版本。** 本包只含轻量纯 Python
+依赖（共 21 项），不含重依赖 —— 这是体积能控制在 500 MB 左右的原因
+（其余是 Chromium）。需要哪一块就按需装组件：
 
-Redis、S3、PostgreSQL 和 OpenSearch 属于外部服务：客户端功能已随包提供；只有在您
-选择这些后端时，才需要填写相应服务器地址和凭据。本地采集不依赖这些服务。
+    omnicrawler components install ocr-paddle          # PaddleOCR（约 515 MB）
+    omnicrawler components install tesseract-chi-sim    # Tesseract 中文语言包
+
+其余重依赖（Selenium、Scrapy、Parquet/DuckDB、Redis、PostgreSQL、OpenSearch、S3）
+属于源码安装的 extras，不随便携包发放：
+
+    pip install omnicrawler[selenium]      # Selenium / ChromeDriver
+    pip install omnicrawler[scrapy]        # Scrapy
+    pip install omnicrawler[storage]       # S3 / DuckDB / Parquet
+    pip install omnicrawler[postgresql]    # PostgreSQL
+    pip install omnicrawler[search]        # OpenSearch
+    pip install omnicrawler[distributed]   # Redis
+
+★ 本地采集不依赖上述任何一项。

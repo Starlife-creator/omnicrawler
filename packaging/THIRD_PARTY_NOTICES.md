@@ -1,8 +1,7 @@
 # Third-party runtime notices
 
 OmniCrawler is Apache-2.0 licensed. The project migrated from AGPL-3.0 after removing
-all strong-copyleft runtime dependencies. The Windows full
-portable package also redistributes components under their own licenses:
+all strong-copyleft runtime dependencies. The Windows portable package also redistributes components under their own licenses:
 
 - Chromium / Chrome for Testing — Chromium/BSD and bundled component licenses.
 - ChromeDriver — Chromium/BSD license family.

@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 #
-# Linux 便携包 PyInstaller 规格（Standard 范围：GUI + CLI + worker + Chromium）。
-# 与 Windows 便携包不同，Linux 不做 Full OCR 运行时打包：Tesseract 由系统包
-# （apt/dnf）提供，PaddleOCR 模型按需用 tools/download_ocr_models.py 下载到
-# 用户目录。构建逻辑见 build_linux.sh。
+# Linux 便携包 PyInstaller 规格（GUI + CLI + worker + Chromium）。
+# 不打包 OCR 运行时：Tesseract 由系统包（apt/dnf）或市场组件提供，
+# PaddleOCR 模型按需用 `omnicrawler models download` 下载到用户目录。
+# 构建逻辑见 build_linux.sh。
 #
 # 本 spec 沿用 packaging/OmniCrawler-Standard.spec 的 datas / excludes 取舍：
 # 排除 paddle / torch 等重型可选包，保留 lxml 与 playwright 的显式收集。
