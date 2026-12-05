@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "phonenumbers",
   "name": "phonenumbers",
-  "version": "1.0.0",
-  "description": "'电话号码解析与规范化（E.164）'",
+  "version": "1.0.1",
+  "description": "电话号码解析与规范化（E.164）",
   "kind": "wheel-pack",
   "provides": [
     "parse.phone"

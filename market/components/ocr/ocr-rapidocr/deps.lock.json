@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "52ab9a760d89dbacd76e65e9985addd6e88e1352dc19208334556a6f4891d873",
+  "recipe_digest": "a8cd0bc3255d2a1b6ae91e631ffdbbafd36cad9107052d3dd924ea5c4c200ab6",
   "python_version": "3.13",
   "packages": [
     "colorama",

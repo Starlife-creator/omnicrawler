@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "65905487d55d6c8ce7e792361e5e508744ae9509a36be08881f20cf0a4f57951",
+  "recipe_digest": "d5a5ebd02a656c5bc14e6506b666dfc8f0111ec3418b79fa590653a296ba7c32",
   "python_version": "3.13",
   "packages": [
     "chardet"

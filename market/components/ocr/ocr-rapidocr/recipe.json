@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "ocr-rapidocr",
   "name": "ocr-rapidocr",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "RapidOCR（ONNX Runtime 后端，跨平台轻量 OCR）",
   "kind": "wheel-pack",
   "provides": [
@@ -342,7 +342,7 @@
   "entry": {
     "path": "entry.json",
     "protocol": "ocr-file-v1",
-    "engine": "generic",
+    "engine": "rapidocr",
     "runner": "worker-wheelpack",
     "module": "site-packages/rapidocr_onnxruntime/__init__.py"
   },

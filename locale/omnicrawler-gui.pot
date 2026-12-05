@@ -7472,6 +7472,10 @@ msgstr ""
 msgid "简介"
 msgstr ""
 
+#: src/omnicrawler/gui/delegates/menu.py:22
+msgid "简体中文"
+msgstr ""
+
 #: src/omnicrawler/gui/delegates/toolbar.py:86
 msgid "简单模式"
 msgstr ""

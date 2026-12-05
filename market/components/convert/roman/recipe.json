@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "roman",
   "name": "roman",
-  "version": "1.0.0",
-  "description": "'阿拉伯数字与罗马数字互转'",
+  "version": "1.0.1",
+  "description": "阿拉伯数字与罗马数字互转",
   "kind": "wheel-pack",
   "provides": [
     "convert.roman"

@@ -44,7 +44,7 @@ def test_s152_init_failure_closes_built_resources(monkeypatch, tmp_path: Path) -
     import omnicrawler.pipeline.core as core
 
     closed: list[str] = []
-    monkeypatch.setattr(core, "StateStore", lambda _path: _CloseTracker("state", closed))
+    monkeypatch.setattr(core, "StateStore", lambda _path, **_options: _CloseTracker("state", closed))
     monkeypatch.setattr(core, "build_object_store", lambda *_a, **_k: _CloseTracker("object_store", closed))
     monkeypatch.setattr(core, "build_record_sink_manager", lambda *_a, **_k: _CloseTracker("sinks", closed))
     monkeypatch.setattr(core, "RegressionLibrary", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("broken dep")))

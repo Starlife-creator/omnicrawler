@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -119,8 +120,22 @@ def test_gui_source_has_no_unwrapped_chinese_literals() -> None:
     gui = Path(__file__).resolve().parents[3] / "src" / "omnicrawler" / "gui"
     offenders: list[str] = []
     for path in sorted(gui.rglob("*.py")):
-        for lineno, text in scan_unwrapped_chinese_literals(path.read_text(encoding="utf-8")):
-            offenders.append(f"{path.relative_to(gui)}:{lineno}: {text}")
+        source = path.read_text(encoding="utf-8")
+        relative = path.relative_to(gui).as_posix()
+        protocol_lines = set()
+        if relative == "runner/log_parser.py":
+            # STAT_PATTERNS 解析固定 CLI 日志协议，翻译会破坏计数。
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and (
+                    node.target.id == "STAT_PATTERNS" and node.value is not None
+                ):
+                    protocol_lines.update(
+                        value.lineno for value in ast.walk(node.value)
+                        if isinstance(value, ast.Constant) and isinstance(value.value, str)
+                    )
+        for lineno, text in scan_unwrapped_chinese_literals(source):
+            if lineno not in protocol_lines:
+                offenders.append(f"{relative}:{lineno}: {text}")
     if offenders:
         pytest.fail(f"gui 源码存在未包裹 _() 的中文字面量（{len(offenders)} 处）:\n" + "\n".join(offenders[:15]))
 

@@ -574,13 +574,13 @@ class AIGraphExtractor:
         if not isinstance(choices, list) or not choices:
             # S2.5.15：LLM 返回 {"choices":[]} 时记 warning 降级，不再 IndexError
             LOGGER.warning("AI API 返回空 choices，按空内容降级: %s", self._provider.base_url)
-            return self._parse_response("{}", fields)
+            return self._parse_response("{}", fields) if fields else {}
 
         choice = choices[0]
         message = choice.get("message") if isinstance(choice, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
         result = self._parse_response(
-            content if isinstance(content, str) else json.dumps(content, ensure_ascii=False), fields,
+            content if isinstance(content, str) else json.dumps(content, ensure_ascii=False), fields or None,
         )
         if "_accounting" in data:
             result["accounting"] = data["_accounting"]
@@ -697,14 +697,15 @@ class AIGraphExtractor:
             LOGGER.warning("无法解析 AI 响应为 JSON")
             return {"fields": {}, "confidence": 0.0}
 
+        if fields is None:
+            return parsed
+
         from ..quality.schema_registry import AI_EXTRACTION_RESPONSE, inspect_contract_values
 
         outcome = inspect_contract_values(AI_EXTRACTION_RESPONSE, parsed)
-        result: dict[str, Any] = (
-            parsed if fields is None else {
-                field.name: parsed[field.name] for field in AI_EXTRACTION_RESPONSE.fields if field.name in parsed
-            }
-        )
+        result: dict[str, Any] = {
+            field.name: parsed[field.name] for field in AI_EXTRACTION_RESPONSE.fields if field.name in parsed
+        }
         violations = list(outcome.violations)
         if outcome.missing:
             violations.append(f"响应缺少必填项: {', '.join(outcome.missing)}")
@@ -712,8 +713,7 @@ class AIGraphExtractor:
             LOGGER.warning("AI 响应不合契约，保留原文并转人工复核")
             result["schema_violations"] = violations
             result["review_required"] = True
-        if fields is not None:
-            self._assess_target(result, fields)
+        self._assess_target(result, fields)
         if result.get("schema_violations"):
             self._retain_raw(result, raw)
         return result
@@ -817,7 +817,7 @@ class AIGraphExtractor:
                             "first_chunk_index": sources[name][0],
                         })
             conf = r.get("confidence", 0.0)
-            if chunk_fields and type(conf) in (int, float):
+            if chunk_fields and type(conf) in (int, float) and 0 <= conf <= 1:
                 confidences.append(float(conf))
 
         avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0

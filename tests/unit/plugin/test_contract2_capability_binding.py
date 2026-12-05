@@ -313,3 +313,87 @@ def test_network_fetch_only_goes_through_injected_client() -> None:
     assert exc_info.value.code == "E_QUOTA"
     # 配额拦下后**没有**第二次真实请求出去
     assert client.calls == ["https://api.example.com/1"]
+
+
+def test_loader_binds_declared_capabilities_and_audit_to_subprocess(tmp_path, monkeypatch, caplog):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from omnicrawler.core.config import AppConfig
+    from omnicrawler.plugins import plugin_subprocess_adapter
+    from omnicrawler.plugins.plugin_runtime import PluginNetworkClient
+    from omnicrawler.plugins.plugins import SIGNATURE_POLICY_DEVELOPER, Registry, load_local_plugins
+    from omnicrawler.sdk.data import DatasetReader
+
+    package = tmp_path / "plugins" / "bindings"
+    package.mkdir(parents=True)
+    permissions = ("network:scoped", "secrets:read", "artifacts:read")
+    metadata = {
+        "name": "bindings",
+        "version": "1.0.0",
+        "execution_mode": "subprocess",
+        "plugin_types": ["processor", "transformer", "exporter", "hook", "resource_provider", "view"],
+        "permissions": list(permissions),
+        "domains": ["api.example.com"],
+        "secrets": ["model_key"],
+        "resource_limits": {"maximum_requests": 8},
+    }
+    (package / "plugin.py").write_text(
+        f"PLUGIN_METADATA = {metadata!r}\n"
+        "def handle(operation, payload):\n"
+        "    return {}\n",
+        encoding="utf-8",
+    )
+    raw_config = {
+        "project": {"name": "fixture", "workspace": str(tmp_path)},
+        "plugins": {"network_daily_quota": {"bindings": {"requests": 10}}},
+        "egress": {"maximum_requests": 3},
+    }
+    config = AppConfig(tmp_path / "task.yaml", tmp_path, raw_config, tmp_path, ())
+    issued = Mock()
+    egress = SimpleNamespace(issue_capability=issued)
+    audit = Mock()
+    host = SimpleNamespace(close=Mock(), _state_store=None, _run_id="")
+    binding = Mock(return_value=host)
+    monkeypatch.setattr(plugin_subprocess_adapter, "_SubprocessSessionHost", binding)
+    get_secret = Mock(return_value="synthetic-fixture")
+    monkeypatch.setattr("omnicrawler.core.credentials.get_secret", get_secret)
+
+    registry = Registry()
+    load_local_plugins(
+        registry, ["plugins/"], tmp_path, approved_permissions=permissions,
+        signature_policy=SIGNATURE_POLICY_DEVELOPER, config=config, egress=egress,
+    )
+    issued.assert_called_once_with(
+        "bindings", domains=("api.example.com",), purposes=("plugin",), maximum_requests=3,
+    )
+    captured = binding.call_args.kwargs
+    assert isinstance(captured["network_client"], PluginNetworkClient)
+    assert captured["network_client"].egress is egress
+    assert isinstance(captured["dataset_reader"], DatasetReader)
+    assert captured["daily_quota"] is not None
+    assert captured["secrets_allowlist"] == ("model_key",)
+    assert captured["secret_resolver"]("model_key") == "synthetic-fixture"
+    get_secret.side_effect = OSError("fixture keyring unavailable")
+    assert captured["secret_resolver"]("model_key") is None
+
+    captured["audit_hook"]("fixture.event", {})
+    assert any("宿主未绑定 StateStore" in record.message for record in caplog.records)
+    host._state_store = SimpleNamespace(add_audit_event=audit)
+    captured["audit_hook"]("fixture.event", {"record": "r1"})
+    audit.assert_called_once_with(
+        "fixture.event", run_id=None, actor="plugin:bindings", details={"record": "r1"},
+    )
+    audit.side_effect = OSError("fixture audit unavailable")
+    captured["audit_hook"]("fixture.event", {})
+    assert any("插件审计写入失败" in record.message for record in caplog.records)
+    assert "bindings" in registry.processors
+    assert "bindings" in registry.transformers
+    assert "bindings" in registry.exporters
+    assert "bindings" in registry.declarative_views
+
+    with pytest.raises(RuntimeError, match="没有 Egress Broker"):
+        load_local_plugins(
+            Registry(), ["plugins/"], tmp_path, approved_permissions=permissions,
+            signature_policy=SIGNATURE_POLICY_DEVELOPER, config=config,
+        )

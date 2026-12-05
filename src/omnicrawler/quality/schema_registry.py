@@ -322,7 +322,7 @@ def contract_json_schema(contract: DatasetContract, *, enforce_required: bool = 
 
 def _type_matches(kind: str, item: Any) -> bool:
     if kind in {"number", "float", "money"}:
-        return type(item) in (int, float) and math.isfinite(item)
+        return type(item) is int or (type(item) is float and math.isfinite(item))
     if kind in {"integer", "int"}:
         return type(item) is int
     if kind in {"boolean", "bool"}:

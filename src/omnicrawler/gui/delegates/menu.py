@@ -19,7 +19,7 @@ class MenuBuilder(_BaseDelegate):
         active = get_current_language()
         selected = mw._settings.value(GUI_LANGUAGE_KEY, active, str)
         group = QActionGroup(menu)
-        labels = {"zh_CN": "简体中文", "en_US": "English"}
+        labels = {"zh_CN": _("简体中文"), "en_US": "English"}
 
         def select_language(language: str) -> None:
             window = self._mw

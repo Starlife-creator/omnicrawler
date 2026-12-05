@@ -1,4 +1,5 @@
 """Target schema guards exercise public extraction without a real model."""
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -14,13 +15,16 @@ from omnicrawler.extraction.ai_graph import AIGraphExtractor, FieldDef, Provider
     '{"fields":{"price":12},"confidence":true}',
     '{"fields":{"price":12},"confidence":1.5}',
 ])
-async def test_invalid_model_fields_are_not_success(body, monkeypatch):
+async def test_invalid_model_fields_require_review(body, monkeypatch):
     monkeypatch.setattr("omnicrawler.core.ai_env.require_ai_privacy", lambda *a, **k: None)
     ex = AIGraphExtractor(provider=Provider(api_key="test"))
-    response = {"choices": [{"message": {"content": body}}]}
+    raw = json.dumps({"confidence": 0.9, "evidence": {}, **json.loads(body)})
+    response = {"choices": [{"message": {"content": raw}}]}
     with patch.object(ex, "_post_with_retry", new_callable=AsyncMock, return_value=response):
-        with pytest.raises(ValueError):
-            await ex._extract_chunk("<p>12</p>", [FieldDef("price", field_type="number")], 100, session=object())
+        result = await ex._extract_chunk("<p>12</p>", [FieldDef("price", field_type="number")], 100, session=object())
+    assert result["review_required"] is True
+    assert result["schema_violations"]
+    assert result["raw_responses"] == [raw]
 
 
 @pytest.mark.asyncio

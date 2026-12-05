@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-05T09:01:04+00:00",
-  "sequence": 1791080293,
+  "generated_at": "2026-12-05T16:33:40+00:00",
+  "sequence": 1791080294,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -2680,11 +2680,11 @@
     },
     {
       "id": "chardet",
-      "name": "'检测字节流编码（乱码排查）'",
-      "version": "1.0.0",
+      "name": "检测字节流编码（乱码排查）",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/convert/chardet/recipe.json",
-      "recipe_digest": "65905487d55d6c8ce7e792361e5e508744ae9509a36be08881f20cf0a4f57951",
+      "recipe_digest": "d5a5ebd02a656c5bc14e6506b666dfc8f0111ec3418b79fa590653a296ba7c32",
       "platforms": [
         "windows",
         "linux"
@@ -3882,10 +3882,10 @@
     {
       "id": "ocr-doctr",
       "name": "docTR：Mindee 深度学习 OCR（PyTorch CPU 版）",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/ocr/ocr-doctr/recipe.json",
-      "recipe_digest": "978b62c827d8e04bddfd3f2031c6dddc402185ad5b191c6dfca4140c667437d7",
+      "recipe_digest": "c188b85b9dbd6a54ec78e8cd6fe9f01ae7ada05f370a6e6742ec0ace255a5584",
       "platforms": [
         "windows",
         "linux"
@@ -3904,7 +3904,7 @@
       "entry": {
         "path": "entry.json",
         "protocol": "ocr-file-v1",
-        "engine": "generic",
+        "engine": "doctr",
         "runner": "worker-wheelpack",
         "module": "site-packages/doctr/__init__.py"
       },
@@ -4288,10 +4288,10 @@
     {
       "id": "ocr-easyocr",
       "name": "EasyOCR：基于 PyTorch（CPU 版），80+ 语言",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/ocr/ocr-easyocr/recipe.json",
-      "recipe_digest": "a841cdaf5f61db2180f19af429afe605fa6ab73b0b8bd91d383ddb519617f66d",
+      "recipe_digest": "bf46eefb1414c7076057f7e9cb6e162de340240e8793d0f6ff0cb7175b5d96ab",
       "platforms": [
         "windows",
         "linux"
@@ -4310,7 +4310,7 @@
       "entry": {
         "path": "entry.json",
         "protocol": "ocr-file-v1",
-        "engine": "generic",
+        "engine": "easyocr",
         "runner": "worker-wheelpack",
         "module": "site-packages/easyocr/__init__.py"
       },
@@ -5179,10 +5179,10 @@
     {
       "id": "ocr-rapidocr",
       "name": "RapidOCR（ONNX Runtime 后端，跨平台轻量 OCR）",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/ocr/ocr-rapidocr/recipe.json",
-      "recipe_digest": "52ab9a760d89dbacd76e65e9985addd6e88e1352dc19208334556a6f4891d873",
+      "recipe_digest": "a8cd0bc3255d2a1b6ae91e631ffdbbafd36cad9107052d3dd924ea5c4c200ab6",
       "platforms": [
         "windows",
         "linux"
@@ -5202,7 +5202,7 @@
       "entry": {
         "path": "entry.json",
         "protocol": "ocr-file-v1",
-        "engine": "generic",
+        "engine": "rapidocr",
         "runner": "worker-wheelpack",
         "module": "site-packages/rapidocr_onnxruntime/__init__.py"
       },
@@ -5561,11 +5561,11 @@
     },
     {
       "id": "phonenumbers",
-      "name": "'电话号码解析与规范化（E.164）'",
-      "version": "1.0.0",
+      "name": "电话号码解析与规范化（E.164）",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/extract/phonenumbers/recipe.json",
-      "recipe_digest": "4bcd52b003a93e11fe50e2e8f297b88a5607ef4e82f7d9c5a89ec9c178cf8a81",
+      "recipe_digest": "2805b6e756b13c7ea3c4a1e7dcf7ad07127c04e8fd059922fd7940ae5cd73bf8",
       "platforms": [
         "linux",
         "macos",
@@ -5788,11 +5788,11 @@
     },
     {
       "id": "roman",
-      "name": "'阿拉伯数字与罗马数字互转'",
-      "version": "1.0.0",
+      "name": "阿拉伯数字与罗马数字互转",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/convert/roman/recipe.json",
-      "recipe_digest": "3ba33307e52eaf183d0b9d10e9d5ceb7c05b3d52f602718b8edd54adc734943a",
+      "recipe_digest": "2b82d1bcd6137cfeb05796ce58db268c321ce267cca1f95c3e17f4752da83eac",
       "platforms": [
         "linux",
         "macos",

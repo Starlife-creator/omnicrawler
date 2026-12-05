@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "ocr-easyocr",
   "name": "ocr-easyocr",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "EasyOCR：基于 PyTorch（CPU 版），80+ 语言",
   "kind": "wheel-pack",
   "provides": [
@@ -429,7 +429,7 @@
   "entry": {
     "path": "entry.json",
     "protocol": "ocr-file-v1",
-    "engine": "generic",
+    "engine": "easyocr",
     "runner": "worker-wheelpack",
     "module": "site-packages/easyocr/__init__.py"
   },
