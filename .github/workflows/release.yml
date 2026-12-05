@@ -272,7 +272,7 @@ jobs:
           suffixes = {"linux": ".tar.xz", "macos": ".dmg", "windows": ".zip"}
           suffix = suffixes[os.environ["TARGET_PLATFORM"]]
           directory = Path(os.environ["ARTIFACT_DIRECTORY"])
-          archives = sorted(directory.glob(f"OmniCrawler-*Portable-*{suffix}"))
+          archives = sorted(directory.glob(f"OmniCrawler-*-Portable{suffix}"))
           if not archives:
               raise SystemExit(f"No portable archive to verify in {directory}")
           for archive in archives:

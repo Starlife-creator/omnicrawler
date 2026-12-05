@@ -165,7 +165,7 @@ jobs:
         with:
           # FINAL L1：glob 匹配现存归档——超限被剔除的产物自动不参与证明
           subject-path: |
-            ${{ runner.temp }}/artifacts/OmniCrawler-*Portable-*.zip
+            ${{ runner.temp }}/artifacts/OmniCrawler-*-Windows-Portable.zip
 
       - name: 列出构建产物
         shell: pwsh

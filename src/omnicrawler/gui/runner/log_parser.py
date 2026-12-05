@@ -13,6 +13,7 @@ from collections.abc import Callable
 from re import Pattern
 from typing import Any
 
+
 class LogParser:
     """日志行解析器。
 

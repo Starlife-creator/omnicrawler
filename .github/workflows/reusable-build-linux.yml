@@ -198,7 +198,7 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            ${{ runner.temp }}/artifacts-linux/OmniCrawler-*Portable-*.tar.xz
+            ${{ runner.temp }}/artifacts-linux/OmniCrawler-*-Linux-Portable.tar.xz
 
       - name: 上传构建产物（供聚合发布 job 使用）
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

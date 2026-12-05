@@ -264,11 +264,11 @@ class CommandExitError(RuntimeError):
     @classmethod
     def from_system_exit(
         cls, code: int, output: str, stop: BaseException,
-    ) -> "CommandExitError":
+    ) -> CommandExitError:
         """从 handler 抛出的 `SystemExit` 上把结构化字段搬到 envelope 异常上。
 
         handler 用 :func:`command_exit` 声明的 `reason` 挂在
-        `stop.__cause__` 上（一个 :class:`ExitReason`）；这里是唯一的搬运点。
+        `stop.__cause__` 上（一个 :class:`ExitReasonError`）；这里是唯一的搬运点。
         """
         cause = stop.__cause__
         return cls(
@@ -280,7 +280,7 @@ class CommandExitError(RuntimeError):
         )
 
 
-class ExitReason(Exception):
+class ExitReasonError(Exception):
     """handler 退出点的**结构化原因载体**。
 
     ## 为什么用 `raise SystemExit(code) from command_exit(reason=...)` 而不是
@@ -322,14 +322,14 @@ def command_exit(
     reason: str,
     retryable: bool | None = None,
     suggestion: str | None = None,
-) -> ExitReason:
+) -> ExitReasonError:
     """给非零退出点声明**结构化 reason**：`raise SystemExit(code) from command_exit(reason="…")`。
 
     `reason` 必须是 :data:`EXIT_REASONS` 的成员。静态守卫
     `tests/unit/cli/test_handler_exit_reasons.py` 遍历 handler 的全部退出点，
     要求「没有 reason 的退出必须落在带到期日的白名单里」—— 漏标当场变红。
     """
-    return ExitReason(reason, retryable=retryable, suggestion=suggestion)
+    return ExitReasonError(reason, retryable=retryable, suggestion=suggestion)
 
 
 def _reason_of(exc: BaseException) -> str | None:
