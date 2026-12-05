@@ -224,6 +224,17 @@ GATES: tuple[Gate, ...] = (
         ci_note="CI 的发布线用 --source-root src/omnicrawler 指向源码根；本地自证用默认根。",
     ),
     Gate(
+        # 2026-12-05：按用户裁定收敛「反检测」——只保留呈现层修正（stealth.min.js /
+        # navigator.webdriver），删除指纹伪造与对抗层。归档在
+        # 旧代码留档/_removed-2026-12-05-identity-spoofing/ 的原文搜不到，
+        # 只有静态门禁能防它随依赖升级回来。
+        name="check_no_identity_spoofing",
+        args=("tools/gates/check_no_identity_spoofing.py",),
+        sets=_STATIC,
+        description="身份伪造与对抗检测形态不得回流（允许呈现层修正）",
+        script="tools/gates/check_no_identity_spoofing.py",
+    ),
+    Gate(
         name="check_release_integrity",
         args=("tools/gates/check_release_integrity.py",),
         sets=_STATIC,
@@ -495,7 +506,10 @@ GATES: tuple[Gate, ...] = (
         name="check_config_key_consumption",
         args=("tools/gates/check_config_key_consumption.py",),
         sets=_STATIC,
-        description="config_defaults 的每个键都有读取点，或登记为「尚未消费」",
+        description=(
+            "双向：config_defaults 的每个键都有读取点（或登记为「尚未消费」）；"
+            "且运行时读取的每个 (段,键) 都在 DEFAULTS 或 validate_config 白名单里"
+        ),
         script="tools/gates/check_config_key_consumption.py",
         ci_note=(
             "与 check_source_wiring 同族：那条管「模块有没有调用者」，这条管"

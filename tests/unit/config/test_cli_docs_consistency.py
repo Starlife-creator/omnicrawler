@@ -19,7 +19,9 @@ def test_cli_contracts_include_documented_nested_commands_and_options():
     contracts = cli_contracts()
     assert "render" in contracts["templates"]["subcommands"]
     assert "--set" in contracts["templates"]["options"]
-    assert "--json" in contracts["stealth-fingerprint"]["options"]
+    assert "stealth-fingerprint" not in contracts, (
+        "stealth-fingerprint（生成随机指纹）已随指纹伪造收敛删除，不应再出现在 CLI 契约里"
+    )
     assert "--generate" in contracts["gen-templates"]["options"]
     assert "--url" in contracts["templates"]["options"]
     # 迁移后（2026-11-17）：`pdf` 的子命令与选项由**插件 document-workbench** 提供，

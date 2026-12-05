@@ -69,6 +69,14 @@ SUBPROCESS_ADAPTER_PLUGIN_TYPES = frozenset(
 #: 那里列「哪些域算组件式」，这里只校验**名字形态**。
 _COMPONENT_CAPABILITY_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z0-9][a-z0-9_.-]*$")
 
+#: secrets 白名单项（manifest `secrets`）的合法引用名形态。
+#:
+#: ★ 必须与 `core.credentials._SECRET_REF` 的 `secret://<name>` 名字段同口径：
+#:   只允许字母数字与 `_` / `.` / `-`，首字符必须是字母数字。
+#:   于是 `/`、`\\`、`..`、控制字符**都不可能**通过 —— 白名单项一旦能写成路径，
+#:   `secrets.get` 就成了「按路径读密钥库」的通道。
+_SECRET_REF_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
 
 @dataclass(frozen=True, slots=True)
 class PluginMetadata:
@@ -102,6 +110,13 @@ class PluginMetadata:
     domains: tuple[str, ...] = ()
     config_schema: dict[str, Any] = field(default_factory=dict)
     permissions: tuple[str, ...] = ()
+    # ★ 2026-12-05 新增：manifest 声明的 secrets **白名单**（引用名，不含 `secret://` 前缀）。
+    #
+    #   此前 `PluginMetadata` 根本没有这个字段，而 `BrokerSecretsMixin` 与
+    #   `resolve_auth_header` 都要求「ref 必须在 manifest 白名单内，否则 E_PERMISSION」
+    #   —— 那个白名单在契约 2 路径上**恒为空**，等于 `secrets.get` 与 auth 注入
+    #   永远不可用（E_INTERNAL：宿主未提供解析器）。现在由本字段如实声明。
+    secrets: tuple[str, ...] = ()
     optional_dependencies: tuple[str, ...] = ()
     license: str = ""
     source_url: str = ""
@@ -230,6 +245,22 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
                 f"插件 {result.name} requires_components 项 {capability!r} 不是合法的点分能力名"
                 f"（应形如 ocr.paddle）; file={path}"
             )
+    # ★ 2026-12-05：secrets 白名单归一 + 形态校验（fail-closed）。
+    raw_secrets = result.secrets
+    if isinstance(raw_secrets, str) or not isinstance(raw_secrets, (list, tuple)):
+        raise ValueError(f"插件 {result.name} secrets 必须是列表或元组; file={path}")
+    secrets: tuple[str, ...] = tuple(
+        str(item).strip() for item in raw_secrets if str(item).strip()
+    )
+    if len(set(secrets)) != len(secrets):
+        raise ValueError(f"插件 {result.name} secrets 含重复项; file={path}")
+    for ref in secrets:
+        if ".." in ref or not _SECRET_REF_NAME_RE.fullmatch(ref):
+            raise ValueError(
+                f"插件 {result.name} secrets 项 {ref!r} 不是合法密钥引用名"
+                "（只允许字母数字与 _ . -，禁止 / \\ .. 与控制字符）; "
+                f"file={path}"
+            )
     if not isinstance(result.state_schema_version, int) or result.state_schema_version < 1:
         raise ValueError(f"插件 {result.name} state_schema_version 必须是正整数; file={path}")
     if (
@@ -241,6 +272,7 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
         and input_files is result.input_files
         and required_capabilities == result.required_capabilities
         and requires_components == result.requires_components
+        and secrets == result.secrets
     ):
         return result
     return PluginMetadata(
@@ -258,6 +290,7 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
         domains=result.domains,
         config_schema=result.config_schema,
         permissions=result.permissions,
+        secrets=secrets,
         optional_dependencies=result.optional_dependencies,
         license=result.license,
         source_url=result.source_url,

@@ -164,7 +164,7 @@ HTTP 客户端行为核验自 [HTTPX Client/连接池](https://www.python-httpx.
 | 验证码破解 | 违反"不绕过验证码"红线 |
 | 付费墙绕过 | 违反"不绕过付费墙"红线 |
 | 风控规避（签名算法逆向、加密参数生成） | 违反"不绕过站点安全策略"红线 |
-| 隐匿身份（指纹伪造用于欺骗） | StealthLevel 仅用于隐私保护，不用于身份欺骗；2026-09-23 起分级已接入浏览器抓取路径（`browser.stealth_level`，默认 low），UA 诚实自报铁则不因隐身等级放宽 |
+| 隐匿身份（指纹伪造用于欺骗） | **已删除**（2026-12-05 用户裁定）：`fetching/stealth_enhanced.py` 整体归档到 `旧代码留档/_removed-2026-12-05-identity-spoofing/`。保留的只有**呈现层修正**——`browser.stealth_level`（默认 `off`）显式开启时注入 `stealth.min.js` + `navigator.webdriver` 覆盖，让无头浏览器呈现为正常有头浏览器；它不生成随机指纹、不改 UA。指纹伪造与对抗层由 `tools/gates/check_no_identity_spoofing.py` 静态拦截 |
 | 未授权访问 | 违反"不进行未授权访问"红线 |
 | JS 混淆还原 / Hook 加密函数 | 超出"公开可观测"边界 |
 

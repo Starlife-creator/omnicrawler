@@ -92,9 +92,9 @@ _DIAGNOSE_RULES: list[tuple[str, ErrorCategory, str, str, str, str]] = [
      "使用 auto-analyze 重新分析页面；放宽选择器；增加 wait_until",
      "该字段将为空"),
     (r"captcha|verification.*(code|image|required)|人机验证|验证码", ErrorCategory.CAPTCHA,
-     "页面要求完成验证码",
-     "网站检测到自动化访问并要求人机验证",
-     "降低请求频率；使用 undetected 浏览器模式；手动完成验证后恢复",
+     "该站点要求人机验证，自动化采集在此被拒绝",
+     "站点把这次访问判为需要人机确认；这是站点的访问控制，不是本工具的故障",
+     "改为官方 API / 已授权渠道 / 人工导出；本工具不提供绕过验证的能力",
      "当前页面采集失败"),
     (r"No space left|disk.full|磁盘空间|ENOSPC", ErrorCategory.LOCAL_RESOURCE,
      "磁盘空间不足",
@@ -195,7 +195,9 @@ def _help_id_for(category: ErrorCategory) -> str:
         ErrorCategory.RATE_LIMITED: "crawl.throttle",
         ErrorCategory.NETWORK_TRANSIENT: "tryrun.plan",
         ErrorCategory.SELECTOR_SYNTAX: "fields.definition",
-        ErrorCategory.CAPTCHA: "browser.stealth",
+        # 合规提示指向 robots 条目（该 help_id 真实存在）；此前指向的
+        # "browser.stealth" 在 HELP_ENTRIES 里从未登记过，是悬空 id。
+        ErrorCategory.CAPTCHA: "robots",
         ErrorCategory.ENVIRONMENT: "installation",
     }
     return _map.get(category, "doctor.tryrun")

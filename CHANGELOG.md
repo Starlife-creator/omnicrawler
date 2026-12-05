@@ -1,6 +1,127 @@
 # Changelog
 
 ## Unreleased
+
+### 破坏性变更（升级前必读）
+
+- **`browser.stealth_level` 默认值 `low` → `off`**：无头浏览器**默认不再注入**
+  呈现层修正脚本（`stealth.min.js` + `navigator.webdriver` 覆盖）。
+  **为什么改**：默认注入让「我们是什么」这件事对用户不透明；显式开启才是知情同意。
+  **影响**：升级后无头抓取不再自动呈现为有头浏览器，某些站点可能返回不同内容，
+  而配置里什么都没变。需要旧行为的用户显式设 `browser.stealth_level: low`
+  （`low` / `medium` / `high` 现在三者等价，都只做呈现层修正）。
+
+- **Windows 上契约 2 插件默认 fail-closed 拒载**：必须显式加
+  `plugins: {allow_degraded_sandbox: true}` 才会加载。
+  **为什么改**：`resolve_sandbox_mode` 此前在 Windows 返回 `("os", …)` —— mode 字段
+  声称「OS 沙箱已启用」，而 reason 文字自己写着「未接线」。AppContainer 只探测导出、
+  未接线；受限令牌 / Low IL **零实现**。这是把「没有」报成「有」。
+  **这不是新增风险**：本版本在 Windows 上**从未**启用过 OS 沙箱，改动只是不再声称有。
+  该键只放宽「OS 沙箱层」这一项要求，仍保留子进程边界 + `-I -S` 导入隔离 +
+  Job Object 内存上限（`plugins.subprocess_memory_mb`，与 mode 无关）。
+  另一条出路是 `plugins.sandbox_escape: true`（仅保留子进程/导入隔离并显式告警）。
+
+### 移除
+
+- **「身份伪造 / 对抗检测」层整体移除**（按维护者裁定：保留「无头呈现为有头」这类
+  兼容性修正，删除「伪造一个不存在的设备/身份」与「对抗服务器端检测」）：
+  `fetching/stealth_enhanced.py`（指纹随机化 / 代理轮换 / 行为模拟）、
+  `fetching/tls_impersonator.py`（TLS 指纹伪装）、`fetching/captcha_ocr.py`（验证码识别）、
+  `gui/views/stealth_settings.py`（隐身对话框）、CLI `stealth-fingerprint` 命令，
+  以及 `patchright` / `curl_cffi` / `ddddocr` 依赖与 `tls` / `ocr-captcha` extras。
+  **保留** `stealth.min.js`（MIT，呈现层修正）与 `browser.stealth_level` 分级开关。
+  原文已逐字节归档到工作区 `旧代码留档/_removed-2026-12-05-identity-spoofing/`
+  （50 文件 + `MANIFEST.tsv` + `README.md`，实测字节一致 0 异常）。
+  新增门禁 `check_no_identity_spoofing` 防回潮（已进 static 与 CI）。
+
+### 新增
+
+- **契约 2 插件真正拿到它声明的能力**：`network.fetch` / `secrets.get` /
+  `artifacts.read` / 审计钩子此前**从未被绑定**（`plugin_loader` 构造宿主时没传，
+  缺能力时抛 `E_PERMISSION` / `E_INTERNAL`），而文档把它们列为正式承诺。
+  现在按 manifest **声明**绑定：未声明 `network:scoped` 或 `domains` 为空就绝不建客户端；
+  `secrets` 白名单新增为 manifest 字段（此前契约里根本不存在该字段）。
+- **插件声明依赖的受控通道**：`python -I -S` 切断 site 注入，插件 `import` 第三方包
+  必然 `ModuleNotFoundError`，而宿主此前没有任何通道。
+  新增 `plugin_dep_roots`：`find_spec` 定位 → `Path.resolve()` + `is_relative_to`
+  校验不逃逸 → 只读导入根（**永不**进可写根）。缺依赖**加载期 fail-closed 拒载**，
+  不再静默降级。
+- **审计不可静默**：`audit_hook` 为 None 时不再静默跳过，改为每会话一次 WARNING。
+
+### 修复
+
+- **审计报告曾把探测当成启用**：`sandbox_detail` 现在折入**实际裁决**
+  （`探测: …；实际裁决: {mode} — {reason}`），不再让人从 `appcontainer` 字样
+  误以为有 OS 沙箱。
+- **门禁 `check_extras_exist` 漏掉 gitignored 审计快照**：`.audit-tmp/` 里的历史
+  workflow 副本会被当成「引用了不存在的 extra」—— 门禁在拿过去的自己判现在的仓库。
+  已补进 `_SKIP_DIRS`（同形态的 `check_doc_numbers` / `check_subprocess_encoding`
+  早已跳过它）。
+
+### English
+
+**Breaking changes (read before upgrading)**
+
+- **`browser.stealth_level` default `low` → `off`.** Headless browsers no longer inject
+  the presentation-layer script (`stealth.min.js` + `navigator.webdriver` override) by
+  default. *Why*: a default injection makes "what we are" opaque to the user; opting in
+  explicitly is informed consent. *Impact*: after upgrading, headless fetches no longer
+  present as headed browsers automatically — some sites may return different content while
+  the config is unchanged. Set `browser.stealth_level: low` to restore the old behaviour
+  (`low` / `medium` / `high` are now equivalent and all do presentation-layer fixes only).
+- **Contract 2 plugins fail closed on Windows by default.** They now require
+  `plugins: {allow_degraded_sandbox: true}` to load. *Why*: `resolve_sandbox_mode` used to
+  return `("os", …)` on Windows — the mode field claimed "OS sandbox enabled" while its own
+  reason string said "not wired". AppContainer is probe-only; restricted token / Low IL have
+  **zero implementation**. That reported "absent" as "present". *This is not a new risk*: no
+  OS sandbox was ever active on Windows in this version; the change only stops claiming one.
+  The flag relaxes the OS-sandbox requirement only — subprocess boundary, `-I -S` import
+  isolation and the Job Object memory cap (`plugins.subprocess_memory_mb`, mode-independent)
+  all remain. `plugins.sandbox_escape: true` is the other route.
+
+**Removed**
+
+- The **identity-spoofing / anti-detection layer** is gone. Per maintainer ruling: keep
+  compatibility fixes that make headless browsers *present* as headed ones; drop anything
+  that fabricates a device/identity or exists to defeat server-side detection.
+  Removed: `fetching/stealth_enhanced.py` (fingerprint randomisation / proxy rotation /
+  human-behaviour simulation), `fetching/tls_impersonator.py` (TLS fingerprint
+  impersonation), `fetching/captcha_ocr.py` (captcha OCR), `gui/views/stealth_settings.py`,
+  the `stealth-fingerprint` CLI command, and the `patchright` / `curl_cffi` / `ddddocr`
+  dependencies with the `tls` / `ocr-captcha` extras. **Kept**: `stealth.min.js` (MIT,
+  presentation-layer fixes) and the `browser.stealth_level` switch. Originals are archived
+  byte-for-byte under `旧代码留档/_removed-2026-12-05-identity-spoofing/` (50 files +
+  `MANIFEST.tsv` + `README.md`, verified 0 mismatches). A new `check_no_identity_spoofing`
+  gate guards against regressions.
+
+**Added**
+
+- **Contract 2 plugins now actually receive the capabilities they declare.**
+  `network.fetch` / `secrets.get` / `artifacts.read` / the audit hook were **never bound**
+  (the loader did not pass them when constructing the host; missing capability raised
+  `E_PERMISSION` / `E_INTERNAL`) while the docs listed them as commitments. Binding is now
+  **declaration-driven**: no client is built unless `network:scoped` is declared *and*
+  `domains` is non-empty. `secrets` allowlisting is a new manifest field — it did not exist
+  in the contract before.
+- **A controlled channel for declared plugin dependencies.** `python -I -S` disables site
+  injection, so a plugin importing a third-party package always hit `ModuleNotFoundError`,
+  and the host had no channel to hand it over. New `plugin_dep_roots`: locate via
+  `find_spec` → verify no escape with `Path.resolve()` + `is_relative_to` → read-only import
+  roots (**never** added to the writable set). Missing dependencies now **fail closed at
+  load time** instead of silently degrading.
+- **Auditing is no longer silent.** A `None` audit hook used to skip every event; it now
+  warns once per session.
+
+**Fixed**
+
+- **The audit report used to present a probe as an enabled sandbox.** `sandbox_detail` now
+  folds in the **actual ruling** (`probe: …; ruling: {mode} — {reason}`) so an `appcontainer`
+  string no longer reads as "OS sandbox active".
+- **`check_extras_exist` missed gitignored audit snapshots.** Historical workflow copies
+  under `.audit-tmp/` were judged as "references a non-existent extra" — the gate was
+  holding the repository's past against its present. Added to `_SKIP_DIRS` (the equivalent
+  `check_doc_numbers` / `check_subprocess_encoding` gates already skipped it).
+
 ## 1.2.7 - 2026-12-04
 
 ### 修复

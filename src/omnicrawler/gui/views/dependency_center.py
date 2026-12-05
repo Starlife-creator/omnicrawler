@@ -65,7 +65,6 @@ _INSTALLABLE_REQUIREMENTS: dict[str, str] = {
     "html_parsing": "beautifulsoup4",
     "xml_parsing": "lxml",
     "async_http": "httpx",
-    "tls_impersonate": "curl_cffi",
     "websocket": "websockets",
     "selenium": "selenium",
     "paddleocr": "paddleocr",

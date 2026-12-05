@@ -1,7 +1,7 @@
 # OmniCrawler 1.2.7 — 全能采集平台
 
 > 从全类型网站采集、PDF 解析/OCR 到结构化导出和人工复核的模块化工作台。
-> 支持可视化点选、零配置智能分析、AI 驱动提取、反检测执行。
+> 支持可视化点选、零配置智能分析、AI 驱动提取。
 
 ---
 
@@ -16,7 +16,7 @@
 7. [配置体系详解](#7-配置体系详解)
 8. [可视化选择器](#8-可视化选择器)
 9. [智能爬虫 — 零配置采集](#9-智能爬虫--零配置采集)
-10. [反检测增强](#10-反检测增强)
+10. [无头浏览器呈现修正](#10-无头浏览器呈现修正)
 11. [EasySpider 任务导入](#11-easyspider-任务导入)
 12. [Crawl4AI 轻量 JS 渲染](#12-crawl4ai-轻量-js-渲染)
 13. [Apify/Zyte 站点模板](#13-apifyzyte-站点模板)
@@ -39,7 +39,7 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 - **Sitemap** — 网站地图遍历
 - **WebSocket / SSE / 长轮询** — 实时数据流
 - **PDF / Office / 压缩包** — 文档解析和 OCR
-- **图片 OCR** — Tesseract + PaddleOCR + ddddocr 验证码识别
+- **图片 OCR** — Tesseract + PaddleOCR
 
 输出格式：JSONL、CSV、Excel、Parquet、DuckDB；记录可另镜像到 PostgreSQL / OpenSearch。
 
@@ -62,7 +62,7 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 | **智能页面分析** | 零配置：贴 URL → 自动推断字段和分页 | `omnicrawler auto-analyze` |
 | **EasySpider 导入** | 兼容 EasySpider JSON 任务格式 | `omnicrawler import-easyspider` |
 | **Crawl4AI 渲染** | 轻量 JS 页面渲染（可选依赖，未装时走自有浏览器栈） | `omnicrawler c4a-fetch` |
-| **反检测增强** | 10 维指纹随机化 + 代理轮换 + 行为模拟 | `omnicrawler stealth-fingerprint` |
+| **无头呈现修正** | 让无头浏览器呈现为正常有头浏览器（默认关闭，显式开启） | 任务配置 `browser.stealth_level` |
 | **自适应执行** | 实时监测 → 自动调整并发/延迟/OCR | 内置 AutoPilot |
 | **统一诊断** | 12 类错误诊断 + 自动修复建议 | CLI/GUI 自动触发 |
 | **站点模板生成** | Apify 18 个内置平台知识 → YAML 模板 | `omnicrawler gen-templates --all` |
@@ -90,7 +90,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -U pip
 
 # 安装常用能力（standard 档 + 开发工具；需要全量 OCR/Scrapy/Selenium 时改用 `.[full,dev]`）
-.venv\Scripts\python -m pip install -e ".[gui,html,async-http,browser,pdf,document,security,tls,storage,streams,dev]"
+.venv\Scripts\python -m pip install -e ".[gui,html,async-http,browser,pdf,document,security,storage,streams,dev]"
 
 # 安装 Playwright 浏览器
 .venv\Scripts\python -m playwright install chromium
@@ -102,7 +102,6 @@ py -3.12 -m venv .venv
 pip install -e ".[html]"          # 网页解析
 pip install -e ".[browser]"       # Playwright 浏览器
 pip install -e ".[pdf]"           # PDF 解析
-pip install -e ".[ocr-captcha]"   # 验证码识别
 pip install -e ".[crawl4ai]"      # 轻量 JS 渲染
 pip install -e ".[distributed]"   # Redis 分布式
 pip install -e ".[storage]"       # S3/DuckDB
@@ -262,7 +261,6 @@ omnicrawler transform books.csv grouped.csv `
 | `omnicrawler auto-analyze <url\|file> -o config.yaml` | 智能分析页面结构，自动生成配置 |
 | `omnicrawler visual-select [--port 8084] [-o config.yaml]` | 启动可视化选择器 WebSocket 服务 |
 | `omnicrawler import-easyspider <task.json> -o config.yaml` | 导入 EasySpider 任务 |
-| `omnicrawler stealth-fingerprint [--count N] [--json]` | 生成随机浏览器指纹 |
 | `omnicrawler gen-templates --list` | 列出 Apify 内置 18 个已知平台 |
 | `omnicrawler gen-templates --all templates/sites/` | 批量生成平台模板 |
 
@@ -677,69 +675,42 @@ omnicrawler auto-analyze page.html --url https://example.com -o config.yaml
 
 ---
 
-## 10. 反检测增强
+## 10. 无头浏览器呈现修正
 
-> **合规提示（B14-🟡-1）**：本章的隐身/undetected 能力属于**合规敏感**功能，
-> 仅应用于**你已获得授权访问**的站点，且须经 EgressBroker 统一出口并显式声明。
+> **本章只讲一件事**：让无头浏览器在页面上**呈现为正常有头浏览器**，
+> 这样依赖浏览器渲染的页面能正常返回内容。这是**兼容性修正**，
+> 不改变「我们是谁」的身份声明。
+>
+> **本工具不做**（2026-12-05 起已删除，源码归档在
+> `旧代码留档/_removed-2026-12-05-identity-spoofing/`）：
+> 指纹随机化、Canvas/WebGL/Audio 噪声、`navigator.plugins` 伪造、
+> 时区/平台/语言/硬件覆盖、鼠标轨迹与打字延迟等行为模拟、代理池轮换、
+> TLS 指纹伪装、验证码识别。
+> `tools/gates/check_no_identity_spoofing.py` 静态拦截这些形态回流。
+>
 > 项目立场不变：默认遵守 robots.txt、只采同域名，**不绕过验证码和付费墙**
 > （与 FAQ / PLUGIN_CONTRACT / 审计口径一致）。
 
-### 多层防护
+### 唯一开关
 
-```
-Layer 1 — 浏览器指纹随机化
-  ├── User-Agent（10 条：Windows / macOS / Linux × Chrome / Firefox / Edge / Safari）
-  ├── 屏幕分辨率（11 种常见尺寸）
-  ├── WebGL 供应商/渲染器（4 种 GPU 组合）
-  ├── Canvas 噪声注入
-  ├── 时区/语言/平台伪装
-  └── navigator.webdriver 隐藏
-
-Layer 2 — 代理轮换
-  ├── 轮询模式
-  ├── 随机模式（自动排除失败代理）
-  └── 按域名绑定模式
-
-Layer 3 — 人类行为模拟
-  ├── 对数正态分布思考延迟
-  ├── 贝塞尔曲线鼠标轨迹
-  ├── 真实打字速度
-  └── 分段阅读停顿滚动
-
-Layer 4 — Crawl4AI Undetected 模式
-  └── Patchright 浏览器（隐身模式；合规敏感：仅用于已授权站点、经 EgressBroker 出口）
+```yaml
+browser:
+  # off（默认）      = 不注入任何脚本
+  # low/medium/high = 注入下面两条呈现层修正（三者等价）
+  stealth_level: off
 ```
 
-### 使用方式
+开启后注入的内容：
 
-```powershell
-# 生成随机指纹
-omnicrawler stealth-fingerprint --count 3 --json
-
-# 在配置中启用
-# browser_fetcher.py 自动注入 stealth.min.js + CDP 命令
-
-# 使用 Crawl4AI undetected 模式
-omnicrawler c4a-fetch https://protected-site.com --stealth
+```
+stealth.min.js        # vendored puppeteer-extra extract-stealth-evasions（MIT）
+navigator.webdriver   # 覆盖为 undefined
 ```
 
-### 代码集成
+为什么默认 `off`：注入脚本会让「我们是什么」这件事对用户不透明；
+用户显式选择开启才是知情同意。
 
-```python
-from omnicrawler.fetching.stealth_enhanced import StealthEnhancer
-# 旧路径 omnicrawler.stealth_enhanced 仍可用（__init__ 兼容重定向）
-
-enhancer = StealthEnhancer(proxy_list=["http://proxy1:8080", "http://proxy2:8080"])
-fingerprint = enhancer.randomize()
-
-# 应用到 Playwright context
-enhancer.apply_to_playwright_context(context, fingerprint)
-
-# 代理轮换
-proxy = enhancer.rotator.next_round_robin()
-enhancer.rotator.report_success(proxy)   # 成功时调用
-enhancer.rotator.report_failure(proxy)   # 失败时调用
-```
+★ **UA 不参与任何随机化**：诚实自报铁则不因这个开关放宽，UA 恒取 `http.user_agent`。
 
 ---
 
@@ -787,7 +758,7 @@ omnicrawler run -c config.yaml
 - **自适应爬取**：自动学习网站模式、探索相关内容
 - **BFS 深度爬取**：全站遍历 + 域名过滤
 - **LLM 提取**：用 AI 从页面提取结构化数据
-- **Undetected 模式**：隐身渲染（合规敏感——仅用于你已获授权访问的站点，须经 EgressBroker 统一出口并显式声明）
+- **Undetected 模式**：**本工具不提供**。`c4a-fetch --stealth` 会被受控桥接明确拒绝（见 §12 使用方式）
 - **虚拟滚动**：无限滚动页面全量加载
 - **内存自适应调度**：批量并发控制
 
@@ -808,9 +779,8 @@ engine = Crawl4AIEngine()
 result = engine.fetch("https://spa-site.com")
 print(result.markdown[:500])
 
-# Undetected 模式
-config = C4AConfig(browser_type="undetected")
-result = Crawl4AIEngine(config).fetch("https://protected.com")
+# ★ Undetected 模式本工具不提供：browser_type="undetected" 会被受控桥接明确拒绝
+#   （fetch_stealth() 只为「把拒绝说清楚」而存在，不做任何规避）
 
 # CSS schema 结构化提取
 schema = {
@@ -957,7 +927,7 @@ OmniCrawler 内置统一诊断系统，覆盖 12 类错误类型：
 | 403 | 访问被拒 | 提示更换 UA/代理 |
 | 429 | 请求过频 | 自动降低并发至 1 + 延迟至 5s |
 | 502/503 | 服务器暂时不可用 | 建议等待后重试 |
-| 验证码 | 人机验证 | 提示降速或使用 undetected 模式 |
+| 验证码 | 该站点要求人机验证，自动化采集在此被拒绝 | 改为官方 API / 已授权渠道 / 人工导出；本工具不提供绕过验证的能力 |
 
 12 类错误分类（`omnicrawler.quality.diagnostics.ErrorCategory`）：
 访问策略（401/403/robots）、限流（429）、网络瞬时（502/503/超时）、网络永久（DNS/IP 封锁）、
@@ -1017,7 +987,7 @@ A: 切换到浏览器模式 → 使用可视化选择器（`omnicrawler visual-s
 A: 增加 concurrency 到 4-8，减少 delay_seconds 到 0.5-1s。但过高会被限速。
 
 **Q: 被网站封 IP？**
-A: 增加 delay_seconds 到 2-3s，降低 concurrency 到 1-2。使用代理轮换。使用 undetected 模式。
+A: 增加 delay_seconds 到 2-3s，降低 concurrency 到 1-2。本工具不提供代理轮换与 undetected 模式；大网站建议改用官方 API。
 
 **Q: 附件没下载？**
 A: 确认 `download.enabled=true`，extensions 包含需要的后缀。
@@ -1109,7 +1079,7 @@ src/omnicrawler/
 ├── gui/                     # PySide6 桌面 GUI
 │   ├── main.py              # 主窗口 + 导航
 │   ├── home.py              # 首页（快速任务）
-│   ├── views/               # 结果/证据/场景/格式互转/插件市场/开发者检查器/变更监控/反检测
+│   ├── views/               # 结果/证据/场景/格式互转/插件市场/开发者检查器/变更监控
 │   └── wizard/              # 任务工作台复用的字段选择组件
 ├── scheduling/              # 变更检测引擎
 └── export/                  # Markdown 导出器

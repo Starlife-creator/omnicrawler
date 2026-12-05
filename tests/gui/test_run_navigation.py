@@ -48,6 +48,9 @@ def test_run_selects_monitor_and_workspace_returns_directly(tmp_path, monkeypatc
         setattr(window, name, QPushButton(window))
     for name in ("_progress_url_label", "_elapsed_label"):
         setattr(window, name, QLabel(window))
+    # B1-2③：run_task() 自带试跑一致性闸（fail-closed）。本用例验的是「闸门放行后」
+    # 的导航，所以桩显式声明画布已通过试跑 —— 与上面 _task_runner 等桩同一形态。
+    window._task_canvas = SimpleNamespace(trial_matches_fields=lambda: True)
     window._run_delegate = RunController(window)
     monkeypatch.setattr(window._run_delegate, "_ensure_dependencies", lambda: True)
     try:

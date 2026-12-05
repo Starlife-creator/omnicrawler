@@ -63,7 +63,11 @@ def test_maintainer_finalize_preserves_creator_package_and_publishes(
         "'name':'Demo','version':'1.0.0','description':'safe demo',\n"
         "'plugin_types':['source'],'permissions':[],'license':'MIT',\n"
         "'execution_mode':'subprocess','dependencies':[]}\n"
-        "def handle(operation, payload): return {}\n",
+        # B2-2 门 4：声明了 source 类型就必须认 source.seed（return {} 桩会被判
+        # 「提不出任何可接受的操作字面量」而拒）。
+        "def handle(operation, payload):\n"
+        "    if operation == 'source.seed': return {'requests': []}\n"
+        "    return {'handled': False}\n",
         encoding="utf-8",
     )
     payload = build_plugin_submission(
@@ -126,7 +130,10 @@ def test_maintainer_finalize_preserves_creator_package_and_publishes(
         "'name':'Demo','version':'1.1.0','description':'safe update',\n"
         "'plugin_types':['source'],'permissions':[],'license':'MIT',\n"
         "'execution_mode':'subprocess','dependencies':[]}\n"
-        "def handle(operation, payload): return {'updated': True}\n",
+        # B2-2 门 4：同上，更新包也必须认 source.seed。
+        "def handle(operation, payload):\n"
+        "    if operation == 'source.seed': return {'requests': [], 'updated': True}\n"
+        "    return {'handled': False}\n",
         encoding="utf-8",
     )
     update_payload = build_plugin_submission(

@@ -754,7 +754,19 @@ class MainWindow(QMainWindow):
             self._error_helper.show_error_dialog(exc, _("创建入门任务"))
 
     def _create_offline_demo(self) -> None:
-        demo = create_demo_workspace(self._project_root / "demos" / "offline-onboarding")
+        # ★ B1-2① 附带修：create_demo_workspace 硬依赖 reportlab + pypdfium2（实测屏蔽后
+        #   ImportError），而这次调用原先**在 try 之外** —— 未装 pdf-write/pdf extra 时
+        #   点「5 分钟演示」得到的是未捕获异常而不是提示。
+        try:
+            demo = create_demo_workspace(self._project_root / "demos" / "offline-onboarding")
+        except ImportError as exc:
+            QMessageBox.warning(
+                self, _("离线演示不可用"),
+                _("生成演示文件需要 PDF 组件（reportlab / pypdfium2），当前未安装。\n\n"
+                  "可改用首页「离线入门任务」，或在「OmniCrawler 市场」安装文档组件后重试。\n\n"
+                  "详情：{0}").format(exc),
+            )
+            return
         try:
             self._config = load_yaml(demo.config)
             self._config_path = demo.config
@@ -836,16 +848,14 @@ class MainWindow(QMainWindow):
         self._start_sample_run(self._task_canvas.trial_pages())
 
     def _request_run(self) -> None:
-        """工作台「开始全量运行」：唯一运行出口，先保存配置再启动任务。"""
+        """工作台「开始全量运行」：保存配置后交给 run_delegate.run_task()。
+
+        ★ 试跑一致性闸不在这里（B1-2③）：已下沉到唯一运行出口
+        RunController.run_task() —— 本方法只是三个调用点之一，
+        闸门留在这一处等于另外两条路都能绕过。
+        """
         self._config_delegate.save_config()
         if not self._config_path:
-            return
-        # 运行前一致校验：采集范围/字段需与试跑一致，交付设置需本地验证通过。
-        if not self._task_canvas.trial_matches_fields():
-            QMessageBox.warning(
-                self, _("试跑已失效"),
-                _("采集范围或字段规则已变更，或交付设置无效。请修正后重新验证。"),
-            )
             return
         self._run_delegate.run_task()
 
@@ -1595,13 +1605,6 @@ class MainWindow(QMainWindow):
 
     def _open_ai_service_center(self) -> None:
         self._config_delegate.open_ai_service_center()
-
-    def _show_stealth_settings(self) -> None:
-        """打开反检测与隐身设置对话框。"""
-        from .views.stealth_settings import StealthSettingsDialog
-
-        dialog = StealthSettingsDialog(self._settings, parent=self)
-        dialog.exec()
 
 def _safe_int(value: Any, default: int) -> int:
     """解析整数，非数字值回退默认（避免 .env 脏数据使 AI 静默不可用）。"""

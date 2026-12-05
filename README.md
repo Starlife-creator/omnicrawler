@@ -228,14 +228,14 @@ docker compose up
 | 存储 | 本地文件 / S3 兼容对象存储 / PostgreSQL / OpenSearch |
 | 归档 | 原始响应归档 + 完整页面快照 + SHA-256 变更检测 + 审计记录 |
 
-### 监控与反检测
+### 监控与呈现层修正
 
 | 能力 | 说明 |
 |------|------|
 | 变更监控 | URL 定时检查 + 内容哈希对比 + 变化 diff + 桌面通知 |
 | 镜像注册表 | 多节点健康路由 + EWMA 评分 + 加权故障回退（经 SiteAliasRegistry 归一，EgressBroker 审计） |
-| 反检测隐身 | 按 `browser.stealth_level` 分级（off/low/medium/high，默认 low = stealth.min.js + webdriver 隐藏；medium/high 叠加分级指纹脚本）；UA 不参与随机化（诚实自报铁则不因隐身等级放宽） |
-| 代理池 | 加权轮换 + 健康检查 + 按域绑定 |
+| 无头呈现修正 | `browser.stealth_level`：**默认 `off`**（不注入任何脚本）。显式设为 `low`/`medium`/`high`（三者等价）时注入 vendored `stealth.min.js` + `navigator.webdriver` 覆盖，让无头浏览器在页面上呈现为正常有头浏览器。**不做指纹伪造**（无 Canvas/WebGL/Audio 噪声、无 plugins 伪造、无时区/平台/语言覆盖、无行为模拟）；UA 恒取 `http.user_agent`（诚实自报铁则不因这个开关放宽） |
+| 代理 | 单一 `http.proxy`（经 NetworkTargetPolicy 校验）；**没有代理池轮换**（2026-12-05 随指纹伪造收敛删除） |
 
 ### 场景与基因
 
@@ -537,7 +537,7 @@ src/omnicrawler/
 ├── data/                        # 内置数据（站点分类默认域名映射）
 ├── visual_selector/             # 可视化选择器（WebSocket 服务 + 字段转换）
 ├── gui/                         # PySide6 桌面界面
-│   ├── views/                   # 首页/向导/结果/设置/PDF工作台/证据/变更监控/反检测/场景/格式互转/插件市场/开发者检查器
+│   ├── views/                   # 首页/向导/结果/设置/PDF工作台/证据/变更监控/场景/格式互转/插件市场/开发者检查器
 │   ├── widgets/                 # Toast, LogConsole, StatusIndicator, ...
 │   └── delegates/               # Menu, Toolbar, Theme, Config, ...
 ├── scheduling/                  # 变更检测引擎

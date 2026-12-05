@@ -4,8 +4,12 @@
 ctypes/pywin32，零外部依赖、零安装动作——与"桌面单机、便携零依赖"定位一致。
 
 后端策略（fail-closed，不静默降级）：
-- Windows：AppContainer（完整隔离）→ 受限令牌 + Low IL（AC 不可用时的降级档，
-  须显式开关）→ 两者皆不可用 → E_UNSUPPORTED_ENV 拒载
+- Windows：**没有 OS 级隔离**。AppContainer 只做了导出探测、未接线（无 profile 创建 /
+  ACL / 回收）；受限令牌 + Low IL **零实现**（全仓无 CreateRestrictedToken /
+  SetTokenInformation / TokenIntegrityLevel 调用点）。因此 Windows 一律降为
+  degraded 档，且**须显式开关**（plugins.allow_degraded_sandbox）；不给开关 →
+  E_UNSUPPORTED_ENV 拒载。degraded 档的实际边界 = 子进程 + `-I -S` 导入隔离
+  + Job Object 内存上限。
 - Linux：unshare + seccomp + Landlock（内核 ≥5.13）→ seccomp-only（显式开关）
   → bwrap 后备 → 内核过低 fail-closed
 - macOS：sandbox-exec / Seatbelt profile（系统内置）
@@ -132,8 +136,8 @@ def resolve_sandbox_mode(
     """裁决沙箱运行模式（spawn 前置，结果入审计）。
 
     返回 (mode, reason)：
-    - ("os", ...)     OS 沙箱可用，启用完整隔离
-    - ("degraded", .) 降级档（受限令牌/seccomp-only，须显式开关）
+    - ("os", ...)     OS 沙箱可用，启用完整隔离（仅 Linux Landlock / macOS Seatbelt）
+    - ("degraded", .) 降级档（seccomp-only / Windows 子进程边界，须显式开关）
     - ("none", ...)   逃生开关开启（保留 -I -S 子进程边界）
     - ("refuse", ...) fail-closed 拒载（映射 E_UNSUPPORTED_ENV）
 
@@ -146,8 +150,30 @@ def resolve_sandbox_mode(
     probe = probe or probe_os_sandbox()
     if probe.available:
         if probe.backend == "appcontainer":
-            # 能探测 API 不等于 Python、ACL 和回收边界已完成；拒绝虚报启用。
-            return "os", "OS 级隔离未接线（appcontainer 探测可用）；当前实际为子进程边界 + -I -S 导入隔离"
+            # ★ 2026-12-05：这里曾返回 ("os", "…未接线…") —— mode 声称「OS 沙箱已启用」，
+            #   reason 却说「未接线」，自相矛盾；而 spawn 路径按 mode=="os" 给子进程设下
+            #   OS 沙箱哨兵并走 info 级日志，于是「Windows 有 OS 沙箱」被一路传下去。
+            #   事实：AppContainer 无任何实现（只探测导出），受限令牌/Low IL 亦零实现。
+            #   故 Windows 一律 degraded，且必须显式开关 —— 不给开关就 fail-closed。
+            if allow_restricted_token_fallback:
+                return "degraded", (
+                    "降级档显式开启（plugins.allow_degraded_sandbox）："
+                    "AppContainer 探测可用但未接线；"
+                    "当前实际边界 = 子进程 + `-I -S` 导入隔离 + Job Object 内存上限"
+                )
+            return "refuse", (
+                f"{E_UNSUPPORTED_ENV}: Windows 无可用 OS 级隔离（{probe.detail}）——"
+                "AppContainer 探测可用但未接线，受限令牌/Low IL 亦无实现。"
+                "这是如实降档（不是新增风险）：本版本在 Windows 上从未启用过 OS 沙箱，"
+                "此前返回的 \"os\" 档与实际边界不符。"
+                "在此边界下运行契约 2 插件，请在配置文件加一行 "
+                "plugins: {allow_degraded_sandbox: true} —— "
+                "该键只放宽「OS 沙箱层」这一项要求，仍保留子进程边界 + `-I -S` 导入隔离 "
+                "+ Job Object 内存上限（plugins.subprocess_memory_mb）。"
+                "若要连 OS 沙箱层一并关闭（受信任环境），改用 plugins.sandbox_escape: true。"
+                "仍无法启动时请运行 plugins audit --report 反馈环境"
+                "（报告的 sandbox_detail 会写出本次实际裁决档位）"
+            )
         if probe.backend in ("landlock", "seatbelt"):
             return "os", f"OS 沙箱启用: {probe.backend}（{probe.detail}）"
         # seccomp_only 属降级档，需显式开关
@@ -156,9 +182,14 @@ def resolve_sandbox_mode(
         return "refuse", (
             f"{E_UNSUPPORTED_ENV}: 沙箱仅降级档可用而未显式开启（{probe.detail}）"
         )
-    # AC 缺失：Windows 允许受限令牌降级档（显式开关）
+    # AC 缺失：Windows 允许显式降级档。★ 受限令牌/Low IL 零实现，故文案只写实际边界，
+    # 不再宣称一个不存在的隔离层。
     if allow_restricted_token_fallback and sys.platform == "win32":
-        return "degraded", "AppContainer 不可用，受限令牌+Low IL 降级档（显式开启）"
+        return "degraded", (
+            "降级档显式开启（plugins.allow_degraded_sandbox）：AppContainer 不可用且未接线，"
+            "受限令牌/Low IL 无实现；"
+            "当前实际边界 = 子进程 + `-I -S` 导入隔离 + Job Object 内存上限"
+        )
     return "refuse", (
         f"{E_UNSUPPORTED_ENV}: 沙箱不可用（{probe.detail}）——"
         "受支持范围: Win10 22H2+/Win11、内核 ≥5.13 主流发行版；"
@@ -170,12 +201,14 @@ def confinement_argv_prefix(mode: str, backend: str) -> list[str]:
     """兼容的诊断接口；平台隔离由 :mod:`plugin_sandbox` 的启动路径安装。
 
     Linux 在插件导入前安装 Landlock 文件/网络规则，macOS 使用 ``darwin_launch``；
-    Windows AppContainer 仍未接线，直到真实运行与回收验证完成。它们都不是可以通过字符串参数安全拼接的
+    Windows **没有**任何 OS 级隔离接线（AppContainer 只探测导出，profile/ACL/回收均未实现），
+    因此 Windows 根本到不了 ``mode == "os"``。它们都不是可以通过字符串参数安全拼接的
     前缀，因此本函数对实际平台保持空数组；不得将其存在解释为沙箱已验证。
     """
     if mode != "os":
         return []
     # - Linux: 已接线导入前 Landlock 文件/网络规则，非 argv 前缀。
-    # - Windows: AppContainer profile / Job Object 资源限额注入仍待实现。
+    # - Windows: 不会走到这里（resolve_sandbox_mode 不再返回 "os"）；
+    #   Job Object 内存上限由子进程经 OMNICRAWL_PLUGIN_MEMORY_MB 施加，与本函数无关。
     # - macOS: 已接线 sandbox-exec + Seatbelt 私有 profile。
     return []

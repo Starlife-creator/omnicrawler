@@ -116,16 +116,21 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
             )
         )
     # 插件声明依赖（#75 §D）：manifest 声明的是依赖**全集**，不等于本次配置一定都用到
-    # （实测 playwright 只在 level 3 需要）⇒ 报 warning + 明确清单，既不伪成功，
-    # 也不把"能跑通的 run"挡在门外。
-    # 决策三：warning 也带安装选项（用户自由选择装或不装），但**不阻断**运行。
+    # （实测 playwright 只在 level 3 需要）⇒ 预检这里报 warning + 明确清单 + 安装选项。
+    #
+    # ★ 2026-12-05 口径更正：**预检是 warning，但加载路径是 fail-closed**。
+    #   `plugin_loader` 会用 `plugin_dep_roots` 解析依赖根，缺依赖/逃逸即拒载
+    #   （契约 2 子进程 `-I -S` 启动、不含 site-packages，缺依赖必然半途 ImportError）。
+    #   预检不把 `ok` 判红，是因为预检跑在加载之前、且用户可以先装依赖再启动；
+    #   但文案必须说清「不装就跑不起来」，不能让人以为是可选提示。
     for plugin_id, candidates, install_hint in plugin_dependency_requirements(config):
         checks.append(
             PreflightCheck(
                 f"plugin_dependency_{plugin_id}_{candidates[0]}",
                 "warning",
                 f"插件依赖：{plugin_id}",
-                f"声明的依赖 {candidates[0]} 未安装；{install_hint}",
+                f"声明的依赖 {candidates[0]} 未安装；{install_hint}。"
+                "未安装时该插件会在加载期被拒绝运行",
                 {
                     "action": "install",
                     "extra": install_hint,

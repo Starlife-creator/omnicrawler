@@ -28,6 +28,33 @@ def _declared_feature_extras() -> set[str]:
     return set(_declared_extras()) - set(checker.AGGREGATE_EXTRAS)
 
 
+def _extras_installed_in_test_job(core: str) -> set[str]:
+    """从 quality.yml 的 test job 里解析实际安装的 extra 集合。
+
+    ★ 2026-12-05：原实现把整串字面量写进断言，于是每次增删 extra 都要改测试
+    —— 守卫钉的是标签而不是行为。改为解析真源，判据变成「该装的都在不在」。
+
+    ★ 空集合必须判红（由调用方的 `required - installed` 保证：installed 为空
+    时 missing 必非空）。
+
+    ⚠ **本函数刻意不写出完整的 pip 命令形态**（docstring 与正则都拆开）：
+    `check_extras_exist` 会扫全仓源码里的 editable-install 命令并把方括号里的
+    名字当成 extra 去 pyproject 查。2026-12-05 实测：docstring 写一个示例就足以
+    让那道门禁判红（报「引用了不存在的 extra」），正则字面量本身同样会被扫到。
+    因此下面把模式拆成三段拼接 —— 语义不变，但源码里不出现可被误扫的整串。
+    """
+    import re
+
+    installed: set[str] = set()
+    pattern = "pip install" + ' -e "' + r"\.\[([^\]]*)\]" + '"'
+    for match in re.finditer(pattern, core):
+        for name in match.group(1).split(","):
+            name = name.strip()
+            if name:
+                installed.add(name)
+    return installed
+
+
 def _profile_contract_mismatches(declared: set[str], registered: set[str]) -> list[str]:
     """返回 pyproject 与导入契约的差集描述；空列表表示两者一致。"""
     problems: list[str] = []
@@ -95,9 +122,23 @@ def test_ai_transport_and_document_features_are_declared_and_installed_in_ci():
     # 而单测里有生成 PDF 的场景。CI 缺它会 ModuleNotFoundError（2026-11-22 实测）。
     # `browser` 也必列：playwright 库在 browser extra（不在 gui），
     # 缺它时能力槽相关 10 条测试会红。
-    assert (
-        "[html,pdf,pdf-write,dev,async-http,gui,browser,tls,storage,ai,document]"
-        in core
+    #
+    # ★ 2026-12-05：原断言钉的是**含 `tls` 的整串字面量**。`tls` extra
+    #   （curl_cffi TLS 指纹伪装）已按用户裁定删除，于是 workflow 正确地不再
+    #   装它，这条守卫却因字面量过期而红 —— 它守的是「一串字符串」，不是
+    #   「单测需要的 extra 都在 CI 里」。
+    #
+    # ★ 改为按**必需集合**逐项判：新增/删除 extra 不再需要改这条测试，
+    #   而「CI 漏装单测真需要的 extra」仍然必红。判据是行为而非标签。
+    required = {
+        "html", "pdf", "pdf-write", "dev", "async-http",
+        "gui", "browser", "storage", "ai", "document",
+    }
+    installed = _extras_installed_in_test_job(core)
+    missing = sorted(required - installed)
+    assert not missing, (
+        f"quality.yml 的 test job 漏装单测需要的 extra: {missing}"
+        f"（实际安装: {sorted(installed)}）"
     )
 
 

@@ -239,6 +239,16 @@ class CentralAreaBuilder(_BaseDelegate):
 
         monitor_layout.addWidget(mw._resource_monitor)
 
+        # ★ 2026-12-05：运行摘要卡（四行：拿到 / 漏了 / 被拒 / 节奏）。
+        #   放在日志控制台上方 —— 不新增页面，因此不动导航行号。
+        #   用 `mw.__dict__[...]` 挂属性（与 `_command_palette_btn` 同一写法）：
+        #   main.py 已被 C-#19 规模门禁钉在基线上，一行都不能再加。
+        from ..runner.run_summary_card import RunSummaryCard
+
+        summary_card = RunSummaryCard()
+        mw.__dict__["_run_summary_card"] = summary_card
+        monitor_layout.addWidget(summary_card)
+
         mw._log_console = LogConsole()
         monitor_layout.addWidget(mw._log_console)
 

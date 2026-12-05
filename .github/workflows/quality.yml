@@ -58,7 +58,7 @@ jobs:
         # 清单真源是 tools/gates/check_extra_install.py 的 ci_matrix_profiles()：
         # 全部 feature extra 减去 HEAVY_PROFILES（理由写在该文件的 dict 里）。
         # tests/unit/utils/test_extra_install_contract.py 断言本行与之逐项一致。
-        profile: [html, pdf, pdf-write, excel, browser, selenium, async-http, ai, tls, streams, distributed, scrapy, ocr-tesseract, ocr-captcha, security, storage, postgresql, search, document]
+        profile: [html, pdf, pdf-write, excel, browser, selenium, async-http, ai, streams, distributed, scrapy, ocr-tesseract, security, storage, postgresql, search, document]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -132,7 +132,7 @@ jobs:
       # 而单测里有生成 PDF 的场景。缺它会报 ModuleNotFoundError（2026-11-22 实测）。
       # `browser` 必列：playwright **库** 在 browser extra（不在 gui）。
       # 缺它时 test_capability_slot_availability 等 10 条会红（2026-11-22 实测）。
-      - run: python -m pip install -e ".[html,pdf,pdf-write,dev,async-http,gui,browser,tls,storage,ai,document]" cryptography
+      - run: python -m pip install -e ".[html,pdf,pdf-write,dev,async-http,gui,browser,storage,ai,document]" cryptography
       - name: Exercise optional Zstandard decoding on every supported platform
         run: python -m pip install zstandard==0.25.0
       # **浏览器二进制**：`gui` extra 只装 playwright **库**，不下载浏览器。
@@ -215,6 +215,8 @@ jobs:
           msgfmt --check-format -o /tmp/omnicrawler-gui.po.mo locale/en_US/LC_MESSAGES/omnicrawler-gui.po
           msgfmt --check-format -o /tmp/omnicrawler-gui.pot.mo locale/omnicrawler-gui.pot
       - run: python tools/gates/check_network_boundaries.py
+      # 身份伪造 / 对抗检测形态不得回流（2026-12-05 收敛；允许呈现层修正）
+      - run: python tools/gates/check_no_identity_spoofing.py
       - name: egress policy runtime check (B13-001)
         # Windows runner 默认 pwsh 不支持 bash heredoc → 显式用 bash
         shell: bash

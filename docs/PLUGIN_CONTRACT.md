@@ -215,6 +215,7 @@ PLUGIN_METADATA = {
     "state_schema_version": 1,
     "domains": ("example.org",),          # network:scoped 权限必填
     "input_files": ("data/seed.json",),   # files:read 权限必填
+    "secrets": ("api_key",),              # secrets:read 权限必填；密钥引用名白名单
     "dependencies": [],                   # 必填；没有依赖时使用空列表
     "license": "MIT",                     # 必填，且必须在 SPDX 白名单内
     "execution_mode": "subprocess",       # subprocess（缺省）| in_process（特权申请）
@@ -222,6 +223,42 @@ PLUGIN_METADATA = {
     "source_url": "https://example.org/source",
 }
 ```
+
+### `secrets` 白名单（2026-12-05 起生效）
+
+`secrets` 声明插件**允许访问的密钥引用名**（不含 `secret://` 前缀）。它同时约束两条通道：
+
+| 通道 | 越界行为 |
+|---|---|
+| `secrets.get` | `ref` 不在白名单 ⇒ `E_PERMISSION` |
+| `network.fetch` 的 `auth.secret_ref` | 不在白名单 ⇒ `E_PERMISSION` |
+
+- **未声明 `secrets`（或空元组）⇒ 白名单为空 ⇒ 上述两条通道一律 `E_PERMISSION`。**
+- 引用名只允许字母数字与 `_` / `.` / `-`，首字符为字母数字，长度 ≤128；含 `/`、`\`、`..`
+  或控制字符的名字在**加载期**即被拒绝（`ValueError`）—— 能写成路径的引用名会让
+  「读密钥」退化成「按路径读密钥库」。
+- 宿主解析入口是 `core.credentials.get_secret`（环境变量 `OMNICRAWL_SECRET_*` → keyring
+  → secrets_store）；读不到 ⇒ `E_RESOURCE`。
+- **值不落日志**：`secrets.get` 的审计 `details` 只含 `ref`；auth 注入只记**头名**。
+
+### `dependencies` 的真实边界（2026-12-05 起 fail-closed）
+
+`dependencies` 声明的每个包，宿主用 `importlib.util.find_spec` 定位后，把**包所在目录**
+作为**只读导入根**交给子进程（子进程以 `-I -S` 启动、不含 site-packages，不给根就必然
+半途 `ImportError`）。
+
+| 情形 | 行为 |
+|---|---|
+| 依赖已安装且解析后落在宿主允许目录内 | 正常加载；根只进**读**集合（Landlock/Seatbelt 读根 + 子进程 `sys.path`） |
+| 依赖**找不到** | **加载期拒绝**（`RuntimeError`，不是 warning） |
+| 依赖名非法（含 `..`、`/`、控制字符） | **加载期拒绝**；该名字连探测都不会做 |
+| 包目录解析后**逃逸**允许目录（含符号链接指向外部） | **加载期拒绝** |
+
+- 预检（`pipeline_ops.preflight`）仍把缺依赖报为 **warning + 安装选项**（预检跑在加载之前），
+  但文案已写明「未安装时该插件会在加载期被拒绝运行」—— 不再让人以为是可选提示。
+- 这些根**永远只加读权限**：写入根是独立的 `OMNICRAWL_PLUGIN_RUNTIME_ROOTS`，依赖根不进那里。
+- ★ Windows 上这组根**没有 OS 级强制**（无 Landlock/Seatbelt），只靠 `-I -S` 导入隔离 +
+  入口 AST 白名单；Linux/macOS 上才进 Landlock/Seatbelt 的读集合。
 
 ### execution_mode 语义
 
@@ -253,11 +290,11 @@ PLUGIN_METADATA = {
 | `records.page` | `records:read` | 当前运行记录的稳定分页；游标不透明、单次使用 |
 | `responses.page` | `responses:read` | 响应元数据分页；不暴露数据库 ID 与归档路径 |
 | `responses.payload` | `responses:payload` | 通过 `response_ref` 有界读取归档正文；独立高风险权限 |
-| `artifacts.read` | `artifacts:read` | 工件清单 |
+| `artifacts.read` | `artifacts:read` | 工件清单（`DatasetReader.artifacts()`，只读）。**前置条件**：宿主已绑定工作区；未绑定 ⇒ `E_INTERNAL` |
 | `artifact.stream.open/write/commit/abort` | `artifacts:write` | 不透明分块工件流；插件看不到路径，不能覆盖文件 |
 | `state.get` | `state:read` | 读取插件私有状态键 |
 | `state.set/delete/migrate` | `state:write` | 写入、删除或显式复制迁移私有状态 schema |
-| `network.fetch` | `network:scoped` | 网络经宿主代理；默认不向插件暴露密钥（凭据经 `auth` 注入，见下），且受 domains 和配额约束 |
+| `network.fetch` | `network:scoped` + 非空 `domains` | 网络经宿主代理；默认不向插件暴露密钥（凭据经 `auth` 注入，见下）。**前置条件**：manifest 必须同时声明 `network:scoped` **且** `domains` 非空，宿主才会构造带 egress capability 的客户端；缺任一项 ⇒ `E_PERMISSION`（不是 `E_INTERNAL`）。域名必须是可解析主机形态（`com` 这类宽泛声明在加载期即拒）。每次 fetch 都经宿主 egress 代理签发的 capability + `DailyNetworkQuota`；插件**没有**直连 socket 的路径（宿主内部 API 不属于插件可声明的能力名，故此处刻意不用反引号点名 —— 门禁会把反引号里带点的标识符当成能力名扫描） |
 | `temp.open` | `temp:write` | 会话临时文件（配额约束） |
 | `files.read` | `files:read` | 仅允许读取 input_files 白名单中的文件，拒绝路径逃逸 |
 | `resources.describe/enumerate/read` | `resources:read` | 访问用户明确授予的会话目录句柄；有扫描、深度、数量和读取大小上限 |
@@ -267,10 +304,20 @@ PLUGIN_METADATA = {
 | `surface.background.capabilities` | `surfaces:background` | 查询宿主允许的范围、预设、数值边界和输入穿透保证 |
 | `surface.foreground.set/configure/clear` | `surfaces:foreground` | 插件**浮层**（提示条、角标、"正在处理"遮罩）。与背景层对称的两层：背景在中央区**下面**，前景在**上面**。只接受宿主渲染帧或纯色+不透明度，**不接受用户媒体文件**（浮层盖在内容之上，一张媒体图会让界面完全不可读）。z 档位只有 `underlay`/`overlay`/`modal` 三个 |
 | `surface.foreground.capabilities` | `surfaces:foreground` | 查询前景层的 z 档位、scope、内容形态，以及**它盖不住什么**（菜单/停靠面板/对话框/状态栏）|
-| `secrets.get` | `secrets:read` | 明文密钥访问的显式例外：需要 manifest 白名单并记录审计；优先用 auth 注入 |
+| `secrets.get` | `secrets:read` + manifest `secrets` 白名单 | 明文密钥访问的显式例外。**前置条件**：manifest 必须声明 `secrets`（见上）；`ref` 不在白名单 ⇒ `E_PERMISSION`；宿主读不到该密钥 ⇒ `E_RESOURCE`。调用即审计（`decision=secret_accessed`，只记 `ref`，不记明文）。优先用 auth 注入 |
 | `component.ocr.recognize` | `component:ocr` | **请宿主代为调用已验签的 OCR 组件**。插件只交出 PNG 与引擎名，宿主完成验签、租赁与子进程调用，回传文本与置信度。插件看不到组件路径、信任根与注册表 |
 | `view.progress` | 内置 | 运行期进度推送（插件 → 宿主 GUI，单向、可丢弃）。宿主合并限速后刷新对应插件面板；面板缺席时静默丢弃 |
 | `theme.apply` | `theme:apply` | 运行期切到**宿主已注册**的插件主题。只接受 `theme_id`，不接受色值；未注册的 id ⇒ `E_RESOURCE`。★ 刻意**不**复用 `ui:theme`：那条对本地插件是自动批准的（加载期声明），运行期也自动批准等于「无审批即可随时改整个界面配色」 |
+
+### 审计与依赖根（2026-12-05）
+
+- **审计不可静默**：每次能力调用经 `audit_hook` 写入 `StateStore.add_audit_event`
+  （`actor=plugin:<id>`）。宿主未绑定 StateStore 时**不再静默跳过**，而是 `LOGGER.warning`
+  一次（每会话一次）说明「插件能力调用未入审计链」。审计写失败不阻断能力调用，但会留痕。
+- 加载期 `run_id` 为空时，审计事件以 `run_id=NULL` 落库（`audit_events.run_id` 可为 NULL）；
+  run 生命周期内由适配器绑定真实 `run_id` 后，事件带真实 run_id。
+- **依赖根只读**：见上文「`dependencies` 的真实边界」。子进程 `sys.path` 的插入顺序是
+  验签入口 → 插件根 → 依赖根（依赖根优先级**低于**插件自身）。
 
 ### 前景层的四条硬规则（不是约定，是代码保证）
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .plugin_broker_contracts import (
     CAPABILITY_VERSIONS,
@@ -369,6 +369,8 @@ class BrokerSecretsMixin:
     _plugin_id: str
     _secret_resolver: Any
     _secrets_allowlist: set[str]
+    if TYPE_CHECKING:
+        def _warn_audit_missing_once(self) -> None: ...
     def _cap_secrets_get(self, payload: dict[str, Any]) -> dict[str, Any]:
         """O 例外路径（方案 O2-B）：secrets.get 显式例外，默认走代理密钥零暴露。
 
@@ -386,8 +388,10 @@ class BrokerSecretsMixin:
         value = self._secret_resolver(ref)
         if value is None:
             raise CapabilityError(E_RESOURCE, f"密钥不存在或不可读: {ref}")
-        # 审计：密钥访问留痕（decision=secret_accessed，reason=ref；不记录明文）
-        if self._audit_hook is not None:
+        # 审计：密钥访问留痕（decision=secret_accessed，reason=ref；**绝不记录明文**）
+        if self._audit_hook is None:
+            self._warn_audit_missing_once()
+        else:
             try:
                 self._audit_hook(
                     "plugin.secret_accessed",

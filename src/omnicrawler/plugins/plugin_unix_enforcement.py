@@ -418,6 +418,18 @@ def _landlock(access_fs: int, read_paths: Sequence[Path], write_paths: Sequence[
 _RUNTIME_ROOTS_ENV = "OMNICRAWL_PLUGIN_RUNTIME_ROOTS"
 _RUNTIME_READ_ROOTS_ENV = "OMNICRAWL_PLUGIN_RUNTIME_READ_ROOTS"
 
+#: ★ 2026-12-05：插件声明依赖的**只读导入根**（与子进程 ``sys.path`` 同源）。
+#:
+#: 为什么必须在这里读它：``plugin_sandbox`` 把它写进 child env 是为了让子进程
+#: ``import`` 得到声明的依赖；但在 Linux/macOS 上，Landlock/Seatbelt 会**先**
+#: 拒绝一切未授权的读 —— 于是「sys.path 里有、文件系统读不到」＝ 插件在
+#: ``import`` 期拿到 ``PermissionError``，而错误信息指向沙箱而不是缺失的依赖。
+#:
+#: ★ 只读：它只进 read 集合，**永不**进 ``_RUNTIME_ROOTS_ENV``（可写根）。
+#:   逃逸校验（``Path.resolve()`` + ``is_relative_to``）已在宿主侧
+#:   ``plugin_dep_roots`` 完成，这里只做「是目录」的兜底复核。
+_DEP_ROOTS_ENV = "OMNICRAWL_PLUGIN_DEP_ROOTS"
+
 
 def _standard_library_roots() -> tuple[Path, ...]:
     """Resolve interpreter/standard-library roots without trusting every sysconfig dir.
@@ -435,6 +447,24 @@ def _standard_library_roots() -> tuple[Path, ...]:
         if value and Path(value).is_dir()
     )
     return tuple(sorted(roots, key=str))
+
+
+def _dep_roots(environment: Mapping[str, str]) -> tuple[Path, ...]:
+    """插件声明依赖的只读导入根（★ 2026-12-05）。
+
+    与 :func:`_runtime_roots` 的 read 集合**合并使用**，不替代它：
+    ``_RUNTIME_READ_ROOTS_ENV`` 是解释器/标准库根，由宿主按 ``_standard_library_roots()``
+    填入；本键是插件自己声明的第三方依赖根。两者都是只读。
+
+    ★ 逃逸校验（``Path.resolve()`` + ``is_relative_to``）已在宿主侧
+    ``plugin_dep_roots`` 完成；这里只复核「是目录」，不重复实现判据 ——
+    两份逃逸判据会漂移。
+    """
+    return tuple(
+        Path(value).resolve()
+        for value in environment.get(_DEP_ROOTS_ENV, "").split(os.pathsep)
+        if value and Path(value).is_dir()
+    )
 
 
 def _runtime_roots(environment: Mapping[str, str]) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
@@ -481,6 +511,11 @@ def apply_linux(*, plugin_root: Path, verified_entry_dir: Path | None = None) ->
     roots = (*_standard_library_roots(), *_linux_runtime_roots(), plugin_root.resolve())
     roots = tuple(root for root in roots if root not in runtime_write)
     roots += tuple(root for root in runtime_read if root not in runtime_write)
+    # ★ 2026-12-05：插件声明依赖的只读导入根。
+    #   不加这一段，Landlock 会拒绝插件读它自己的依赖 —— 表现为 import 期
+    #   ``PermissionError``，而错误信息指向沙箱而不是「依赖没给到」。
+    #   ★ 只读：永不进 ``runtime_write``。
+    roots += tuple(root for root in _dep_roots(os.environ) if root not in runtime_write)
     supplied_helper = os.environ.get("OMNICRAWL_LANDLOCK_HELPER")
     if supplied_helper:
         roots += (Path(supplied_helper).resolve().parent,)
@@ -512,6 +547,9 @@ def darwin_profile(*, plugin_root: Path, verified_entry_dir: Path | None = None)
         roots += (verified_entry_dir.resolve(),)
     runtime_read, runtime_write = _runtime_roots(os.environ)
     roots += runtime_read
+    # ★ 2026-12-05：同 apply_linux —— 依赖根必须进 Seatbelt 的读授权，
+    #   否则插件 import 自己声明的依赖会被 deny default 挡下。
+    roots += _dep_roots(os.environ)
     writable_roots = runtime_write
     writable = "\n".join(f"  (subpath {_quote(root)})" for root in writable_roots)
     roots = tuple(root for root in roots if root not in writable_roots)

@@ -803,6 +803,20 @@ def generate_environment_report() -> str:
     # 冻结产物才有伴生宿主 exe；源码模式恒为 False
     host_present = plugin_backend.is_frozen() and plugin_backend.bundled_sandbox_host() is not None
 
+    # ★ 2026-12-05：探测事实（backend/available）如实保留，但**探测 ≠ 已启用**。
+    #   probe 只回答「这个平台理论上支持什么」，而用户读报告时真正需要知道的是
+    #   「这次 spawn 会被裁决成什么档」。把 resolve_sandbox_mode() 的实际裁决折进
+    #   既有 sandbox_detail 字符串 —— 不新增字段，故 REPORT_FIELD_WHITELIST 与
+    #   REPORT_SCHEMA_VERSION 都不动（H7：字段集未变）。
+    #
+    #   这里用默认参数（不给 escape / 不给降级开关）= 「用户什么都不配时会发生什么」，
+    #   正是排查 E_UNSUPPORTED_ENV 时该看到的那个答案。
+    try:
+        verdict_mode, verdict_reason = plugin_os_sandbox.resolve_sandbox_mode(probe=probe)
+        verdict = f"实际裁决: {verdict_mode} — {verdict_reason}"
+    except Exception as exc:  # noqa: BLE001 - 报告生成不得因裁决失败而崩
+        verdict = f"实际裁决: 无法取得（{type(exc).__name__}）"
+
     report: dict[str, object] = {
         "report_schema": REPORT_SCHEMA_VERSION,
         "os": platform.system(),
@@ -812,7 +826,7 @@ def generate_environment_report() -> str:
         "app_version": __version__,
         "sandbox_backend": probe.backend,
         "sandbox_available": probe.available,
-        "sandbox_detail": probe.detail,
+        "sandbox_detail": f"探测: {probe.detail}；{verdict}",
         "sandbox_supported_range": probe.supported_range,
         "host_exe_present": host_present,
     }

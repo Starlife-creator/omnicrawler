@@ -475,10 +475,146 @@ def _load_local_plugin(
         if isinstance(quota_rules, dict) and quota_rules.get(plugin_id):
             daily_quota = DailyNetworkQuota({plugin_id: quota_rules[plugin_id]})
         egress_policy = str(plugins_section.get("egress_policy", "prompt")).strip() or "prompt"
+
+        # ---- 契约 2 能力绑定（2026-12-05）----
+        #
+        # ★ 此前 host 只收到 permissions/input_files/config/timeout/quota/policy，
+        #   而 CapabilityBroker 的 network_client / secrets_allowlist /
+        #   secret_resolver / audit_hook / dataset_reader **全部缺省** ⇒
+        #   契约 2 插件声明了 network:scoped 也只会拿到
+        #   「E_PERMISSION: 会话未授予网络能力」，声明了 secrets:read 也只会拿到
+        #   「E_INTERNAL: 宿主未提供密钥解析器」。文档承诺过、实际拿不到。
+        #
+        # 这里按**声明**绑定，不无脑全给：
+        declared_permissions = {
+            str(p).casefold() for p in (static_meta.permissions if static_meta else ())
+        }
+
+        # ① network.fetch —— 必须同时满足「声明 network:scoped」与「domains 非空」。
+        #    缺 domains 时**不建**客户端：broker 以 E_PERMISSION 拒绝，
+        #    而不是让插件拿一个空域名 capability 出网。
+        network_client: Any | None = None
+        if "network:scoped" in declared_permissions and static_meta is not None and static_meta.domains:
+            if config is None or egress is None:
+                raise RuntimeError(
+                    f"契约 2 插件 {plugin_id} 声明 network:scoped，但加载入口没有 Egress Broker；"
+                    "网络能力只能由带 Egress Broker 的运行时授予"
+                )
+            # 与契约 1 同一套机械收紧（不复制判据，只复用同一段逻辑）：
+            # ① 域名必须是可解析主机形态；② maximum_requests 取插件声明与配置上限的较小值。
+            for domain in static_meta.domains:
+                normalized = str(domain).strip().rstrip(".")
+                if (
+                    "." not in normalized
+                    or normalized.endswith((".", ".."))
+                    or not all(part and part.isalnum() or part == "-" for part in normalized.split("."))
+                ):
+                    raise PermissionError(
+                        f"插件 network 域名为宽泛或非法形态，拒绝加载: {domain!r}"
+                        "（域名须为可解析主机名，如 api.example.com）"
+                    )
+            from .plugin_runtime import PluginNetworkClient
+
+            declared = int(static_meta.resource_limits.get("maximum_requests", 0) or 0)
+            configured = 0
+            egress_section = config.section("egress") or {}
+            try:
+                configured = int(egress_section.get("maximum_requests", 0) or 0)
+            except (TypeError, ValueError):
+                configured = 0
+            if declared > 0 and configured > 0:
+                maximum = min(declared, configured)
+            else:
+                maximum = declared or configured
+            capability = egress.issue_capability(
+                static_meta.name,
+                domains=tuple(static_meta.domains),
+                purposes=("plugin",),
+                maximum_requests=maximum,
+            )
+            # ★ 不变式（钉死）：插件**永远**没有直连 socket 的路径。
+            #   network.fetch 只经 CapabilityBroker._cap_network_fetch →
+            #   PluginNetworkClient.fetch → egress.request(capability=...)，
+            #   并叠加 DailyNetworkQuota。子进程侧 socket/subprocess 模块
+            #   另由 plugin_subprocess.strip_banned_modules 裁掉。
+            #   任何「给插件一个真实 network client 句柄」的想法都会绕过
+            #   capability 与日配额 —— 不要做。
+            network_client = PluginNetworkClient(config, egress, capability)
+
+        # ② secrets —— 白名单来自 manifest 的 secrets 字段（无声明 ⇒ 空 ⇒ 全部 E_PERMISSION）。
+        secrets_allowlist = tuple(static_meta.secrets) if static_meta is not None else ()
+
+        def _secret_resolver(ref: str) -> str | None:
+            """宿主侧解析密钥引用；缺失返回 None（broker 映射 E_RESOURCE）。
+
+            ★ 只记 ref 与异常类型，**绝不记值**（明文不落日志）。
+            """
+            from ..core.credentials import get_secret
+
+            try:
+                return get_secret(ref)
+            except Exception as exc:  # noqa: BLE001 - 缺密钥是常态，按不可读处理
+                LOGGER.info(
+                    "插件密钥引用不可读（按未配置处理）: plugin=%s ref=%s error=%s",
+                    plugin_id, ref, type(exc).__name__,
+                )
+                return None
+
+        # ③ artifacts.read —— 只在声明 artifacts:read 时构造只读 DatasetReader。
+        dataset_reader: Any | None = None
+        if "artifacts:read" in declared_permissions and config is not None:
+            from ..sdk.data import DatasetReader
+
+            dataset_reader = DatasetReader(config.workspace)
+
+        # ④ 审计钩子 —— 适配 state.add_audit_event 的真实签名。
+        #    run_id 在加载期为 ""，而 StateStore._RUN_ID_RE 要求 1–80 个安全字符
+        #    （空串会抛），故必须用 run_id or None 转 None（_require_run_id 对 None 放行，
+        #    audit_events.run_id 列可为 NULL）。state/run_id 在**调用时**从 host 取：
+        #    它们由适配器在 run 生命周期内绑定。
+        audit_box: dict[str, Any] = {}
+
+        def _audit_hook(action: str, details: dict[str, Any]) -> None:
+            host_ref = audit_box.get("host")
+            state = getattr(host_ref, "_state_store", None) if host_ref is not None else None
+            if state is None or not hasattr(state, "add_audit_event"):
+                # 审计不可静默：没有落点时至少 warning 一次（每会话一次）。
+                if not audit_box.get("warned"):
+                    audit_box["warned"] = True
+                    LOGGER.warning(
+                        "插件能力调用未入审计链（宿主未绑定 StateStore）: plugin=%s action=%s",
+                        plugin_id, action,
+                    )
+                return
+            try:
+                state.add_audit_event(
+                    action,
+                    run_id=(getattr(host_ref, "_run_id", "") or None),
+                    actor=f"plugin:{plugin_id}",
+                    details=details,
+                )
+            except Exception as exc:  # noqa: BLE001 - 审计写失败不阻断能力调用
+                # ★ 不把 details 原样打进日志（可能含敏感值）；只记异常类型与 action。
+                LOGGER.warning(
+                    "插件审计写入失败（不阻断能力调用）: plugin=%s action=%s error=%s",
+                    plugin_id, action, type(exc).__name__,
+                )
+
+        # ⑤ 依赖根 —— 解析失败/逃逸即**加载期 fail-closed 拒载**（不是 warning）。
+        from .plugin_dep_roots import resolve_dependency_roots
+
+        dep_roots = resolve_dependency_roots(static_meta.dependencies if static_meta else ())
+        if not dep_roots.ok:
+            raise RuntimeError(
+                f"插件 {plugin_id} 声明的依赖无法提供（{dep_roots.reason()}）；"
+                "契约 2 子进程以 -I -S 启动、不含 site-packages，缺依赖必然半途 ImportError，"
+                f"故加载期拒绝: file={path}"
+            )
+
         host = _SubprocessSessionHost(
             path.parent,
             path.stem if path.name != "plugin.py" else "plugin",
-            permissions={str(p).casefold() for p in (static_meta.permissions if static_meta else ())},
+            permissions=declared_permissions,
             input_files=tuple(static_meta.input_files) if static_meta else (),
             config=config,
             timeout_seconds=float(plugins_section.get("subprocess_timeout_seconds", 30)),
@@ -490,12 +626,41 @@ def _load_local_plugin(
             plugin_state_schema=(static_meta.state_schema_version if static_meta else 1),
             daily_quota=daily_quota,
             egress_policy=egress_policy,
+            network_client=network_client,
+            secrets_allowlist=secrets_allowlist,
+            secret_resolver=_secret_resolver if secrets_allowlist else None,
+            dataset_reader=dataset_reader,
+            audit_hook=_audit_hook,
+            dependency_roots=dep_roots.roots,
         )
+        audit_box["host"] = host
         # 按 plugin_types 注册对应槽位的适配器工厂（缺省按 source 处理）。
         # 只对已经具备契约 2 adapter 的类型接线；其余官方预留类型给出明确诊断，
         # 避免“元数据声明成功”等同于“运行时已经支持”。
         plugin_types = static_meta.plugin_types if static_meta else ()
-        effective_types = plugin_types or ("source",)
+        # ★ 2026-12-05（B2-2）：缺 plugin_types 时**不再静默**按 source 注册。
+        #   实测 16 个已发布插件的 manifest 没有 plugin_types，宿主按缺省
+        #   ("source",) 给它们发 source.seed —— 而其中抽查的 6 个**没有一个**
+        #   在 handle() 里认 source.seed。缺省值把「manifest 漏了一个字段」
+        #   变成了「宿主给插件发一个它不认的操作」。
+        #
+        #   取舍（写清楚，便于日后复议）：**warning + 记账，不 fail-closed 拒载**。
+        #   拒载会让这 16 个插件彻底装不上，而它们的 handle 本身是好的（只是
+        #   manifest 漏了字段）；warning + record_error 让问题在加载期就可见、
+        #   可查（registry.plugin_errors 会被 GUI 展示），同时不阻断功能。
+        #   真正的行为修正由适配器侧完成：不认该操作时抛 E_CONTRACT，不再静默零产出。
+        if plugin_types:
+            effective_types = tuple(plugin_types)
+        else:
+            effective_types = ("source",)
+            missing_types_message = (
+                "契约 2 插件未声明 plugin_types，按缺省 source 注册；"
+                "宿主会给它发 source.seed —— 若 handle() 没有该分支，"
+                "运行期会以 E_CONTRACT 显式报错（此前是静默零产出）。"
+                f"file={path}"
+            )
+            LOGGER.warning("%s", missing_types_message)
+            registry.record_error(str(path), missing_types_message)
         if "source" in effective_types:
             registry.sources[plugin_id] = lambda cfg, _h=host: SubprocessSourceAdapter(_h, cfg)
         if "fetcher" in effective_types:
@@ -594,8 +759,14 @@ def _load_local_plugin(
             "插件声明了静态审批之外的权限（PLUGIN_METADATA 必须为字面量，"
             f"不支持动态计算）: {', '.join(sorted(live_permissions - requested))}; file={path}"
         )
-    network = None
-    capability = None
+    # ★ 2026-12-05：这里**不能**加类型注解 —— ``capability`` 在本函数上方的
+    #   契约 2 分支里已被推断成 ``NetworkCapability``，再注解一次会触发
+    #   mypy ``no-redef``（实测）。也不改名：下方 ``PluginContext`` 与
+    #   ``PluginNetworkClient`` 都读它，改名会牵动两处构造。
+    #   统一类型靠下面两处赋值显式收窄到 ``Any``，让 ``None`` 与
+    #   ``NetworkCapability`` 都可赋。
+    network = None  # type: ignore[assignment]
+    capability = None  # type: ignore[assignment]
     if "network" in {item.casefold() for item in metadata.permissions}:
         if config is None or egress is None:
             raise RuntimeError("网络插件只能由带Egress Broker的运行时加载")

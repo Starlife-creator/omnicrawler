@@ -471,8 +471,9 @@ def _validate_policy_sections(config: AppConfig, errors: list[str]) -> None:
         errors.append("browser.selenium_fallback_engine只能是none或playwright")
     if config.source_kind == "browser" and not config.section("browser").get("engine"):
         errors.append("browser.engine不能为空")
-    # B5：隐身分级契约——非法值直接报错（确定性判据），运行期不做静默回退
-    _stealth_raw = str(config.section("browser").get("stealth_level", "low")).strip().lower()
+    # 呈现层修正开关契约——非法值直接报错（确定性判据），运行期不做静默回退。
+    # 语义见 config_defaults：off=不注入；low/medium/high=同一套呈现层修正（无指纹伪造）。
+    _stealth_raw = str(config.section("browser").get("stealth_level", "off")).strip().lower()
     if _stealth_raw not in {"off", "low", "medium", "high"}:
         errors.append(
             f"browser.stealth_level 非法: {_stealth_raw!r}（允许 off/low/medium/high）"
@@ -507,6 +508,20 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     # （见 `templates/evidence.py`、`templates/capture.py`）。
     known_sections = set(DEFAULTS) | {
         "api_discovery", "task", "template", "template_version",
+        # ★ 2026-12-05：`mirrors` 是**运行时真实读取**的段 —— `sources/mirror_registry.py`
+        #   读 `config.section("mirrors")` 的 enabled / failure_threshold / success_threshold /
+        #   probe_interval_seconds / probe_timeout_seconds / groups；`docs/CONFIG_REFERENCE.md`
+        #   有整节示例；GUI「启用镜像并重试」会**直接把它写进配置**（dependency_dialog）。
+        #
+        #   它此前不在 DEFAULTS 也不在这里，于是用户点一次 GUI 按钮之后，
+        #   `validate` / `preflight` 就把一个由本产品自己写进去的段报成
+        #   「未知顶层段」—— 与 `template_version`、`source.local_files` 同一个坑。
+        #
+        #   ★ 刻意**只加白名单、不加进 DEFAULTS**：`services/mirror_presets.py` 的设计
+        #   前提是「默认配置中**没有** mirrors 节 ⇒ 引擎零开销直通，绝不偷偷导流」。
+        #   往 DEFAULTS 补一个 enabled=false 的段会改掉这条前提的可见形态，
+        #   而它本来就不需要默认值（缺省即不启用）。白名单只负责「别把它当拼写错误」。
+        "mirrors",
     }
     for key in sorted(set(config.raw) - known_sections):
         hint = _closest_hint(sorted(known_sections), key)

@@ -79,8 +79,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         metavar="FEATURE",
         help=(
             "task 模式需要的能力，可重复，名字与安装时的 extra 同名："
-            "html/pdf/browser/selenium/async-http/ai/tls/streams/distributed/scrapy/"
-            "ocr-tesseract/ocr-paddle/ocr-captcha/crawl4ai/gui/security/storage/"
+            "html/pdf/browser/selenium/async-http/ai/streams/distributed/scrapy/"
+            "ocr-tesseract/ocr-paddle/crawl4ai/gui/security/storage/"
             "postgresql/search/document（历史别名 web、streams、storage-s3 等仍可用）"
         ),
     )

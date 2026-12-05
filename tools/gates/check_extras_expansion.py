@@ -6,11 +6,11 @@ the feature extras, in declaration order.
 `full` 与 `full-macos` 是**手写**展开的：40 / 39 行逐字复制 20 个功能 extra 的所有条目。
 每条依赖写了两遍。改动一个功能 extra 时，没有任何门禁提醒「`full` 也要跟着改」；
 `tests/unit/utils/test_dependency_extras_contract.py` 只比对**集合**（按包名归一），
-所以顺序漂移（例如 `curl_cffi` 被排到列表末尾）在测试里完全不可见。
+所以顺序漂移（例如 `selectolax` 被排到列表末尾）在测试里完全不可见。
 
 ## 判据
 
-`pyproject.toml` 的 20 个功能 extra 是唯一真源，聚合 extra 必须**逐条等于**展开结果：
+`pyproject.toml` 的功能 extra 是唯一真源，聚合 extra 必须**逐条等于**展开结果：
 
 - 展开序 = 按 `FEATURE_EXTRAS` 的声明顺序，把每个功能 extra 的条目依次拼接，
   同一个包只保留首次出现（`lxml`、`openpyxl` 各出现两次）。
@@ -50,13 +50,11 @@ FEATURE_EXTRAS: tuple[str, ...] = (
     "selenium",
     "async-http",
     "ai",
-    "tls",
     "streams",
     "distributed",
     "scrapy",
     "ocr-tesseract",
     "ocr-paddle",
-    "ocr-captcha",
     "crawl4ai",
     "gui",
     "security",

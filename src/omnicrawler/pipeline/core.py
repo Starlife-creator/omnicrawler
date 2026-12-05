@@ -167,6 +167,20 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
             self.source = self.registry.sources[config.source_kind](config)
             self.scope = ScopePolicy(config)
             self.robots = RobotsPolicy(config, egress=self.egress)
+            # ★ 2026-12-05（B2-5 接线）：把 robots 策略交给 source，让它能把
+            #   `Sitemap:` 声明写进 `result.meta["robots_sitemaps"]`。
+            #
+            # ★ 为什么安全：`attach_robots` 在 `sources.py:65` 是**只读注入**
+            #   （docstring 明写「由管线注入的 robots 策略（只读使用）」），
+            #   而 `GenericSource.discover` 的保守实现**不新增任何 CrawlRequest**
+            #   —— 只写 meta。守卫 `test_sitemaps_never_become_discovered_requests`
+            #   钉住「注入前后发现结果逐条相同」。
+            #
+            # ★ `getattr` 兜底：插件型 source 不一定实现这个方法，缺它时
+            #   行为与既有模板完全一致（`test_without_injection_nothing_changes`）。
+            attach = getattr(self.source, "attach_robots", None)
+            if callable(attach):
+                attach(self.robots)
             self.limiter = HostRateLimiter(float(config.section("http").get("delay_seconds", 1)))
             self.diagnostics = DiagnosticRecorder(self.workspace, config.raw)
             self._local = threading.local()

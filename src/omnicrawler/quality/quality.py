@@ -265,8 +265,13 @@ def assess_record(
         if ((rule.get("evidence_required") or rule.get("critical") or review_policy == "recall")
                 and status != "supported") or status in {"conflict", "value_mismatch", "label_mismatch"}:
             evidence_issues.append(f"{name}: evidence {status}")
-        if field_name in confidence_thresholds:
-            confidence_threshold = confidence_thresholds[field_name]
+        # ★ 阈值按**本轮**字段名查表。``confidence_thresholds`` 的键由
+        #   _compile_confidence_thresholds 用 ``str(name)`` 编译；此前这里用的是
+        #   ``field_name`` —— 上一个循环结束时残留的**最后一个**字段名，
+        #   于是非最后字段配的阈值完全不生效、最后字段的阈值被套到所有字段上。
+        #   守卫：tests/unit/quality/test_min_confidence_field_binding.py
+        if str(name) in confidence_thresholds:
+            confidence_threshold = confidence_thresholds[str(name)]
             confidence = trace.get("confidence") if isinstance(trace, dict) else None
             if (not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not math.isfinite(confidence)
                     or not 0 <= confidence <= 1 or confidence < confidence_threshold):

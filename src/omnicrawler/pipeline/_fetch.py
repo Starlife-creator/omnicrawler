@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..core.artifact_kinds import CATEGORY_PDF, classify_artifact
 from ..core.models import CrawlRequest, FetchResult
@@ -100,6 +101,18 @@ class _PipelineFetch(_PipelineBase):
                     request.meta["crawl_delay_clamped"] = {
                         "declared": clamped[0], "effective": clamped[1],
                     }
+                    # ★ 2026-12-05：钳制事实还要**进指标**，否则 GUI 读不到。
+                    #   request.meta 只活在这一次请求里；而「站点声明 3600 秒、
+                    #   我们按 60 秒跑」是用户跑完最想知道的节奏问题之一。
+                    #   消费方：gui/runner/run_summary.py 的「节奏」一行
+                    #   （读 output/metrics.json 的 counters）。
+                    origin = urlsplit(request.url)
+                    self.metrics.increment(
+                        "omnicrawler_crawl_delay_clamped_total",
+                        origin=f"{origin.scheme}://{origin.netloc}",
+                        declared=str(clamped[0]),
+                        effective=str(clamped[1]),
+                    )
         updates = self.config.section("updates")
         discovery_body = getattr(getattr(self, "source", None), "requires_discovery_body", None)
         requires_body = (request.meta.get("rediscover") is True or request.meta.get("_require_extraction_body") is True

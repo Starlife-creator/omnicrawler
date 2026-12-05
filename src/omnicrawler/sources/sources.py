@@ -32,6 +32,7 @@ from ..core.utils import canonicalize_url
 from ..extraction.extractors import decode_body, json_path
 from ..extraction.html_tools import canonical_link, discover_links, parse_html_shared
 from ..fetching.http_client import encode_request_payload
+from ..security.robots_signals import signals_from_headers, signals_from_html
 
 # B02-027：source.kind 单一真源。定义在 `sources/kinds.py`（**叶子模块**，无重依赖），
 # 这里 re-export 供既有调用方使用。
@@ -58,6 +59,36 @@ class GenericSource:
         #: 本次运行中「页面声明的 canonical 与自身 URL 不一致」的页数。
         #: **只用于观测**：它不改变任何抓取行为（见 discover() 里的说明）。
         self._canonical_mismatch_seen = 0
+        #: 由管线注入的 robots 策略（**只读使用**）。见 :meth:`attach_robots`。
+        self._robots: Any | None = None
+
+    def attach_robots(self, policy: Any) -> None:
+        """注入 robots 策略，供 :meth:`discover` **只读**取已缓存的声明。
+
+        ★ 2026-12-05：为什么是「注入」而不是本类自己构造 —— 站点声明只有
+        `RobotsPolicy` 加载过 robots.txt 之后才有，而加载发生在抓取阶段
+        （`pipeline/_fetch.py` 调 `robots.allowed`）。本类自己构造一个实例
+        只会得到**永远为空**的缓存，还会多出一次不该有的出网请求。
+
+        ★ 注入后也**只读缓存**（`sitemaps_for` 与 `crawl_delay_for` 同一纪律）：
+        不发请求、不改抓取范围。是否把 sitemap 当发现入口，见 :meth:`discover`。
+        """
+        self._robots = policy
+
+    def robots_sitemaps(self, url: str) -> tuple[str, ...]:
+        """该地址所属站点在 robots.txt 里声明的 `Sitemap:` 地址（只读缓存）。
+
+        没注入策略 / 没声明 / robots 尚未加载 ⇒ 空元组（**不额外发请求**）。
+        """
+        reader = getattr(self._robots, "sitemaps_for", None)
+        if not callable(reader):
+            return ()
+        try:
+            declared = reader(url)
+        except Exception:  # noqa: BLE001 - 声明读取失败不得让整轮发现中断
+            LOGGER.debug("读取 robots 的 Sitemap 声明失败: %s", url, exc_info=True)
+            return ()
+        return tuple(str(item) for item in (declared or ()) if str(item).strip())
 
     def requires_discovery_body(self, request: CrawlRequest) -> bool:
         """翻页依据必须每轮都读到，**包括没有原始归档时**。
@@ -171,6 +202,37 @@ class GenericSource:
             return self._discover_xml(result)
         discovered: list[CrawlRequest] = []
         result.meta["discovery_filtered_links"] = []
+        # ★ 2026-12-05：robots.txt 里声明的 `Sitemap:` **只记进诊断，不作为发现入口**。
+        #
+        #   为什么保守（先读后定，见本仓「改变发现行为会影响既有模板」）：
+        #   * 把 sitemap 地址直接入队会**改变抓取范围** —— 既有模板（authenticated /
+        #     cookie-session / focused / incremental …）都靠 seeds + 链接发现工作，
+        #     一旦 robots 声明的 sitemap 被自动跟进，同一份配置在有/无 robots 声明的
+        #     站点上行为不同，且新增的地址可能超出 `same_host` 与用户预期；
+        #   * 而「一条 URL 都发现不了」这个缺陷的可解释性缺口，用 `meta` 就够补：
+        #     用户与诊断面板能看到「站点声明了这些 sitemap，我们没有跟进」，
+        #     然后**显式**把它们写进 seeds（这是用户能控制的动作）。
+        #
+        #   判据：只读缓存（`robots_sitemaps` 不发请求）；**不新增任何 CrawlRequest**；
+        #   写进 `result.meta["robots_sitemaps"]`，供诊断与交付物核对。
+        declared_sitemaps = self.robots_sitemaps(result.final_url or result.request.url)
+        if declared_sitemaps:
+            result.meta["robots_sitemaps"] = list(declared_sitemaps)
+        # ★ 2026-12-05：**本页**的 AI / 索引声明（响应头 `Content-Signal` /
+        #   `X-Robots-Tag` 与文档内 `<meta name="robots">`）同样要留痕。
+        #
+        #   此前这三类字面量全仓零命中 ⇒ 站点用 `Content-Signal: ai-train=no`
+        #   明确拒绝 AI 训练用途，我们既不读也不记，交付物里的合规叙述无法覆盖真实行为。
+        #
+        #   ★ 判据：**只记录，不拒绝**（与 `security/robots_signals.py` 同一口径）——
+        #   自动拒绝会与用户显式授权冲突，且 Content-Signal 不是 IETF 标准、aipref 仍是草案。
+        #   写进 `result.meta["robots_page_signals"]` 供诊断与后续审计接线读取；
+        #   **不改变任何抓取/入队判定**。
+        page_signals = signals_from_headers(result.headers)
+        if "html" in result.content_type:
+            page_signals = page_signals.merge(signals_from_html(decode_body(result)))
+        if not page_signals.is_empty:
+            result.meta["robots_page_signals"] = page_signals.to_dict()
         if "html" in result.content_type:
             # ★ 2026-11-27：共享解析（只读契约）—— 提取阶段刚刚解析过同一份字节。
             document = parse_html_shared(decode_body(result))

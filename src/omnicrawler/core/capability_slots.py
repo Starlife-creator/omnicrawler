@@ -1,7 +1,7 @@
 """Pluggable capability slot & equal-citizen provider registry.
 
 Built-in implementations, plugins, and components register into named capability
-slots (`html_parser`, `browser`, `ocr`, `captcha_ocr`, `table_storage`,
+slots (`html_parser`, `browser`, `ocr`, `table_storage`,
 `framework_bridge`, etc.) on strictly equal footing (`source` is descriptive
 metadata, never a privilege hierarchy).
 
@@ -673,20 +673,6 @@ def build_builtin_slot_registry() -> CapabilitySlotRegistry:
             priority=100,
             availability_check=_spec_available("pytesseract", "PIL"),
             description="轻量跨平台多语种字符识别",
-        )
-    )
-
-    # 4. Captcha OCR slot (optional heavy extra decoupled behind slot)
-    captcha_slot = reg.ensure_slot("captcha_ocr", "图形验证码离线识别后端")
-    captcha_slot.register(
-        CapabilityProvider(
-            provider_id="ddddocr",
-            slot_name="captcha_ocr",
-            source="builtin",
-            display_name="ddddocr (ONNX Runtime)",
-            priority=100,
-            availability_check=_spec_available("ddddocr", "onnxruntime"),
-            description="可选本地 ONNX 验证码识别器",
         )
     )
 

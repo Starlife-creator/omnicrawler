@@ -57,7 +57,19 @@ _SCAN_SUFFIXES = (".yml", ".yaml", ".sh", ".ps1", ".command", ".py")
 #: 扫描时跳过的目录（依赖与产物）。
 _SKIP_DIRS = frozenset(
     {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache",
-     "build", "dist", "artifacts", "work", "market", ".agents"}
+     "build", "dist", "artifacts", "work", "market", ".agents",
+     # ★ 2026-12-05：审计快照副本（已在 .gitignore:36）。
+     #
+     # 为什么必须加：它是**历史仓库状态的副本**，里面的 workflow / pyproject
+     # 反映的是当时的依赖集。本次删除 `tls` / `ocr-captcha` extra 后，这五份
+     # 快照里的 `quality.yml` 立刻被判「引用了不存在的 extra」——
+     # 门禁在拿**过去的自己**判**现在的仓库**。
+     #
+     # 这不是放宽判据：`.audit-tmp/` 不进版本控制（DIRECTORIES.md 登记为
+     # 「内容与真仓重复，可删」），它的内容永远不会成为发布物。
+     # 同形态的 `check_doc_numbers.py` / `check_subprocess_encoding.py`
+     # 早已跳过它 —— 本门禁是漏网的那一条。
+     ".audit-tmp", ".test-tmp", ".tmp", ".scratch"}
 )
 
 #: `pip install -e "...[a,b]"` 的匹配。

@@ -35,7 +35,35 @@ DEFAULTS: dict[str, Any] = {
 },
     "config_version": CURRENT_CONFIG_VERSION,
     "project": {"name": "omnicrawler_project", "workspace": "work/default"},
-    "source": {"kind": "static_html", "seeds": [], "auth_check": {}},
+    "source": {
+        "kind": "static_html", "seeds": [], "auth_check": {},
+        # ---- 以下 7 个键：运行时真实读取，2026-12-05 才补进 schema ----
+        # 同 browser 段那 9 个键的成因：被读取、被文档写、被随包示例写，
+        # 却不在 DEFAULTS ⇒ 不在 section_whitelist ⇒ validate/preflight 报「未知字段」。
+        #
+        # 插件源（契约 2）的输入文件入口。**一律按运行工作区内解释**，解析后必须仍落在
+        # 工作区内、且命中插件 manifest 的 input_files 白名单；越界一律拒绝、不静默回落
+        # （判定唯一真源：plugins/plugin_input_paths.resolve_input_entries）。
+        # 空串/None = 未声明入口。docs/PLUGIN_CONTRACT.md 的「source.seed 载荷」一节。
+        "file": "",
+        "input_file": "",
+        "files": None,
+        # Scrapy 桥接（sources/frameworks.run_scrapy）专用。
+        # ★ execution_contract 必须显式写 trusted_external 才会放行 —— 它运行的是
+        #   **不受宿主出网策略约束的**第三方 Python spider，默认值刻意不是它。
+        # ★ 空串/缺省都走「不等于 trusted_external ⇒ 拒绝」，所以默认值不改变行为。
+        "execution_contract": "",
+        # Scrapy 子进程的总超时秒数（必须落在 (0, 300]）与产出字节上限（[1, 1e8]）。
+        # 两个都是**硬边界**：超时杀掉本轮拥有的进程树，超限判结果无效。
+        "timeout_seconds": 60,
+        "max_output_bytes": 50_000_000,
+        # Scrapy 产出 0 条记录时是否放行。默认 False = 「一条都没采到」必须报错，
+        # 而不是把空结果当成功（那会让下游把「没采到」读成「这个源没有内容」）。
+        "allow_empty": False,
+        # WebSocket 握手超时秒数（fetching/streams.py），实际取值被夹在 [0.1, 30]。
+        # 只约束**握手**阶段；recv 的等待由 duration_seconds 兜底。
+        "open_timeout_seconds": 30.0,
+    },
     "crawl": {
         "strategy": "bfs", "max_pages": 100, "max_depth": 3,
         "same_host": True, "allow_domains": [], "deny_patterns": [],
@@ -61,6 +89,13 @@ DEFAULTS: dict[str, Any] = {
         #   遇到"这个站点的 X 参数确实只是追踪"的情况，在这里显式加，
         #   让那条判断成为有记录的站点知识，而不是散落在源码里的特例。
         "strip_extra_params": [],
+        # 单个域名上的并发上限（双层限速的第二层，第一层是 crawl.concurrency）。
+        # 0 = 不设域名级上限（只看全局）。读取点：fetching/async_fetcher.py 与
+        # runtime/live_concurrency.py（自适应准入按它构造 DomainAdmission）。
+        "per_domain_concurrency": 0,
+        # 退出路径 drain 的总超时秒数（实测下限 1.0）：超时后取消在途 future 并安全收尾，
+        # 而不是让一次收尾无限等下去。读取点：pipeline/_run.py。
+        "drain_timeout_seconds": 30,
     },
     "http": {
         "engine": "urllib",
@@ -88,6 +123,17 @@ DEFAULTS: dict[str, Any] = {
         #   开启后走自建连接（仍固定到已批准 IP），每页省一次 DNS+TCP+TLS 建连。
         #   实测 10 页 14.0s → 3.7s（3.7x）。只对幂等 GET/HEAD 生效。
         "keep_alive": False,
+        # Retry-After 响应头的封顶秒数（同步与异步两条路径同源，见
+        # http_client.py 与 async_fetcher.py）。默认 60：恶意/误配的 Retry-After
+        # 会让一次采集无限长睡，封顶把「等多久」变回可预期。
+        "retry_after_cap_seconds": 60,
+        # Selenium 路径的看门狗秒数：超过它仍未完成（含 BiDi 拦截事件流挂起）
+        # 就停掉本驱动拥有的进程树并报错，而不是留一堆孤儿进程。默认 90。
+        "selenium_watchdog_seconds": 90,
+        # UA 档位名（services/doctor.py 的合规预检读它）。空串 = 不指定档位，
+        # 由 http.user_agent 单独决定。doctor 会按 UA_PROFILES 核对档位名，
+        # 并对含 random/fake/spoof/canvas 等**指纹伪造**语义的档位告警。
+        "user_agent_profile": "",
     },
     "egress": {
         "enabled": True,
@@ -153,9 +199,64 @@ DEFAULTS: dict[str, Any] = {
         "capture_api_responses": True, "max_api_response_bytes": 1_000_000,
         "max_api_capture_bytes": 10_000_000,
         "auto_generate_api_templates": True,
-        # B5：隐身分级接线（off=不注入；low=stealth.min.js+webdriver 隐藏，历史默认；
-        # medium/high=叠加 stealth_enhanced 分级指纹脚本）。UA 不参与随机化（诚实自报铁则）。
-        "stealth_level": "low",
+        # 呈现层修正开关（2026-12-05 收敛）：off=不注入任何脚本（默认）；
+        # low/medium/high=注入 stealth.min.js + navigator.webdriver 覆盖（三个值等价）。
+        # 它只让无头浏览器呈现为正常有头浏览器，**不做**指纹伪造、不做行为模拟。
+        # 默认 off：注入脚本会让「我们是什么」对用户不透明，显式开启才是知情同意。
+        # UA 恒取 http.user_agent（诚实自报铁则不因这个开关放宽）。
+        "stealth_level": "off",
+        # ---- 以下 9 个键：运行时真实读取，2026-12-05 才补进 schema ----
+        #
+        # ★ 为什么补：它们**一直**被 fetch 路径读取（browser_pool / browser_fetcher /
+        #   browser_launch），却既不在 DEFAULTS、也不在 validate_config 的
+        #   `section_whitelist`（白名单来自 `set(DEFAULTS["browser"])`）。
+        #   于是 `wait_until` —— 一个**随包示例就带**（examples/configs/browser.yaml:8）、
+        #   **文档里写着**（docs/CONFIG_REFERENCE.md:122）的正式键 —— 会被
+        #   `validate --strict` / `preflight` 报成「未知字段」，与真拼写错误同级。
+        #   假警告比没警告更糟：它教用户忽略这一类提醒。
+        #
+        #   另一面同样坏：`readiness` / `collection` 是虚拟列表采集的**唯一**入口，
+        #   却被判成拼写错误 —— 用户照文档写完，工具告诉他「没有这个字段」。
+        #
+        # ★ 每个默认值取**代码里的字面量**，不是另编一个：
+        #   改默认值会改变行为，声明必须与实现一致。
+        #
+        # 导航等待条件（Playwright `page.goto(wait_until=...)` 的同名词）。
+        # networkidle 在轮询/埋点/长连接页面上永不静默；超时**不等于**导航失败，
+        # browser_pool 会降级为「用已加载 DOM 继续」（见其 _render 的超时分支）。
+        "wait_until": "networkidle",
+        # 数据就绪判据（虚拟列表/异步渲染）。空映射 = 不声明 ⇒ 抓完即走。
+        # 非空时必须给 selector；字段契约见 fetching/browser_data.wait_for_data
+        # （timeout_ms/stable_ms/min_count/response_url/text_not）。
+        "readiness": {},
+        # 虚拟列表采集判据。空映射 = 不采集（走 page.content()）。
+        # 非空时 item_selector **必须等于** extract.item_selector，否则直接抛错。
+        # 字段契约见 fetching/browser_data.collect_virtual_items。
+        "collection": {},
+        # 视口尺寸。**None = 不声明**，交由 Playwright 默认（不是「没有这个键」）。
+        # 非 None 时必须恰好含 width/height 两个 int（1..16384），否则 _new_context 抛错。
+        "viewport": None,
+        # 附加浏览器启动参数（Chromium 专属的无头保真参数由
+        # fetching/browser_launch.build_launch_args 统一追加，这里只放用户自己的）。
+        # **禁止**用它在 launch_args 里关闭 TLS 校验（--ignore-certificate-errors）：
+        # 唯一的 TLS 放松点是 http.verify_tls + http.tls_insecure_domains（可审计），
+        # 走 launch_args 属于绕过审计的 MITM 面，build_launch_args 会直接抛错。
+        "launch_args": [],
+        # 是否为 Selenium 路径启用持久化 Chromium profile（按 host+account 分配目录）。
+        # 默认 false：开启会在工作区留下 browser_profiles/ 状态，属于跨运行残留。
+        # 它同时是「Selenium 不可用时不得静默回退 Playwright」的三个阻断条件之一。
+        "persist_profile": False,
+        # Playwright 的 channel（如 chrome-for-testing）。空串 = 用内置默认
+        # （browser_launch.PLAYWRIGHT_CHROMIUM_CHANNEL）。**仅在** Playwright+Chromium
+        # 且未指定 executable_path 时生效；其它组合一律为 None。
+        "channel": "",
+        # 自带浏览器可执行文件路径。空串 = 用 Playwright 自带那套 Chromium。
+        # 指定它时**不再套 channel** —— channel 指向的是 Playwright 自带二进制，
+        # 套上去会指向错误的可执行文件（见 browser_launch 的 executable_path 分支）。
+        "executable_path": "",
+        # 显式指定浏览器内核提供者 id（优先于 kernel_family 与 engine）。
+        # 空串 = auto。用于「换内核不换驱动」：playwright-firefox / selenium / system-browser …
+        "provider_id": "",
     },
     # U1/U3（§11.1）：storage_state 快照与 HTTP cookie jar 的路径规则见
     # fetching/session_state.py。bridge_to_http 默认开启（用户手动登录一次后
@@ -165,6 +266,9 @@ DEFAULTS: dict[str, Any] = {
     "extract": {
         "mode": "auto", "parser": "", "extractor": "", "item_selector": "", "fields": {},
         "quality_threshold": 0.8, "review_low_confidence": True, "review_policy": "recall",
+        # table 模式的表格 CSS 选择器（extraction/extractors.TableProcessor）。
+        # 随包示例 examples/configs/table.yaml 就写着它，却此前不在 schema ⇒ 报未知字段。
+        "table_selector": "table",
     },
     "data_quality": {
         "entity_fields": [],
@@ -199,6 +303,10 @@ DEFAULTS: dict[str, Any] = {
         "notifications": {"enabled": False, "include_removed": False, "webhook_url": "", "webhook_token_ref": ""},
         "ignored_fields": ["fetched_at", "updated_at", "crawl_time", "timestamp"],
         "detect_same_url_changes": True, "keep_versions": True,
+        # 是否用条件请求（If-None-Match / If-Modified-Since）做增量重验。
+        # 默认 True：只对 GET、且本次**不需要响应体**的请求生效（pipeline/_fetch.py）。
+        # 关掉它会让每次重访都完整重抓 —— 那是「更保险」还是「更费预算」由用户决定。
+        "use_conditional_requests": True,
         # ★★ `confirm_missing_runs` 已**删除**（2026-09-30 用户拍板）。
         #   它从 v1.1.0（初始历史）起就**只有默认值与校验、零消费点** —— 连它引用的测试文件
         #   (`test_v110_features.py`) 都全仓不存在 ⇒ "删除需连续 N 次确认"这条不变量**从未实现**。
@@ -294,6 +402,23 @@ DEFAULTS: dict[str, Any] = {
         # 逃生开关（另可用环境变量 OMNICRAWL_ALLOW_UNSANDBOXED_PLUGIN=1 双通道）；
         # 每次启用写审计。
         "sandbox_escape": False,
+        # ★ 2026-12-05：**显式降级档开关**（Windows 必需）。
+        #
+        # 为什么需要它：``resolve_sandbox_mode`` 在 Windows 上不再返回 ``os`` 档
+        # （AppContainer 只探测导出、未接线；受限令牌/Low IL 零实现）。未开本键
+        # 时 Windows 一律 ``refuse``（fail-closed）；开了才走 ``degraded``。
+        #
+        # degraded 的实际边界 = 子进程 + ``-I -S`` 导入隔离 + Job Object 内存上限
+        # （``subprocess_memory_mb``，与 mode 无关）。**它不是 OS 沙箱**，只表示
+        # 「用户显式接受没有 OS 级隔离」。
+        #
+        # ★ 此前这个键**未在 DEFAULTS 声明**，只在适配器里被
+        #   ``plugins_cfg.get("allow_degraded_sandbox", False)`` 读 —— 于是用户
+        #   按 refuse 文案手写它之后，``validate_config`` 会把一个**正式功能键**
+        #   报成「未知字段」warning（``config.py`` 的 plugins 白名单来自
+        #   ``set(DEFAULTS["plugins"])``）。这正是该文件里反复出现的那类
+        #   「假警告比没警告更糟」。
+        "allow_degraded_sandbox": False,
         # 额外信任根公钥列表（企业私有市场/自建根场景，G1 联动 catalog 签名）。
         "trust_roots": [],
         # ★ 2026-11-29 更正：**当前不生效**（不是「启动时检查」）。

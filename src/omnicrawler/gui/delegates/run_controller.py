@@ -37,11 +37,37 @@ class RunController(_BaseDelegate):
             mw._pause_btn.setText(_("▶ 继续"))
 
     def run_task(self, *, resume: bool = False) -> None:
+        """启动任务（**唯一运行出口**）。
+
+        试跑一致性闸（fail-closed）
+        -----------------------
+        闸门原先只写在 main._request_run 里，于是**任何别的调用点都能绕过**：
+        env_checker.quick_experience 与 login_session.resume_after_login
+        直接调本方法，实测可在从未试跑的情况下拉起 worker。判据因此下沉到这一处：
+
+        * _task_canvas 缺席、或 trial_matches_fields 不可调用 ⇒ **不放行**；
+        * trial_matches_fields() 为假 ⇒ **不放行**。
+
+        两者都给可操作提示并 return，**不启动 worker**。
+
+        为什么 resume 豁免
+        ------------------
+        resume=True 跑的是**同一次任务**的断点续跑：采集范围与字段在断点产生时
+        已经试跑验证过，重跑同一份配置不会引入未验证的规则；而登录后恢复
+        （login_session.resume_after_login）时用户可能正在改字段，强行拦住会让人
+        **无法续跑**、只能从头再来 —— 那比"用一份已验证过的配置续跑"更糟。
+        """
         mw = self._mw
         # U4-代码：新的一次运行重新开始计数（上次跑提示过，不代表这次不需要登录）。
         # 放在最前：即便环境检查没过，用户"又一次点了运行"这件事本身就该重置。
         if self._login_hint_gate is not None:
             self._login_hint_gate.reset()
+        if not resume and not self._trial_gate_open():
+            QMessageBox.warning(
+                mw, _("试跑已失效"),
+                _("采集范围或字段规则已变更，或交付设置无效。请先完成一次小样本试跑再运行。"),
+            )
+            return
         from ..core.validator import plugin_source_kinds, validate_full_config
         if not mw._omnicrawler_available:
             mw._env_checker.check_environment(silent=False)
@@ -73,6 +99,9 @@ class RunController(_BaseDelegate):
         mw._progress_url_label.setText("")
         mw._elapsed_label.setText("00:00:00")
         mw._log_console.clear()
+        summary_card = getattr(mw, "_run_summary_card", None)
+        if summary_card is not None:
+            summary_card.clear_summary()
         mw._task_start_time = datetime.now()
         mw._task_elapsed_timer = QTimer(mw)
         mw._task_elapsed_timer.timeout.connect(mw._run_delegate.update_elapsed)
@@ -102,6 +131,23 @@ class RunController(_BaseDelegate):
             mw._pause_btn.setEnabled(False)
             mw._set_status(_("启动失败"))
         mw._nav.setCurrentRow(NavIndex.MONITOR)
+
+    def _trial_gate_open(self) -> bool:
+        """试跑一致性闸的判据（fail-closed）。
+
+        用 getattr(..., None) + callable 显式判定，**不用「取不到就默认放行」兜底** ——
+        后者会让"画布缺席"这个条件直接通过，等于给闸门装了一个洞。
+        """
+        canvas = getattr(self._mw, "_task_canvas", None)
+        probe = getattr(canvas, "trial_matches_fields", None)
+        if not callable(probe):
+            return False
+        try:
+            return bool(probe())
+        except Exception as exc:  # noqa: BLE001 - 判据拿不到就按未通过处理
+            _run_logging.getLogger(__name__).warning(
+                _("试跑一致性判定失败，按未通过处理：%s"), exc)
+            return False
 
     def _ensure_dependencies(self) -> bool:
         """运行前依赖检测 + 可选安装（同步版，供 run_task 前置调用）。
@@ -214,6 +260,19 @@ class RunController(_BaseDelegate):
             action_callback=lambda: mw._login_session.open_page(url=signal.login_url),
         )
 
+    def refresh_run_summary(self) -> None:
+        """终态时把 runner 备好的摘要四行拉进「运行与历史」页的摘要卡。
+
+        用**拉取**而不是信号推送：切换项目会重建 `_task_runner`（见
+        `MainWindow._rebuild_project_components`），connect 在旧 runner 上的槽
+        会随它一起失效，而终态回调走的是主窗口上的新 runner。
+        """
+        card = getattr(self._mw, "_run_summary_card", None)
+        if card is None:
+            return
+        rows = getattr(self._mw._task_runner, "summary_rows", [])
+        card.show_rows(list(rows) if isinstance(rows, list) else [])
+
     @Slot(int, str)
     def on_progress(self, percent: int, url: str) -> None:
         mw = self._mw
@@ -267,6 +326,7 @@ class RunController(_BaseDelegate):
                     icon = QSystemTrayIcon.MessageIcon.Information
                     mw._tray_icon.showMessage(_("OmniCrawler"), _("任务已完成！"), icon, 5000)
             mw._resource_monitor.set_pid(None)
+            self.refresh_run_summary()
             if mw._task_start_time:
                 elapsed = datetime.now() - mw._task_start_time
                 mw._finish_label.setText(

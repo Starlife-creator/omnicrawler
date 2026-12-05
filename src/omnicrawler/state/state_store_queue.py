@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -16,6 +17,8 @@ from typing import Any
 from ..core.errors import SessionExpiredError
 from ..core.models import CrawlRequest
 from ..core.utils import canonicalize_url, json_text, redact_headers, utcnow
+
+LOGGER = logging.getLogger(__name__)
 
 
 class QueueMixin:
@@ -240,7 +243,24 @@ class QueueMixin:
                         claimed.append(row)
                         if len(claimed) >= limit:
                             break
-        return [self._row_to_request(row) for row in claimed]
+        return [self._claimed_request(row) for row in claimed]
+
+    @classmethod
+    def _claimed_request(cls, row: sqlite3.Row) -> CrawlRequest:
+        """认领出去的请求：**身份取自 frontier 行**，不重算。
+
+        入队落盘的头是脱敏过的（`redact_headers` 会删掉 authorization / cookie /
+        ``*-api-key`` 并改写值里的 userinfo 与敏感 query），用它们重算指纹必然与
+        行里的 fingerprint 分叉。分叉的后果全部静默：`mark_done` 影响 0 行 ⇒ 行永远
+        停在 in_progress ⇒ `prepare_cycle` 每轮把它拉回 pending（每次 resume 重抓
+        整站，而运行仍报 succeeded）；`mark_failed` 查不到行 ⇒ 重试预算恒不扣减。
+
+        因此认领时把行身份钉在请求对象上（`CrawlRequest._fingerprint_pin`，
+        **不在 meta 里** —— meta 会被发现出的子请求整体继承，钉在 meta 上会让子请求
+        全部塌成父请求的指纹）。指纹算法本身不变：既有库里的 fingerprint 全部仍然有效，
+        无需任何数据迁移。
+        """
+        return cls._row_to_request(row).pin_fingerprint(str(row["fingerprint"]))
 
     @staticmethod
     def _row_to_request(row: sqlite3.Row) -> CrawlRequest:
@@ -251,19 +271,35 @@ class QueueMixin:
             parent_url=row["parent_url"], meta=json.loads(row["meta_json"]),
         )
 
-    def mark_done(self, fingerprint: str, *, status: str = "done", error: str | None = None) -> None:
+    def mark_done(self, fingerprint: str, *, status: str = "done", error: str | None = None) -> int:
+        """把一个 frontier 行置为终态；返回**实际影响行数**（0 = 没有这一行）。
+
+        返回值是给调用方与守卫用的判据：0 意味着「终态没落库」，此前它完全静默。
+        """
         with self._lock, self.conn:
-            self.conn.execute(
+            cursor = self.conn.execute(
                 "UPDATE frontier SET status=?, last_error=?, updated_at=? WHERE fingerprint=?",
                 (status, error, utcnow(), fingerprint),
             )
+            affected = cursor.rowcount
+        if affected != 1:
+            # 行不存在（或指纹对不上）时终态会静默丢失：请求会停在 in_progress，
+            # 下一轮 prepare_cycle 把它拉回 pending —— 表现为「每次 resume 重抓整站」。
+            LOGGER.warning(
+                "终态未落库：frontier 没有指纹为 %s 的行（status=%s）", fingerprint, status
+            )
+        return affected
 
-    def mark_failed(self, request: CrawlRequest, exc: Exception, max_attempts: int, retryable: bool = True) -> None:
+    def mark_failed(self, request: CrawlRequest, exc: Exception, max_attempts: int, retryable: bool = True) -> int:
         """记录一次真实失败并递增 ``attempts``（A-P3-10：仅失败时扣重试额度）。
 
         重试预算保持历史口径：``max_attempts`` = 最多尝试次数，允许 ``max_attempts - 1``
         次重试。认领不扣额度，崩溃重放（``prepare_cycle``）不经过本方法，因此不消耗
         重试额度。超过预算置终态 ``failed``，否则回 ``pending`` 等待下一轮认领。
+
+        返回**实际影响行数**（0 = frontier 里没有这个指纹的行）。
+        此前这一路完全静默：查不到行 ⇒ ``retry`` 恒 False ⇒ per-URL 重试预算悄悄失效，
+        失败记录也无处可查。
         """
         with self._lock, self.conn:
             row = self.conn.execute("SELECT attempts, meta_json FROM frontier WHERE fingerprint=?", (request.fingerprint,)).fetchone()
@@ -274,10 +310,16 @@ class QueueMixin:
             if isinstance(exc, SessionExpiredError):
                 retry = False
                 meta["_auth_failure"] = {"code": exc.code, "scope": exc.scope}
-            self.conn.execute(
+            cursor = self.conn.execute(
                 "UPDATE frontier SET status=?, attempts=attempts+1, last_error=?, meta_json=?, updated_at=? WHERE fingerprint=?",
                 ("pending" if retry else "failed", str(exc)[:4000], json_text(meta), utcnow(), request.fingerprint),
             )
+            affected = cursor.rowcount
+        if affected != 1:
+            LOGGER.warning(
+                "失败未落库：frontier 没有指纹为 %s 的行（%s）", request.fingerprint, exc
+            )
+        return affected
 
     def authentication_failures(self, scope: str) -> list[str]:
         with self._lock:

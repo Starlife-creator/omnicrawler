@@ -53,7 +53,6 @@ MODULES = {
     "selenium": "selenium",
     "async_http": "httpx",
     "ai_http": "aiohttp",
-    "tls_impersonate": "curl_cffi",
     "websocket": "websockets",
     "redis": "redis",
     "scrapy": "scrapy",
@@ -63,8 +62,6 @@ MODULES = {
     "paddle": "paddle",
     "paddleocr": "paddleocr",
     "numpy": "numpy",
-    "captcha_engine": "ddddocr",
-    "onnx_runtime": "onnxruntime",
     "gui": "PySide6",  # Phase 0 M0b：PyQt6(GPL) → PySide6(LGPL) 探测
     "keyring": "keyring",
     "cryptography": "cryptography",
@@ -99,13 +96,11 @@ FEATURE_REQUIREMENTS: dict[str, dict[str, tuple[str, ...]]] = {
     "selenium": {"modules": ("selenium",), "native": ("selenium_driver",)},
     "async-http": {"modules": ("async_http",), "native": ()},
     "ai": {"modules": ("ai_http",), "native": ()},
-    "tls": {"modules": ("tls_impersonate",), "native": ()},
     "streams": {"modules": ("websocket",), "native": ()},
     "distributed": {"modules": ("redis",), "native": ()},
     "scrapy": {"modules": ("scrapy",), "native": ()},
     "ocr-tesseract": {"modules": ("tesseract_wrapper", "pillow"), "native": ("tesseract",)},
     "ocr-paddle": {"modules": ("paddle", "paddleocr", "numpy"), "native": ("paddle_models",)},
-    "ocr-captcha": {"modules": ("captcha_engine", "onnx_runtime"), "native": ()},
     "crawl4ai": {"modules": ("crawl4ai",), "native": ()},
     "gui": {"modules": ("gui",), "native": ()},
     "security": {"modules": ("keyring", "cryptography"), "native": ()},
@@ -304,8 +299,6 @@ def _build_standard_capabilities(modules: dict[str, dict[str, Any]], native: dic
                                      "RSS/Atom/Sitemap 处理", "standard")
     items["async_http"] = _cap_item("异步 HTTP (httpx)", modules.get("async_http", {}).get("installed", False),
                                     "高性能网页和 API 请求", "standard")
-    items["tls_impersonate"] = _cap_item("TLS 指纹伪装 (curl_cffi)", modules.get("tls_impersonate", {}).get("installed", False),
-                                         "模拟浏览器 TLS 握手对抗检测", "standard")
     # PDF 文本解析有**两条路**，要分开说清楚，否则用户会误判：
     #   * 宿主内置的 `doc_extractors` 走 pdfplumber（只读文字层，能力有限）；
     #   * 完整的 PDF 工作台（表格/元数据/OCR/五表导出）是插件 `document-workbench`。
@@ -401,9 +394,6 @@ def _build_optional_capabilities(modules: dict[str, dict[str, Any]]) -> dict[str
                                     "全文搜索和分析", "optional")
     items["crawl4ai"] = _cap_item("crawl4ai 抽取桥接", modules.get("crawl4ai", {}).get("installed", False),
                                   "用 crawl4ai 的正文抽取处理难解页面", "optional")
-    items["ocr_captcha"] = _cap_item("验证码识别 (ddddocr)", modules.get("captcha_engine", {}).get("installed", False)
-                                     and modules.get("onnx_runtime", {}).get("installed", False),
-                                     "登录页和限流页的验证码识别", "optional")
     items["document"] = _cap_item("Office 文档输出 (python-docx/pptx)",
                                   modules.get("document_docx", {}).get("installed", False)
                                   and modules.get("document_pptx", {}).get("installed", False),

@@ -70,8 +70,8 @@ def test_reverse_assertion_reordered_entry_turns_red(tmp_path: Path) -> None:
     pyproject = root / "pyproject.toml"
     text = pyproject.read_text(encoding="utf-8")
     swapped = text.replace(
-        '"playwright>=1.49,<2", "patchright>=1,<2", "selenium>=4.27,<5"',
-        '"patchright>=1,<2", "playwright>=1.49,<2", "selenium>=4.27,<5"',
+        '"playwright>=1.49,<2", "selenium>=4.27,<5"',
+        '"selenium>=4.27,<5", "playwright>=1.49,<2"',
         1,
     )
     assert swapped != text

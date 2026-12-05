@@ -477,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
     all_platforms = [args.platform] + [p for p in extra if p != args.platform]
 
     # **每个平台单独解析闭包**：同一份配方在不同平台要拉不同的轮子
-    # （onnxruntime 的 win_amd64 与 manylinux_x86_64 是两个构件）。
+    # （示例：某依赖的 win_amd64 与 manylinux_x86_64 是两个构件）。
     # 合并时按 (包名, 文件名) 去重 —— 同一个纯 Python 轮子在多平台共用。
     arch_list = [a.strip() for a in str(args.arch).split(",") if a.strip()]
     bad = [a for a in arch_list if a not in ARCH_TOKENS]

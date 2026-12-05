@@ -221,6 +221,8 @@ class BrokerNetworkMixin:
     # ---- 宿主契约：密钥注入（与 BrokerSecretsMixin 同源，见 plugin_broker.py 装配） ----
     _secret_resolver: Any
     _secrets_allowlist: set[str]
+    if TYPE_CHECKING:
+        def _warn_audit_missing_once(self) -> None: ...
     def _cap_network_fetch(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._network is None:
             raise CapabilityError(E_PERMISSION, "会话未授予网络能力（domains 未声明？）")
@@ -298,34 +300,38 @@ class BrokerNetworkMixin:
 
     def _audit_call_cooccurrence(self, read_calls: int) -> None:
         """共现风险留痕（H1 egress_cooccurrence_risk_total 口径的 broker 侧）。"""
-        if self._audit_hook is not None:
-            try:
-                self._audit_hook(
-                    "plugin.egress_cooccurrence",
+        if self._audit_hook is None:
+            self._warn_audit_missing_once()
+            return
+        try:
+            self._audit_hook(
+                "plugin.egress_cooccurrence",
                     {
                         "plugin_id": self._plugin_id,
                         "decision": "cooccurrence_risk",
-                        "records_read_before": read_calls,
-                    },
-                )
-            except Exception:  # noqa: BLE001 - 审计失败不阻断
-                LOGGER.warning(
-                    "共现风险审计写入失败: plugin=%s reads=%s", self._plugin_id, read_calls
-                )
+                    "records_read_before": read_calls,
+                },
+            )
+        except Exception:  # noqa: BLE001 - 审计失败不阻断
+            LOGGER.warning(
+                "共现风险审计写入失败: plugin=%s reads=%s", self._plugin_id, read_calls
+            )
 
     def _audit_auth_injected(self, header_name: str) -> None:
         """auth 注入留痕：只记**头名**与 decision，**绝不记头值**（密钥不外泄）。"""
-        if self._audit_hook is not None:
-            try:
-                self._audit_hook(
-                    "plugin.auth_injected",
+        if self._audit_hook is None:
+            self._warn_audit_missing_once()
+            return
+        try:
+            self._audit_hook(
+                "plugin.auth_injected",
                     {
                         "plugin_id": self._plugin_id,
                         "decision": "auth_injected",
-                        "header": header_name,
-                    },
-                )
-            except Exception:  # noqa: BLE001 - 审计失败不阻断
-                LOGGER.warning(
-                    "auth 注入审计写入失败: plugin=%s header=%s", self._plugin_id, header_name
-                )
+                    "header": header_name,
+                },
+            )
+        except Exception:  # noqa: BLE001 - 审计失败不阻断
+            LOGGER.warning(
+                "auth 注入审计写入失败: plugin=%s header=%s", self._plugin_id, header_name
+            )

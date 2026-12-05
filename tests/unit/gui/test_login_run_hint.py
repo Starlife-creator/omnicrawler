@@ -17,7 +17,7 @@ from omnicrawler.core.config import AppConfig, load_config
 from omnicrawler.gui.delegates import run_controller as run_module
 from omnicrawler.gui.delegates.login_session import LoginSessionDelegate
 from omnicrawler.gui.delegates.run_controller import RunController
-from omnicrawler.gui.navigation import NavIndex
+from omnicrawler.gui.navigation import NavKey
 from omnicrawler.gui.views.login_session_logic import LoginHintGate
 
 
@@ -175,9 +175,20 @@ class _ViewStub:
         self.prefilled = {"account": account, "url": url}
 
 
+#: 侧栏行号由能力过滤后的运行期映射给出，**不是** NavIndex 静态常量 ——
+#: 实测未装 PDF 栈时 NavIndex.LOGIN_SESSION=11 指向的是 YAML 编辑器。
+#: 桩把 login_session 放在第 3 行，就是为了钉住「按 key 查行号」这个判据。
+_LOGIN_ROW = 3
+
+
 def _delegate(tmp_path: Path, config: AppConfig) -> tuple[LoginSessionDelegate, Any]:
     nav = _NavStub()
-    host = SimpleNamespace(_config=object(), _nav=nav, _login_app_config=lambda: config)
+    host = SimpleNamespace(
+        _config=object(),
+        _nav=nav,
+        _nav_row_by_key={NavKey.LOGIN_SESSION: _LOGIN_ROW},
+        _login_app_config=lambda: config,
+    )
     delegate = LoginSessionDelegate(host)
     # 让配置缓存命中（等价于 MainWindow 里已构建过一次）
     delegate._cached_source = host._config
@@ -201,7 +212,7 @@ def test_open_page_prefills_defaults_and_navigates(tmp_path: Path) -> None:
     delegate.open_page()
 
     assert view.prefilled == {"account": "alice", "url": "https://example.org/list"}
-    assert nav.rows == [NavIndex.LOGIN_SESSION]
+    assert nav.rows == [_LOGIN_ROW], "必须按 NavKey 查运行期行号，而不是静态 NavIndex 行号"
 
 
 def test_open_page_keeps_explicit_values(tmp_path: Path) -> None:
@@ -213,7 +224,7 @@ def test_open_page_keeps_explicit_values(tmp_path: Path) -> None:
     delegate.open_page(account="bob", url="https://example.org/signin")
 
     assert view.prefilled == {"account": "bob", "url": "https://example.org/signin"}
-    assert nav.rows == [NavIndex.LOGIN_SESSION]
+    assert nav.rows == [_LOGIN_ROW]
 
 
 def test_open_page_without_view_is_a_noop(tmp_path: Path) -> None:

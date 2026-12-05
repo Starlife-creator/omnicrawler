@@ -17,6 +17,22 @@ assert MARKET_TOOLS is not None
 from omnicrawler.plugins.identity import IdentityStore
 from omnicrawler.plugins.plugin_packaging import build_plugin_submission
 
+#: B2-2：宿主按 plugin_types 会发的操作名（与市场侧门 4 同判据）。
+#: fixture 必须按声明的类型生成真实分支，否则门 4 判「提不出任何操作字面量」。
+_HOST_OPERATIONS: dict[str, tuple[str, ...]] = {
+    "source": ("source.seed",),
+    "fetcher": ("fetcher.fetch",),
+    "processor": ("processor.process",),
+    "parser": ("parser.process",),
+    "extractor": ("extractor.process",),
+    "auth_provider": ("auth.prepare",),
+    "transformer": ("transformer.transform",),
+    "exporter": ("exporter.export",),
+    "hook": ("hook.before_run",),
+    "resource_provider": ("resource.inventory",),
+    "view": ("view.describe",),
+}
+
 
 def _payload(
     tmp_path: Path,
@@ -35,6 +51,19 @@ def _payload(
     package.mkdir()
     types_field = "" if plugin_types is None else f",'plugin_types':{plugin_types!r}"
     permissions_field = "" if permissions is None else f",'permissions':{permissions!r}"
+    # B2-2：门 4 要求 handle() 认宿主按 plugin_types 会发的操作名。
+    # 这里按声明的类型生成**真实**分支，而不是 return {} 桩 ——
+    # 桩在门 4 下会被判「提不出任何可接受的操作字面量（纯动态分发）」而拒。
+    branch_lines = "".join(
+        f'    if operation == {op!r}: return {{"handled": True}}\n'
+        for op in sorted(
+            {
+                host_op
+                for plugin_type in (plugin_types or [])
+                for host_op in _HOST_OPERATIONS.get(str(plugin_type), ())
+            }
+        )
+    )
     (package / "plugin.py").write_text(
         # 门 3 要 dependencies 必填（零依赖显式 []）；市场校验器缺了它会硬拒投稿
         "PLUGIN_METADATA={'name':'demo','version':'1.0.0','description':'d','license':'MIT',"
@@ -42,7 +71,9 @@ def _payload(
         + types_field
         + permissions_field
         + "}\n"
-        "def handle(operation, payload): return {}\n",
+        "def handle(operation, payload):\n"
+        + branch_lines
+        + "    return {'handled': False}\n",
         encoding="utf-8",
     )
     return build_plugin_submission(

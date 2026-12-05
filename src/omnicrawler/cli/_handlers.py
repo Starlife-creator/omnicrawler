@@ -590,21 +590,6 @@ def _run_c4a_fetch(args: argparse.Namespace) -> None:
         _sys.argv = _saved
 
 
-@_register("stealth-fingerprint")
-def _run_stealth_fingerprint(args: argparse.Namespace) -> None:
-    import sys as _sys
-
-    from ..fetching.stealth_enhanced import main as sf_main
-    _saved = _sys.argv[:]
-    try:
-        _sys.argv = ["stealth-fingerprint", "--count", str(getattr(args, "count", 1))]
-        if getattr(args, "json", False):
-            _sys.argv.append("--json")
-        sf_main()
-    finally:
-        _sys.argv = _saved
-
-
 @_register("gen-templates")
 def _run_gen_templates(args: argparse.Namespace) -> None:
     import sys as _sys

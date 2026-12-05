@@ -38,6 +38,23 @@ _MAX_OUTPUT_BYTES = 8 * 1024 * 1024  # stdout 单条上限 8MB（C4/N2 硬化同
 #: 环境变量是单向的，且 ``assert_no_config_leak`` 对这个键显式豁免。
 _MEMORY_LIMIT_ENV = "OMNICRAWL_PLUGIN_MEMORY_MB"
 
+#: 插件声明依赖的**只读导入根**（宿主 → 子进程，``os.pathsep`` 分隔）。
+#:
+#: ★ 2026-12-05：契约 2 子进程以 ``-I -S`` 启动，``-S`` 切断 site 注入 ⇒
+#:   插件 ``import <第三方>`` 必然 ``ModuleNotFoundError``。此前宿主**没有任何
+#:   通道**把已装依赖交给子进程，于是「插件声明依赖」只停留在预检的一句
+#:   warning 上，真正跑起来还是半途 ImportError。
+#:
+#: ★ 为什么是独立通道而不是 ``OMNICRAWL_PLUGIN_RUNTIME_READ_ROOTS``：后者
+#:   只在 ``mode == "os"`` 且 linux/darwin 时设置，同时是 Landlock 的读授权
+#:   来源；依赖根必须在**所有平台**生效（Windows 无 Landlock，但 ``-I -S``
+#:   导入隔离仍在）。
+#:
+#: ★ 只读不变式：本键**永不**产出可写根；可写根只有 ``_RUNTIME_ROOTS_ENV``。
+#:   逃逸校验（``Path.resolve()`` + ``is_relative_to``）在宿主侧
+#:   ``plugin_dep_roots`` 完成，这里只消费已校验的结果。
+_DEP_ROOTS_ENV = "OMNICRAWL_PLUGIN_DEP_ROOTS"
+
 #: 本次进程施加资源上限时**失败的那些**（空列表 = 全部成功）。
 #:
 #: ★ 为什么要做成模块级可读状态：宿主的 stderr 是 PIPE，只在「插件崩溃」
@@ -469,6 +486,24 @@ def main() -> int:
     sys.path.insert(0, plugin_root)
     if verified_entry_dir:
         sys.path.insert(0, verified_entry_dir)
+    # ---- 插件声明依赖的只读导入根（2026-12-05）----
+    #
+    # ★ 位置判据：**在 plugin_root 与 verified_entry_dir 之后**。插件自身的
+    #   模块必须优先于第三方依赖，否则一个同名模块会遮蔽插件入口。
+    #
+    # ★ 用 ``sys.path.insert`` 而不是 ``site.addsitedir``：后者会执行目录里的
+    #   ``.pth`` 文件，那是**任意代码执行**，与「只读导入根」的语义直接冲突。
+    #
+    # ★ 逐个复核存在性：宿主侧已校验逃逸，但 TOCTOU 窗口（校验后、spawn 前
+    #   被替换）无法在父进程消除；这里至少保证「不存在的目录不进 sys.path」，
+    #   且不因一个坏根让整个插件加载失败 —— 缺的那个依赖会在 import 期报出
+    #   真实 ModuleNotFoundError，比静默跳过更容易定位。
+    for _dep_root in os.environ.get(_DEP_ROOTS_ENV, "").split(os.pathsep):
+        if not _dep_root:
+            continue
+        _resolved = os.path.realpath(_dep_root)
+        if os.path.isdir(_resolved) and _resolved not in sys.path:
+            sys.path.append(_resolved)
     # 注入 omnicrawler_sdk 能力代理客户端（C3）——必须在 import 入口前就位
     _install_sdk_shim()
     # A-P2-4：裁剪宿主级高危模块缓存，避免插件复用宿主已导入的句柄。

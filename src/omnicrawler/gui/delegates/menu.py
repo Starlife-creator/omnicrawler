@@ -268,11 +268,6 @@ class MenuBuilder(_BaseDelegate):
         settings_menu.addAction(export_md_action)
 
         settings_menu.addSeparator()
-        stealth_action = QAction(_("反检测与隐身设置..."), mw)
-        stealth_action.triggered.connect(mw._show_stealth_settings)
-        settings_menu.addAction(stealth_action)
-
-        settings_menu.addSeparator()
         shortcuts_action = QAction(_("快捷键说明"), mw)
         shortcuts_action.triggered.connect(mw._help_dialogs.show_shortcuts)
         settings_menu.addAction(shortcuts_action)

@@ -52,7 +52,6 @@ DECLARED_OUTPUT: dict[str, tuple[str, str]] = {
     "import-easyspider": ("yaml", "默认 YAML；`--format json` 时为 JSON（P2-2）"),
     "pdf": ("text", "转发 PDF 子系统（pdfx），形态由子系统决定"),
     "serve": ("none", "长期运行的 HTTP 服务，无 stdout 契约"),
-    "stealth-fingerprint": ("text", "默认文本；`--json` 时为 JSON"),
     "visual-select": ("none", "拉起可视化选择器（交互式），无 stdout 契约"),
     "wizard": ("none", "交互式向导，无 stdout 契约"),
     "workbench": ("none", "GUI / 交互工作台，无 stdout 契约"),

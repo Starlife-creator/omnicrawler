@@ -359,11 +359,10 @@ def excel_safe(value: Any, max_length: int = 32700) -> Any:
 #   2. 绝不伪造为真实浏览器（Chrome/Edge/Safari/Firefox 精确版本号 UA 冒充）；
 #   3. 绝不以指纹对抗为目的（canvas/webgl/audio/fonts 等指纹相关字样一律禁止出现在
 #      profile 名、描述、suffix 中）—— doctor 预检会额外扫描反指纹关键词。
-# ★ 边界说明：fetching/browser_pool.py 的浏览器路径有独立的反检测行为
-# （stealth.min.js 注入 / navigator.webdriver 隐藏），并按 stealth level 调用
-# fetching/stealth_enhanced.py 的分级指纹脚本（medium/high 时接入，见 browser_pool 的
-# _stealth_level / apply_to_playwright_context）。本铁则约束的是"自称是谁"的 UA 身份，
-# 与浏览器侧的反自动化规避属两个层面，后者由 README 的合规边界约束。
+# ★ 边界说明：fetching/browser_pool.py 的浏览器路径在 browser.stealth_level 显式
+# 开启时会注入 vendored stealth.min.js 与 navigator.webdriver 覆盖，让无头浏览器
+# 呈现为正常有头浏览器（呈现层修正，见 browser_pool._presentation_fixes_enabled）。
+# 它**不做**指纹伪造，也不改 UA —— 本铁则约束的正是"自称是谁"的 UA 身份，两处不冲突。
 
 UA_PROFILES: dict[str, dict[str, str]] = {
     # 推荐默认：机器人标识 + 联系信息 留给 suffix（如 +contact: a@b.c），

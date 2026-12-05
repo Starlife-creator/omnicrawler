@@ -18,12 +18,6 @@ APPROVED_DIRECT_CALLS = {
         "build_opener/ProxyHandler construction happens inside the EgressBroker-"
         "wired path (P0 fail-closed batch, 优化方案 §14.2)."
     ),
-    "fetching/stealth_enhanced.py": (
-        "validate_proxy probes the proxy under test, so the request must travel "
-        "through that proxy itself; routing it via EgressBroker would be circular. "
-        "The public httpbin default was removed; callers must pass an explicit "
-        "test_url (B03-010, 优化方案 §14.2)."
-    ),
 }
 
 DIRECT_TRANSPORTS = {

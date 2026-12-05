@@ -27,7 +27,7 @@ case "$PROFILE" in
     EXTRAS="html,gui,async-http"
     ;;
   standard)
-    EXTRAS="gui,html,async-http,browser,pdf,document,security,tls,storage,streams"
+    EXTRAS="gui,html,async-http,browser,pdf,document,security,storage,streams"
     ;;
   full)
     EXTRAS="full-macos,dev"

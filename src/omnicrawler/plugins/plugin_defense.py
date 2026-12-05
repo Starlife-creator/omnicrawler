@@ -33,6 +33,13 @@ ALLOWED_CHILD_ENV_KEYS = frozenset({
     "OMNICRAWL_LANDLOCK_HELPER",            # Landlock shim 路径（Linux）
     "OMNICRAWL_PLUGIN_RUNTIME_ROOTS",       # 插件可写根（Linux ARM）
     "OMNICRAWL_PLUGIN_RUNTIME_READ_ROOTS",  # 插件只读根（Linux ARM）
+    # ★ 2026-12-05：插件声明依赖的**只读导入根**（os.pathsep 分隔）。
+    #   为什么不用上面那个键：`_RUNTIME_READ_ROOTS_ENV` 只在 `mode == "os"`
+    #   且 linux/darwin 时设置，它同时是 Landlock 的读授权来源；而依赖根要
+    #   在**所有平台**上都能让子进程 import（Windows 没有 Landlock，但
+    #   `-I -S` 导入隔离仍在）。语义不同 ⇒ 独立通道。
+    #   仍是**只读**：写入根只有 `_RUNTIME_ROOTS_ENV`，本键永不产出它。
+    "OMNICRAWL_PLUGIN_DEP_ROOTS",
     "OMNICRAWL_TEMP_ROOT",                  # 会话临时根
 })
 

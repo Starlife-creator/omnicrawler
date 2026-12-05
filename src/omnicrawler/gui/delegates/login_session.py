@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 from ...core.config import AppConfig
-from ..navigation import NavIndex
+from ..i18n import _
+from ..navigation import NavKey
 from ..views.login_session import LoginSessionView
+from ..widgets.toast import ToastManager
 from ._base import _BaseDelegate
 
 
@@ -70,7 +72,31 @@ class LoginSessionDelegate(_BaseDelegate):
             account = account or default_account
             url = url or default_url
         view.prefill(account=account, url=url)
-        self._mw._nav.setCurrentRow(NavIndex.LOGIN_SESSION)
+        self._goto_login_page()
+
+    def _goto_login_page(self) -> None:
+        """按 NavKey 跳到登录会话页；该页不在导航里时给可操作提示。
+
+        ★ 为什么不能用 NavIndex.LOGIN_SESSION：那是**静态行号**，由**完整**
+        NAV_LAYOUT 派生（恒为 11），而侧栏实际行由
+        visible_entries(navigation_capabilities()) 按能力过滤后算出。实测：
+
+        * 未装 PDF 栈（多数源码安装）⇒ 第 11 行是 **YAML 编辑器**；
+        * 便携包（QML 被 spec 排除）⇒ 第 11 行是 **「高级」分组标题**（不可选中）。
+
+        两种情形下用户点「去登录」都被送到错误的页面。与 central_area 里
+        _goto_nav_key / main._open_yaml_view 同一判据：身份用 key，
+        行号由运行期映射表 _nav_row_by_key 查出。
+
+        找不到 key 时**不静默失败**：给 Toast 提示（跳错页比不跳更糟，
+        但"什么都没发生"同样不可接受——用户会以为按钮坏了）。
+        """
+        from .navigation_host import goto_nav
+
+        if not goto_nav(self._mw, NavKey.LOGIN_SESSION):
+            ToastManager.instance().warning(
+                _("未能打开「登录会话」页：当前导航里没有该入口，请从侧栏手动进入。")
+            )
 
     def _page_defaults(self) -> tuple[str, str]:
         config = self.current_config()

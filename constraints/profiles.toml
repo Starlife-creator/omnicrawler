@@ -4,7 +4,7 @@
 #
 # 同一个「标准安装」在仓库里有 5 套互不相同的写法：
 #   build_linux.sh / build_macos.sh / build_windows.ps1  → gui,html,pdf,browser,async-http,security
-#   setup_linux.sh / setup_macos.command 的 standard      → 那 6 项 + document,tls,storage,streams（10 项）
+#   setup_linux.sh / setup_macos.command 的 standard      → 那 6 项 + document,storage,streams（9 项）
 #   install_windows.ps1 的非 minimal                       → full,dev
 #   Dockerfile                                            → html,async-http,streams
 #   FAQ.md 又声称「默认 standard」
@@ -47,7 +47,7 @@ purpose = "Linux 源码环境最小档：能开 GUI、能抓 HTML、能并发"
 ci_evidence = "local-only：无 CI job 安装该组合"
 
 [profiles.setup-linux-standard]
-extras = "gui,html,async-http,browser,pdf,document,security,tls,storage,streams"
+extras = "gui,html,async-http,browser,pdf,document,security,storage,streams"
 purpose = "Linux 源码环境标准档：日常开发与大多数场景"
 ci_evidence = "local-only：无 CI job 安装该组合"
 
@@ -62,7 +62,7 @@ purpose = "macOS 源码环境最小档"
 ci_evidence = "local-only：无 CI job 安装该组合"
 
 [profiles.setup-macos-standard]
-extras = "gui,html,async-http,browser,pdf,document,security,tls,storage,streams"
+extras = "gui,html,async-http,browser,pdf,document,security,storage,streams"
 purpose = "macOS 源码环境标准档"
 ci_evidence = "local-only：无 CI job 安装该组合"
 

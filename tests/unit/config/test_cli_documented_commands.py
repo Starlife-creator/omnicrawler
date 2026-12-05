@@ -17,17 +17,25 @@ def test_crawl4ai_documented_command_is_registered_and_forwarded(monkeypatch):
     assert received == [["https://example.test", "--stealth", "--extract", "schema.json", "--output", "result.json"]]
 
 
-def test_stealth_json_and_template_generate_flags_are_forwarded(monkeypatch):
-    stealth = []
+def test_template_generate_flag_is_forwarded(monkeypatch):
     templates = []
-    monkeypatch.setattr("omnicrawler.stealth_enhanced.main", lambda: stealth.append(sys.argv[1:]))
     monkeypatch.setattr("omnicrawler.apify_templates.main", lambda: templates.append(sys.argv[1:]))
 
-    cli.main(["stealth-fingerprint", "--count", "3", "--json"])
     cli.main(["gen-templates", "--generate", "amazon"])
 
-    assert stealth == [["--count", "3", "--json"]]
     assert templates == [["--generate", "amazon"]]
+
+
+def test_stealth_fingerprint_command_is_gone():
+    """stealth-fingerprint 生成随机浏览器指纹 —— 属指纹伪造，已删除。
+
+    钉住「命令不存在」而不是「命令能用」：删了就是删了，别让它随依赖升级回来。
+    """
+    from omnicrawler.cli._main import build_parser
+
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["stealth-fingerprint"])
 
 
 def test_crawl4ai_bridge_blocks_private_targets_and_plaintext_url_credentials():

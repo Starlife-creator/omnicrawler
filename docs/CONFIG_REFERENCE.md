@@ -627,7 +627,25 @@ selection:
 ```yaml
 browser:
   auto_generate_api_templates: true
-  stealth_level: low
+  # 呈现层修正开关（2026-12-05 收敛）：
+  #   off（默认）        = 不注入任何脚本
+  #   low/medium/high   = 注入 stealth.min.js + navigator.webdriver 覆盖（三者等价）
+  # 它只让无头浏览器呈现为正常有头浏览器，**不做指纹伪造**（无 Canvas/WebGL/Audio
+  # 噪声、无 navigator.plugins 伪造、无时区/平台/语言覆盖、无行为模拟）。
+  # UA 恒取 http.user_agent —— 诚实自报铁则不因这个开关放宽。
+  stealth_level: off
+  # 以下六个键此前**代码在读、文档一个字都没有**（2026-12-05 补）：
+  # 缺它们时 validate_config 会把正式功能报成「未知字段」—— 随包示例
+  # examples/configs/browser.yaml 自己就过不了 --strict。
+  wait_until: networkidle        # page.goto 的等待条件；超时≠导航失败（降级用已加载 DOM）
+  readiness: {}                  # 虚拟列表「数据就绪」判据（wait_for_data）
+  collection: {}                 # 虚拟列表滚动采集；item_selector 必须等于 extract.item_selector
+  viewport: null                 # {width,height}；缺省不设（用内核默认）
+  launch_args: []                # 传给浏览器内核的启动参数
+  persist_profile: false         # 是否复用 user_data_dir（按 canonical 域名+账户+环境分配）
+  channel: ""                    # 指定浏览器渠道（如 chrome / msedge）
+  executable_path: ""            # 指定内核可执行文件
+  provider_id: ""                # 显式指定内核 provider（优先级：preferred_id > kernel_family > engine）
 ```
 
 **crawl**
@@ -637,6 +655,8 @@ crawl:
   allow_write_patterns: []
   max_requests: null（不限额）
   wait_timeout_seconds: null（用默认等待策略）
+  per_domain_concurrency: 0      # 单域并发上限；0 = 不设上限（按全局并发）
+  drain_timeout_seconds: 30      # 收尾阶段等待在途任务的上限，超时退回 pending 不记失败
 ```
 
 **download**
@@ -655,6 +675,7 @@ extract:
   enrich: null
   processor_options: null
   scene: null
+  table_selector: table        # mode: table 时的表格选择器（2026-12-05 补；examples/configs/table.yaml 带它）
 ```
 
 **http**
@@ -662,6 +683,29 @@ extract:
 ```yaml
 http:
   keep_alive: false
+  retry_after_cap_seconds: 60  # Retry-After 的上限（秒）；站点写 3600 时照抄会停摆一小时
+  selenium_watchdog_seconds: 90  # Selenium 导航看门狗上限
+  user_agent_profile: ""       # 传给 user_agent() 的档位名；空 = 默认档
+```
+
+**source**（2026-12-05 补：这些键此前代码在读、文档未列，validate 会报「未知字段」）
+
+```yaml
+source:
+  input_file: null             # 单文件入口（kind: file）；files 是它的多文件形态
+  execution_contract: null     # 插件型 source 的执行契约声明
+  timeout_seconds: null        # 插件型 source 的单次调用超时
+  max_output_bytes: null       # 插件型 source 的输出上限
+  allow_empty: false           # 允许 source 返回空种子而不判失败
+  open_timeout_seconds: null   # 打开型 source（websocket/sse）的建连超时
+```
+
+**updates**
+
+```yaml
+updates:
+  use_conditional_requests: true  # 重访已完成 URL 时发 If-None-Match / If-Modified-Since
+                                  # （examples/configs/dynamic_topic_pdf_monitor.yaml 带它）
 ```
 
 **incremental**
@@ -675,6 +719,7 @@ incremental:
 
 ```yaml
 plugins:
+  allow_degraded_sandbox: false
   ast_allowed_patterns: []
   bundled_catalog_dir: market
   egress_policy: prompt

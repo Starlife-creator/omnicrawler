@@ -182,6 +182,8 @@ class CapabilityBroker(
         # 调用轨迹降采样（C3 第 41 轮）：操作类型计数 + 会话首尾时间
         self.op_counts: dict[str, int] = {}
         self.temp_files_written: list[str] = []
+        #: 「审计钩子缺席」是否已经告警过 —— 每会话只 warning 一次，避免刷屏。
+        self._audit_missing_warned = False
 
     # ---- 分发 ----
 
@@ -223,6 +225,7 @@ class CapabilityBroker(
             }
         )
         if self._audit_hook is None:
+            self._warn_audit_missing_once()
             return
         details = {
             "plugin_id": self._plugin_id,
@@ -249,6 +252,21 @@ class CapabilityBroker(
                 self._plugin_id, operation,
                 exc_info=True,
             )
+
+    def _warn_audit_missing_once(self) -> None:
+        """审计不可静默：钩子缺席时至少 warning 一次（每会话一次）。
+
+        ★ 2026-12-05：此前 `audit_hook is None` 直接 return，插件的能力调用
+        （含 secrets.get 与 auth 注入）**完全不留痕**且无人知晓。契约 2 路径
+        上这正是常态（加载器此前根本没传 audit_hook）。
+        这里不阻断运行（审计不是能力本身），但**必须可见**。
+        """
+        if self._audit_missing_warned:
+            return
+        self._audit_missing_warned = True
+        LOGGER.warning(
+            "插件能力调用未审计（宿主未提供 audit_hook）: plugin=%s", self._plugin_id or "（未标识）"
+        )
 
     def temp_dir(self) -> Path | None:
         return self._temp_dir

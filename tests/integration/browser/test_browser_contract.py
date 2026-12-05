@@ -452,8 +452,8 @@ def test_stealth_level_off_disables_all_injection(tmp_path: Path) -> None:
     assert scripts == [], f"off 不得注入任何脚本：{scripts}"
 
 
-def test_stealth_level_low_matches_historical_default(tmp_path: Path) -> None:
-    """low = 历史默认行为（stealth.min.js + webdriver 隐藏），保证向后兼容。"""
+def test_stealth_level_low_injects_presentation_fixes_only(tmp_path: Path) -> None:
+    """low = 呈现层修正（stealth.min.js + webdriver 隐藏），不做任何指纹伪造。"""
     config = _config(tmp_path)
     config.raw.setdefault("browser", {})["stealth_level"] = "low"
     scripts = _context_init_scripts(config)
@@ -462,14 +462,30 @@ def test_stealth_level_low_matches_historical_default(tmp_path: Path) -> None:
     assert any("webdriver" in str(s) for s in scripts)
 
 
-def test_stealth_level_medium_adds_fingerprint_script(tmp_path: Path) -> None:
+def test_default_stealth_level_is_off(tmp_path: Path) -> None:
+    """默认值必须是 off：不显式开启就不注入脚本（注入会让「我们是什么」不透明）。"""
     config = _config(tmp_path)
-    config.raw.setdefault("browser", {})["stealth_level"] = "medium"
+    config.raw.setdefault("browser", {}).pop("stealth_level", None)
+    assert _context_init_scripts(config) == []
+
+
+@pytest.mark.parametrize("level", ["medium", "high"])
+def test_stealth_level_medium_and_high_are_presentation_only(
+    tmp_path: Path, level: str
+) -> None:
+    """medium/high 与 low 等价：指纹伪造已删除，不得再叠加 canvas/webgl 脚本。
+
+    ★ 这条钉的是「删掉的东西不许回来」：2026-12-05 之前 medium 会额外注入
+    stealth_enhanced 的分级指纹脚本（第 3 条 init script）。
+    """
+    config = _config(tmp_path)
+    config.raw.setdefault("browser", {})["stealth_level"] = level
     scripts = _context_init_scripts(config)
-    assert len(scripts) == 3, f"medium 应在 low 基础上叠加指纹脚本：{[str(s)[:60] for s in scripts]}"
-    assert any(
-        "canvas" in str(s).lower() or "webgl" in str(s).lower() for s in scripts
-    ), "分级指纹脚本应包含 canvas/webgl 伪装段"
+    assert len(scripts) == 2, f"{level} 应与 low 同为两条：{[str(s)[:60] for s in scripts]}"
+    joined = " ".join(str(s) for s in scripts).lower()
+    assert "canvas" not in joined and "webgl" not in joined, (
+        f"{level} 不得注入指纹伪造脚本：{joined[:200]}"
+    )
 
 
 def test_validate_config_rejects_unknown_stealth_level(tmp_path: Path) -> None:

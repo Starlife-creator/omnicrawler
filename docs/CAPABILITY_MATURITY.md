@@ -23,8 +23,9 @@
 | 原始归档、SQLite WAL 状态、重处理 | Stable | 单机本地权威状态；SQLiteRunRepository 已标记 DeprecationWarning |
 | 安全压缩包解压、凭据作用域、诊断脱敏 | Stable | 默认安全策略开启；凭据作用域和熔断 |
 | SDK run/query 与扩展协议 | Preview | 按弃用期演进；stable 接口按语义化版本维护，删除前至少一个小版本弃用期 |
-| 隔离插件、影子修复、自适应执行 | Preview | 人工批准、权限和边界不可跳过；Linux 在导入前安装 Landlock 文件/网络规则，macOS 经 Seatbelt 启动，已通过真实平台穿透与插件契约 CI；Windows AppContainer/Job Object 仍为 Roadmap，探测可用不代表隔离已启用；`sandbox_escape` 仅保留子进程/导入隔离并显式告警 |
+| 隔离插件、影子修复、自适应执行 | Preview | 人工批准、权限和边界不可跳过；Linux 在导入前安装 Landlock 文件/网络规则，macOS 经 Seatbelt 启动，已通过真实平台穿透与插件契约 CI。**Windows 没有任何 OS 级隔离**：AppContainer 只做导出探测、未接线（无 profile/ACL/回收），受限令牌/Low IL 零实现，故 `resolve_sandbox_mode` 在 Windows 上一律不再返回 `os` 档。当前 Windows 实际边界 = 子进程 + `-I -S` 导入隔离 + Job Object 内存上限（`plugins.subprocess_memory_mb`），且该降级档须显式开启 `plugins.allow_degraded_sandbox: true`，否则 fail-closed 抛 `E_UNSUPPORTED_ENV`；`sandbox_escape` 仅保留子进程/导入隔离并显式告警 |
 | 远程 Worker/团队编排 | Reserved | 当前版本不提供服务端控制面 |
+| 无头浏览器呈现修正（`browser.stealth_level`） | Preview | **默认 `off`**（不注入任何脚本）。显式设为 `low`/`medium`/`high`（三者等价）时注入 vendored `stealth.min.js` + `navigator.webdriver` 覆盖，让无头浏览器呈现为正常有头浏览器；UA 恒取 `http.user_agent`。边界：**不做指纹伪造**（Canvas/WebGL/Audio 噪声、`navigator.plugins` 伪造、时区/平台/语言/硬件覆盖、行为模拟）、不做代理池轮换、不做 TLS 指纹伪装、不做验证码识别 —— 这些已于 2026-12-05 删除并归档到 `旧代码留档/_removed-2026-12-05-identity-spoofing/`，由 `tools/gates/check_no_identity_spoofing.py` 静态拦截回流 |
 
 > "支持多种网站"表示具有多协议、浏览器回退和模板扩展能力，不表示任何网站都无需配置或授权即可采集。
 

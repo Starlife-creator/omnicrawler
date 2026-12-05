@@ -461,7 +461,19 @@ jobs:
             echo "::notice::本次构建未产出任何 update-*.unsigned.json，跳过签名状态检查"
             exit 0
           fi
-          signed_count=$(gh release view "$TAG" --json assets --jq '[.assets[].name | select(test("^update-.*[^.]\\.json$"))] | length' 2>/dev/null || echo 0)
+          # ★★ 2026-12-05（实测）：旧判据 test("^update-.*[^.]\\.json$") 只要求
+          #   ".json" 前一个字符不是点 —— 而 "unsigned.json" 的 "d" 满足它。
+          #   实测：只有 unsigned、0 份已签名时 signed_count 仍等于 total
+          #   ⇒ 打印「✓ 全部已签名」并 exit 0；而客户端 verify_feed_document() 缺 signature
+          #   一律 fail-closed 拒绝 ⇒ 用户永远检不到更新，维护者看到的却是绿色 job summary。
+          #
+          #   判据改成**排除 unsigned**，不再靠「名字形状」：
+          #   前缀与上面的 unsigned=("$DIR"/update-*.unsigned.json) 对齐（都只认 update- 家族），
+          #   于是 SIGNING-STATUS.json / SHA256SUMS.txt / *.zip / *.sig 都不在计数面内。
+          signed_count=$(gh release view "$TAG" --json assets --jq '[.assets[].name
+            | select(startswith("update-"))
+            | select(endswith(".json"))
+            | select(endswith(".unsigned.json") | not)] | length' 2>/dev/null || echo 0)
           total=${#unsigned[@]}
           echo "清单数：$total；Release 上已签名：$signed_count"
           if [ "$signed_count" -ge "$total" ]; then

@@ -5,11 +5,16 @@
 （见 OmniCrawler-market#22 的 Cloudflare 页面被当成论文）。这里在运行前把声明依赖转成
 预检检查项，给出可操作的提示。
 
-**为什么是 warning 而不是 error**：manifest 声明的是插件的**依赖全集**，不是"本次配置
-一定用到"的子集——实测 `academic-paper-downloader` 声明 6 个依赖，其中 ``playwright``
-只在 level 3（浏览器/校园 IP）才需要，``pypdf`` 只用于结果核验。一律判 error 会把
-"能跑通的 run"挡在门外，反而让人学会忽略预检。⇒ 报 warning + 明确清单，
-既不伪成功，也不误阻。
+**为什么本模块仍报 warning 而不是 error**：manifest 声明的是插件的**依赖全集**，不是
+"本次配置一定用到"的子集——实测 `academic-paper-downloader` 声明 6 个依赖，其中
+``playwright`` 只在 level 3（浏览器/校园 IP）才需要，``pypdf`` 只用于结果核验。
+本模块管的是**预检展示**（run 之前给用户清单），因此仍是 warning。
+
+★ **2026-12-05 更正（口径与实际一致）**：真正执行插件的加载路径是 **fail-closed** 的 ——
+``plugin_loader`` 调 ``plugin_dep_roots.resolve_dependency_roots``，缺依赖/逃逸即**拒载**
+（契约 2 子进程以 ``-I -S`` 启动、不含 site-packages，缺依赖必然半途 ``ImportError``）。
+所以这里的 warning 不是「可以不装」，而是「装了才会被加载」。预检文案已同步该口径
+（见 :func:`plugin_dependency_warnings`）。
 
 只检查**会参与本次运行**的插件（``source.kind`` 提供者 + ``plugins.enabled_market_plugins``）：
 把"装了但没启用"的插件的缺依赖也报出来是噪音。
@@ -189,7 +194,8 @@ def plugin_dependency_requirements(config: Any) -> list[tuple[str, tuple[str, ..
                 (
                     plugin_id,
                     candidates,
-                    f"pip install {name}；便携版请改用 Full 版（Standard 不含可选依赖）",
+                    f"pip install {name}；便携版请改用 Full 版（Standard 不含可选依赖）。"
+                    "契约 2 插件缺依赖会在加载期被拒绝（子进程 -I -S 不含 site-packages）",
                 )
             )
     return findings
@@ -340,7 +346,8 @@ def _iter_plugin_paths(config: Any) -> Iterable[Path]:
 def plugin_dependency_warnings(config: Any) -> list[str]:
     """把缺失依赖渲染成可直接展示的一句话（GUI/CLI 共用同一措辞）。"""
     return [
-        f"插件 {plugin_id} 声明的依赖未安装：{candidates[0]}（{hint}）"
+        f"插件 {plugin_id} 声明的依赖未安装：{candidates[0]}（{hint}）；"
+        "该插件在加载期会被拒绝运行"
         for plugin_id, candidates, hint in plugin_dependency_requirements(config)
     ]
 

@@ -1,7 +1,7 @@
 """安装 extra 与「能力探测」名字必须对得上。
 
-为什么需要这条约束：`pyproject.toml` 的功能 extra（如 `crawl4ai`、`ocr-captcha`、
-`document`）是用户安装的单位，`capability_report(require_features=...)` 是用户和
+为什么需要这条约束：`pyproject.toml` 的功能 extra（如 `crawl4ai`、`document`、
+`ocr-paddle`）是用户安装的单位，`capability_report(require_features=...)` 是用户和
 诊断界面查询可用性的单位。两套名字一旦漂移，就会出现「装上了但查不到」或
 「查得到但装了也没用」这种各说各话的情况——批次 5-③ 之前有 13 个 extra 名根本
 不是合法能力名，`--mode task --require crawl4ai` 直接报「未知能力名称」。
@@ -107,7 +107,7 @@ def test_cli_help_lists_the_capability_names_it_accepts() -> None:
 
     parser_path = pathlib.Path(__file__).resolve().parents[3] / "src" / "omnicrawler" / "cli" / "_parsers" / "task.py"
     text = parser_path.read_text(encoding="utf-8")
-    for name in ("crawl4ai", "document", "ocr-captcha", "security", "async-http"):
+    for name in ("crawl4ai", "document", "security", "async-http"):
         assert name in text, f"`--require` 的帮助文本没提到 '{name}'"
 
 

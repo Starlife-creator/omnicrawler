@@ -62,10 +62,36 @@ def test_os_reason_describes_platform_launcher_not_argv_prefix() -> None:
         mode, reason = resolve_sandbox_mode(probe=SandboxProbe(True, backend, "探测可用"))
         assert mode == "os"
         assert "启用" in reason
-    mode, reason = resolve_sandbox_mode(probe=SandboxProbe(True, "appcontainer", "探测可用"))
-    assert mode == "os"
+
+
+def test_appcontainer_probe_is_degraded_not_os() -> None:
+    """★ 第 41 条：Windows 探测到 AppContainer 导出**不再**报 os 档。
+
+    反向断言：把 plugin_os_sandbox 的 appcontainer 分支改回 return "os"
+    会让本用例红 —— 它是 fail-closed 判据的独立守卫，
+    不会被「让真实 spawn 用例显式开降级档」绕过。
+    """
+    probe = SandboxProbe(True, "appcontainer", "探测可用")
+    mode, reason = resolve_sandbox_mode(probe=probe)
+    assert mode == "refuse"
+    assert "E_UNSUPPORTED_ENV" in reason
     assert "未接线" in reason
-    assert "启用" not in reason
+    # 判据是**宣称句式**（landlock/seatbelt 用的 "OS 沙箱启用: <backend>"），
+    # 不是裸的「启用」二字 —— refuse 文案里「从未启用过 OS 沙箱」是如实说明。
+    assert "OS 沙箱启用" not in reason, "不得声称 OS 沙箱已启用"
+
+
+def test_appcontainer_degraded_only_with_explicit_switch() -> None:
+    """给了开关才放行，且降级档不设 OS 沙箱哨兵（见 spawn 路径断言）。"""
+    probe = SandboxProbe(True, "appcontainer", "探测可用")
+    mode, reason = resolve_sandbox_mode(
+        probe=probe, allow_restricted_token_fallback=True
+    )
+    assert mode == "degraded"
+    assert "未接线" in reason
+    assert "Job Object" in reason
+    # 零实现的隔离层不许出现在文案里
+    assert "受限令牌+Low IL 降级档" not in reason
 
 
 def _session(tmp_path: Path, **kwargs: object) -> plugin_sandbox.PluginSubprocessSession:

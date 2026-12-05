@@ -3,12 +3,11 @@
 ## 为什么单列一个文件
 
 `test_malformed_port_defence.py` 覆盖四条最常被不可信数据触发的路径
-（链接发现 / 范围策略 / 审计脱敏 / 去重规范化）。这一份覆盖**另外五条**，
+（链接发现 / 范围策略 / 审计脱敏 / 去重规范化）。这一份覆盖**另外四条**，
 它们的共同点是：**输入同样可能来自不可信数据**，但错误应当由各自的失败域表达。
 
 | 路径 | 输入来源 | 正确形态 |
 |---|---|---|
-| `fetching.tls_impersonator._resolve_override` | 抓取目标的 URL | `PolicyBlockedError`（钉扎不能退化）|
 | `security.controlled_http` | 调用方传入的受限地址 | 可读 `ValueError` |
 | `security.egress.EgressBroker.authorize` | 任意待出网 URL | `EgressDisabledError`（策略系）|
 | `security.security_audit.egress_audit_report` | **被读入的审计文件** | 跳过该条，不崩 |
@@ -27,7 +26,7 @@ from pathlib import Path
 import pytest
 
 from omnicrawler.core.config import DEFAULTS, AppConfig
-from omnicrawler.core.errors import EgressDisabledError, PolicyBlockedError
+from omnicrawler.core.errors import EgressDisabledError
 from omnicrawler.security.egress import EgressBroker
 from omnicrawler.security.security_audit import egress_audit_report
 
@@ -134,35 +133,3 @@ def test_mirror_rewrite_leaves_a_malformed_url_alone() -> None:
     # 畸形端口：原样返回（不能抛，也不能改写成别的主机）。
     url = "https://example.com:notaport/x"
     assert registry.rewrite_url(url)[0] == url
-
-
-def test_tls_pinning_refuses_a_malformed_port_rather_than_falling_back(tmp_path: Path) -> None:
-    """TLS 钉扎：畸形端口必须**拒绝**，不能回退成「让 curl 自己解析」。
-
-    回退成 None 等于把 DNS 重绑定防护关掉 —— 那比报错危险得多。
-    """
-    from omnicrawler.fetching.tls_impersonator import TLSImpersonator
-
-    config = _config(tmp_path)
-    imp = TLSImpersonator(config, _NullFetcher())
-    with pytest.raises(PolicyBlockedError):
-        imp._resolve_override("https://example.com:notaport/x")
-
-
-def test_tls_pinning_still_resolves_a_good_url(tmp_path: Path) -> None:
-    """反向对照：正常 URL 不被误拦（否则指纹伪装整条链路都不可用）。"""
-    from omnicrawler.fetching.tls_impersonator import TLSImpersonator
-
-    config = _config(tmp_path)
-    imp = TLSImpersonator(config, _NullFetcher())
-    # allow_private_network=True + resolve_dns=False ⇒ 返回主机字面量，不依赖真实 DNS。
-    resolved = imp._resolve_override("https://example.com:8443/x")
-    assert resolved is not None and resolved[0].startswith(b"example.com:8443:")
-
-
-class _NullFetcher:
-    async def fetch_many(self, requests):  # pragma: no cover - 本文件不调用
-        return []
-
-    def fetch(self, request):  # pragma: no cover - 本文件不调用
-        raise AssertionError("本测试不应触发真实抓取")

@@ -18,6 +18,23 @@ logger = logging.getLogger(__name__)
 SHORTCUT_CHECKBOX_NAME = "create_desktop_shortcut_checkbox"
 
 
+def offline_demo_available() -> bool:
+    """离线演示（services.offline_demo.create_demo_workspace）当前是否可用。
+
+    实测（用 sys.meta_path 屏蔽模块后真跑）：缺 reportlab 或 pypdfium2 时
+    create_demo_workspace 直接抛 ImportError，而 main._create_offline_demo 里
+    那次调用**在 try 之外** —— 用户点「5 分钟演示」看到的是崩溃而不是提示。
+    两者分别在 pdf-write / pdf extra 里，源码安装常缺，
+    因此按钮按此判据**不出现**。
+    """
+    import importlib.util
+
+    return all(
+        importlib.util.find_spec(name) is not None
+        for name in ("reportlab", "pypdfium2")
+    )
+
+
 class EnvironmentChecker(_BaseDelegate):
     """Environment detection, first-launch guidance, and quick experience."""
 
@@ -145,15 +162,25 @@ class EnvironmentChecker(_BaseDelegate):
         msg.setWindowTitle(_("欢迎使用 OmniCrawler"))
         msg.setIcon(QMessageBox.Icon.Information)
         msg.setText(_("OmniCrawler 可以从网站提取结构化数据。\n\n")
-            + _("  · 静态网页：使用向导输入网址即可\n")
+            + _("  · 静态网页：在工作台输入网址即可\n")
             + _("  · 动态页面：浏览器模式自动渲染\n")
             + _("  · 数据接口：直接调用 API 并认证\n")
             + _("  · PDF 文档：自动下载并 OCR 识别\n\n")
             + _("选择开始使用的方式："))
-        wizard_btn = msg.addButton(_("1. 向导模式"), QMessageBox.ButtonRole.AcceptRole)
-        demo_btn = msg.addButton(_("2. 5 分钟演示"), QMessageBox.ButtonRole.ActionRole)
+        # ★ B1-2①：原「1. 向导模式」按钮**没有任何 clickedButton 分支**，而它还是
+        #   **默认按钮** —— 全新用户回车 = 什么都没发生（五步向导已退役，见
+        #   gui/wizard/__init__.py）。删掉它，默认按钮改成一个真动作。
+        start_btn = msg.addButton(_("1. 开始使用"), QMessageBox.ButtonRole.AcceptRole)
+        # 离线演示要 reportlab + pypdfium2（实测缺任一即 ImportError，且
+        # main._create_offline_demo 的调用在 try 之外）。不满足就**不给按钮** ——
+        # 与本文件 _add_shortcut_checkbox 同一判据：控件不出现，而不是"出现但点了没用"。
+        demo_btn = (
+            msg.addButton(_("2. 5 分钟演示"), QMessageBox.ButtonRole.ActionRole)
+            if offline_demo_available()
+            else None
+        )
         tmpl_btn = msg.addButton(_("3. 浏览模板"), QMessageBox.ButtonRole.ActionRole)
-        msg.setDefaultButton(wizard_btn)
+        msg.setDefaultButton(start_btn)
         # Establish Qt ownership before setCheckBox: on PySide6 a parentless
         # local wrapper can otherwise disappear while QMessageBox retains it.
         cb = QCheckBox(_("不再显示"), msg)
@@ -165,7 +192,10 @@ class EnvironmentChecker(_BaseDelegate):
         # I2：只有**用户勾了**才建；取消 / 直接关掉（clickedButton 为 None）都不建。
         if shortcut_cb is not None and shortcut_cb.isChecked() and clicked is not None:
             self.create_desktop_shortcut()
-        if clicked == demo_btn:
+        if clicked == start_btn:
+            # 模态框关掉后焦点可能已丢；显式交回网址输入框，让"开始使用"落在可操作处。
+            mw._task_canvas.focus_url_input()
+        elif demo_btn is not None and clicked == demo_btn:
             mw._start_demo()
         elif clicked == tmpl_btn:
             mw._open_template_browser()
@@ -291,24 +321,28 @@ class EnvironmentChecker(_BaseDelegate):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if reply != QMessageBox.StandardButton.Yes:
                 return
-        config = mw._template_loader.load_template("news")
-        if config is None:
-            QMessageBox.warning(mw, _("模板加载失败"), _("无法加载 news 模板"))
+        # ★ B1-2③：原实现把种子钉在 https://www.example.com/news —— 实测 **404**，
+        #   且直接调 run_task() **绕过试跑闸**（闸门原先只在 main._request_run 里）。
+        #   种子改用离线入门任务（services.getting_started.create_starter）：
+        #   source.kind=file、零网络、不依赖 PDF 栈（实测屏蔽 reportlab/pypdfium2 仍可生成）。
+        #   试跑闸本身已下沉到唯一运行出口 run_controller.run_task()，这里照常调 run_task()。
+        from ...services.getting_started import create_starter
+
+        try:
+            config_path = create_starter(mw._project_root / "demos" / "getting-started")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(mw, _("快速体验"), _("无法生成离线示例任务：{0}").format(exc))
             return
-        config.seed_urls = ["https://www.example.com/news"]
-        for f in config.fields:
-            if "{{title_selector}}" in f.selector:
-                f.selector = "h2 a"
-            elif "{{link_selector}}" in f.selector:
-                f.selector = "h2 a"
-            elif "{{date_selector}}" in f.selector:
-                f.selector = ".date"
+        from ..core.config_serializer import load_yaml
+
+        config = load_yaml(config_path)
         mw._config = config
-        mw._config_path = None
-        mw._config_label.setText(_("快速体验 - 未保存"))
+        mw._config_path = config_path
+        mw._config_label.setText(str(config_path))
         mw._refresh_canvas()
-        ToastManager.instance().info(_("示例配置已加载，点击 ▶ 运行即可体验"))
-        reply = QMessageBox.question(mw, _("快速体验"), _("示例配置已加载！是否立即运行此任务？"),
+        ToastManager.instance().info(_("离线示例任务已加载，先试跑再点 ▶ 运行"))
+        reply = QMessageBox.question(mw, _("快速体验"), _("离线示例任务已加载！是否立即运行此任务？"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:
+            # 不绕过闸门：未试跑时 run_task() 会提示「试跑已失效」并**不启动 worker**。
             mw._run_delegate.run_task()

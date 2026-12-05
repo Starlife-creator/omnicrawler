@@ -39,11 +39,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections import Counter
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..core.safe_data import safe_json_loads
 from ..core.utils import utcnow
 from ..state import StateStore
 from .artifact_integrity import verify_artifacts
@@ -234,6 +236,10 @@ def build_training_content_summary(
             "note": "TDM 权利保留（Directive (EU) 2019/790 Art. 4(3)）的识别与遵守，"
             "由 Art. 53(1)(c) 的版权政策承载；本摘要只声明采集侧的实际行为。",
         },
+        # ★ 2026-12-05：站点用 Content-Signal / X-Robots-Tag / meta robots 表达的
+        #   AI 与索引声明，**必须进交付物** —— 此前全仓零读取，摘要里的合规叙述
+        #   无法覆盖真实行为（读者会从"没写"推出"站点没声明"）。
+        "ai_and_indexing_signals": _ai_and_indexing_signals(state, run_id, workspace),
         "integrity_verification": {
             "sha256_coverage": round(coverage, 4),
             "verified": integrity["valid"],
@@ -300,6 +306,93 @@ def _robots_flag(effective_config: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "respect_robots": respected,
         "user_agent": str(http.get("user_agent", "")) if isinstance(http, dict) else "",
+    }
+
+
+#: 交付物里必须出现的 AI / 索引声明口径说明。
+#:
+#: ★ 这是**合规口径判断**，需要维护者确认：采集端把站点声明**记录下来**，
+#:   但**不自动拒绝**（见 `security/robots_signals.py` 的三条判据 ——
+#:   草案字段、用户显式授权在先）。摘要如实写明这一点，
+#:   而不是让读者从"没有声明"里推出"无需申报"。
+_AI_SIGNAL_DISCLOSURE = (
+    "本摘要只报告采集端**读到并记录**的站点声明；采集不因这些声明而自动拒绝。"
+    "Content-Signal 不是 IETF 标准、aipref 仍是草案，且用户是显式授权方。"
+    "记录不等于遵守：是否按声明停止采集由任务方决定，摘要不作此断言。"
+)
+
+
+def _ai_and_indexing_signals(
+    state: StateStore,
+    run_id: str | None,
+    workspace: Path | None,
+) -> dict[str, Any]:
+    """本次运行**实际读到**的站点 AI / 索引声明。
+
+    ★ 判据（为什么必须读状态库而不是配置）：
+    声明是**运行期**从 robots.txt 响应头与正文里读到的，配置里没有它们。
+    若这里写"未提供"，读者会读成"站点没有声明"——而那是我们没读。
+    因此：取不到一律写 GAP + 理由，**绝不写空白**（与本模块既有纪律一致）。
+
+    数据源：工作区 `logs/egress-audit.jsonl` 里 `event='robots_declarations'` 的行 ——
+    由 `RobotsPolicy._audit_declarations` 写入（append-only，与出网审计同源）。
+
+    ★ 两点如实说明（不靠"看起来合理"蒙混）：
+    1. **不做 run 维度裁剪**：出网审计行不带 `run_id`（它记录的是网络边界决策，
+       不是 run 账本）。因此这里报告的是**该工作区**读到的声明，
+       不是"仅本次 run"；摘要里把这一点写出来，读者才不会误读。
+    2. 审计被关闭（`egress.audit: false`）时读不到任何行 ⇒ 写 GAP + 理由。
+    """
+    if workspace is None:
+        return _gap("未提供工作区路径，无法读取出网审计里的站点声明")
+    audit_path = Path(workspace) / "logs" / "egress-audit.jsonl"
+    if not audit_path.is_file():
+        return _gap(
+            "工作区没有 logs/egress-audit.jsonl：要么出网审计被关闭（egress.audit=false），"
+            "要么本次没有加载过 robots.txt —— 两者都不等于『站点没有声明』"
+        )
+    origins: dict[str, dict[str, Any]] = {}
+    ai_declined: set[str] = set()
+    indexing_declined: set[str] = set()
+    try:
+        lines = audit_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return _gap(f"读取出网审计失败：{type(exc).__name__}: {exc}")
+    for line in lines:
+        item = safe_json_loads(line, default=None, log_level=logging.DEBUG)
+        if not isinstance(item, dict) or item.get("event") != "robots_declarations":
+            continue
+        origin = str(item.get("origin", ""))
+        signals = item.get("signals")
+        if not origin or not isinstance(signals, dict):
+            continue
+        # 同 origin 多次读到（重验证 / 多轮）⇒ **后读到的覆盖**，
+        # 与「当前生效的那份 robots」一致。
+        origins[origin] = {
+            "origin": origin,
+            "content_signal": signals.get("content_signal", {}),
+            "directives": signals.get("directives", []),
+        }
+        if signals.get("ai_training_declined"):
+            ai_declined.add(origin)
+        else:
+            ai_declined.discard(origin)
+        if signals.get("indexing_declined"):
+            indexing_declined.add(origin)
+        else:
+            indexing_declined.discard(origin)
+    if not origins:
+        return _gap(
+            "出网审计里没有 robots_declarations 事件：本次没有读到任何 "
+            "Content-Signal / X-Robots-Tag / meta robots 声明"
+            "（站点未声明，或 robots 未加载 —— 两者都不等于『无需申报』）"
+        )
+    return {
+        "scope": "workspace（出网审计行不带 run_id，无法按 run 裁剪）",
+        "origins_with_declarations": [origins[key] for key in sorted(origins)],
+        "ai_training_declined_origins": sorted(ai_declined),
+        "indexing_declined_origins": sorted(indexing_declined),
+        "disclosure": _AI_SIGNAL_DISCLOSURE,
     }
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import email.utils
 import ipaddress
 import logging
 import math
@@ -18,6 +19,12 @@ from urllib.parse import urlsplit
 from ..core.bounded_io import read_bounded
 from ..core.config import AppConfig
 from ..core.errors import PolicyBlockedError, ResponseTooLargeError
+from .robots_signals import (
+    RobotsSignals,
+    header_items,
+    signals_from_headers,
+    signals_from_robots_text,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -86,6 +93,215 @@ _HOST_RATE_MAX_HOSTS = 1024
 #:   「维护者想放宽只能改代码」，而这是策略决定、不是实现细节。
 DEFAULT_MAX_CRAWL_DELAY_SECONDS = 60.0
 _ROBOTS_CACHE_MAX_ORIGINS = 512
+
+#: robots.txt 里 `Crawl-delay` 的一行（**自己扫，不依赖标准库**）。
+#:
+#: ★ 2026-12-05 实测缺陷（stdlib `urllib/robotparser.py`）：
+#:
+#:     elif line[0] == "crawl-delay":
+#:         if line[1].strip().isdigit():
+#:             entry.delay = int(line[1])
+#:
+#:   `isdigit()` 对**小数**返回 False ⇒ `Crawl-delay: 0.5` / `2.5` 被**静默丢弃**，
+#:   `parser.crawl_delay()` 返回 `None` ⇒ 本类旧实现直接 `pop` 掉、**不告警**，
+#:   抓取于是按用户 `delay_seconds` 全速跑 —— 最容易导致封禁的一项恰好失效，
+#:   而且没有任何日志。
+#:
+#: 判据：**标准库能解析的我们照旧交叉校验，不能解析的我们自己读**。
+#: 数值形态放宽到 `[0-9]*\.?[0-9]+`（整数与小数都认）。
+#:
+#: ★ 必须**锚到行尾**（`\s*$`）：只做前缀匹配时 `Crawl-delay: 1.2.3` 会匹配出 `1.2`、
+#:   `1e3` 会匹配出 `1` —— 畸形声明被**悄悄截成一个看起来合法的值**，
+#:   比读不到更糟（用户以为站点说的是 1.2 秒）。畸形一律按"没声明"处理，不猜。
+_CRAWL_DELAY_LINE = re.compile(r"(?i)^\s*crawl-delay\s*:\s*([0-9]*\.?[0-9]+)\s*$")
+
+#: robots.txt 里 `Sitemap:` 的一行（标准库已解析 `parser.sitemaps`，但全仓零读取）。
+_SITEMAP_LINE = re.compile(r"(?i)^\s*sitemap\s*:\s*(\S+)")
+
+#: robots.txt 里 `Request-rate:` 的一行（标准库已解析 `entry.req_rate`，同样零读取）。
+#: 形态是 `requests/seconds`；两条都必须是数字才算有效声明。
+#: ★ 同样**锚到行尾**：标准库对 `1/10/100` 会拒绝（它按 `/` 切分后要求恰好两段），
+#: 前缀匹配却会读出 `(1, 10)` —— 畸形声明被悄悄截成合法值。
+_REQUEST_RATE_LINE = re.compile(r"(?i)^\s*request-rate\s*:\s*([0-9]+)\s*/\s*([0-9]+)\s*$")
+
+#: 站点声明的 `Crawl-delay` / `Request-rate` 落在合理区间之外的判定边界。
+#:
+#: `Request-rate: 1/3600` 是真实存在的写法（"一小时一次"），但照抄会让一次采集
+#: 停摆一小时 —— 与 `Crawl-delay: 3600` 是同一件事，统一走 `crawl_delay_cap_seconds`。
+#: 这里只做**语法**判定（两条都必须是数字），语义上限交给同一个上限键，
+#: 免得两套上限各说各话。
+
+#: 站点写 `max-age=0`（或 `Expires` 已过去）时，缓存有效期的**下限**（秒）。
+#:
+#: ★ 为什么需要下限：`allowed()` 是每页都调的判定入口。若 `max-age=0` 真的做到
+#:   "每次都重抓 robots"，一个 1000 页的任务会变成 1000 次 robots 请求 ——
+#:   那是我们自己把对方打疼，与"尊重站点"背道而驰。
+#:
+#: 判据：下限取 `min(配置 TTL, 本常量)`，所以**永不超过用户配置的 TTL**
+#: （配置写 0 仍然是"不缓存"）。语义是"最多 5 秒的过期窗口"。
+_MIN_REVALIDATION_SECONDS = 5.0
+
+
+def _header_value(headers: list[tuple[str, str]], name: str) -> str:
+    """从摊平的响应头里按名字取值（大小写不敏感）；缺失返回空串。"""
+    wanted = name.strip().lower()
+    for key, value in headers:
+        if key.strip().lower() == wanted:
+            return str(value or "").strip()
+    return ""
+
+
+class _RobotsGroup:
+    """robots.txt 的一个 User-agent 分组（行扫描用）。
+
+    标准库的 `Entry` 只保留整数 `delay`（小数被 `isdigit()` 丢掉），所以这里
+    保留**原始声明文本**，由调用方决定怎么转。
+    """
+
+    __slots__ = ("useragents", "delay_text", "rate_text")
+
+    def __init__(self) -> None:
+        self.useragents: list[str] = []
+        self.delay_text: str | None = None
+        self.rate_text: str | None = None
+
+    def applies_to(self, user_agent: str) -> bool:
+        """与 `urllib.robotparser.Entry.applies_to` **同一判据**（含 `agent in useragent`）。"""
+        name = user_agent.split("/", 1)[0].lower()
+        for agent in self.useragents:
+            if agent == "*":
+                return True
+            if agent.lower() in name:
+                return True
+        return False
+
+
+def _scan_groups(text: str) -> list[_RobotsGroup]:
+    """按行扫出 robots.txt 的分组，**只提取 `Crawl-delay` 的原始文本**。
+
+    状态机与标准库 `RobotFileParser.parse` 一致（`state` 0/1/2、空行收组），
+    差别只在 `crawl-delay` 一支：标准库在这里用 `isdigit()` 把小数丢掉，
+    我们原样留下。
+    """
+    groups: list[_RobotsGroup] = []
+    state = 0
+    group = _RobotsGroup()
+    for raw in str(text or "").splitlines():
+        if not raw:
+            if state == 2:
+                groups.append(group)
+            # ★ state == 1（只有 User-agent、没有任何规则行）时标准库**丢弃**这一组
+            #   （`RobotFileParser.parse` 只在 state == 2 时 `_add_entry`）。
+            #   照抄这一点：否则「只有 UA 行的空组」会被我们当成"该 UA 没有声明"，
+            #   而标准库会继续往下一个默认组找 —— 两边读数不一致。
+            if state in {1, 2}:
+                group = _RobotsGroup()
+                state = 0
+            continue
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, separator, value = line.partition(":")
+        if not separator:
+            continue
+        name = key.strip().lower()
+        payload = value.strip()
+        if name == "user-agent":
+            if state == 2:
+                groups.append(group)
+                group = _RobotsGroup()
+            group.useragents.append(payload)
+            state = 1
+        elif name in {"disallow", "allow", "crawl-delay", "request-rate"}:
+            if state == 0:
+                # 标准库同样忽略「不属于任何分组」的规则行。
+                continue
+            if name == "crawl-delay":
+                group.delay_text = payload
+            elif name == "request-rate":
+                group.rate_text = payload
+            state = 2
+        # `sitemap` 与 User-agent 无关（sitemaps.org 明确说放在哪都行），不改变状态。
+    if state == 2:
+        groups.append(group)
+    return groups
+
+
+def _scan_crawl_delay(text: str, user_agent: str) -> float | None:
+    """按行扫出**本仓 UA 对应**的 `Crawl-delay`，小数与整数都认。
+
+    ★ 为什么必须自己扫：标准库 `robotparser.py` 是
+    `if line[1].strip().isdigit(): entry.delay = int(line[1])` ——
+    `Crawl-delay: 0.5` 的 `isdigit()` 为 False ⇒ 整条声明被**静默丢弃**，
+    `crawl_delay()` 返回 `None`。而 `None` 在旧实现里等于"站点没声明"，
+    于是抓取按用户配置全速跑，**最容易导致封禁的一项恰好失效，且无任何日志**。
+
+    分组选择与标准库 `crawl_delay()` 一致：先按顺序找第一个**非默认组**且
+    适用于本 UA 的；没有再退到第一个含 `*` 的默认组。
+    """
+    groups = _scan_groups(text)
+    if not groups:
+        return None
+    candidates = [item for item in groups if "*" not in item.useragents]
+    defaults = [item for item in groups if "*" in item.useragents]
+    for item in [*candidates, *defaults[:1]]:
+        if not item.applies_to(user_agent):
+            continue
+        if item.delay_text is None:
+            return None
+        match = _CRAWL_DELAY_LINE.match(f"crawl-delay: {item.delay_text}")
+        if match is None:
+            return None
+        try:
+            seconds = float(match.group(1))
+        except ValueError:  # pragma: no cover - 正则已保证是数字形态
+            return None
+        return seconds if math.isfinite(seconds) else None
+    return None
+
+
+def _scan_request_rate(text: str, user_agent: str) -> tuple[int, int] | None:
+    """按行扫出**本仓 UA 对应**的 `Request-rate: requests/seconds`。
+
+    ★ 与 `Crawl-delay` 同一纪律（标准库解析了但只认 `isdigit` 形态）。
+    分组选择顺序与 `_scan_crawl_delay` 一致：先非默认组，再第一个默认组。
+    """
+    groups = _scan_groups(text)
+    if not groups:
+        return None
+    candidates = [item for item in groups if "*" not in item.useragents]
+    defaults = [item for item in groups if "*" in item.useragents]
+    for item in [*candidates, *defaults[:1]]:
+        if not item.applies_to(user_agent):
+            continue
+        if item.rate_text is None:
+            return None
+        match = _REQUEST_RATE_LINE.match(f"request-rate: {item.rate_text}")
+        if match is None:
+            return None
+        requests, seconds = int(match.group(1)), int(match.group(2))
+        if requests <= 0 or seconds <= 0:
+            return None
+        return requests, seconds
+    return None
+
+
+def _scan_sitemaps(text: str) -> tuple[str, ...]:
+    """按行扫出 `Sitemap:` 声明（与 User-agent 分组无关）。
+
+    标准库已经收集了 `parser.sitemaps`；这里再扫一遍是为了兜住它**漏掉的形态**
+    （例如 `Sitemap:` 后带多余空白或注释）。两者在 `_record_sitemaps` 里合并去重。
+    """
+    found: list[str] = []
+    for raw in str(text or "").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        match = _SITEMAP_LINE.match(line)
+        if match is None:
+            continue
+        value = match.group(1).strip()
+        if value and value not in found:
+            found.append(value)
+    return tuple(found)
 
 
 def _parse_crawl_delay_cap(value: Any) -> float | None:
@@ -296,6 +512,23 @@ class AsyncHostRateLimiter:
 class _RobotsCacheEntry:
     expires_at: float
     policy: urllib.robotparser.RobotFileParser | bool
+    #: 上一次成功读取时的 `Last-Modified`（HTTP 日期）。TTL 到期后用它做
+    #: `If-Modified-Since` 重验证（★ 2026-12-05 补：此前固定 TTL、无重验证）。
+    last_modified: str = ""
+    #: 上一次响应的 `ETag`；与 `last_modified` 同为重验证凭据。
+    etag: str = ""
+
+
+@dataclass(slots=True)
+class _RobotsLoad:
+    """一次 `_load` 的结果：策略 + 本次生效的 TTL + 重验证凭据。"""
+
+    policy: urllib.robotparser.RobotFileParser | bool
+    ttl: float
+    last_modified: str = ""
+    etag: str = ""
+    #: 本次是否是 304 重验证（沿用了上一份策略）。
+    revalidated: bool = False
 
 
 class RobotsPolicy:
@@ -305,9 +538,16 @@ class RobotsPolicy:
         *,
         opener: Any | None = None,
         egress: Any | None = None,
+        revalidation_floor: float | None = None,
     ) -> None:
         self.config = config
         http = config.section("http")
+        #: ★ 2026-12-05：`max-age=0` 时重验证的最小间隔（秒）。
+        #: 缺省取模块常量；**可注入**是为测试能钉住"下限生效"与"配置写 0 仍不缓存"
+        #: 两条判据而不必改模块常量。
+        self.revalidation_floor = (
+            _MIN_REVALIDATION_SECONDS if revalidation_floor is None else max(0.0, float(revalidation_floor))
+        )
         self.enabled = bool(http.get("respect_robots", True))
         self.fail_closed = bool(http.get("robots_fail_closed", True))
         self.user_agent = str(http.get("user_agent", "OmniCrawler"))
@@ -329,6 +569,23 @@ class RobotsPolicy:
         self.crawl_delay_clamps: dict[str, tuple[float, float]] = {}
         #: A-P2-7：最近一次 robots 加载失败的分类诊断（类型 / 摘要 / 判定结果），供测试与排障读取。
         self.last_error: dict[str, str | bool] | None = None
+        #: origin → 该站点在 robots.txt 里声明的 `Sitemap:` 地址（**只读缓存，不发请求**）。
+        #:
+        #: ★ 2026-12-05 实测：标准库**已经解析**它（`parser.sitemaps`），全仓零读取 ——
+        #:   只在 robots.txt 里声明 sitemap 的站点（大量中小站、WordPress 默认）
+        #:   **一条 URL 都发现不了**。这里补读取点；是否拿它当发现入口由
+        #:   `sources` 侧决定（见 `GenericSource`），本类不做任何抓取动作。
+        self.sitemaps: dict[str, tuple[str, ...]] = {}
+        #: origin → 站点声明的 `Request-rate: requests/seconds`（原始声明值）。
+        #: 同上：标准库已解析、此前零读取。**只记录与提示**，不单独改变节奏 ——
+        #: 节奏下限由 `Crawl-delay` 与用户 `delay_seconds` 决定（见 `_record_crawl_delay`）。
+        self.request_rates: dict[str, tuple[int, int]] = {}
+        #: origin → 该站点的 AI / 索引声明（`Content-Signal` 等）。**只记录，不拒绝**。
+        #: 判据见 `security/robots_signals.py`：草案字段、用户显式授权在先。
+        self.signals: dict[str, RobotsSignals] = {}
+        #: origin → 上一次 robots.txt 响应给出的缓存有效期来源（诊断用）。
+        #: 值是 `("max-age", 秒)` / `("expires", 秒)` / `("config", 秒)`。
+        self.ttl_sources: dict[str, tuple[str, float]] = {}
 
     def allowed(self, url: str) -> bool:
         if not self.enabled:
@@ -346,9 +603,17 @@ class RobotsPolicy:
                 if entry is not None and entry.expires_at > time.monotonic():
                     policy = entry.policy
                 else:
-                    policy = self._load(origin)
+                    # ★ 2026-12-05：过期条目**不是丢掉重抓**，而是带着上一份的
+                    #   Last-Modified / ETag 去重验证（304 ⇒ 沿用上一份策略）。
+                    loaded = self._load(origin, previous=entry)
+                    policy = loaded.policy
                     with self._lock:
-                        self._cache[origin] = _RobotsCacheEntry(time.monotonic() + self.ttl, policy)
+                        self._cache[origin] = _RobotsCacheEntry(
+                            time.monotonic() + loaded.ttl,
+                            policy,
+                            last_modified=loaded.last_modified,
+                            etag=loaded.etag,
+                        )
                         # A-P3-1：缓存与锁表同步封顶；缓存淘汰后回收对应 origin 锁。
                         _bound_fifo(self._cache, _ROBOTS_CACHE_MAX_ORIGINS)
                         for stale in [key for key in self._origin_locks if key not in self._cache]:
@@ -360,22 +625,42 @@ class RobotsPolicy:
             return policy
         return policy.can_fetch(self.user_agent, url)
 
-    def _load(self, origin: str) -> urllib.robotparser.RobotFileParser | bool:
+    def _load(
+        self,
+        origin: str,
+        *,
+        previous: _RobotsCacheEntry | None = None,
+    ) -> _RobotsLoad:
+        """取一次 robots.txt 并解析；返回**策略 + 本次生效的 TTL + 重验证凭据**。
+
+        ★ 2026-12-05 两处变化：
+
+        1. **TTL 由响应头决定上限**：`Cache-Control: max-age` 与 `Expires` 与
+           `http.robots_cache_ttl_seconds` 取**较小者**。此前是固定 TTL，
+           长跑监控任务会沿用一小时前的 robots。
+        2. **到期重验证**：TTL 到期后带 `If-Modified-Since` / `If-None-Match` 请求；
+           304 时**沿用上一份策略**（不是"失败"，也不是"放行"）。
+        """
         parser = urllib.robotparser.RobotFileParser(f"{origin}/robots.txt")
         parser.set_url(f"{origin}/robots.txt")
         try:
             opener = self._safe_opener()
-            request = urllib.request.Request(
-                f"{origin}/robots.txt",
-                headers={"User-Agent": self.user_agent, "Accept": "text/plain,*/*;q=0.1"},
-            )
+            headers = {"User-Agent": self.user_agent, "Accept": "text/plain,*/*;q=0.1"}
+            if previous is not None:
+                # ★ 只在**有过期条目**时带条件头：没有 previous 就发条件请求是无意义地
+                #   声明"我有一份你没见过的副本"。
+                if previous.last_modified:
+                    headers["If-Modified-Since"] = previous.last_modified
+                if previous.etag:
+                    headers["If-None-Match"] = previous.etag
+            request = urllib.request.Request(f"{origin}/robots.txt", headers=headers)
             if self._egress is None:
                 # P0 fail-closed（优化方案 §14.2）：调用方注入了 opener 却没有接 EgressBroker，
                 # 属于接线缺陷而非网络故障——一律拒绝出网，不受 robots_fail_closed 开关影响。
                 self._record_robots_outcome(
                     origin, "policy", "未接入 EgressBroker：拒绝直连抓取 robots.txt（fail-closed）", False,
                 )
-                return False
+                return _RobotsLoad(False, self.ttl)
             with self._egress.request(
                 request.full_url,
                 purpose="robots",
@@ -383,24 +668,100 @@ class RobotsPolicy:
             ):
                 with opener.open(request, timeout=self.timeout) as response:
                     body = read_bounded(response, self.max_bytes, egress=self._egress, label="robots.txt")
-            parser.parse(body.decode("utf-8", errors="replace").splitlines())
-            self._record_crawl_delay(origin, parser)
-            return parser
+                    response_headers = header_items(getattr(response, "headers", None))
+            text = body.decode("utf-8", errors="replace")
+            parser.parse(text.splitlines())
+            self._record_crawl_delay(origin, parser, text)
+            self._record_sitemaps(origin, parser, text)
+            self._record_request_rate(origin, parser, text)
+            self._record_signals(origin, text, response_headers)
+            self._audit_declarations(origin)
+            ttl, source = self._response_ttl(response_headers)
+            self.ttl_sources[origin] = source
+            _bound_fifo(self.ttl_sources, _ROBOTS_CACHE_MAX_ORIGINS)
+            return _RobotsLoad(
+                parser,
+                ttl,
+                last_modified=_header_value(response_headers, "last-modified"),
+                etag=_header_value(response_headers, "etag"),
+            )
         except urllib.error.HTTPError as exc:
+            if exc.code == 304 and previous is not None:
+                # ★ 304 = "你那份还是新的"。沿用上一份策略与凭据，只刷新 TTL。
+                #   不能落到下面的 4xx/5xx 分支：304 不在 400..499 里，会被算成
+                #   fail_closed 拒绝 —— 那是把"没变"读成"坏了"。
+                ttl, source = self._response_ttl(header_items(getattr(exc, "headers", None)))
+                self.ttl_sources[origin] = source
+                _bound_fifo(self.ttl_sources, _ROBOTS_CACHE_MAX_ORIGINS)
+                LOGGER.info("robots.txt 未变更（HTTP 304），沿用已缓存的策略 [%s]", origin)
+                return _RobotsLoad(
+                    previous.policy, ttl,
+                    last_modified=previous.last_modified, etag=previous.etag, revalidated=True,
+                )
             # 4xx 视为站点未配置 robots（允许）；5xx 按 fail_closed 语义收敛。
             allowed = True if 400 <= exc.code < 500 else not self.fail_closed
             self._record_robots_outcome(origin, "http", f"HTTP {exc.code}", allowed)
-            return allowed
+            return _RobotsLoad(allowed, self.ttl)
         except Exception as exc:
             # A-P2-7：DNS / 超时 / 解析 / 其它分别分类落诊断日志与审计事件；
             # fail_closed 语义保持不变（拒绝或放行只由 self.fail_closed 决定）。
             kind, detail = classify_robots_error(exc)
             allowed = not self.fail_closed
             self._record_robots_outcome(origin, kind, detail, allowed)
-            return allowed
+            return _RobotsLoad(allowed, self.ttl)
+
+    def _response_ttl(self, headers: list[tuple[str, str]]) -> tuple[float, tuple[str, float]]:
+        """本次生效的 TTL（秒）与它的来源。
+
+        判据（★ 2026-12-05）：
+
+        * `Cache-Control: max-age=N` 与 `Expires` 都是**上限**，与
+          `http.robots_cache_ttl_seconds` 取较小者 —— 站点说 60 秒就不许我们缓存一小时；
+        * 认不出的头 / 非数字 / 负数一律**不参与**（不猜一个有效期出来）；
+        * ★ 下限 `_MIN_REVALIDATION_SECONDS`：站点写 `max-age=0` 时若真的每次
+          `allowed()` 都发一次 robots 请求，一个 1000 页的任务会变成 1000 次
+          robots 请求 —— 那是我们自己把对方打疼。下限取 `min(配置 TTL, 5 秒)`，
+          语义是"最多 5 秒的过期窗口"，且**永不超过配置 TTL**（配置写 0 仍然是"不缓存"）。
+        """
+        bounds: list[tuple[str, float]] = []
+        for name, value in headers:
+            header = name.strip().lower()
+            if header == "cache-control":
+                for directive in str(value).split(","):
+                    key, _, raw = directive.partition("=")
+                    if key.strip().lower() != "max-age":
+                        continue
+                    try:
+                        seconds = float(raw.strip().strip('"'))
+                    except ValueError:
+                        continue
+                    if math.isfinite(seconds) and seconds >= 0:
+                        bounds.append(("max-age", seconds))
+            elif header == "expires":
+                parsed = email.utils.parsedate_tz(str(value))
+                if parsed is None:
+                    continue
+                try:
+                    epoch = email.utils.mktime_tz(parsed)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                bounds.append(("expires", max(0.0, epoch - time.time())))
+        ttl, source = self.ttl, ("config", self.ttl)
+        for name, seconds in bounds:
+            if seconds < ttl:
+                ttl, source = seconds, (name, seconds)
+        floor = min(self.ttl, self.revalidation_floor)
+        if ttl < floor:
+            ttl, source = floor, ("floor", floor)
+        return ttl, source
 
     #: 该 origin 声明的 `Crawl-delay`（秒）；没声明或解析不出就**不登记**。
-    def _record_crawl_delay(self, origin: str, parser: urllib.robotparser.RobotFileParser) -> None:
+    def _record_crawl_delay(
+        self,
+        origin: str,
+        parser: urllib.robotparser.RobotFileParser,
+        text: str = "",
+    ) -> None:
         """读 robots 的 `Crawl-delay` 并登记到 `self.crawl_delays`（按 origin 键）。
 
         ## 为什么要读它
@@ -413,7 +774,10 @@ class RobotsPolicy:
         ## 判据
 
         * 只读**本仓 UA 对应的那一条**（`crawl_delay(user_agent)`），不做跨 UA 推断；
-        * 解析不出 / 没声明 ⇒ 返回 `None`（**不猜一个默认值**）；
+        * ★ 2026-12-05：**不依赖** `parser.crawl_delay` 单一来源 —— 标准库对
+          `Crawl-delay: 0.5` 会静默返回 `None`（`isdigit()` 只认整数）。
+          本方法按行扫描（`_scan_crawl_delay`）并与标准库**交叉校验**；
+        * 解析不出 / 没声明 ⇒ 不登记（**不猜一个默认值**）；
         * 上限由 `http.crawl_delay_cap_seconds` 控制（默认 60 秒；`0` 表示不设上限）：
           真实站点的 `Crawl-delay` 偶有写成 3600 的，照抄会让一次采集停摆一小时 ——
           那是"严格到不可用"，与安全无关；
@@ -421,17 +785,41 @@ class RobotsPolicy:
           用户无法解释，维护者也无从判断该调上限还是接受站点就是慢。
         """
         try:
-            value = parser.crawl_delay(self.user_agent)
+            library_value = parser.crawl_delay(self.user_agent)
         except Exception:  # noqa: BLE001 - robots 文件来自不可信站点，解析异常不该中断
-            value = None
-        if value is None:
+            library_value = None
+        # ★ 2026-12-05：标准库把**小数**声明静默丢掉（`isdigit()` 对 `0.5` 为 False），
+        #   所以 `parser.crawl_delay()` 返回 `None` **不等于站点没声明**。
+        #   自己按行扫，两边交叉校验：
+        #   * 标准库有值、我们也扫到 ⇒ 必须一致，不一致打 WARNING（同一份文件两个答案）；
+        #   * 标准库没值、我们扫到小数 ⇒ 记 INFO「标准库丢弃了分数声明，已按 X 秒执行」；
+        #   * 两者都没有 ⇒ 才算"没声明"。
+        scanned = _scan_crawl_delay(text, self.user_agent)
+        library_seconds: float | None = None
+        if library_value is not None:
+            try:
+                library_seconds = float(library_value)
+            except (TypeError, ValueError):
+                library_seconds = None
+        seconds = scanned if scanned is not None else library_seconds
+        if seconds is None:
             self.crawl_delays.pop(origin, None)
+            self.crawl_delay_clamps.pop(origin, None)
             return
-        try:
-            seconds = float(value)
-        except (TypeError, ValueError):
-            self.crawl_delays.pop(origin, None)
-            return
+        if scanned is not None and library_seconds is not None and abs(scanned - library_seconds) > 1e-9:
+            # 同一份 robots.txt 两个答案 ⇒ 说明我们的行扫描或标准库的 UA 匹配有分歧，
+            # 必须让维护者看见，而不是悄悄取其中一个。
+            LOGGER.warning(
+                "robots.txt 的 Crawl-delay 两个读数不一致（按行扫描=%g 秒，标准库=%g 秒）；"
+                "按 %g 秒执行 [%s]",
+                scanned, library_seconds, scanned, origin,
+            )
+        elif scanned is not None and library_seconds is None:
+            LOGGER.info(
+                "robots.txt 声明的分数 Crawl-delay=%g 秒被标准库丢弃（urllib.robotparser 只认整数），"
+                "已按 %g 秒执行 [%s]",
+                scanned, scanned, origin,
+            )
         declared = max(0.0, seconds)
         cap = self.crawl_delay_cap
         effective = declared if cap is None else min(declared, cap)
@@ -448,10 +836,148 @@ class RobotsPolicy:
                 declared, cap, effective, origin,
             )
         else:
+            # ★ 反向判据：**未超上限时不得警告、也不得留钳制记录**。
             self.crawl_delay_clamps.pop(origin, None)
         # 与本类其它表同一纪律：无界字典会成为慢泄漏源（长时间跑多站点的监控任务）。
         _bound_fifo(self.crawl_delays, _ROBOTS_CACHE_MAX_ORIGINS)
         _bound_fifo(self.crawl_delay_clamps, _ROBOTS_CACHE_MAX_ORIGINS)
+
+    def _record_sitemaps(
+        self,
+        origin: str,
+        parser: urllib.robotparser.RobotFileParser,
+        text: str = "",
+    ) -> None:
+        """登记该站点在 robots.txt 里声明的 `Sitemap:` 地址。
+
+        ★ 2026-12-05 实测：标准库**已经解析**它们（`parser.sitemaps`），而全仓
+        `site_maps` 零命中 —— 只在 robots 里声明 sitemap 的站点（大量中小站、
+        WordPress 默认）**一条 URL 都发现不了**。
+
+        判据：
+        * 标准库的 `parser.site_maps()` 与自己的行扫描**合并去重**（两者都认，
+          标准库对 `Sitemap:` 行的处理与 `User-agent` 无关，行扫描兜住它漏掉的形态）；
+        * **只记录**：本方法不发起任何请求、不改抓取范围。
+          是否把它当发现入口由 `sources` 侧决定。
+        """
+        declared: list[str] = []
+        try:
+            for item in parser.site_maps() or ():
+                value = str(item).strip()
+                if value and value not in declared:
+                    declared.append(value)
+        except Exception:  # noqa: BLE001 - robots 来自不可信站点，取不到就只靠行扫描
+            LOGGER.debug("标准库 site_maps() 读取失败，退回按行扫描", exc_info=True)
+        for value in _scan_sitemaps(text):
+            if value not in declared:
+                declared.append(value)
+        if declared:
+            self.sitemaps[origin] = tuple(declared)
+        else:
+            self.sitemaps.pop(origin, None)
+        _bound_fifo(self.sitemaps, _ROBOTS_CACHE_MAX_ORIGINS)
+
+    def _record_request_rate(
+        self,
+        origin: str,
+        parser: urllib.robotparser.RobotFileParser,
+        text: str = "",
+    ) -> None:
+        """登记 `Request-rate: requests/seconds`（标准库已解析、此前零读取）。
+
+        ★ **只记录与提示**：节奏下限仍由 `Crawl-delay` 与用户 `delay_seconds` 决定。
+        `Request-rate` 与 `Crawl-delay` 语义重叠（都是"别太快"），两条同时生效时
+        取哪一条是策略决定 —— 擅自按其中一条改节奏会让"为什么变慢"无法解释。
+
+        ★ 与 `Crawl-delay` 同一纪律：标准库读数与行扫描**交叉校验**，
+        不一致时以行扫描为准并打 WARNING（同一份文件不该有两个答案）。
+        """
+        library_rate: tuple[int, int] | None = None
+        try:
+            declared = parser.request_rate(self.user_agent)
+        except Exception:  # noqa: BLE001 - robots 来自不可信站点，解析异常不该中断
+            declared = None
+        if declared is not None:
+            try:
+                library_rate = (int(declared.requests), int(declared.seconds))
+            except (AttributeError, TypeError, ValueError):
+                library_rate = None
+        scanned = _scan_request_rate(text, self.user_agent)
+        rate = scanned if scanned is not None else library_rate
+        if rate is None or rate[0] <= 0 or rate[1] <= 0:
+            self.request_rates.pop(origin, None)
+            return
+        if scanned is not None and library_rate is not None and scanned != library_rate:
+            LOGGER.warning(
+                "robots.txt 的 Request-rate 两个读数不一致（按行扫描=%d/%d，标准库=%d/%d）；"
+                "记录按行扫描的结果 [%s]",
+                scanned[0], scanned[1], library_rate[0], library_rate[1], origin,
+            )
+        self.request_rates[origin] = rate
+        _bound_fifo(self.request_rates, _ROBOTS_CACHE_MAX_ORIGINS)
+
+    def _record_signals(
+        self,
+        origin: str,
+        text: str,
+        response_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
+        """登记该站点的 AI / 索引声明（**只记录与提示，不自动拒绝**）。
+
+        判据见 `security/robots_signals.py`：`Content-Signal` 不是 IETF 标准、
+        `aipref` 仍是草案，且用户是显式授权方 —— 按草案字段自动拒绝会与授权冲突。
+        但**必须留痕**：不记录等于隐瞒，交付物里的合规叙述就无法覆盖真实行为。
+        """
+        found = signals_from_robots_text(text)
+        if response_headers:
+            # ★ 传**摊平的列表**而不是 dict：同名头可以出现多次
+            #   （`X-Robots-Tag` 就是典型），转 dict 会让后者覆盖前者。
+            found = found.merge(signals_from_headers(response_headers))
+        if found.is_empty:
+            self.signals.pop(origin, None)
+            return
+        self.signals[origin] = found
+        _bound_fifo(self.signals, _ROBOTS_CACHE_MAX_ORIGINS)
+        if found.ai_training_declined():
+            # ★ 这是**提示**，不是拒绝：抓取行为不变，但用户与审计都能看见
+            #   「站点声明过不要用于 AI 训练，而本次采集照常进行」。
+            LOGGER.info(
+                "站点声明拒绝 AI 训练用途（%s）；已记录，本次采集**不因此拒绝** [%s]。"
+                "如需遵守，请在任务侧停止采集该站点。",
+                found.to_dict(), origin,
+            )
+
+    def _audit_declarations(self, origin: str) -> None:
+        """把本次读到的声明写进审计事件（append-only）。
+
+        ★ 判据：声明必须**落审计**，否则「我们看到了」无从核对。
+        写失败**不阻断** robots 判定（与 `_record_robots_outcome` 同一取舍）。
+        """
+        if self._egress is None:
+            return
+        payload: dict[str, Any] = {
+            "origin": origin,
+            "sitemaps": list(self.sitemaps.get(origin, ())),
+            "request_rate": list(self.request_rates[origin]) if origin in self.request_rates else None,
+            "crawl_delay": self.crawl_delays.get(origin),
+            "signals": self.signals[origin].to_dict() if origin in self.signals else None,
+        }
+        # 写入通道两条，取其一（**都不能静默丢弃**，否则"记录了"是假的）：
+        #   1. `EgressBroker.record_robots_declarations(origin, payload)` —— 公开方法，
+        #      归属 `security/egress.py`（**不在本次写作用域内**，待接线）；
+        #   2. 退到 `EgressBroker._audit("robots_declarations", ...)` —— 现有 append-only
+        #      审计漏斗（`test_egress_audit_rotation` 已在用它），事件名与现有
+        #      `robots_issue`（加载失败）区分开，不会污染失败诊断。
+        try:
+            recorder = getattr(self._egress, "record_robots_declarations", None)
+            if callable(recorder):
+                recorder(origin, payload)
+                return
+            audit = getattr(self._egress, "_audit", None)
+            if callable(audit):
+                audit("robots_declarations", url=f"{origin}/robots.txt", **payload)
+        except Exception:  # noqa: BLE001 - 审计写入失败不得反向阻断 robots 判定
+            LOGGER.debug("robots 声明审计事件写入失败", exc_info=True)
 
     def crawl_delay_clamp_for(self, url: str) -> tuple[float, float] | None:
         """该地址所属 origin 是否**被钳制**过；返回 `(站点声明, 生效值)`，未钳制返回 `None`。
@@ -472,6 +998,36 @@ class RobotsPolicy:
         parts = urlsplit(url)
         origin = f"{parts.scheme}://{parts.netloc}"
         return self.crawl_delays.get(origin)
+
+    def sitemaps_for(self, url: str) -> tuple[str, ...]:
+        """该地址所属 origin 在 robots.txt 里声明的 `Sitemap:` 地址。
+
+        ★ 与 `crawl_delay_for` 同一纪律：**只读缓存、不额外发请求**。
+        没声明或 robots 尚未加载 ⇒ 返回**空元组**（不是 `None` ——
+        「没有声明」与「有声明但为空」在调用侧是同一件事，而空元组不会
+        逼调用方写 `or []`）。
+        """
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        return tuple(self.sitemaps.get(origin, ()))
+
+    def request_rate_for(self, url: str) -> tuple[int, int] | None:
+        """该 origin 声明的 `Request-rate: requests/seconds`（未声明返回 `None`）。
+
+        ★ 只读缓存、不额外发请求。**只用于提示与诊断**，不改变抓取节奏。
+        """
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        return self.request_rates.get(origin)
+
+    def signals_for(self, url: str) -> RobotsSignals:
+        """该 origin 的 AI / 索引声明（未读到返回空声明对象）。
+
+        ★ 只读缓存、不额外发请求；返回的是**记录对象**，没有任何放行语义。
+        """
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        return self.signals.get(origin, RobotsSignals())
 
     #: 4xx 的 robots.txt 是**正常情况**（站点没有配 robots），不是"加载失败"。
     #: ★ 2026-11-27 实测：books.toscrape / quotes.toscrape 都返回 404，

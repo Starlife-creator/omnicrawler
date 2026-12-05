@@ -152,6 +152,16 @@ class PluginSubprocessSession:
         #: 子进程内存上限（MB）。由适配器从 ``plugins.subprocess_memory_mb`` 传入；
         #: None ⇒ 不设（保持子进程内默认值 512）。
         self._memory_limit_mb: int | None = None
+        #: ★ 2026-12-05：插件声明依赖的**只读导入根**（由 ``plugin_dep_roots``
+        #: 解析并校验逃逸后交来，适配器经 ``_SubprocessSessionHost`` 注入）。
+        #:
+        #: 为什么是独立通道而不是并进 ``_RUNTIME_READ_ROOTS_ENV``：后者只在
+        #: ``mode == "os"`` 且 linux/darwin 时设置，且同时是 Landlock 的读授权
+        #: 来源；而依赖根必须在**所有平台**上都能让子进程 import —— Windows
+        #: 没有 Landlock，但 ``-I -S`` 导入隔离仍在，插件仍需要这条路径。
+        #:
+        #: 只读不变式：写入根只有 ``_RUNTIME_ROOTS_ENV``，本属性永不出现在那里。
+        self._dependency_roots: tuple[Path, ...] = ()
         self.sandbox_mode = ""
         self.sandbox_reason = ""
         self._owned_temp_root: Path | None = None
@@ -171,8 +181,12 @@ class PluginSubprocessSession:
         # （`_request` 里的自动 start 只在 `_dead` 为假时才走得到。）
         self._dead = False
         # A-P1-2：spawn 前置 OS 沙箱裁决——不可用 fail-closed 拒载，降级档须显式开关，
-        # 逃生开关仅关闭 OS 层并在日志横幅显式告警。实际 Landlock/seccomp/AppContainer/
-        # Job Object/Seatbelt 按平台启动路径安装；Windows AppContainer 仍未接线。
+        # 逃生开关仅关闭 OS 层并在日志横幅显式告警。实际 Landlock/Seatbelt 按平台启动路径安装。
+        #
+        # ★ 2026-12-05：Windows **不再**可能拿到 mode == "os" —— AppContainer 只探测导出、
+        # 未接线，受限令牌/Low IL 零实现，故一律 degraded（须 plugins.allow_degraded_sandbox）
+        # 或 refuse。degraded 在 Windows 上的实际边界 = 子进程 + `-I -S` 导入隔离
+        # + Job Object 内存上限（后者经 OMNICRAWL_PLUGIN_MEMORY_MB，与 mode 无关）。
         # ---- D4.5：宿主磁盘余量（方案 Phase 2a）----
         #
         # 沙箱子进程会写 temp / 工件；磁盘几乎写满时 spawn 一个会话，结果是
@@ -195,6 +209,8 @@ class PluginSubprocessSession:
         if mode == "refuse":
             raise RuntimeError(f"{E_UNSUPPORTED_ENV}: {reason}")
         if mode == "degraded":
+            # ★ 降级档是 WARNING 而不是 info：它意味着**没有 OS 级隔离**，
+            # 而这是用户显式开关换来的（如实告警，不是失败）。
             LOGGER.warning("插件沙箱显式降级档（未达 OS 级隔离）: %s", reason)
         elif mode == "none":
             LOGGER.warning("插件沙箱逃生开关开启，仅保留子进程边界: %s", reason)
@@ -239,6 +255,33 @@ class PluginSubprocessSession:
             from .plugin_subprocess import _MEMORY_LIMIT_ENV
 
             child_env[_MEMORY_LIMIT_ENV] = str(int(self._memory_limit_mb))
+        # ---- 插件声明依赖的只读导入根（2026-12-05）----
+        #
+        # ★ 与 mode 无关：degraded / none 档同样要传。判据是「子进程能不能
+        #   import 到它声明的依赖」，而不是「有没有 OS 沙箱」—— 没有 Landlock
+        #   的平台上，``-I -S`` 导入隔离 + 入口 AST 白名单仍在，但插件仍需要
+        #   这条 sys.path 才能 import 成功。
+        #
+        # ★ 只读：这里**永不**写 ``_RUNTIME_ROOTS_ENV``（那是可写根）。
+        #
+        # ★ 逃逸校验已在 ``plugin_dep_roots`` 完成（``Path.resolve()`` +
+        #   ``is_relative_to``）；这里只做「已解析 + 是目录」的兜底复核，
+        #   不重复实现判据 —— 两份逃逸判据会漂移。
+        if self._dependency_roots:
+            from .plugin_subprocess import _DEP_ROOTS_ENV
+
+            roots = [
+                str(Path(root).resolve())
+                for root in self._dependency_roots
+                if Path(root).is_dir()
+            ]
+            if roots:
+                # ★ ``os`` 在本函数后面的 linux/darwin 分支里被 ``import os``
+                #   重新绑定成局部名（ruff F823）。这里刻意用 ``os.pathsep``
+                #   而不是引入新名字：``os`` 模块在函数顶部已导入，分隔符常量
+                #   与平台无关，用 ``Path.os.pathsep`` 反而更绕。
+                #   为消除 F823，把下面那个 ``import os`` 删掉（顶部已有）。
+                child_env[_DEP_ROOTS_ENV] = os.pathsep.join(roots)
 
         kwargs: dict[str, Any] = dict(
             stdin=subprocess.PIPE,
@@ -250,13 +293,18 @@ class PluginSubprocessSession:
             env=child_env,
         )
         if mode == "os":
+            # ★ 哨兵语义 = 「子进程运行在 OS 沙箱内」（plugin_defense.ALLOWED_CHILD_ENV_KEYS）。
+            #   **degraded / none 一律不设**：在 Windows 降级档上设它等于新造一处
+            #   「声称在 OS 沙箱内」的虚报，而它唯一的读者 _apply_unix_enforcement
+            #   对非 linux/darwin 直接 return —— 写了也没有任何效果。
             kwargs["env"]["OMNICRAWL_PLUGIN_SANDBOX"] = "1"
         if sys.platform == "win32":
             # CREATE_NO_WINDOW（0x08000000，env_checker.py:62 模式）
             kwargs["creationflags"] = 0x08000000
         if mode == "os" and sys.platform in ("linux", "darwin"):
-            import os
-
+            # ★ 2026-12-05：删掉这里的 ``import os`` —— 模块顶部已导入，而本函数
+            #   里新增的依赖根写入（``os.pathsep.join``）在它**之前**执行，
+            #   局部 ``import os`` 会让 ruff 判 F823（局部变量先引用后赋值）。
             from . import plugin_broker
             from .plugin_unix_enforcement import (
                 _RUNTIME_READ_ROOTS_ENV,

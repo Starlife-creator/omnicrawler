@@ -1,5 +1,5 @@
 """抽取与智能采集域：field-suggest / record-actions / api-discover / timeline /
-replay / auto-analyze / c4a-fetch / stealth-fingerprint / visual-select /
+replay / auto-analyze / c4a-fetch / visual-select /
 gen-templates。"""
 
 from __future__ import annotations
@@ -81,10 +81,6 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     c4a.add_argument("--stealth", action="store_true", help="请求 undetected 模式（受控桥接不支持，会报错）")
     c4a.add_argument("--extract", help="CSS 提取 schema JSON 文件")
     c4a.add_argument("-o", "--output", help="输出 JSON 文件路径")
-    # 反检测增强
-    stealth_cmd = sub.add_parser("stealth-fingerprint", help="生成随机浏览器指纹（反检测）")
-    stealth_cmd.add_argument("--count", type=int, default=1, help="生成数量")
-    stealth_cmd.add_argument("--json", action="store_true", help="使用 JSON 输出")
     # Apify 模板生成
     tmpl_gen = sub.add_parser("gen-templates", help="根据 Apify 130+ 平台知识生成站点模板")
     tmpl_gen.add_argument("--list", action="store_true", help="列出所有已知平台")

@@ -236,6 +236,48 @@ def test_deprecated_archives_still_importable() -> None:
 
 
 def test_experimental_components_are_marked() -> None:
-    text = _source_text()
-    assert "实验性" in text  # AIGraphExtractor/ProxyRotator/apply_to_playwright_context 标注存在
-    assert "已废弃" in text  # archives.py deprecated 标注存在
+    """「实验性」标注必须钉在**真实对象**上，不是「整棵树里有这个中文词」。
+
+    ★ 2026-12-05 修：原断言是 `"实验性" in _source_text()`，而注释点名的三个对象
+    （AIGraphExtractor / ProxyRotator / apply_to_playwright_context）里后两个随
+    `fetching/stealth_enhanced.py` 一起归档删除了 —— 断言却**照样绿**，因为
+    `extraction/ai_graph.py` 里的「实验性」还在。字符串存在性代理不了「标注存在」：
+    只要树里任何一处有这个词它就通过。
+
+    现在按 AST 钉真实对象：`AIGraphExtractor` 类必须存在，且它的 docstring 含「实验性」。
+    """
+    ai_graph = SRC / "extraction" / "ai_graph.py"
+    assert ai_graph.is_file(), f"找不到 {ai_graph}"
+    tree = ast.parse(ai_graph.read_text(encoding="utf-8"), filename=str(ai_graph))
+    classes = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+    assert "AIGraphExtractor" in classes, (
+        f"AIGraphExtractor 类不存在了（现有类：{sorted(classes)}）"
+    )
+    docstring = ast.get_docstring(classes["AIGraphExtractor"]) or ""
+    assert "实验性" in docstring, (
+        f"AIGraphExtractor 的 docstring 丢了「实验性」标注：{docstring[:80]!r}"
+    )
+
+
+def test_removed_identity_spoofing_modules_are_gone() -> None:
+    """指纹伪造三件套必须**真的不在树上**（删除是收敛判据，不是可选项）。
+
+    反向断言：这三个模块一旦被加回来，这条必须红。
+    """
+    for relative in (
+        "fetching/stealth_enhanced.py",
+        "fetching/tls_impersonator.py",
+        "fetching/captcha_ocr.py",
+    ):
+        path = SRC / relative
+        assert not path.exists(), (
+            f"{relative} 被加回来了 —— 它属「伪造一个不存在的设备/身份」，"
+            "不是呈现层修正；原文在 旧代码留档/_removed-2026-12-05-identity-spoofing/"
+        )
+
+
+def test_deprecated_archives_marking_is_real() -> None:
+    """archives.py 的「已废弃」标注钉在真实模块上。"""
+    archives = SRC / "fetching" / "archives.py"
+    assert archives.is_file(), f"找不到 {archives}"
+    assert "已废弃" in archives.read_text(encoding="utf-8")

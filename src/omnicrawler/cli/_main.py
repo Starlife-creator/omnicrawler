@@ -76,7 +76,7 @@ USER_COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
                    "schedule", "serve", "workbench", "self-update")),
     ("抽取与字段", ("analyze-archive", "api-discover", "auto-analyze", "c4a-fetch",
                    "field-suggest", "record-actions", "replay", "visual-select",
-                   "stealth-fingerprint", "research-package")),
+                   "research-package")),
     ("PDF 专项", ("pdf", "worker")),
 )
 
@@ -316,8 +316,8 @@ def build_parser() -> argparse.ArgumentParser:
     # **全局 `--json`**：机器可读输出。
     #
     # clig.dev：「Anything that is machine readable should also go to stdout」。
-    # 此前只有 3 个命令各自实现了 `--json`（stealth-fingerprint /
-    # browser-kernels / models），agent 对其它命令只能解析人读文本 ——
+    # 此前只有少数命令各自实现了 `--json`（browser-kernels / models），
+    # agent 对其它命令只能解析人读文本 ——
     # 既脆弱又浪费上下文。
     #
     # ★ 2026-12-01：原文写的是「3/55 个命令」「其它 52 个」。命令数**已经涨到 58**

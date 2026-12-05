@@ -33,7 +33,6 @@ from .browser_launch import (
     launch_playwright_browser,
     resolve_browser_runtime,
 )
-from .stealth_enhanced import StealthLevel
 
 LOGGER = logging.getLogger(__name__)
 
@@ -304,20 +303,31 @@ class PlaywrightPool:
         # 指向两个文件 ⇒ 登录了也白登录）。
         return session_state.session_state_path(self.config, context_key)
 
-    def _stealth_level(self) -> StealthLevel:
-        """读取 browser.stealth_level（B5 接线）。
+    def _presentation_fixes_enabled(self) -> bool:
+        """读取 browser.stealth_level —— **只控制呈现层修正**，不控制任何指纹伪造。
+
+        语义（2026-12-05 收敛）：这个开关的全部作用是「让无头浏览器在页面上
+        呈现为正常有头浏览器」，即注入 vendored 的 `stealth.min.js` 与
+        `navigator.webdriver` 覆盖。它**不**生成随机指纹、不改 Canvas/WebGL/
+        Audio、不伪造 navigator.plugins、不覆盖时区/平台/语言、不做行为模拟。
+
+        `off`（默认）= 不注入任何脚本；`low` / `medium` / `high` = 同一套
+        呈现层修正（三个值等价，保留是为了不破坏既有配置文件）。默认值从
+        `low` 改为 `off`：注入脚本会让「我们是什么」这件事对用户不透明，
+        显式开启才是知情同意。
 
         validate_config 已把非法值判为 error；这里对**运行期**直接构造的
-        配置对象再防御一次：未知值按 low（历史默认行为）并告警，不静默。
+        配置对象再防御一次：未知值按 off（不注入）并告警，不静默注入。
         """
-        raw = str(self.config.section("browser").get("stealth_level", "low")).strip().lower()
-        try:
-            return StealthLevel[raw.upper()]
-        except KeyError:
-            LOGGER.warning(
-                "browser.stealth_level=%r 非法（允许 off/low/medium/high），按 low 处理", raw
-            )
-            return StealthLevel.LOW
+        raw = str(self.config.section("browser").get("stealth_level", "off")).strip().lower()
+        if raw == "off":
+            return False
+        if raw in {"low", "medium", "high"}:
+            return True
+        LOGGER.warning(
+            "browser.stealth_level=%r 非法（允许 off/low/medium/high），按 off 处理（不注入）", raw
+        )
+        return False
 
     def _new_context(self, browser: Any, context_key: str, request: CrawlRequest) -> Any:
         state_path = self._state_path(context_key)
@@ -343,32 +353,25 @@ class PlaywrightPool:
             self.target_policy.require(proxy)
             options["proxy"] = {"server": proxy}
         context = browser.new_context(**options)
-        # -- 反检测增强（B5 接线）：按 browser.stealth_level 分级 --
-        # off=不注入；low=stealth.min.js + webdriver 隐藏（历史默认行为，默认值保持兼容）；
-        # medium/high=叠加 stealth_enhanced 的分级指纹脚本（Canvas/WebGL/AudioContext/时区等）。
-        # ★ UA 不参与指纹随机化：诚实自报铁则不因隐身等级放宽，UA 恒取 http.user_agent。
-        # README 合规边界（不绕过站点安全策略）继续以本实际行为为准评估。
-        level = self._stealth_level()
-        if level is not StealthLevel.OFF:
+        # -- 呈现层修正（2026-12-05 收敛）：只让无头浏览器呈现为正常有头浏览器 --
+        # 注入 vendored stealth.min.js（puppeteer-extra extract-stealth-evasions，MIT）
+        # 与 navigator.webdriver 覆盖。**不做**指纹伪造：没有 Canvas/WebGL/Audio 噪声、
+        # 没有 navigator.plugins 伪造、没有时区/平台/语言/硬件覆盖、没有行为模拟。
+        # ★ UA 恒取 http.user_agent：诚实自报铁则不因这个开关放宽。
+        # 关掉它（browser.stealth_level: off，默认）则一条脚本都不注入。
+        if self._presentation_fixes_enabled():
             stealth_path = Path(__file__).resolve().parent / "stealth.min.js"
             if stealth_path.is_file():
                 try:
                     context.add_init_script(path=str(stealth_path))
                 except Exception as exc:
-                    LOGGER.warning("Stealth script injection failed: %s", exc)
+                    LOGGER.warning("Presentation script injection failed: %s", exc)
             try:
                 context.add_init_script(
                     "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
                 )
             except Exception as exc:
-                LOGGER.warning("Stealth script injection failed: %s", exc)
-            if level.value >= StealthLevel.MEDIUM.value:
-                try:
-                    from .stealth_enhanced import get_stealth_enhancer
-
-                    get_stealth_enhancer().apply_to_playwright_context(context, level=level)
-                except Exception as exc:  # noqa: BLE001 —— 指纹脚本失败不阻断采集
-                    LOGGER.warning("分级指纹脚本注入失败（不阻断采集）：%s", exc)
+                LOGGER.warning("Presentation script injection failed: %s", exc)
         extra_headers = {
             **self.config.section("http").get("headers", {}),
             **self.config.section("source").get("headers", {}),

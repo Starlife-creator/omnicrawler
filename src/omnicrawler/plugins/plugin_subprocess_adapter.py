@@ -26,6 +26,7 @@ from typing import Any
 from ..core.errors import PolicyBlockedError
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessResult
 from .plugin_broker import CapabilityBroker, drive_loop
+from .plugin_broker_contracts import E_CONTRACT
 from .plugin_declarative import validate_view_descriptor
 from .plugin_input_paths import resolve_input_entries
 from .plugin_render import RenderBroker
@@ -62,6 +63,189 @@ _HOST_LIFECYCLE_OPERATION_PREFIXES = ("view.", "resource.")
 
 def _is_host_lifecycle_operation(operation: str) -> bool:
     return operation.startswith(_HOST_LIFECYCLE_OPERATION_PREFIXES)
+
+
+# ============================================================================
+# 宿主操作名清单（唯一真源）
+# ============================================================================
+#
+# ★ 2026-12-05（B2-2）：宿主按 plugin_types 只发**固定**操作名。此前这套清单
+#   只以字面量散落在各 adapter 的 self._host.call("<op>", ...) 里，于是
+#   「宿主会发什么」这件事没有任何可引用、可断言的地方 —— 市场侧门禁因此**无法**
+#   校验「插件的 handle 认不认宿主会发的操作」。
+#
+#   本表把清单显式化，但它**不是第二份手抄**：每一个操作名都必须能在本文件里
+#   找到对应的 _host.call(...) 字面量，由
+#   tests/unit/plugin/test_host_operation_map.py 双向锁死
+#   （表里有而代码里没有 ⇒ 红；代码里有而表里没有 ⇒ 红）。改了 adapter 的调用
+#   就必须改这张表，反之亦然。
+#
+# hook 类型展开成 CONTRACT2_HOOK_EVENTS 里的**每一个**事件：宿主注册 hook
+# 适配器时对全部 10 个事件各注册一次回调（见 plugin_loader），所以一个声明
+# hook 的插件会被发到全部 10 个事件，而不是它感兴趣的那一个。
+HOST_OPERATION_BY_PLUGIN_TYPE: dict[str, tuple[str, ...]] = {
+    "source": ("source.seed",),
+    "fetcher": ("fetcher.fetch",),
+    "processor": ("processor.process",),
+    "parser": ("parser.process",),
+    "extractor": ("extractor.process",),
+    "auth_provider": ("auth.prepare",),
+    "transformer": ("transformer.transform",),
+    "exporter": ("exporter.export",),
+    "hook": tuple(f"hook.{event}" for event in CONTRACT2_HOOK_EVENTS),
+    "resource_provider": ("resource.inventory",),
+    "view": ("view.describe",),
+}
+
+
+# ============================================================================
+# 「插件没有处理这个操作」的判据
+# ============================================================================
+#
+# 宿主对未知操作**不判错**（实测 37 个已发布插件里 24 个的 handle 不认宿主会发的
+# 任何操作名）：插件把操作名原样回显、或返回 {}，宿主一律当成功 ——
+# processor 侧 response.get("records", []) 得空列表、source 侧得**零种子**。
+# 症状是「一条记录都没抽到」「导出器没产出」，看起来像站点没数据，而根因是接线断了。
+#
+# ★ 判据必须**窄**：合法的空结果绝不能被误判成未处理。下面四种形态里只有前三种
+#   是「未处理」，第四种是**合法空结果**：
+#
+#   ① {"operation": <回显的操作名>}      → 未处理（插件原样吐回操作名）。
+#      判据要求该键的**值等于本次调用的操作名**（或为 None/非字符串）：
+#      插件若把 operation 当普通业务字段返回另一个值，不算未处理。
+#   ② {"handled": False}                → 未处理（显式声明）。
+#   ③ {"error": "unsupported_operation"} → 未处理（显式声明）；
+#      另认 {"error": {"code": "unsupported_operation"}}（document-workbench 形态）。
+#   ④ {}（空 dict）                     → 未处理（chronicle-capsule / signal-sieve
+#      的「不认这个操作就 return {}」）。
+#
+#   ✗ {"records": [], "requests": []} 是**合法空结果** —— 页面真的没数据。
+#     只要响应里出现了任何契约载荷键（见 _CONTRACT_PAYLOAD_KEYS），它就**不是**
+#     空 dict，一律按已处理放行 —— 哪怕所有数组都是空的。
+#
+# 为什么不能用「响应里没有 records」当判据：那会把合法空结果全判成未处理。
+# 为什么不能用「响应为空」以外的任何启发式：只有「连一个契约键都没有」才是真空白。
+#
+# ★★ **两条必须显式豁免的通道**（实测，否则会打断正在正常工作的插件）：
+#
+#   (a) ``transformer.transform`` 返回**空对象是契约明文承诺**的「保持原记录」
+#       （docs/PLUGIN_CONTRACT.md:193）。故 transformer 通道**不查空 dict** ——
+#       只有显式声明（回显操作名 / handled:False / unsupported_operation）才算未处理。
+#
+#   (b) ``hook.<event>``：**宿主对全部 10 个事件各注册一次回调**（plugin_loader），
+#       而插件只订阅其中几个。所以「插件不认这个事件」是**正常**的，不是接线错误：
+#       实测 tideprint-gate 在 ``hook.before_fetch`` 里遇到非 GET / 未知 URL 就
+#       ``return {}``（它是「这个事件我不发表意见」，不是「我不认这个操作」）。
+#       因此 hook 通道**只认显式声明**，空 dict 放行。
+#       ⇒ 代价：hook 通道的「回显」形态仍判红（notify-webhook 只认
+#       ``hook.task_finished``，宿主发的 10 个事件全被回显）—— 那正是要暴露的缺口。
+
+#: 响应里出现其中任一键即视为「插件确实处理了这次调用」。
+#:
+#: ★ 这张表只用于**排除**（避免把合法空结果判成未处理），不用于肯定判定 ——
+#:   未处理的判定是「空 dict」或「显式声明未处理」，两者都不依赖本表。
+#:   未列出的键会落到 _looks_unhandled 的 operation / handled / error
+#:   三条显式规则上，规则都没命中且 dict 非空 ⇒ 一律按**已处理**放行（宁可漏判也不误判）。
+_CONTRACT_PAYLOAD_KEYS = frozenset(
+    {
+        # processor / parser / extractor
+        "records",
+        "requests",
+        "artifact_path",
+        # source
+        "file_path",
+        "files",
+        # auth_provider
+        "request",
+        # transformer
+        "record",
+        "data",
+        # exporter
+        "artifact",
+        "summary",
+        "run_id",
+        "format",
+        # view / resource_provider
+        "view",
+        "items",
+        "count",
+        "message",
+        # hook
+        "payload",
+        "fetch_advice",
+        "persistent_change",
+        "status",
+        "scope",
+        "counts",
+        "tracked_urls",
+        # 诊断 / 自检类返回（document-workbench 等）
+        "ok",
+        "problems",
+    }
+)
+
+#: 显式声明「不支持该操作」的错误取值。
+_UNSUPPORTED_OPERATION_MARKERS = frozenset({"unsupported_operation", "unsupported operation"})
+
+#: **空 dict 不算未处理**的通道前缀（见上方 (a) (b) 两条豁免的判据说明）。
+#:
+#: ★ 精确匹配前缀而不是整张操作表：这两条豁免各自有独立的契约理由
+#:   （transformer 的「保持原记录」是文档明文；hook 的「事件订阅是可选的」是
+#:   宿主注册方式决定的），合在一起写成一张「宽松表」会掩盖理由。
+_EMPTY_RESPONSE_ALLOWED_PREFIXES = ("transformer.", "hook.")
+
+
+def _looks_unhandled(operation: str, response: dict[str, Any]) -> bool:
+    """插件这次调用是否**根本没有处理** operation。
+
+    见上方判据说明。四种形态里前三种（回显操作名 / handled: False /
+    unsupported_operation / 空 dict）判为未处理；{"records": [], "requests": []}
+    这类**合法空结果**必须返回 False。
+
+    ``transformer.*`` 与 ``hook.*`` 另有豁免（空 dict 放行）—— 理由见上方
+    (a) (b)，不要在别的通道上顺手放宽。
+
+    本函数只回答「是不是未处理」，**不抛异常** —— 抛由调用方按各自通道的语义决定
+    （source/processor/... 都要抛，但错误信息里要带上各自的操作名）。
+    """
+    if not isinstance(response, dict):  # 协议层已保证是 dict；这里只做防御
+        return False
+    # ② 显式 handled=False
+    if response.get("handled") is False:
+        return True
+    # ③ 显式 unsupported_operation（字符串形态与 {"code": ...} 形态）
+    error = response.get("error")
+    if isinstance(error, str) and error.strip().casefold() in _UNSUPPORTED_OPERATION_MARKERS:
+        return True
+    if isinstance(error, dict):
+        code = error.get("code")
+        if isinstance(code, str) and code.strip().casefold() in _UNSUPPORTED_OPERATION_MARKERS:
+            return True
+    # ① 回显操作名：值必须**就是本次操作名**（None / 非字符串也算回显）
+    if "operation" in response:
+        echoed = response.get("operation")
+        if echoed is None or not isinstance(echoed, str) or echoed == operation:
+            return True
+    # ④ 空 dict（连一个契约键都没有）—— 但 transformer / hook 通道豁免
+    if not response:
+        return not operation.startswith(_EMPTY_RESPONSE_ALLOWED_PREFIXES)
+    # 其余一律按已处理放行（含合法空结果 {"records": [], "requests": []}）
+    return False
+
+
+def _require_handled(operation: str, response: dict[str, Any]) -> dict[str, Any]:
+    """未处理即抛 E_CONTRACT；已处理则原样返回响应。
+
+    ★ 错误信息必须能**直接指导修哪一边**：点明宿主发的操作名、插件实际回了什么形态，
+    以及「manifest 的 plugin_types 与 handle 的分支对不上」这一根因。
+    """
+    if not _looks_unhandled(operation, response):
+        return response
+    raise RuntimeError(
+        f"{E_CONTRACT}: 插件没有处理操作 {operation!r}（响应形态={sorted(response)}）。"
+        "宿主按 manifest 的 plugin_types 发起该操作，而插件的 handle() 没有对应分支 —— "
+        "表现为静默零产出。请让 handle() 认这个操作名，或修正 manifest 的 plugin_types。"
+    )
 
 
 #: 传给插件子进程前必须遮蔽的请求头。
@@ -185,6 +369,7 @@ class _SubprocessSessionHost:
         trace_full: bool = False,
         daily_quota: Any | None = None,
         egress_policy: str = "prompt",
+        dependency_roots: tuple[Path, ...] = (),
     ) -> None:
         self._plugin_root = plugin_root
         self._entry_module = entry_module
@@ -206,6 +391,9 @@ class _SubprocessSessionHost:
         self._trace_full = trace_full
         self._daily_quota = daily_quota
         self._egress_policy = egress_policy
+        #: 依赖根（**只读**）：由 plugin_dep_roots 解析并校验过的绝对目录。
+        #: 只进 Landlock/Seatbelt 的读集合，永不进可写根（_RUNTIME_ROOTS_ENV）。
+        self._dependency_roots = tuple(dependency_roots)
         self._resource_broker = ResourceGrantBroker()
         self._render_broker = RenderBroker()
         self._surface_service: Any | None = None
@@ -243,6 +431,13 @@ class _SubprocessSessionHost:
                 sandbox_escape=bool(plugins_cfg.get("sandbox_escape", False)),
                 allow_degraded_sandbox=bool(plugins_cfg.get("allow_degraded_sandbox", False)),
             )
+            # ★ 依赖根（只读）按**属性注入**而不是构造参数：
+            #   PluginSubprocessSession 的构造签名不在本任务写作用域内，而
+            #   `_memory_limit_mb` 已经是同一形态的先例（宿主在 start() 之前赋值）。
+            #   消费端（把根 append 进 OMNICRAWL_PLUGIN_RUNTIME_READ_ROOTS 并在
+            #   子进程 sys.path.insert）见交付报告的「需要别人配合」一节 ——
+            #   在那一端接线之前，这里只是把已校验的根**如实交付**到会话对象上。
+            self._session._dependency_roots = self._dependency_roots  # noqa: SLF001
             # ★ 2026-11-29：plugins.subprocess_memory_mb（默认 512）此前**零读取点**。
             #   接线后它真的会限制子进程内存 —— Windows 走 Job Object，
             #   Unix 走 resource.setrlimit(RLIMIT_AS)。
@@ -584,7 +779,7 @@ class SubprocessSourceAdapter:
                         payload["file_path"] = file_path
                     if files:
                         payload["files"] = files
-        result = self._host.call("source.seed", payload)
+        result = _require_handled("source.seed", self._host.call("source.seed", payload))
         raw = result.get("requests", [])
         if not isinstance(raw, list):
             return []
@@ -604,7 +799,7 @@ class SubprocessFetcherAdapter:
 
     def fetch(self, request: CrawlRequest) -> FetchResult:
         payload = {"request": request_to_dict(request)}
-        result = self._host.call("fetcher.fetch", payload)
+        result = _require_handled("fetcher.fetch", self._host.call("fetcher.fetch", payload))
         return dict_to_result(result, request)
 
     def close(self) -> None:
@@ -629,9 +824,12 @@ class SubprocessProcessorAdapter:
             self._host._config = config
 
     def process(self, result: FetchResult) -> ProcessResult:
-        response = self._host.call(
+        response = _require_handled(
             self._operation,
-            {"result": result_to_dict(result), "options": self._options},
+            self._host.call(
+                self._operation,
+                {"result": result_to_dict(result), "options": self._options},
+            ),
         )
         raw_records = response.get("records", [])
         raw_requests = response.get("requests", [])
@@ -671,9 +869,12 @@ class SubprocessAuthProviderAdapter:
         request_payload.pop("body_b64", None)
         request_payload["body_bytes"] = len(request.body or b"")
         request_payload["body_sha256"] = hashlib.sha256(request.body or b"").hexdigest()
-        response = self._host.call(
+        response = _require_handled(
             "auth.prepare",
-            {"request": request_payload, "options": self._options},
+            self._host.call(
+                "auth.prepare",
+                {"request": request_payload, "options": self._options},
+            ),
         )
         prepared = response.get("request")
         if prepared is None:
@@ -711,9 +912,12 @@ class SubprocessTransformerAdapter:
             self._host._config = config
 
     def transform(self, record: ExtractedRecord) -> ExtractedRecord | dict[str, Any] | None:
-        response = self._host.call(
+        response = _require_handled(
             "transformer.transform",
-            {"record": record_to_dict(record), "options": self._options},
+            self._host.call(
+                "transformer.transform",
+                {"record": record_to_dict(record), "options": self._options},
+            ),
         )
         transformed = response.get("record")
         if transformed is not None:
@@ -746,9 +950,12 @@ class SubprocessExporterAdapter:
         self._host._state_store = state
         self._host._run_id = run_id
         self._host.invalidate_broker()
-        return self._host.call(
+        return _require_handled(
             "exporter.export",
-            {"run_id": run_id, "options": dict(options or {})},
+            self._host.call(
+                "exporter.export",
+                {"run_id": run_id, "options": dict(options or {})},
+            ),
         )
 
     def close(self) -> None:
@@ -771,9 +978,13 @@ class SubprocessHookAdapter:
             if run_id is not None and str(run_id) != self._host._run_id:
                 self._host._run_id = str(run_id)
                 self._host.invalidate_broker()
-            return self._host.call(
-                f"hook.{event}",
-                {key: _hook_json_value(value) for key, value in context.items()},
+            operation = f"hook.{event}"
+            return _require_handled(
+                operation,
+                self._host.call(
+                    operation,
+                    {key: _hook_json_value(value) for key, value in context.items()},
+                ),
             )
 
         return dispatch
@@ -789,9 +1000,15 @@ class SubprocessResourceProviderAdapter:
         self._host = host
 
     def inventory(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        return self._host.call("resource.inventory", dict(payload or {}))
+        return _require_handled(
+            "resource.inventory", self._host.call("resource.inventory", dict(payload or {}))
+        )
 
     def action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        # ★ **不**判未处理：resource.action 是**按需**操作（用户点了才发），不是
+        #   「声明了 resource_provider 就一定会发」的类型驱动操作。插件对不认识的
+        #   action 返回 {"handled": False} 是**合法**的优雅路径 —— 实测 lumen-drift
+        #   就是这么写的（resource.action 恒返回 handled:False）。
         return self._host.call("resource.action", dict(payload))
 
     def close(self) -> None:
@@ -805,11 +1022,15 @@ class SubprocessViewAdapter:
         self._host = host
 
     def describe(self) -> dict[str, Any]:
-        response = self._host.call("view.describe", {})
+        response = _require_handled("view.describe", self._host.call("view.describe", {}))
         descriptor = response.get("view", response)
         return validate_view_descriptor(descriptor)
 
     def action(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        # ★ **不**判未处理（与 resource.action 同理）：view.action 是**按需**操作，
+        #   由用户在面板上点击触发。插件对不认识的 action 返回 {"handled": False}
+        #   是合法优雅路径（实测 issue-wishlist / lumen-drift 都这么写），GUI 侧
+        #   _dispatch 只在响应带 message 时弹提示，不会因此报错。
         response = self._host.call(
             "view.action",
             {"action": str(action), "payload": dict(payload or {})},

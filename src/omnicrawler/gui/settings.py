@@ -285,49 +285,38 @@ class AppSettings:
     def markdown_export_enabled(self, value: bool) -> None:
         self._set_value("export/markdown_enabled", value)
 
-    # ---- 反检测/隐身 ----
-    @property
-    def stealth_level(self) -> str:
-        return self._value("stealth/level", "medium", str)
-
-    @stealth_level.setter
-    def stealth_level(self, value: str) -> None:
-        self._set_value("stealth/level", value)
-
-    @property
-    def stealth_webdriver_override(self) -> bool:
-        return self._value("stealth/webdriver_override", True, bool)
-
-    @stealth_webdriver_override.setter
-    def stealth_webdriver_override(self, value: bool) -> None:
-        self._set_value("stealth/webdriver_override", value)
-
-    @property
-    def stealth_canvas_noise(self) -> bool:
-        return self._value("stealth/canvas_noise", True, bool)
-
-    @property
-    def stealth_webgl_noise(self) -> bool:
-        return self._value("stealth/webgl_noise", True, bool)
-
-    @property
-    def stealth_plugin_spoof(self) -> bool:
-        return self._value("stealth/plugin_spoof", True, bool)
-
-    @property
-    def stealth_audio_noise(self) -> bool:
-        return self._value("stealth/audio_noise", True, bool)
-
-    @property
-    def stealth_timezone_spoof(self) -> bool:
-        return self._value("stealth/timezone_spoof", True, bool)
-
-    @property
-    def stealth_locale_spoof(self) -> bool:
-        return self._value("stealth/locale_spoof", True, bool)
-
+    # ---- 代理池（凭据密封出口）----
+    #
+    # ★ 2026-12-05：原「反检测/隐身」9 个属性（stealth_level / *_override /
+    # *_noise / *_spoof）**已删除**，连同它们唯一读取点
+    # gui/views/stealth_settings.py（该对话框整体归档）。它们对应的是
+    # 「伪造一个不存在的设备/身份」，不是呈现层修正 —— 删除是收敛判据的要求。
+    # 呈现层修正只由任务配置 browser.stealth_level 控制（见 config_defaults）。
     @property
     def proxy_list(self) -> str:
+        """已存 `secret://settings.proxy_list` 引用的**只读解引用**（无写入方）。
+
+        ★ 2026-12-05 结论（不是待决策）：本属性**保留为只读解引用**，理由与边界如下。
+
+        **删掉它的风险**：用户既有 INI 里可能存着 `secret://settings.proxy_list`
+        （由已归档的 `gui/views/stealth_settings.py` 写入）。属性一旦消失，
+        那个引用串就再也解不回来 —— 用户的代理凭据等于被锁死在凭据库里，
+        而 UI 侧看不到任何提示。这是**不可逆的数据损失**，不能接受。
+
+        **保留它不构成「代理轮换能力仍在」的假象**：代理轮换（`ProxyRotator`、
+        `proxy/strategy`、`proxy/rotate_every_n`）已整体删除，本属性只做
+        「引用 → 明文」的单向还原，**不选代理、不轮换、不写回**。
+        真正的代理配置入口是任务 YAML 的 `http.proxy`（经 NetworkTargetPolicy 校验）。
+
+        **凭据密封的现状（如实记录）**：
+          * 「写入时密封」这一层随对话框一起没了 —— 现在**没有**任何 GUI 入口会
+            把含凭据的代理写进 INI，所以也不存在「GUI 会写明文」的新风险；
+          * 「扫描时告警」这一层仍在 —— `security/security_audit.py` 的
+            `proxy_credentials` 检测会把 YAML 里 `user:pass@host` 形态的代理判为
+            error（实测：明文凭据 `ok=False`，`secret://` 引用与无凭据代理 `ok=True`）。
+          * 因此用户手写 `http.proxy: "http://user:pass@host:8080"` 的后果是：
+            能写进 YAML、能跑、但**导出/扫描时被 audit 拦下**并要求改用 `secret://`。
+        """
         value = self._value("proxy/list", "", str)
         if value and value.startswith("secret://"):
             # S2.2.2 出口解引用：INI 只存引用，此处还原明文；
@@ -339,14 +328,6 @@ class AppSettings:
             except Exception:
                 return ""
         return value
-
-    @property
-    def proxy_strategy(self) -> str:
-        return self._value("proxy/strategy", "weighted", str)
-
-    @property
-    def proxy_rotate_every_n(self) -> int:
-        return self._value("proxy/rotate_every_n", 20, int)
 
     # ---- 变更监控 ----
     @property

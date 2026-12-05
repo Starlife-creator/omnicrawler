@@ -45,10 +45,56 @@ def test_linux_probe_requires_real_abi(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_os_sandbox_enabled_when_probe_ok() -> None:
-    probe = SandboxProbe(True, "appcontainer", "ok")
+    """真正的 OS 沙箱后端（Landlock/Seatbelt）才拿得到 os 档。"""
+    for backend in ("landlock", "seatbelt"):
+        probe = SandboxProbe(True, backend, "ok")
+        mode, reason = sandbox.resolve_sandbox_mode(probe=probe)
+        assert mode == "os", backend
+        assert backend in reason
+
+
+def test_windows_appcontainer_probe_never_reports_os_mode() -> None:
+    """★ 第 41 条核心判据：探测到 AppContainer 导出**不得**再报 os 档。
+
+    修复前这里返回 ("os", "…未接线…") —— mode 声称「OS 沙箱已启用」而 reason
+    说「未接线」，spawn 路径还据此给子进程设 OS 沙箱哨兵并走 info 日志。
+    AppContainer 只做导出探测（无 profile/ACL/回收），受限令牌/Low IL 零实现，
+    所以 Windows 上不存在 os 档。
+
+    反向断言：把 appcontainer 分支改回 return "os" 会让本用例红。
+    """
+    probe = SandboxProbe(True, "appcontainer", "AppContainer API 可用")
     mode, reason = sandbox.resolve_sandbox_mode(probe=probe)
-    assert mode == "os"
-    assert "appcontainer" in reason
+    assert mode == "refuse", "Windows 探测可用不等于 OS 沙箱已启用"
+    assert sandbox.E_UNSUPPORTED_ENV in reason
+    # 必须说清「为什么」而不是「请联系管理员」
+    assert "未接线" in reason
+    assert "AppContainer" in reason
+
+
+def test_windows_refuse_reason_is_actionable() -> None:
+    """拒载文案必须可照抄：给出确切配置键 + 它保留了什么边界。"""
+    probe = SandboxProbe(True, "appcontainer", "AppContainer API 可用")
+    mode, reason = sandbox.resolve_sandbox_mode(probe=probe)
+    assert mode == "refuse"
+    assert "allow_degraded_sandbox" in reason, "必须给出可照抄的配置键"
+    assert "sandbox_escape" in reason, "必须给出另一条出路"
+    assert "-I -S" in reason, "必须说清仍保留的导入隔离"
+    assert "Job Object" in reason, "必须说清仍保留的内存上限"
+    assert "如实降档" in reason, "必须说明这不是新增风险"
+
+
+def test_windows_degraded_requires_explicit_switch() -> None:
+    """显式开关才放行，且降级档文案不得宣称任何 OS 级隔离。"""
+    probe = SandboxProbe(True, "appcontainer", "AppContainer API 可用")
+    mode, reason = sandbox.resolve_sandbox_mode(
+        probe=probe, allow_restricted_token_fallback=True
+    )
+    assert mode == "degraded"
+    assert "未接线" in reason
+    assert "子进程" in reason and "-I -S" in reason and "Job Object" in reason
+    # 零实现的隔离层不许再出现在文案里
+    assert "受限令牌+Low IL 降级档" not in reason
 
 
 def test_degraded_requires_explicit_flag() -> None:
@@ -96,14 +142,18 @@ def test_unsupported_range_flagged() -> None:
 
 @pytest.mark.skipif(sys.platform != "win32", reason="真实 AppContainer 导出只在 Windows 上可探")
 def test_windows_probe_does_not_confuse_availability_with_verified_sandbox() -> None:
-    """能探测 AppContainer API 不等于已具备安全的 Python 运行与回收边界。"""
+    """能探测 AppContainer API 不等于已具备安全的 Python 运行与回收边界。
+
+    探测事实（backend/available）保持不变 —— 那是真的；变的是**裁决**：
+    不再因为探测可用就报 os 档。
+    """
     probe = sandbox.probe_os_sandbox()
     assert probe.backend == "appcontainer", probe.detail
     assert probe.available is True
     mode, reason = sandbox.resolve_sandbox_mode()
-    assert mode == "os"
+    assert mode == "refuse"
     assert "未接线" in reason
-    assert "启用" not in reason
+    assert "OS 沙箱启用" not in reason
 
 
 class _FakeApi:

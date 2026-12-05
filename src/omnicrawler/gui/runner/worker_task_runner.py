@@ -13,6 +13,7 @@ from ..core.run_states import is_terminal, normalize_state
 from ..core.validator import plugin_source_kinds, validate_full_config
 from ..i18n import _
 from .log_parser import LogParser
+from .run_summary import build_run_summary_card, load_pipeline_summary
 
 
 def _derive_worker_command(omnicrawler_path: str) -> list[str] | None:
@@ -58,6 +59,11 @@ class WorkerTaskRunner(QObject):
         self._parser = LogParser(on_progress=self.progress.emit)
         self._log_path: Path | None = None
         self._log_offset = 0
+        #: worker 的 workspace（终态读 pipeline_summary / metrics 用）。
+        self._workspace: Path | None = None
+        #: 终态时算好的摘要卡四行；GUI 侧按需**拉取**（不靠信号推送）——
+        #: 切换项目会重建 runner，connect 上去的槽会随旧 runner 一起失效。
+        self._summary_rows: list[tuple[str, str]] = []
         self._poller = QTimer(self)
         self._poller.setInterval(750)
         self._poller.timeout.connect(self._poll)
@@ -126,8 +132,10 @@ class WorkerTaskRunner(QObject):
         ws = Path(config.workspace)
         if not ws.is_absolute():
             ws = (self._project_root / ws).resolve()
+        self._workspace = ws
         self._log_path = ws / "logs" / "local-worker.log"
         self._log_offset = 0
+        self._parser.reset_stats()
         self._poller.start()
         return True
 
@@ -178,19 +186,59 @@ class WorkerTaskRunner(QObject):
         self._poller.stop()
         return self._backend.close_for_session_edit()
 
+    def _drain_worker_log(self) -> None:
+        """把 worker 真实日志行转发给控制台。
+
+        ★ 2026-12-05：此前这里只 `parse_line(line)` 并**丢弃返回值**，而 `log_line` 的
+        全部 emit 都是宿主自造句 —— 于是 robots 拒绝、字段级选择器失败、
+        crawl-delay 钳制 WARNING 等 worker 真实告警**从不进 GUI**，
+        LogConsole 的 5000 行上限 / 级别过滤 / 搜索高亮 / 脱敏导出对着一条几乎不来的流。
+
+        级别**只用 LogParser 算出的 level**（`log_parser.py` 里已实现显式前缀优先），
+        不在这里二次猜。
+
+        半行安全：用 `readline()` 而不是 `for raw in fh` —— 后者会预读缓冲区，
+        `tell()` 落在读缓冲末尾而不是已处理行的末尾，下一轮就会**丢行**。
+        未以换行结尾的半行（worker 正在写）不消费、不推进 offset。
+        """
+        if self._log_path is None or not self._log_path.is_file():
+            return
+        try:
+            with self._log_path.open("r", encoding="utf-8", errors="replace") as fh:
+                fh.seek(self._log_offset)
+                while True:
+                    start = fh.tell()
+                    raw = fh.readline()
+                    if not raw:
+                        break
+                    if not raw.endswith("\n"):
+                        fh.seek(start)
+                        break
+                    self._log_offset = fh.tell()
+                    line = raw.rstrip("\n").rstrip("\r")
+                    if line:
+                        parsed = self._parser.parse_line(line)
+                        self.log_line.emit(line, parsed["level"])
+        except OSError:
+            pass
+
+    def _emit_run_summary(self) -> None:
+        """终态时读 `output/pipeline_summary.json` 并备好四行摘要卡。
+
+        缺文件 / 坏 JSON **不崩**：`load_pipeline_summary` 返回 None，
+        卡片退回 `LogParser.get_stats()`（这就是它的真实消费方）并如实说明读不到。
+        """
+        summary = load_pipeline_summary(self._workspace)
+        self._summary_rows = build_run_summary_card(summary, log_stats=self._parser.get_stats())
+
+    @property
+    def summary_rows(self) -> list[tuple[str, str]]:
+        """最近一次终态的摘要卡四行 `(文案, 级别)`；未跑过则为空列表。"""
+        return list(self._summary_rows)
+
     def _poll(self) -> None:
         # S3.3.1：增量读取 worker 日志，逐行过 LogParser（命中 PROGRESS 行经 on_progress emit progress）
-        if self._log_path is not None and self._log_path.is_file():
-            try:
-                with self._log_path.open("r", encoding="utf-8", errors="replace") as fh:
-                    fh.seek(self._log_offset)
-                    for raw in fh:
-                        line = raw.rstrip("\n").rstrip("\r")
-                        if line:
-                            self._parser.parse_line(line)
-                    self._log_offset = fh.tell()
-            except OSError:
-                pass
+        self._drain_worker_log()
         try:
             result = self._backend.status()
         except Exception as exc:
@@ -201,7 +249,11 @@ class WorkerTaskRunner(QObject):
         status = str(result.get("status", "running"))
         if is_terminal(status):
             self._poller.stop()
+            # 终态前再收一次尾部日志：worker 写完最后一行到 status 变终态之间有窗口，
+            # 750ms 的轮询可能正好落在中间，漏掉的就是「失败原因」那一行。
+            self._drain_worker_log()
             self._log_path = None  # 任务终态，停止增量读日志
+            self._emit_run_summary()
             coverage = result.get("coverage", {})
             if isinstance(coverage, dict) and coverage.get("observed_traversal") == "partial":
                 self.log_line.emit(_("发现尚未完整：已知遗漏链接 {0}，未完成请求 {1}，历史未解决路径 {2}。请在任务工具中查看发现遗漏清单；全站覆盖仍未知。").format(

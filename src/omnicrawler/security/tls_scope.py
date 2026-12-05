@@ -3,7 +3,7 @@
 ## 为什么需要它
 
 `http.verify_tls` 是一个**全局**开关：`src/omnicrawler/fetching/` 下 6 条路径
-（requests / httpx / Playwright / websockets / tls_impersonator / browser_pool）都读同一个布尔值。
+（requests / httpx / Playwright / websockets / browser_pool）都读同一个布尔值。
 于是「为了访问一台自签证书的内网机器而关掉校验」会**连带把公网目标也降级**——
 用户以为自己只对一台机器放宽，实际是对所有目标放宽。这正是安全项 P2-5 要收紧的点。
 
