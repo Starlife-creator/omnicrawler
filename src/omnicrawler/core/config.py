@@ -976,7 +976,10 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
                 errors.append(f"diagnostics.{key}必须在{minimum}到{maximum}之间")
         except (TypeError, ValueError):
             errors.append(f"diagnostics.{key}必须是整数")
-    record_storage = config.section("storage").get("records", {})
+    storage = config.section("storage")
+    if not isinstance(storage.get("records_fts_enabled", False), bool):
+        errors.append("storage.records_fts_enabled必须是布尔值")
+    record_storage = storage.get("records", {})
     if not isinstance(record_storage, dict):
         errors.append("storage.records必须是YAML对象")
     elif not isinstance(record_storage.get("backends", []), list):

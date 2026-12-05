@@ -163,6 +163,36 @@ omnicrawler cleanup -c configs/project.yaml --apply
 
 在确认重处理窗口结束前不要删除 raw；交付文件、审计库和 SBOM 应按组织保留政策独立备份。
 
+## 记录全文检索
+
+已采集内容不必导出就能检索 —— `omnicrawler search` 走 SQLite 内置 FTS5
+（倒排索引 + BM25 排序 + `snippet()` 高亮），**零新依赖**；GUI「结果与复核」页
+右上角有同样的检索框（回车执行，后台线程，不阻塞界面）。默认关闭。在任务配置中设置
+`storage.records_fts_enabled: true`，运行采集任务或执行一次 `search` 建好索引后，
+即可使用 GUI 检索。关闭配置后再次运行任务会停止更新索引；重新启用时会从现有记录重建。
+
+```powershell
+omnicrawler search -c configs/project.yaml --text "价格表"
+omnicrawler search -c configs/project.yaml --text "关键词" --run-id <run_id> --limit 20
+```
+
+运维需要知道的三件事：
+
+- **索引是自动维护的**：`records` 表上挂三条触发器（插入 / 删除 / 更新），
+  写入记录时同步倒排索引。索引**不复制正文**（外部内容表），只存 trigram，
+  所以体积增长来自索引本身（实测 1 万条记录 +9.4 MB）。
+- **写入变慢是已知代价**：触发器同步有开销。实测插入 1 万条记录，
+  开启 FTS 后 1.22 s、关闭 0.12 s（约 10 倍，绝对增量 0.11 ms/条）；
+  10 万条时 25.8 s / 1.3 s（约 20 倍）。相对网络抓取耗时可忽略，
+  但**批量导入历史数据**时要把它算进去。
+- **检索词至少 3 个字符**：trigram 分词器对更短的查询命中不到任何东西，
+  检索层会**显式拒绝并说明原因**（退出码 2），不会静默返回空结果。
+
+索引与主表的一致性由 `tests/unit/state/test_record_fts_consistency.py` 守卫
+（插入 / 更新 / 删除 / `INSERT OR REPLACE` 后检索结果必须同步）。
+若怀疑索引漂移，可在状态库上执行 `INSERT INTO records_fts(records_fts)
+VALUES('rebuild')` 整体重建。
+
 ## 发布验收
 
 - 全量测试、coverage、ruff、mypy、compileall 全绿。

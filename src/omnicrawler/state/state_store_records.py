@@ -25,6 +25,7 @@ from ..quality.semantic_changes import (
     semantic_hash,
 )
 from .notification_queue import enqueue_event
+from .record_fts import search_records as fts_search
 from .record_notification_policy import evaluate_policy
 
 if TYPE_CHECKING:
@@ -37,6 +38,8 @@ class RecordsMixin:
     # ---- 宿主契约 ----
     conn: sqlite3.Connection
     _lock: Any
+    #: FTS5 是否可用（由 StateStore.__init__ 在建表后置位）。
+    fts_enabled: bool
 
     if TYPE_CHECKING:
         @staticmethod
@@ -190,8 +193,7 @@ class RecordsMixin:
             for index, record in enumerate(records, 1):
                 record_id, stable = storage_identity(run_id, request, record, index, deduplicate_by)
                 sql = "INSERT OR IGNORE" if stable else "INSERT OR REPLACE"
-                before = self.conn.total_changes
-                self.conn.execute(
+                cursor = self.conn.execute(
                     f"""{sql} INTO records(
                         record_id, run_id, request_fingerprint, source_url, record_type,
                         data_json, evidence_json, created_at
@@ -200,7 +202,16 @@ class RecordsMixin:
                      record.source_url, record.record_type, json_text(record.data),
                      json_text(record.evidence), utcnow()),
                 )
-                inserted += self.conn.total_changes - before
+                # ★ B4-1：**不能**再用 `conn.total_changes` 的差值。
+                #
+                # `total_changes` 是**连接级**计数，触发器里的写入也算进去 ——
+                # 加上 FTS5 同步触发器后，一条记录会额外产生若干次变更。
+                # 实测（10 条记录）：`save_records` 返回 **66** 而不是 10，
+                # 直接把「写了多少条」这个对外契约改坏了。
+                #
+                # `cursor.rowcount` 只统计**这条语句本身**影响的主表行数，
+                # 触发器的写入不计入 —— 正是这里要的语义，且不多发一条查询。
+                inserted += cursor.rowcount
         return inserted
 
     def _observation_context(self, run_id: str) -> tuple[str, str]:
@@ -520,3 +531,36 @@ class RecordsMixin:
             self.conn.execute("DELETE FROM record_versions WHERE run_id=?", (run_id,))
         return {"records": int(deleted), "preserved_records": int(record_count - deleted),
                 "quality_stats": int(quality_count)}
+
+    # ---- B4-1：记录全文检索（FTS5）----
+
+    def search_records(
+        self, text: str, *, run_id: str | None = None,
+        limit: int = 50, offset: int = 0,
+    ) -> dict[str, Any]:
+        """对已采集记录做全文检索（BM25 排序 + snippet 高亮）。
+
+        本方法只做两件宿主侧的事：**校验 run_id**（复用 ``_require_run_id`` 的
+        安全字符白名单）与**加锁**。检索语义（查询、排序、分页、短语引用、输入
+        校验）全部在 ``state/record_fts.py`` 的同名函数里 —— GUI 后台 worker 也调
+        那一份，避免 CLI 与 GUI 各写一套 SQL 后悄悄漂移。
+
+        Args:
+            text: 检索词（至少 ``record_fts.FTS_MIN_QUERY_CHARS`` 个字符）。
+            run_id: 只检索某次运行；None 表示全部运行。
+            limit: 单页条数上限。
+            offset: 分页偏移。
+
+        Returns:
+            ``{"query", "run_id", "total", "limit", "offset", "results",
+            "engine"}``。
+
+        Raises:
+            RuntimeError: 当前 SQLite 不支持 FTS5，或未启用全文检索。
+            SearchQueryError: 检索词为空或过短，或 limit / offset 越界。
+        """
+        self._require_run_id(run_id)
+        with self._lock:
+            return fts_search(
+                self.conn, text, run_id=run_id, limit=limit, offset=offset,
+            )

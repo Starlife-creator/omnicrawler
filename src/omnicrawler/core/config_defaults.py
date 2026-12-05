@@ -363,6 +363,7 @@ DEFAULTS: dict[str, Any] = {
         "exporter": "default", "plugin_exporters": [], "ai_act_summary": False,
     },
     "storage": {
+        "records_fts_enabled": False,
         "objects": {"backend": "local", "local_directory": "."},
         "records": {"backends": [], "fail_open": False, "max_errors": 200},
         "retention": {"raw_days": None, "artifacts_days": None, "diagnostics_days": None},

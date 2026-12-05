@@ -1,15 +1,42 @@
 """Menu bar construction delegate."""
 from __future__ import annotations
 
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QMenu
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtWidgets import QMenu, QMessageBox
 
-from ..i18n import _
+from ..i18n import _, get_available_languages, get_current_language
+from ..settings import GUI_LANGUAGE_KEY
 from ._base import _BaseDelegate
 
 
 class MenuBuilder(_BaseDelegate):
     """Builds and manages the main window menu bar."""
+
+    def _add_language_menu(self, settings_menu: QMenu) -> None:
+        mw = self._mw
+        menu = settings_menu.addMenu(_("界面语言 / Language"))
+        assert menu is not None
+        active = get_current_language()
+        selected = mw._settings.value(GUI_LANGUAGE_KEY, active, str)
+        group = QActionGroup(menu)
+        labels = {"zh_CN": "简体中文", "en_US": "English"}
+
+        def select_language(language: str) -> None:
+            window = self._mw
+            window._settings.set_value(GUI_LANGUAGE_KEY, language)
+            if language != active:
+                QMessageBox.information(
+                    window, _("界面语言 / Language"),
+                    _("界面语言将在重启后生效。 / The language will change after restart."),
+                )
+
+        for language in get_available_languages():
+            action = QAction(labels.get(language, language), menu)
+            action.setCheckable(True)
+            action.setChecked(language == selected)
+            action.triggered.connect(lambda _checked=False, code=language: select_language(code))
+            group.addAction(action)
+            menu.addAction(action)
 
     def _inspect_current_site(self) -> None:
         """菜单入口：用当前任务画布里的网址做站点智能识别。
@@ -97,6 +124,7 @@ class MenuBuilder(_BaseDelegate):
         # Settings menu
         settings_menu = menubar.addMenu(_("设置(&S)"))
         assert settings_menu is not None
+        self._add_language_menu(settings_menu)
         recheck_action = QAction(_("重新检测环境"), mw)
         recheck_action.triggered.connect(mw._env_checker.recheck_env)
         settings_menu.addAction(recheck_action)

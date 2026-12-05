@@ -40,6 +40,27 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     export = sub.add_parser("export", help="重新导出数据库结果")
     export.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     export.add_argument("--run-id", help="要导出的运行 id（见 status；缺省导出最近一次）")
+    # ★ B4-1：记录全文检索（FTS5，零新依赖）。
+    #
+    # 放在 export 之后：它是「看结果」这一段里的动作，与 status / export / timeline 同组。
+    #
+    # ★ 不新增 `query` 子命令名：任务描述里提到的 `sdk.query()` 确实**不含**文本检索
+    # （实测返回 `{"run": {...}, "security": ...}`），但本仓的 `query` 语义已经被
+    # SDK 占用为「查最近一次运行的状态与结果」。新建一个同名 CLI 命令会让同一个词
+    # 在 SDK 与 CLI 里指两件事 —— 本仓最在意的就是不为同一契约建立第二份手工真源。
+    # 因此检索叫 `search`，与 SDK `query()` 各管各的、互不覆盖。
+    search = sub.add_parser(
+        "search",
+        help="对已采集记录做全文检索（FTS5 · BM25 排序 · 零新依赖）",
+    )
+    search.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
+    search.add_argument(
+        "--text", "-t", required=True,
+        help="检索词（至少 3 个字符；trigram 分词器按 3 字符滑窗建索引，更短查询命中不到任何记录）",
+    )
+    search.add_argument("--run-id", help="只检索某次运行（见 status 输出）；缺省检索全部运行")
+    search.add_argument("--limit", type=int, default=50, help="单页条数上限（1-1000，默认 50）")
+    search.add_argument("--offset", type=int, default=0, help="分页偏移（默认 0）")
     reprocess = sub.add_parser(
         "reprocess",
         help="Re-run extraction, quality checks and export from raw archives without downloading again",

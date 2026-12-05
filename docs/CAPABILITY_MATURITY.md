@@ -25,6 +25,7 @@
 | SDK run/query 与扩展协议 | Preview | 按弃用期演进；stable 接口按语义化版本维护，删除前至少一个小版本弃用期 |
 | 隔离插件、影子修复、自适应执行 | Preview | 人工批准、权限和边界不可跳过；Linux 在导入前安装 Landlock 文件/网络规则，macOS 经 Seatbelt 启动，已通过真实平台穿透与插件契约 CI。**Windows 没有任何 OS 级隔离**：AppContainer 只做导出探测、未接线（无 profile/ACL/回收），受限令牌/Low IL 零实现，故 `resolve_sandbox_mode` 在 Windows 上一律不再返回 `os` 档。当前 Windows 实际边界 = 子进程 + `-I -S` 导入隔离 + Job Object 内存上限（`plugins.subprocess_memory_mb`），且该降级档须显式开启 `plugins.allow_degraded_sandbox: true`，否则 fail-closed 抛 `E_UNSUPPORTED_ENV`；`sandbox_escape` 仅保留子进程/导入隔离并显式告警 |
 | 远程 Worker/团队编排 | Reserved | 当前版本不提供服务端控制面 |
+| HTML 表格抽取（`extract.mode: table`）的结构保真度 | Preview | **复杂跨页/合并单元格表格不保证结构正确，会被标记为需人工复核**。已做：按最近祖先 `table` 归属行与单元格（嵌套表的行不再算外层表的行）；`thead`/`tbody`/`tfoot` 分组识别；colspan/rowspan 的**列对齐**展开。边界：展开**不做语义还原** —— 被跨列/跨行覆盖的列在数据里留空并标记复核；多行表头只取第一行做列名；`tfoot` 汇总行按数据行导出（不静默丢弃）并标记；单元格内嵌套表格的文本并入该单元格，不拆解。四项链式判据（行数/列数与源一致、表头是否识别、单元格是否为空/跨列、数值列是否可解析为数字）逐项给出判定规则与可读问题文案，任一项不过即 `review_required`；判据只读抽取侧记进 `evidence._table_structure` 的源结构事实，与抽取侧不各写一套「什么算表头」。`extract.mode: auto` 仍不路由到 TableProcessor —— 要抽表格须显式写 `mode: table` |
 | 无头浏览器呈现修正（`browser.stealth_level`） | Preview | **默认 `off`**（不注入任何脚本）。显式设为 `low`/`medium`/`high`（三者等价）时注入 vendored `stealth.min.js` + `navigator.webdriver` 覆盖，让无头浏览器呈现为正常有头浏览器；UA 恒取 `http.user_agent`。边界：**不做指纹伪造**（Canvas/WebGL/Audio 噪声、`navigator.plugins` 伪造、时区/平台/语言/硬件覆盖、行为模拟）、不做代理池轮换、不做 TLS 指纹伪装、不做验证码识别 —— 这些已于 2026-12-05 删除并归档到 `旧代码留档/_removed-2026-12-05-identity-spoofing/`，由 `tools/gates/check_no_identity_spoofing.py` 静态拦截回流 |
 
 > "支持多种网站"表示具有多协议、浏览器回退和模板扩展能力，不表示任何网站都无需配置或授权即可采集。

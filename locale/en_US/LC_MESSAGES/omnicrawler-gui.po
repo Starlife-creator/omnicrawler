@@ -2640,3 +2640,36 @@ msgstr "[missing · manual setup]"
 
 msgid "cookie 数"
 msgstr "cookie count"
+
+msgid "界面语言 / Language"
+msgstr "Language"
+
+msgid "界面语言将在重启后生效。 / The language will change after restart."
+msgstr "The language will change after restart."
+
+msgid "未找到状态库 state.sqlite3；全文检索需要已采集的任务工作区"
+msgstr "The state database was not found. Search needs a workspace with collected records."
+
+msgid "全文检索失败"
+msgstr "Full-text search failed"
+
+msgid "全文检索失败：{0}"
+msgstr "Full-text search failed: {0}"
+
+msgid "全文检索已取消"
+msgstr "Full-text search canceled"
+
+msgid "正在检索「{0}」…"
+msgstr "Searching for “{0}”…"
+
+msgid "全文检索「{0}」：0 条命中"
+msgstr "No matches for “{0}”"
+
+msgid "全文检索「{0}」：{1} 条命中（显示前 {2} 条）"
+msgstr "{1} matches for “{0}” (showing the first {2})"
+
+msgid "未找到包含「{0}」的记录。"
+msgstr "No records contain “{0}”."
+
+msgid "检索结果形态异常"
+msgstr "Unexpected search result format"

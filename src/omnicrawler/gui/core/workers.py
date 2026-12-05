@@ -438,6 +438,69 @@ class JsonlLoadWorker(BackgroundWorker):
         self.finished_loading.emit(records, total)
 
 
+class RecordSearchWorker(BackgroundWorker):
+    """记录全文检索后台任务（B4-1）。
+
+    ``finished_search`` 载荷为 :func:`omnicrawler.state.record_fts.search_records` 的
+    返回值（dict）。
+
+    ★ 这里**不写检索 SQL**：查询、排序、分页、短语引用与输入校验全部委托给
+    ``record_fts.search_records`` —— CLI（经 ``StateStore.search_records``）与 GUI
+    共用同一份实现，两个调用面各写一套 SQL 必然漂移。
+
+    ★ 也**不开 StateStore**：按 C-#13，UI 层直连 ``StateStore`` 的点位是有基线的
+    （``tools/gates/check_gui_state_threading.py``），新增即判红。本 worker 只用
+    ``sqlite3`` 开一个**只读**连接，检索本身不改库。
+    """
+
+    finished_search = Signal(object)
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        text: str,
+        *,
+        run_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._db_path = Path(db_path)
+        self._text = text
+        self._run_id = run_id
+        self._limit = limit
+        self._offset = offset
+
+    def work(self) -> dict[str, Any]:
+        from ...state.record_fts import search_records
+
+        # 只读 URI：检索不改库，也不该因为「看一眼结果」而顺手建表/迁移。
+        connection = sqlite3.connect(
+            self._db_path.resolve().as_uri() + "?mode=ro",
+            uri=True,
+            timeout=5.0,
+            check_same_thread=False,
+        )
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.set_progress_handler(self.isInterruptionRequested, 1000)
+            try:
+                return search_records(
+                    connection, self._text,
+                    run_id=self._run_id, limit=self._limit, offset=self._offset,
+                )
+            except sqlite3.OperationalError:
+                if not self.isInterruptionRequested():
+                    raise
+                return {}
+        finally:
+            connection.close()
+
+    def _emit_result(self, result: Any) -> None:
+        self.finished_search.emit(result)
+
+
 class SqliteQueryWorker(BackgroundWorker):
     """异步 SQLite 查询（``finished_query`` 载荷 ``(column_names, rows)``）。
 

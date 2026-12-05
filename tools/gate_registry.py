@@ -337,7 +337,7 @@ GATES: tuple[Gate, ...] = (
     ),
     Gate(
         name="check_i18n_coverage",
-        args=("tools/i18n/i18n_stats.py", "--check", "--min-coverage", "0.20"),
+        args=("tools/i18n/i18n_stats.py", "--check", "--min-coverage", "0.22", "--max-dynamic", "193"),
         sets=_STATIC,
         description="GUI 翻译覆盖率不得低于阈值（与 CI 同一命令、同一阈值）",
         script="tools/i18n/i18n_stats.py",
@@ -708,6 +708,13 @@ GATES: tuple[Gate, ...] = (
             "零网络、纯 AST。手抄白名单的后果：schema 加字段时不同步，"
             "而报错通常不说是哪个属性。2026-11-22 加 kernel_family 时踩过。"
         ),
+    ),
+    Gate(
+        name="check_schema_drift_coverage",
+        args=("tools/gates/check_schema_drift_coverage.py",),
+        sets=_STATIC,
+        description="校验注册字段契约与语义漂移判据的接线",
+        script="tools/gates/check_schema_drift_coverage.py",
     ),
     Gate(
         name="check_test_platform_defaults",

@@ -44,6 +44,14 @@ python tools/gates/check_agent_surface.py --check    # 校验契约完整性（C
 
 契约里的 `observed_exit_codes` 是从源码静态提取到的**实际**码值；两者冲突时以源码为准，并当作缺陷登记。
 
+全局 `--json` 的错误 envelope 可通过 `error.reason` 分支处理，并读取同对象中的
+`is_retryable` 和 `suggestion`。命令自带 JSON 时，已有字段保留，明确声明的退出原因
+放在顶层 `exit_reason` 对象。原因尚未迁移时，请结合退出码和原始输出判断。
+
+常见稳定原因包括 `policy_blocked`、`budget_exhausted`、`config_invalid`、
+`transient_network`、`component_invalid` 和 `runtime_integrity`。请用
+`is_retryable` 判断是否原样重试，避免用日志关键词分类。
+
 ## 非 TTY 环境下的既定行为
 
 - **插件信任询问**：非 TTY（脚本 / 管道）一律**自动拒绝**（`cli/_handlers.py` 的 `_cli_trust_prompter`）。
@@ -88,6 +96,35 @@ omnicrawler convert --from in.csv --to out.parquet --preset-file my-preset.json
 
 文档族出口：`txt/md/html/docx/pdf/xlsx`（表格与标题层级保留）；图片族：
 `png/jpg/webp/bmp/tiff/gif`（Pillow）。图片只与图片互转，不做图片→表格。
+
+## 记录全文检索（search）
+
+`omnicrawler search` 对**已采集记录**做全文检索：SQLite 内置 FTS5（倒排索引 +
+BM25 排序 + `snippet()` 高亮），**零新依赖**。默认关闭。将任务配置中的
+`storage.records_fts_enabled` 设为 `true`，首次运行任务或调用 `search` 会索引现有记录。
+
+```bash
+omnicrawler search -c task.yaml --text "价格表"
+omnicrawler search -c task.yaml --text "charlie delta" --run-id <run_id> --limit 20 --offset 40
+```
+
+stdout 是纯 JSON：`{"query", "run_id", "total", "limit", "offset", "engine",
+"results": [{"record_id", "run_id", "source_url", "record_type", "data",
+"score", "snippet"}], "workspace", "database"}`。`snippet` 里命中片段用
+`<b>…</b>` 标出。
+
+★ **两条必须知道的边界**：
+
+1. **检索词至少 3 个字符**。分词器是 `trigram`（按 3 字符滑窗建索引，中英文都能
+   子串命中），短于 3 字符的查询**命中不到任何东西**。这不是缺陷而是分词器性质，
+   所以检索层**显式拒绝**并说明原因（退出码 2），而不是悄悄返回空结果 ——
+   后者会让 agent 得出「库里没有这条记录」的错误结论。
+2. **不新增 `query` 子命令**。SDK 的 `omnicrawler.sdk.query()` 查的是「最近一次
+   运行的状态与结果」，不含文本检索；CLI 另起一个同名命令会让同一个词在两个面
+   指两件事。检索因此叫 `search`。
+
+检索词里的 FTS5 运算符（`AND` / `OR` / `NOT` / `:` / `*` / `(` / `)`）一律按**字面量**
+处理（内部包成短语），不会变成语法错误。
 
 ## 边界（如实说明）
 

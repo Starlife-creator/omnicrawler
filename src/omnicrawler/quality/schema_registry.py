@@ -1,4 +1,22 @@
-"""Versioned dataset contracts and pre-run compatibility analysis."""
+"""Versioned dataset contracts and pre-run compatibility analysis.
+
+## 一份契约驱动三处（2026-12-05）
+
+同一个 :class:`FieldContract` 以前只被用来**校验**。现在它同时是三处输出的唯一真源：
+
+1. :func:`contract_json_schema` —— 发给 LLM 的 ``json_schema``；
+2. :func:`inspect_contract_values` / :func:`inspect_target_fields` —— 本地校验
+   （**不依赖 provider**、**不抛异常**，返回缺失项与违规项）；
+3. :func:`export_sql_type` / :func:`export_types_from_rules` —— 导出时的列类型。
+
+三处各自只需要一张「契约类型 → 目标词汇」的**派生表**
+（:data:`JSON_SCHEMA_TYPES` / :data:`EXPORT_SQL_TYPES`），
+**没有任何一处再手写字段名、必填、枚举或范围**。这就是「不为同一契约建立
+第二份手工真源」的落点：改契约 ⇒ 三处同时变。
+
+``validate_target_fields`` 保留抛异常的老语义（严格调用方依赖它），
+但实现改为委托 :func:`inspect_target_fields` —— 判据只有一份。
+"""
 
 from __future__ import annotations
 
@@ -9,6 +27,36 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 Sensitivity = Literal["public", "internal", "sensitive", "personal", "highly_sensitive"]
+
+#: 契约 ``data_type`` → JSON Schema 类型名的**唯一**映射。
+#: 以前这张表写在 ``field_contract_schema`` 的函数体里，而校验侧另有一套
+#: ``if kind in {...}`` 分支 —— 两份表漂移过一次（``enum`` 在校验侧被当字符串、
+#: 在 schema 侧也是字符串，但 ``dict``/``array`` 的别名只在其中一边）。
+JSON_SCHEMA_TYPES: dict[str, str] = {
+    "text": "string", "string": "string", "date": "string", "datetime": "string",
+    "url": "string", "enum": "string", "number": "number", "float": "number", "money": "number",
+    "integer": "integer", "int": "integer", "boolean": "boolean", "bool": "boolean",
+    "list": "array", "array": "array", "object": "object", "dict": "object",
+}
+
+#: 契约 ``data_type`` → 导出列类型（DuckDB 方言）的**唯一**映射。
+#:
+#: **未列出的类型不产生类型意见**（返回 ``None``）——导出器据此退回样本推断。
+#: 这是刻意的：``text`` / ``date`` / ``url`` / ``enum`` / ``list`` / ``object`` 在
+#: 交付里本来就以字符串落地，替它们「声明」VARCHAR 等于用契约去覆盖一个
+#: 没有争议的事实，只会掩盖样本异常。
+EXPORT_SQL_TYPES: dict[str, str] = {
+    "integer": "INTEGER", "int": "INTEGER",
+    "number": "DOUBLE", "float": "DOUBLE", "money": "DOUBLE",
+    "boolean": "BOOLEAN", "bool": "BOOLEAN",
+}
+
+#: 允许出现在导出 DDL 里的类型名白名单。契约来的类型名**同样**要过这道校验 ——
+#: 与列名走 ``_validate_column_names`` 是同一条纪律：声明不能绕过校验。
+ALLOWED_EXPORT_SQL_TYPES: frozenset[str] = frozenset(EXPORT_SQL_TYPES.values()) | {"VARCHAR"}
+
+#: 漂移判据名（与 ``quality.semantic_changes.DRIFT_CHECKS`` 的键一一对应）。
+DRIFT_KINDS: tuple[str, ...] = ("enum_set", "null_rate", "magnitude")
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +78,13 @@ class FieldContract:
     additional_properties: bool = False
     min_length: int | None = None
     max_length: int | None = None
+    #: 是否写进**发给 provider 的 json_schema**。
+    #:
+    #: 存在的原因：本地校验必须容忍历史兼容键（``messages`` / ``nodes`` / ``edges``
+    #: / ``summary``），而请求体必须保持严格（``additionalProperties: false``）。
+    #: 与其为此写第二份契约，不如在**同一份**契约上声明「这一项不外发」——
+    #: 声明本身就是可审的，而不是两份表靠人同步。
+    provider_visible: bool = True
 
     def to_rule(self) -> dict[str, Any]:
         rule = {"type": self.data_type, "required": self.required, "allow_empty": self.allow_empty,
@@ -66,6 +121,25 @@ class ContractImpact:
     historical_reprocess_required: bool
     constraint_changes: tuple[str, ...] = ()
     meaning_changes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationOutcome:
+    """一次本地校验的**全部**结果（不抛异常）。
+
+    * ``missing``：必填但没有有效值的字段；
+    * ``violations``：类型/枚举/范围/长度/未声明键等**硬违规**。
+
+    「不抛」是结构化输出加固的关键：模型输出不合 schema 时调用方要**保留原文
+    并记 review_required**，而不是让异常把整批数据带走。
+    """
+
+    missing: tuple[str, ...] = ()
+    violations: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing and not self.violations
 
 
 def _tightens_rule(before: dict[str, Any], after: dict[str, Any], depth: int = 0) -> bool:
@@ -146,6 +220,9 @@ class SchemaRegistry:
     def get(self, dataset: str, version: str) -> DatasetContract:
         return self._contracts[(dataset, version)]
 
+    def contracts(self) -> tuple[DatasetContract, ...]:
+        return tuple(self._contracts.values())
+
 
 
 def compile_field_contract(name: str, rule: dict[str, Any]) -> FieldContract:
@@ -176,70 +253,110 @@ def compile_field_contract(name: str, rule: dict[str, Any]) -> FieldContract:
                          min_length=rule.get("min_length"), max_length=rule.get("max_length"))
 
 
+def _json_schema_property(contract: FieldContract, *, enforce_required: bool, _depth: int) -> dict[str, Any]:
+    """契约 → JSON Schema 属性项。**这是 schema 侧唯一的实现**。"""
+    if contract.data_type not in JSON_SCHEMA_TYPES:
+        raise ValueError(f"字段 {contract.name} 未知类型: {contract.data_type}")
+    kind = JSON_SCHEMA_TYPES[contract.data_type]
+    nullable = contract.nullable is True or (contract.nullable is None and not contract.required)
+    item: dict[str, Any] = {"type": [kind, "null"] if nullable else kind}
+    if contract.meaning:
+        item["description"] = contract.meaning
+    if contract.data_type == "enum":
+        if not contract.enum:
+            raise ValueError(f"字段 {contract.name} 枚举不能为空")
+        item["enum"] = [*contract.enum, *([None] if nullable else [])]
+    if kind in {"number", "integer"}:
+        for key, bound in (("minimum", contract.minimum), ("maximum", contract.maximum)):
+            if bound is not None:
+                item[key] = bound
+    if kind in {"string", "array", "object"}:
+        suffix = {"string": "Length", "array": "Items", "object": "Properties"}[kind]
+        for prefix, bound in (("min", contract.min_length), ("max", contract.max_length)):
+            if bound is not None:
+                item[prefix + suffix] = bound
+    if kind == "array" and contract.items is not None:
+        child = field_contract_schema({"item": {**contract.items, "required": True}}, _depth=_depth + 1)
+        item["items"] = child["properties"]["item"]
+    if kind == "object":
+        if contract.properties is None:
+            item["additionalProperties"] = True
+        else:
+            children = field_contract_schema(contract.properties, enforce_required=enforce_required, _depth=_depth + 1)
+            item.update(properties=children["properties"], required=children["required"],
+                        additionalProperties=contract.additional_properties)
+    return item
+
+
 def field_contract_schema(
     schema: dict[str, dict[str, Any]], *, enforce_required: bool = True, _depth: int = 0,
 ) -> dict[str, Any]:
     """Compile the same field rules for provider guidance; local validation remains authoritative."""
     if _depth > 20:
         raise ValueError("字段契约超过嵌套深度限制")
-    types = {"text": "string", "string": "string", "date": "string", "datetime": "string",
-             "url": "string", "enum": "string", "number": "number", "float": "number", "money": "number",
-             "integer": "integer", "int": "integer", "boolean": "boolean", "bool": "boolean",
-             "list": "array", "array": "array", "object": "object", "dict": "object"}
     properties: dict[str, Any] = {}
     required = []
     for name, rule in schema.items():
         contract = compile_field_contract(name, rule)
-        if contract.data_type not in types:
-            raise ValueError(f"字段 {name} 未知类型: {contract.data_type}")
-        kind = types[contract.data_type]
-        nullable = contract.nullable is True or (contract.nullable is None and not contract.required)
-        item: dict[str, Any] = {"type": [kind, "null"] if nullable else kind}
-        if contract.meaning:
-            item["description"] = contract.meaning
-        if contract.data_type == "enum":
-            if not contract.enum:
-                raise ValueError(f"字段 {name} 枚举不能为空")
-            item["enum"] = [*contract.enum, *([None] if nullable else [])]
-        if kind in {"number", "integer"}:
-            for key, bound in (("minimum", contract.minimum), ("maximum", contract.maximum)):
-                if bound is not None:
-                    item[key] = bound
-        if kind in {"string", "array", "object"}:
-            suffix = {"string": "Length", "array": "Items", "object": "Properties"}[kind]
-            for prefix, bound in (("min", contract.min_length), ("max", contract.max_length)):
-                if bound is not None:
-                    item[prefix + suffix] = bound
-        if kind == "array" and contract.items is not None:
-            child = field_contract_schema({"item": {**contract.items, "required": True}}, _depth=_depth + 1)
-            item["items"] = child["properties"]["item"]
-        if kind == "object":
-            if contract.properties is None:
-                item["additionalProperties"] = True
-            else:
-                children = field_contract_schema(contract.properties, enforce_required=enforce_required, _depth=_depth + 1)
-                item.update(properties=children["properties"], required=children["required"],
-                            additionalProperties=contract.additional_properties)
-        properties[name] = item
+        properties[name] = _json_schema_property(contract, enforce_required=enforce_required, _depth=_depth)
         if enforce_required and contract.required:
             required.append(name)
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
 
-def validate_target_fields(
-    value: dict[str, Any], schema: dict[str, dict[str, Any]], *, allow_extra: bool = False, _depth: int = 0,
-) -> list[str]:
-    """Validate native JSON types, retaining legacy missing-value defaults.
+def contract_json_schema(contract: DatasetContract, *, enforce_required: bool = True) -> dict[str, Any]:
+    """(a) 发给 LLM 的 ``json_schema`` —— 由注册契约派生，不手写字段。
 
-    Explicit nullable/allow_empty declarations distinguish a valid present value
-    from a missing field. Required fields are assessed again after chunk merging.
+    ``provider_visible=False`` 的字段不外发（本地校验仍然认它们）。
     """
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+    for field in contract.fields:
+        if not field.provider_visible:
+            continue
+        properties[field.name] = _json_schema_property(field, enforce_required=enforce_required, _depth=0)
+        if enforce_required and field.required:
+            required.append(field.name)
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+def _type_matches(kind: str, item: Any) -> bool:
+    if kind in {"number", "float", "money"}:
+        return type(item) in (int, float) and math.isfinite(item)
+    if kind in {"integer", "int"}:
+        return type(item) is int
+    if kind in {"boolean", "bool"}:
+        return type(item) is bool
+    if kind in {"text", "string", "date", "datetime", "url", "enum"}:
+        return isinstance(item, str)
+    if kind in {"list", "array"}:
+        return isinstance(item, list)
+    if kind in {"object", "dict"}:
+        return isinstance(item, dict)
+    raise ValueError(f"未知类型: {kind}")
+
+
+def inspect_target_fields(
+    value: dict[str, Any], schema: dict[str, dict[str, Any]], *, allow_extra: bool = False, _depth: int = 0,
+) -> ValidationOutcome:
+    """本地校验的**唯一实现**：收集全部问题，不抛异常。
+
+    与老 :func:`validate_target_fields` 的差别只有「抛 / 不抛」：遍历顺序、
+    判据与错误文案逐字相同，所以严格调用方拿到的第一个异常与以前一致。
+
+    保留老语义的两点（不要在加固时顺手改掉）：
+
+    * 缺失值按 ``nullable`` / ``allow_empty`` 区分「合法的空」与「缺失」；
+    * 必填字段在分块合并后由调用方再判一次。
+    """
+    missing: list[str] = []
+    violations: list[str] = []
     if not isinstance(value, dict) or _depth > 20:
-        raise ValueError("目标字段必须是有限深度的 JSON 对象")
+        violations.append("目标字段必须是有限深度的 JSON 对象")
+        return ValidationOutcome(tuple(missing), tuple(violations))
     unknown = set(value) - set(schema)
     if unknown and not allow_extra:
-        raise ValueError(f"AI 目标字段未声明: {', '.join(sorted(str(key) for key in unknown))}")
-    missing: list[str] = []
+        violations.append(f"AI 目标字段未声明: {', '.join(sorted(str(key) for key in unknown))}")
     for name, rule in schema.items():
         contract = compile_field_contract(name, rule)
         if name not in value:
@@ -249,7 +366,7 @@ def validate_target_fields(
         item = value[name]
         if item is None:
             if contract.nullable is False:
-                raise ValueError(f"AI 目标字段 {name} 不允许 null")
+                violations.append(f"AI 目标字段 {name} 不允许 null")
             if contract.required and contract.nullable is not True:
                 missing.append(name)
             continue
@@ -258,52 +375,188 @@ def validate_target_fields(
                 missing.append(name)
             continue
         kind = contract.data_type
-        valid = False
-        if kind in {"number", "float", "money"}:
-            valid = type(item) in (int, float) and math.isfinite(item)
-        elif kind in {"integer", "int"}:
-            valid = type(item) is int
-        elif kind in {"boolean", "bool"}:
-            valid = type(item) is bool
-        elif kind in {"text", "string", "date", "datetime", "url", "enum"}:
-            valid = isinstance(item, str)
-        elif kind in {"list", "array"}:
-            valid = isinstance(item, list)
-        elif kind in {"object", "dict"}:
-            valid = isinstance(item, dict)
-        else:
-            raise ValueError(f"AI 目标字段 {name} 未知类型: {kind}")
+        try:
+            valid = _type_matches(kind, item)
+        except ValueError:
+            violations.append(f"AI 目标字段 {name} 未知类型: {kind}")
+            continue
         if not valid:
-            raise ValueError(f"AI 目标字段 {name} 类型错误: 需要 {kind}")
+            violations.append(f"AI 目标字段 {name} 类型错误: 需要 {kind}")
+            continue
         if kind in {"date", "datetime"}:
             try:
                 datetime.fromisoformat(item.replace("Z", "+00:00"))
-            except ValueError as exc:
-                raise ValueError(f"AI 目标字段 {name} 需要 ISO 日期") from exc
+            except ValueError:
+                violations.append(f"AI 目标字段 {name} 需要 ISO 日期")
+                continue
         if kind == "url":
             parsed = urlparse(item)
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                raise ValueError(f"AI 目标字段 {name} 需要 HTTP(S) URL")
+                violations.append(f"AI 目标字段 {name} 需要 HTTP(S) URL")
+                continue
         if kind == "enum" and item not in contract.enum:
-            raise ValueError(f"AI 目标字段 {name} 不在枚举范围")
+            violations.append(f"AI 目标字段 {name} 不在枚举范围")
+            continue
         if type(item) in (int, float):
             if contract.minimum is not None and item < contract.minimum:
-                raise ValueError(f"AI 目标字段 {name} 超出 min 范围")
+                violations.append(f"AI 目标字段 {name} 超出 min 范围")
+                continue
             if contract.maximum is not None and item > contract.maximum:
-                raise ValueError(f"AI 目标字段 {name} 超出 max 范围")
+                violations.append(f"AI 目标字段 {name} 超出 max 范围")
+                continue
         if isinstance(item, (str, list, dict)):
             if contract.min_length is not None and len(item) < contract.min_length:
-                raise ValueError(f"AI 目标字段 {name} 短于最小长度")
+                violations.append(f"AI 目标字段 {name} 短于最小长度")
+                continue
             if contract.max_length is not None and len(item) > contract.max_length:
-                raise ValueError(f"AI 目标字段 {name} 长于最大长度")
+                violations.append(f"AI 目标字段 {name} 长于最大长度")
+                continue
         if isinstance(item, list) and contract.items is not None:
             for index, child in enumerate(item):
                 child_name = f"{name}[{index}]"
                 child_rule = {**contract.items, "required": True}
-                if validate_target_fields({child_name: child}, {child_name: child_rule}, _depth=_depth + 1):
-                    raise ValueError(f"AI 目标字段 {child_name} 缺少有效值")
+                child_outcome = inspect_target_fields({child_name: child}, {child_name: child_rule}, _depth=_depth + 1)
+                if child_outcome.violations:
+                    violations.extend(child_outcome.violations)
+                elif child_outcome.missing:
+                    violations.append(f"AI 目标字段 {child_name} 缺少有效值")
         if isinstance(item, dict) and contract.properties is not None:
-            child_missing = validate_target_fields(item, contract.properties,
-                                                   allow_extra=contract.additional_properties, _depth=_depth + 1)
-            missing.extend(f"{name}.{child}" for child in child_missing)
-    return missing
+            child_outcome = inspect_target_fields(item, contract.properties,
+                                                  allow_extra=contract.additional_properties, _depth=_depth + 1)
+            missing.extend(f"{name}.{child}" for child in child_outcome.missing)
+            violations.extend(child_outcome.violations)
+    return ValidationOutcome(tuple(missing), tuple(violations))
+
+
+def validate_target_fields(
+    value: dict[str, Any], schema: dict[str, dict[str, Any]], *, allow_extra: bool = False, _depth: int = 0,
+) -> list[str]:
+    """严格版本：有任何硬违规即抛 ``ValueError``（第一个违规，顺序与遍历一致）。
+
+    判据与 :func:`inspect_target_fields` **同源**（本函数只做「收集 → 抛第一个」）。
+    结构化输出加固后，AI 提取路径改用不抛的 :func:`inspect_target_fields`；
+    这里保留给仍然要求 fail-closed 的调用方。
+    """
+    outcome = inspect_target_fields(value, schema, allow_extra=allow_extra, _depth=_depth)
+    if outcome.violations:
+        raise ValueError(outcome.violations[0])
+    return list(outcome.missing)
+
+
+def inspect_contract_values(contract: DatasetContract, value: dict[str, Any]) -> ValidationOutcome:
+    """(b) 用注册契约做本地校验（不依赖 provider、不抛异常）。"""
+    schema = {field.name: field.to_rule() for field in contract.fields}
+    return inspect_target_fields(value, schema)
+
+
+def export_sql_type(field: FieldContract) -> str | None:
+    """(c) 契约 → 导出列类型；该类型不产生意见时返回 ``None``。"""
+    return EXPORT_SQL_TYPES.get(field.data_type)
+
+
+def contract_export_types(contract: DatasetContract) -> dict[str, str]:
+    return {field.name: sql for field in contract.fields if (sql := export_sql_type(field)) is not None}
+
+
+def export_types_from_rules(rules: dict[str, Any] | None) -> dict[str, str]:
+    """从 ``extract.fields`` 规则派生导出类型意见。
+
+    ★ **只收显式声明了 ``type`` 的字段**。理由：``compile_field_contract`` 对缺省
+    ``type`` 取 ``"text"``，若把缺省也当成声明，导出器会把大量「配置没写类型、
+    数据其实是整数」的列从 INTEGER 改成 VARCHAR —— 那是引入契约造成的**行为回归**，
+    不是加固。规则编译失败（脏配置）同样不给意见，让导出走原路径。
+    """
+    declared: dict[str, str] = {}
+    for name, rule in (rules or {}).items():
+        if not isinstance(rule, dict) or "type" not in rule:
+            continue
+        try:
+            contract = compile_field_contract(str(name), rule)
+        except ValueError:
+            continue
+        sql = export_sql_type(contract)
+        if sql is not None:
+            declared[str(name)] = sql
+    return declared
+
+
+def contract_from_field_rules(dataset: str, rules: dict[str, Any] | None, *, version: str = "1") -> DatasetContract:
+    """把 ``extract.fields`` 规则编译成一份契约；脏规则跳过（不抛）。"""
+    fields: list[FieldContract] = []
+    for name, rule in (rules or {}).items():
+        if not isinstance(rule, dict):
+            continue
+        try:
+            fields.append(compile_field_contract(str(name), rule))
+        except ValueError:
+            continue
+    return DatasetContract(dataset, version, tuple(fields))
+
+
+def contract_drift_kinds(contract: DatasetContract) -> tuple[str, ...]:
+    """这份契约挂哪些漂移判据 —— **由字段类型派生**，不手写第二张表。
+
+    门禁 ``check_schema_drift_coverage`` 要求每个注册契约至少得到一条判据，
+    防「契约存在但从不检查」。
+    """
+    kinds: list[str] = []
+    if any(field.data_type == "enum" or field.enum for field in contract.fields):
+        kinds.append("enum_set")
+    # 可空 / 非必填 ⇒ 空值率有意义；全字段「必填且明确不可空」时该判据无对象可查。
+    if any(field.nullable is not False or not field.required for field in contract.fields):
+        kinds.append("null_rate")
+    if any(field.data_type in {"number", "float", "money", "integer", "int"} for field in contract.fields):
+        kinds.append("magnitude")
+    return tuple(kind for kind in DRIFT_KINDS if kind in kinds)
+
+
+# ── 生产注册表：AI 结构化输出的三份契约（唯一真源）────────────────────────
+
+#: ``extraction/ai_graph`` 每个分块的响应外壳。
+#:
+#: ``messages`` / ``nodes`` / ``edges`` / ``summary`` 是历史兼容键：本地校验**认**
+#: 它们（老响应仍能过），但 ``provider_visible=False`` ⇒ 不进请求体的 json_schema，
+#: 请求保持 ``additionalProperties: false`` 的严格形态。
+AI_EXTRACTION_RESPONSE = DatasetContract(
+    "ai_extraction_response", "1", (
+        FieldContract("fields", "object", "模型提取的字段值映射", required=True),
+        FieldContract("confidence", "number", "模型自报置信度（0 到 1）",
+                      minimum=0.0, maximum=1.0, nullable=False),
+        FieldContract("evidence", "object", "逐字段原文证据", required=True),
+        FieldContract("messages", "list", "历史兼容：图节点消息", provider_visible=False),
+        FieldContract("nodes", "list", "历史兼容：图节点", provider_visible=False),
+        FieldContract("edges", "list", "历史兼容：图边", provider_visible=False),
+        FieldContract("summary", "text", "历史兼容：摘要", provider_visible=False),
+    ),
+)
+
+#: 单个字段的原文证据。
+AI_EVIDENCE_TRACE = DatasetContract(
+    "ai_evidence_trace", "1", (
+        FieldContract("quote", "text", "Exact source text containing the extracted value",
+                      required=True, min_length=1),
+        FieldContract("raw_value", "text", "模型给出的原始值", nullable=True),
+    ),
+)
+
+#: ``extraction/adaptive_extractor`` 的选择器候选。
+SELECTOR_CANDIDATE = DatasetContract(
+    "selector_candidate", "1", (
+        FieldContract("rule_type", "enum", "选择器类型", required=True, enum=("css", "xpath")),
+        FieldContract("selector", "text", "候选选择器", required=True),
+    ),
+)
+
+#: 生产里真实注册的契约。门禁读它，判「契约存在但从不检查」。
+PRODUCTION_CONTRACTS: tuple[DatasetContract, ...] = (
+    AI_EXTRACTION_RESPONSE,
+    AI_EVIDENCE_TRACE,
+    SELECTOR_CANDIDATE,
+)
+
+
+def production_registry() -> SchemaRegistry:
+    registry = SchemaRegistry()
+    for contract in PRODUCTION_CONTRACTS:
+        registry.register(contract)
+    return registry

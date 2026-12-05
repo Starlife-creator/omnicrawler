@@ -13,8 +13,8 @@ Usage::
 
 from __future__ import annotations
 
+import argparse
 import ast
-from datetime import datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -85,16 +85,15 @@ def generate_pot(output: Path) -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     with open(output, "w", encoding="utf-8") as f:
         f.write("# OmniCrawler GUI translation template\n")
-        f.write(f"# Generated: {datetime.now().isoformat()}\n")
         f.write("#\n")
         f.write('msgid ""\n')
         f.write('msgstr ""\n')
         f.write('"Content-Type: text/plain; charset=UTF-8\\n"\n\n')
 
-        for msgid in sorted(seen, key=str.casefold):
+        for msgid in sorted(seen, key=lambda text: (text.casefold(), text)):
             locations = seen[msgid]
             for loc_file, loc_line in locations[:3]:
-                rel = loc_file.relative_to(PROJECT_ROOT)
+                rel = loc_file.relative_to(PROJECT_ROOT).as_posix()
                 f.write(f"#: {rel}:{loc_line}\n")
             f.write(f'msgid "{_escape_msgid(msgid)}"\n')
             f.write('msgstr ""\n\n')
@@ -102,7 +101,28 @@ def generate_pot(output: Path) -> int:
     return len(seen)
 
 
+def dynamic_message_locations(root: Path) -> list[tuple[Path, int]]:
+    """List f-strings gettext receives after interpolation, so they can be migrated."""
+    locations = []
+    for path in _iter_py_files(root):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or _get_func_name(node.func) not in ("_", "ngettext"):
+                continue
+            arguments = node.args[:2] if _get_func_name(node.func) == "ngettext" else node.args[:1]
+            if any(isinstance(argument, ast.JoinedStr) for argument in arguments):
+                locations.append((path, node.lineno))
+    return sorted(locations)
+
+
 if __name__ == "__main__":
-    pot_path = LOCALE_DIR / "omnicrawler-gui.pot"
-    count = generate_pot(pot_path)
-    print(f"Extracted {count} unique strings -> {pot_path}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list-dynamic", action="store_true", help="List f-strings that need static gettext keys")
+    args = parser.parse_args()
+    if args.list_dynamic:
+        for filepath, line in dynamic_message_locations(GUI_DIR):
+            print(f"{filepath.relative_to(PROJECT_ROOT).as_posix()}:{line}")
+    else:
+        pot_path = LOCALE_DIR / "omnicrawler-gui.pot"
+        count = generate_pot(pot_path)
+        print(f"Extracted {count} unique strings -> {pot_path}")

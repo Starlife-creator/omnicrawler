@@ -97,6 +97,11 @@ class _ComponentWorker(BackgroundWorker):
 
             return aggregate_market_catalogs(**self._arguments)
 
+        if self._operation == "market_install":
+            from ...services.component_install import install_catalog_recipe
+
+            return install_catalog_recipe(**self._arguments)
+
         from ...services.component_tools import execute
 
         return execute(self._operation, self._arguments)
@@ -120,6 +125,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         base: Path | None = None,
         trust_source: str = "",
         app_config: Any = None,
+        bundled_catalog_dir: str = "",
     ) -> None:
         super().__init__(parent)
         self.setAccessibleName(_("组件管理"))
@@ -134,6 +140,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         self._trust_source = str(trust_source or "")
         # 多源聚合需要 AppConfig 才能读到用户配置的市场源列表。
         self._app_config = app_config
+        self._bundled_catalog_dir = bundled_catalog_dir
         self._entries: list[Any] = []
         #: 已安装组件：name -> info（供列表打 ✓ 与卸载判据）。
         self._installed: dict[str, dict[str, Any]] = {}
@@ -367,14 +374,19 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         if self._worker is not None and self._worker.isRunning():
             return
         self._market_status.setText(_("正在拉取市场目录…"))
+        fallback = None
+        if self._base is not None:
+            bundled = self._base / self._bundled_catalog_dir if self._bundled_catalog_dir else None
+            fallback = (
+                bundled if bundled is not None and bundled.is_dir()
+                else self._base.parent / "OmniCrawler-market"
+            )
         worker = _ComponentWorker(
             "catalog",
             {
                 "config": self._app_config,
                 "trust_source": self._trust_source,
-                "local_fallback": (
-                    self._base.parent / "OmniCrawler-market" if self._base else None
-                ),
+                "local_fallback": fallback,
                 "egress": _market_egress(self._base),
             },
             parent=self,
@@ -605,36 +617,13 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             QMessageBox.warning(self, _("无法安装"), _("缺少项目根目录，无法定位 recipe。"))
             return
 
-        recipe_path = self._base.parent / "OmniCrawler-market" / recipe_rel
-        if not recipe_path.is_file():
-            QMessageBox.warning(
-                self, _("无法安装"), _("找不到本地 recipe 文件：{p}").format(p=recipe_path)
-            )
-            return
-
-        from ...services.component_install import RecipeInstallError, install_recipe_file
-
-        self._market_status.setText(_("正在从上游下载并装配…"))
-        try:
-            summary = install_recipe_file(
-                recipe_path,
-                self._base / "components",
-                egress=_market_egress(self._base),
-            )
-        except RecipeInstallError as exc:
-            self._market_status.setText(_("安装失败：") + str(exc))
-            QMessageBox.warning(self, _("安装失败"), str(exc))
-            return
-        except Exception as exc:  # noqa: BLE001
-            self._market_status.setText(_("安装失败：") + str(exc))
-            QMessageBox.warning(self, _("安装失败"), str(exc))
-            return
-
-        self._market_status.setText(
-            _("已安装：{path}").format(path=summary.get("path", "?"))
-        )
-        self.refresh()
-
+        self._run_worker("market_install", {
+            "source": entry.source,
+            "recipe_file": recipe_rel,
+            "expected_digest": entry.recipe_digest,
+            "component_root": self._base / "components",
+            "egress": _market_egress(self._base),
+        })
 
     def _set_write_enabled(self, _enabled: bool = True) -> None:
         """按**当前真实前置条件**刷新按钮可用性。
@@ -758,6 +747,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             )
             self._details.setPlainText(_describe(result.get("component") or {}))
             self._set_write_enabled(True)
+        elif operation == "market_install":
+            self._market_status.setText(_("已安装：{path}").format(path=result.get("path", "?")))
         elif operation == "import":
             self._status.setText(_("已安装组件：{0}").format(
                 (result.get("component") or {}).get("name", "")))

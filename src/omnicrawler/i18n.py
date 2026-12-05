@@ -86,14 +86,12 @@ def get_current_language() -> str:
 
 
 def get_available_languages() -> list[str]:
-    if _localedir is None:
-        return [_current_language]
-    languages = [_current_language]
-    if _localedir.is_dir():
+    languages = {"zh_CN"}
+    if _localedir is not None and _localedir.is_dir():
         for entry in _localedir.iterdir():
-            if entry.is_dir() and (entry / "LC_MESSAGES").is_dir():
-                languages.append(entry.name)
-    return list(dict.fromkeys(languages))
+            if (entry / "LC_MESSAGES" / f"{DOMAIN}.mo").is_file():
+                languages.add(entry.name)
+    return sorted(languages)
 
 
 set_language(os.environ.get("OMNICRAWL_LANG", "zh_CN"))

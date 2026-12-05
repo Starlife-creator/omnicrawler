@@ -74,6 +74,7 @@ def execute(
             return {
                 "status": "failed",
                 "exit_code": 1,
+                "failure_reason": "config_invalid",
                 "records": 0,
                 "errors": len(hits),
                 "processed": 0,
@@ -119,6 +120,13 @@ def execute(
         result["warnings"] = _warnings
         for _warning in _warnings:
             print(f"⚠ {_warning}", file=sys.stderr)
+
+    if result["exit_code"]:
+        frontier = result.get("frontier")
+        if status == "cancelled":
+            result["failure_reason"] = "cancelled"
+        elif isinstance(frontier, dict) and frontier.get("blocked") and not result.get("processed"):
+            result["failure_reason"] = "policy_blocked"
 
     _print_summary(result)
     if result["effective_records"] == 0:

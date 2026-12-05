@@ -110,10 +110,13 @@ class ComponentManager:
                 if runtime.get("protocol") != "ocr-file-v1":
                     raise ValueError("不支持的组件运行协议")
                 declared_engine = str(runtime.get("engine", "")).strip().lower()
-                if declared_engine not in _registered_engines():
+                from .ocr_engines import component_engine_names
+
+                known_engines = component_engine_names()
+                if declared_engine not in known_engines:
                     raise ValueError(
                         f"组件声明的引擎 {declared_engine!r} 未注册；"
-                        f"当前已注册: {', '.join(_registered_engines())}"
+                        f"当前已注册: {', '.join(known_engines)}"
                     )
                 entrypoint = str(runtime.get("entrypoint", ""))
                 _safe_component_path(entrypoint)
@@ -392,24 +395,6 @@ class ComponentManager:
 
     def _public_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
         return {**entry, "path": str(self._entry_path(entry))}
-
-def _registered_engines() -> list[str]:
-    """已注册的 OCR 引擎名（第 1 批精简后：**同包内**直接依赖）。
-
-    此前这里是 `from ..pdfx.ocr_engines import ...`——支柱②的组件管理器
-    反向依赖文档子系统。注册表已上提到 `services/ocr_engines.py`，
-    语义与依赖方向都归位。
-
-    **惰性导入**保留：组件管理器在"只列出已安装组件"这类只读路径上
-    不该为此付出导入成本。
-    """
-    try:
-        from .ocr_engines import engine_names_or_builtin
-
-        return engine_names_or_builtin()
-    except Exception:  # noqa: BLE001 - 只读路径不得因导入失败而崩
-        return ["paddle", "tesseract"]
-
 
 def _safe_component_path(value: str) -> PurePosixPath:
     path = PurePosixPath(value)

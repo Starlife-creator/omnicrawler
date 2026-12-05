@@ -14,6 +14,7 @@ from ..quality.artifact_integrity import verify_artifacts
 from ..quality.error_center import build_error_center
 from ..quality.output_metrics import record_quality_counts
 from ..quality.quality_report import build_quality_report
+from ..quality.schema_registry import ALLOWED_EXPORT_SQL_TYPES, export_types_from_rules
 from ..security.paths import require_workspace_path
 from ..security.redaction import redact_log_text
 from ..state import StateStore
@@ -41,7 +42,7 @@ def _validate_column_names(columns: list[str]) -> list[str]:
         ValueError: If any column name contains characters outside the safe set.
     """
     for name in columns:
-        if not _VALID_COLUMN_RE.match(name):
+        if not _VALID_COLUMN_RE.fullmatch(name):
             raise ValueError(
                 f"Invalid DuckDB column name: {name!r}. "
                 f"Only alphanumeric characters and underscores are allowed "
@@ -50,8 +51,26 @@ def _validate_column_names(columns: list[str]) -> list[str]:
     return columns
 
 
-def _infer_column_type(name: str, records: list[dict[str, Any]]) -> str:
-    """S3.4.1 ③：按样例推断 DuckDB 列类型（不全 VARCHAR）。"""
+def _infer_column_type(
+    name: str, records: list[dict[str, Any]], declared: str | None = None,
+) -> str:
+    """确定 DuckDB 列类型。契约优先，有实际样本且类型冲突时告警。
+
+    INTEGER 样本能由 DOUBLE 表示时按同一数值类型处理。未声明时沿用样本推断。
+    声明的类型必须在 DDL 白名单内，调用方仍须先校验列名。
+    """
+    if declared is not None and declared not in ALLOWED_EXPORT_SQL_TYPES:
+        raise ValueError(f"Invalid DuckDB column type: {declared!r}")
+    inferred = _infer_sample_column_type(name, records)
+    if declared is None:
+        return inferred
+    numeric_widening = inferred == "INTEGER" and declared == "DOUBLE"
+    if inferred != declared and not numeric_widening and any(row.get(name) is not None for row in records):
+        LOGGER.warning("DuckDB 列 %s 的样本类型 %s 与契约 %s 不一致，采用契约", name, inferred, declared)
+    return declared
+
+
+def _infer_sample_column_type(name: str, records: list[dict[str, Any]]) -> str:
     kinds: set[str] = set()
     for row in records:
         value = row.get(name)
@@ -540,14 +559,18 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         else:
             path = output / "analytics.duckdb"
             columns = _validate_column_names(headers or ["record_id"])
-            # S3.4.1 ③：按样例推断类型（INTEGER/DOUBLE/BOOLEAN/VARCHAR），不全 VARCHAR
+            rules = config.section("extract").get("fields")
+            declared_types = export_types_from_rules(rules if isinstance(rules, dict) else None)
+            for base_column in ("record_id", "source_url", "record_type", "created_at"):
+                declared_types.pop(base_column, None)
             typed = ", ".join(
-                f'"{name.replace(chr(34), chr(34) * 2)}" {_infer_column_type(name, records)}'
+                f'"{name}" {_infer_column_type(name, records, declared_types.get(name))}'
                 for name in columns
             )
             placeholders = ", ".join("?" for _ in columns)
             connection = duckdb.connect(str(path))
             try:
+                connection.begin()
                 connection.execute("DROP TABLE IF EXISTS records")
                 connection.execute(f"CREATE TABLE records ({typed})")
                 if records:
@@ -556,9 +579,19 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                         f"INSERT INTO records VALUES ({placeholders})",
                         [[row.get(key) for key in columns] for row in records],
                     )
+                connection.commit()
+            except duckdb.ConversionException:
+                connection.rollback()
+                if not declared_types.keys() & set(columns):
+                    raise
+                optional_warnings.append(
+                    "DuckDB 未更新：部分数据无法转换为契约声明的列类型。"
+                    "请查看日志中的类型冲突，并核对原始记录与字段契约。"
+                )
+            else:
+                files["duckdb"] = str(path)
             finally:
                 connection.close()
-            files["duckdb"] = str(path)
 
     # 复用本函数已解析好的 evidence —— 否则 build_quality_report 会再 SELECT
     # 一遍 records 并再 json.loads 一遍（2 万条实测多付 1 次读库 + 1 次解析）。

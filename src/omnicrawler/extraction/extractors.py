@@ -835,6 +835,260 @@ class TextProcessor:
         )])
 
 
+#: 网格展开的列数上限 —— 防御病态 colspan（`colspan="100000"` 会把一行展开成
+#: 十万列，占内存且下游无法消费）。超出即截断并记一条 shape 问题，而不是静默
+#: 产出一条超宽行。
+_MAX_TABLE_COLUMNS = 512
+
+#: 表体分组标签（`thead` / `tbody` / `tfoot`）。
+_ROW_GROUPS = frozenset({"thead", "tbody", "tfoot"})
+
+
+def _tag_name(node: Any) -> str:
+    """节点标签名（bs4 用 ``.name``，内置 mini 树用 ``.tag``）。"""
+    name = getattr(node, "name", None)
+    if isinstance(name, str):
+        return name.lower()
+    tag = getattr(node, "tag", None)
+    return tag.lower() if isinstance(tag, str) else ""
+
+
+def _parent(node: Any) -> Any:
+    return getattr(node, "parent", None)
+
+
+def _nearest_ancestor(node: Any, tag: str) -> Any:
+    current = _parent(node)
+    while current is not None:
+        if _tag_name(current) == tag:
+            return current
+        current = _parent(current)
+    return None
+
+
+def _own_rows(table: Any) -> list[Any]:
+    """本表**自己**的 ``tr``。
+
+    ★ ``select_nodes(table, "tr")`` 是**后代**选择器 —— 嵌套表的行会被当外层表的行，
+      外层行因此多出几列、内层行被重复导出。归属判据是「最近的 ``table`` 祖先就是
+      本表」，而不是「是不是本表的后代」。
+    """
+    return [row for row in select_nodes(table, "tr") if _nearest_ancestor(row, "table") is table]
+
+
+def _own_cells(row: Any) -> list[Any]:
+    """本行**自己**的 ``th`` / ``td``（嵌套表的单元格不算本行的）。"""
+    return [cell for cell in select_nodes(row, "th, td") if _nearest_ancestor(cell, "tr") is row]
+
+
+def _row_group(row: Any) -> str:
+    """行所在的分组：``thead`` / ``tbody`` / ``tfoot`` / ``""``（无分组）。"""
+    current = _parent(row)
+    while current is not None:
+        tag = _tag_name(current)
+        if tag == "table":
+            return ""
+        if tag in _ROW_GROUPS:
+            return tag
+        current = _parent(current)
+    return ""
+
+
+def _span_value(cell: Any, name: str, problems: list[dict[str, str]]) -> int:
+    """读 ``colspan`` / ``rowspan``；非法值按 1 处理并**记一条问题**（不猜）。"""
+    raw = node_attr(cell, name)
+    if raw is None:
+        return 1
+    text = str(raw).strip()
+    if not text:
+        return 1
+    try:
+        value = int(text)
+    except ValueError:
+        problems.append({
+            "check": "cells",
+            "message": f"{name}={raw!r} 不是整数，按 1 处理 —— 源表格的 span 声明不可信",
+        })
+        return 1
+    if value < 1:
+        problems.append({
+            "check": "cells",
+            "message": (
+                f"{name}={value} 不是正整数，按 1 处理"
+                "（HTML 里 colspan=0 的语义是「到列组末尾」，无法确定）"
+            ),
+        })
+        return 1
+    return value
+
+
+def _expand_grid(rows: list[Any], problems: list[dict[str, str]]) -> list[dict[int, dict[str, Any]]]:
+    """把 colspan/rowspan 展开成**列对齐**的二维网格。
+
+    ★ 只做列对齐，**不做语义还原**：被 colspan/rowspan 覆盖的位置 ``own=False``，
+      数据里留空 —— 「这一格该填什么」是语义判断，猜错比留空更糟。
+
+    每个位置的值是 ``{"cell", "colspan", "rowspan", "row", "column", "own", "covered_by"}``：
+    ``own=True`` 表示该位置有独立的源单元格；``False`` 表示被本行 colspan 或上方
+    rowspan 覆盖（``covered_by`` 记是哪一种）。
+
+    ★ ``gap``（本行某列既没有源单元格也没有被覆盖）不会被抹平 —— 它是「源表格结构
+      不完整」的信号，由判据报出来。
+    """
+    spans: dict[int, dict[int, dict[str, Any]]] = {}
+    slots: list[dict[int, dict[str, Any]]] = []
+    #: 已因列数上限截断而报过问题的行（同一行只报一条，不按单元格重复）。
+    truncated_rows: set[int] = set()
+    for row_index, row in enumerate(rows):
+        line: dict[int, dict[str, Any]] = dict(spans.pop(row_index, {}))
+        column = 0
+        for cell in _own_cells(row):
+            while column in line:  # 该列已被上方 rowspan 占用
+                column += 1
+            colspan = _span_value(cell, "colspan", problems)
+            rowspan = _span_value(cell, "rowspan", problems)
+            if column + colspan > _MAX_TABLE_COLUMNS:
+                colspan = max(1, _MAX_TABLE_COLUMNS - column)
+                if row_index not in truncated_rows:
+                    truncated_rows.add(row_index)
+                    problems.append({
+                        "check": "shape",
+                        "message": (
+                            f"第 {row_index + 1} 行的 colspan 超出 {_MAX_TABLE_COLUMNS} 列上限，已截断"
+                            " —— 该行结构不完整，列对齐不可信"
+                        ),
+                    })
+            rowspan = min(rowspan, len(rows) - row_index)
+            entry: dict[str, Any] = {
+                "cell": cell, "colspan": colspan, "rowspan": rowspan,
+                "row": row_index, "column": column, "own": True, "covered_by": "",
+            }
+            line[column] = entry
+            for offset in range(1, colspan):
+                line[column + offset] = {**entry, "own": False, "covered_by": "colspan"}
+            for down in range(1, rowspan):
+                target = spans.setdefault(row_index + down, {})
+                for offset in range(colspan):
+                    target[column + offset] = {**entry, "own": False, "covered_by": "rowspan"}
+            column += colspan
+        slots.append(line)
+    return slots
+
+
+def _line_width(line: dict[int, dict[str, Any]]) -> int:
+    return max(line) + 1 if line else 0
+
+
+def _is_header_row(row: Any) -> bool:
+    """这一行是不是**列头行**。
+
+    ★ ``tbody`` / ``tfoot`` 里的 ``th`` 是**行内表头**（那一行的标题），不是列头。
+      旧判据只看「有没有 th」，于是 ``<tbody><tr><th>行标题</th><td>1</td></tr>``
+      会被当成第二个表头行 —— 整张表因此一个数据行都没有。
+    """
+    group = _row_group(row)
+    if group == "thead":
+        return True
+    if group in {"tbody", "tfoot"}:
+        return False
+    return any(_tag_name(cell) == "th" for cell in _own_cells(row))
+
+
+def _header_run(rows: list[Any]) -> list[int]:
+    """**开头连续**的表头行下标（遇到第一个非表头行即停）。"""
+    run: list[int] = []
+    for index, row in enumerate(rows):
+        if not _is_header_row(row):
+            break
+        run.append(index)
+    return run
+
+
+def _summarize_names(names: list[str], limit: int = 5) -> str:
+    """把一串列名压成一句可读文案（超出 limit 用「等 N 列」收尾）。"""
+    listed = "、".join(names[:limit])
+    return f"{listed} 等 {len(names)} 列" if len(names) > limit else listed
+
+
+def _column_names(
+    header_line: dict[int, dict[str, Any]] | None,
+    width: int,
+    problems: list[dict[str, str]],
+) -> list[str]:
+    """列名：来自表头行；缺失/为空/重复时按位置补齐并**记问题**。
+
+    ★ 同类问题**按类聚合**成一条，而不是每列一条：一个 `colspan="9999"` 的行
+      会展开出几百列，逐列报会让 `problems` 变成几百条无法阅读的文案。
+    """
+    names: list[str] = []
+    missing: list[str] = []
+    covered: list[str] = []
+    blank: list[str] = []
+    if header_line:
+        for column in range(width):
+            entry = header_line.get(column)
+            if entry is None:
+                names.append(f"column_{column + 1}")
+                missing.append(names[-1])
+                continue
+            if not entry["own"]:
+                origin = header_line.get(entry["column"], entry)
+                text = node_text(origin["cell"]).strip()
+                names.append(f"{text or f'column_{column + 1}'} __{column + 1}")
+                covered.append(names[-1])
+                continue
+            text = node_text(entry["cell"]).strip()
+            if not text:
+                names.append(f"column_{column + 1}")
+                blank.append(names[-1])
+                continue
+            names.append(text)
+    else:
+        names = [f"column_{column + 1}" for column in range(width)]
+    if missing:
+        problems.append({
+            "check": "header",
+            "message": (
+                f"表头有 {len(missing)} 列没有单元格，列名按位置推断"
+                f"（{_summarize_names(missing)}）"
+            ),
+        })
+    if covered:
+        problems.append({
+            "check": "header",
+            "message": (
+                f"表头有 {len(covered)} 列被跨列表头覆盖，列名按位置补齐"
+                f"（{_summarize_names(covered)}）—— 多级表头的列语义无法确定"
+            ),
+        })
+    if blank:
+        problems.append({
+            "check": "header",
+            "message": f"表头有 {len(blank)} 列为空，列名按位置推断（{_summarize_names(blank)}）",
+        })
+
+    unique: list[str] = []
+    seen: dict[str, int] = {}
+    renamed: list[str] = []
+    for name in names:
+        count = seen.get(name, 0) + 1
+        seen[name] = count
+        if count == 1:
+            unique.append(name)
+            continue
+        unique.append(f"{name}_{count}")
+        renamed.append(f"{name!r}→{unique[-1]!r}")
+    if renamed:
+        problems.append({
+            "check": "header",
+            "message": (
+                f"表头名有 {len(renamed)} 处重复，已加序号区分"
+                f"（{_summarize_names(renamed)}）—— 源表格列名不唯一，改名只为不丢数据"
+            ),
+        })
+    return unique
+
+
 class TableProcessor:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
@@ -843,64 +1097,196 @@ class TableProcessor:
         document = parse_html(decode_body(result))
         selector = str(self.config.section("extract").get("table_selector", "table"))
         # S2.5.32：extract.fields 参与列选择/过滤，不再被忽略
-        fields = self.config.section("extract").get("fields", {})
+        raw_fields = self.config.section("extract").get("fields", {})
+        fields: dict[str, Any] = raw_fields if isinstance(raw_fields, dict) else {}
         records: list[ExtractedRecord] = []
         for table_index, table in enumerate(select_nodes(document, selector), 1):
-            rows = select_nodes(table, "tr")
+            rows = _own_rows(table)
             if not rows:
                 continue
-            first = select_nodes(rows[0], "th, td")
-            headers = [node_text(cell).strip() or f"column_{index}" for index, cell in enumerate(first, 1)]
-            has_header = bool(select_nodes(rows[0], "th"))
-            data_rows = rows[1:] if has_header else rows
-            if not has_header:
-                headers = [f"column_{index}" for index in range(1, len(first) + 1)]
-            for row_index, row in enumerate(data_rows, 1):
+            problems: list[dict[str, str]] = []
+            slots = _expand_grid(rows, problems)
+            header_run = _header_run(rows)
+            header_detected = bool(header_run)
+            # ★ 多行表头由判据侧按 header_rows 判定（table_fidelity._check_header）——
+            #   同一事实只报一次，两处各写一套文案会让用户读到两条近义的话。
+            header_line = slots[header_run[0]] if header_run else None
+            width = max((_line_width(line) for line in slots), default=0)
+            names = _column_names(header_line, width, problems)
+            reference_width = _line_width(header_line) if header_line else width
+
+            data_indices = [index for index in range(len(rows)) if index not in set(header_run)]
+            row_headers = [
+                index for index in data_indices
+                if any(_tag_name(cell) == "th" for cell in _own_cells(rows[index]))
+            ]
+            if row_headers:
+                problems.append({
+                    "check": "header",
+                    "message": (
+                        f"有 {len(row_headers)} 个数据行含 th（行内表头）"
+                        " —— 行表头的语义无法自动判定，这些行已按数据行导出"
+                    ),
+                })
+            footers = [index for index in data_indices if _row_group(rows[index]) == "tfoot"]
+            if footers:
+                problems.append({
+                    "check": "shape",
+                    "message": (
+                        f"有 {len(footers)} 行位于 tfoot（汇总区），已按数据行导出"
+                        " —— 汇总行与明细行混在一起，是否该导出需人工确认"
+                    ),
+                })
+
+            table_records: list[ExtractedRecord] = []
+            for row_index, source_index in enumerate(data_indices, 1):
+                row = rows[source_index]
+                line = slots[source_index]
+                row_width = _line_width(line)
+                values: list[str] = []
+                spanned: list[dict[str, Any]] = []
+                covered: list[str] = []
+                empty: list[str] = []
+                for column in range(row_width):
+                    key = names[column] if column < len(names) else f"column_{column + 1}"
+                    entry = line.get(column)
+                    # ★ ``entry is None`` 在本算法下不可能发生（单元格按列连续放置，
+                    #   遇到被 rowspan 占用的列就右移），所以这里不做「列空洞」分支 ——
+                    #   写一个永不触发的判据会被读成「已验证无空洞」。
+                    #   「本行列数少于参照列数」由 shape 判据负责。
+                    #   ``assert`` 在这里是把「不可能」钉成**可执行事实**：
+                    #   将来若改了展开算法导致真出现空洞，测试会立刻炸，而不是
+                    #   静默跳过这一列（那会让整行少一列而无人发现）。
+                    assert entry is not None, f"网格展开出现列空洞：第 {row_index} 行第 {column} 列"
+                    if not entry["own"]:
+                        covered.append(key)
+                        values.append("")
+                        continue
+                    text = node_text(entry["cell"]).strip()
+                    values.append(text)
+                    if not text:
+                        empty.append(key)
+                    if entry["colspan"] > 1 or entry["rowspan"] > 1:
+                        spanned.append({
+                            "column": key,
+                            "colspan": entry["colspan"],
+                            "rowspan": entry["rowspan"],
+                        })
+                    if select_nodes(entry["cell"], "table"):
+                        problems.append({
+                            "check": "cells",
+                            "message": (
+                                f"第 {row_index} 行的 {key} 单元格内含嵌套表格，"
+                                "其文本已并入本单元格 —— 嵌套结构无法自动拆解"
+                            ),
+                        })
+                if not row_width:
+                    continue  # 源表格里的空行：记进 data_rows，由 shape 判据报出
                 if fields:
-                    data = _extract_table_fields(row, headers, fields)
+                    data = _extract_table_fields(row, names, fields, values)
                     if not data:
                         continue
                 else:
-                    values = [node_text(cell) for cell in select_nodes(row, "th, td")]
-                    if not values:
-                        continue
-                    data = {headers[index] if index < len(headers) else f"column_{index + 1}": value for index, value in enumerate(values)}
-                records.append(ExtractedRecord(
+                    data = {
+                        (names[column] if column < len(names) else f"column_{column + 1}"): values[column]
+                        for column in range(row_width)
+                    }
+                table_records.append(ExtractedRecord(
                     result.final_url, "html_table_row", data,
-                    {"table": table_index, "row": row_index, "selector": selector},
+                    {
+                        "table": table_index,
+                        "row": row_index,
+                        "selector": selector,
+                        "_table_structure": {
+                            "table": table_index,
+                            "row": row_index,
+                            "selector": selector,
+                            "columns": names,
+                            "header_columns": reference_width,
+                            "header_detected": header_detected,
+                            "header_rows": len(header_run),
+                            "row_columns": row_width,
+                            "spanned_cells": spanned,
+                            "covered_columns": covered,
+                            "empty_columns": empty,
+                            # 本行按**源列名**的网格值（不是 record.data ——
+                            # 配了 extract.fields 时 data 的键被改名，判据读不到列）。
+                            "_grid_values": dict(zip(names[:row_width], values, strict=False)),
+                        },
+                    },
                 ))
+
+            # 表级事实要等全部行处理完才知道（行数、哪些列是数值列）。
+            # ★ 用**实际产出**的记录数而不是源行数 —— 配了 extract.fields 时行会被
+            #   过滤掉，那正是「行数与源不一致」，必须让判据看得见。
+            from ..quality.table_fidelity import is_numeric_column
+
+            numeric_columns = [
+                name for name in names
+                if is_numeric_column([
+                    record.evidence["_table_structure"]["_grid_values"].get(name)
+                    for record in table_records
+                ])
+            ]
+            for record in table_records:
+                structure = record.evidence["_table_structure"]
+                structure["table_columns"] = width
+                structure["data_rows"] = len(data_indices)
+                structure["emitted_rows"] = len(table_records)
+                structure["numeric_columns"] = numeric_columns
+                structure["numeric_values"] = {
+                    name: structure["_grid_values"].get(name) for name in numeric_columns
+                }
+                del structure["_grid_values"]
+                structure["structure_problems"] = list(problems)
+            records.extend(table_records)
         return ProcessResult(records=records)
 
 
-def _extract_table_fields(row: Any, headers: list[str], fields: dict[str, Any]) -> dict[str, Any]:
+def _extract_table_fields(
+    row: Any,
+    headers: list[str],
+    fields: dict[str, Any],
+    values: list[str] | None = None,
+) -> dict[str, Any]:
     """S2.5.32：按 extract.fields 规则从表格行提取字段。
 
     规则支持：``{"column": "表头名" | int 索引}`` 或 ``{"selector": "td.x"}``；
     字符串简写视为表头名。
+
+    ★ ``column`` 现在索引**展开后的网格**（``values``）而不是「本行第 N 个源单元格」：
+      源行有 colspan 时两者会差开，旧行为等于让用户配的列号指向错误的列。
     """
-    cells = select_nodes(row, "th, td")
     data: dict[str, Any] = {}
     for name, rule in fields.items():
         # B-P2-1：表格字段规则异常按字段隔离，坏选择器不中断整行提取。
         try:
             column = rule if isinstance(rule, str) else (rule or {}).get("column")
-            target: list[Any] = []
+            value: str | None = None
             if column is None:
                 selector = (rule or {}).get("selector")
                 if isinstance(selector, str) and selector:
                     target = select_nodes(row, selector)
+                    value = " ".join(node_text(cell).strip() for cell in target).strip() if target else None
             elif isinstance(column, int):
-                if 0 <= column < len(cells):
-                    target = [cells[column]]
+                if values is not None:
+                    value = values[column] if 0 <= column < len(values) else None
+                else:
+                    cells = _own_cells(row)
+                    value = node_text(cells[column]).strip() if 0 <= column < len(cells) else None
             else:
                 wanted = str(column).strip().casefold()
                 index = next(
                     (i for i, header in enumerate(headers) if str(header).strip().casefold() == wanted),
                     None,
                 )
-                if index is not None and index < len(cells):
-                    target = [cells[index]]
-            value = " ".join(node_text(cell).strip() for cell in target).strip() if target else None
+                if index is None:
+                    value = None
+                elif values is not None:
+                    value = values[index] if index < len(values) else None
+                else:
+                    cells = _own_cells(row)
+                    value = node_text(cells[index]).strip() if index < len(cells) else None
             if value:
                 data[str(name)] = value
         except Exception as exc:  # noqa: BLE001 - 字段级隔离

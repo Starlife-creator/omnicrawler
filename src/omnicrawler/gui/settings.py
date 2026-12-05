@@ -3,6 +3,7 @@
 管理应用持久化设置：最近文件、主题、快捷键、项目根目录、隐私选项等。
 """
 
+import os
 from typing import Optional, TypeVar, cast
 
 from PySide6.QtCore import QSettings
@@ -34,6 +35,19 @@ def make_qsettings(org: str = SETTINGS_ORG, app: str = SETTINGS_APP) -> QSetting
         settings_dir.mkdir(parents=True, exist_ok=True)
         return QSettings(str(settings_dir / f"{org}-{app}.ini"), QSettings.Format.IniFormat)
     return QSettings(org, app)
+
+
+GUI_LANGUAGE_KEY = "ui/language"
+
+
+def apply_saved_gui_language() -> None:
+    from ..i18n import get_available_languages, set_language
+
+    if "OMNICRAWL_LANG" in os.environ:
+        return
+    selected = AppSettings.instance().value(GUI_LANGUAGE_KEY, "", str)
+    if selected in get_available_languages():
+        set_language(selected)
 
 
 class AppSettings:

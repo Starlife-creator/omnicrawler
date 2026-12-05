@@ -48,12 +48,22 @@ except ImportError:  # Python < 3.11
         def _generate_next_value_(name: str, start: int, count: int, last_values: list[str]) -> str:
             return name.lower()
 
+from ..core.errors import PolicyBlockedError
 from ..core.safe_data import safe_json_loads
 
 LOGGER = logging.getLogger(__name__)
 
 #: B-P2-6：标题分块正则提升为模块级常量，避免 _heading_split 每次调用重复编译。
 _HEADING_SPLIT_RE = re.compile(r"<(h[1-6])[^>]*>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
+
+#: 模型原文的保留上限（字符）。
+#:
+#: 只在**校验没通过**时保留原文 —— 正常路径不付这份内存。
+#: 上限是必须的：单分块 32k 字符 × 256 分块，无上限会把整份响应都留在内存里。
+RAW_RESPONSE_LIMIT = 20_000
+
+#: 合并结果里最多保留几段原文（超出只留计数）。
+RAW_RESPONSE_MAX_CHUNKS = 16
 
 
 class SplitStrategy(StrEnum):
@@ -230,12 +240,17 @@ class AIGraphExtractor:
                 *(run_one(index, chunk) for index, chunk in enumerate(chunks)), return_exceptions=True
             )
 
-        ok_results: list[dict] = []
+        from ..services.ai_safety import AIBudgetExceededError
+
+        ok_results: list[dict[str, Any]] = []
+        first_error: Exception | None = None
         errors: list[str] = []
         for index, item in enumerate(results):
-            if isinstance(item, asyncio.CancelledError):
+            if isinstance(item, (asyncio.CancelledError, PolicyBlockedError, AIBudgetExceededError)):
                 raise item
             if isinstance(item, Exception):
+                if first_error is None:
+                    first_error = item
                 errors.append(f"chunk[{index}]: {item}")
                 LOGGER.warning("AI 提取分块失败: %s", item)
             else:
@@ -243,7 +258,7 @@ class AIGraphExtractor:
 
         # D55：全部分块失败必须显式失败，而不是伪装成"确实无数据"
         if not ok_results:
-            raise RuntimeError(f"AI 提取全部分块失败: {'; '.join(str(e) for e in errors[:3])}")
+            raise RuntimeError(f"AI 提取全部分块失败: {'; '.join(errors[:3])}") from first_error
 
         merged = self._merge_results(ok_results, len(chunks), fields=fields)
         merged["failed_chunks"] = len(errors)
@@ -539,22 +554,9 @@ class AIGraphExtractor:
             "temperature": 0.1,
         }
         if getattr(self._provider, "supports_json_schema", False):
-            from ..quality.schema_registry import field_contract_schema
-            target_schema = field_contract_schema({item.name: item.contract_rule() for item in fields}, enforce_required=False)
             payload["response_format"] = {"type": "json_schema", "json_schema": {
-                "name": "extracted_fields", "strict": False, "schema": {
-                    "type": "object", "properties": {
-                        "fields": target_schema, "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-                        "evidence": {"type": "object", "properties": {
-                            item.name: {"type": "object", "properties": {
-                                "quote": {"type": "string", "minLength": 1,
-                                          "description": "Exact source text containing the extracted value"},
-                                "raw_value": {"type": "string"},
-                            }, "required": ["quote"], "additionalProperties": False}
-                            for item in fields
-                        }, "additionalProperties": False},
-                    }, "required": ["fields", "evidence"], "additionalProperties": False,
-                },
+                "name": "extracted_fields", "strict": False,
+                "schema": self._response_schema(fields),
             }}
 
         data = await self._post_with_retry(
@@ -574,8 +576,12 @@ class AIGraphExtractor:
             LOGGER.warning("AI API 返回空 choices，按空内容降级: %s", self._provider.base_url)
             return self._parse_response("{}", fields)
 
-        content = choices[0].get("message", {}).get("content", "{}")
-        result = self._parse_response(content, fields)
+        choice = choices[0]
+        message = choice.get("message") if isinstance(choice, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        result = self._parse_response(
+            content if isinstance(content, str) else json.dumps(content, ensure_ascii=False), fields,
+        )
         if "_accounting" in data:
             result["accounting"] = data["_accounting"]
         return result
@@ -595,9 +601,77 @@ class AIGraphExtractor:
             lines.append(line)
         return "\n".join(lines)
 
+    @staticmethod
+    def _response_schema(fields: list[FieldDef]) -> dict[str, Any]:
+        """(a) 发给 provider 的 json_schema —— **全部由注册契约派生**。
+
+        这里原先手写了整张外壳 schema（fields / confidence / evidence 三段 +
+        每个字段的 quote/raw_value），而本地校验在 ``_parse_response`` 里另有一张
+        手写类型表 —— 同一份契约的两份真源。现在两侧都读
+        ``quality.schema_registry`` 的注册契约：
+
+        * 外壳：:data:`AI_EXTRACTION_RESPONSE`（历史兼容键标了
+          ``provider_visible=False``，所以请求体仍然是严格的
+          ``additionalProperties: false``，而本地校验仍认它们）；
+        * 逐字段值：``FieldDef.contract_rule()`` 经 ``field_contract_schema`` 编译；
+        * 逐字段证据：:data:`AI_EVIDENCE_TRACE`。
+
+        ``enforce_required=False``：单个分块允许缺必填字段（最终由合并后的
+        ``_assess_target`` 判必填），所以请求体不把字段标成 required。
+        """
+        from ..quality.schema_registry import (
+            AI_EVIDENCE_TRACE,
+            AI_EXTRACTION_RESPONSE,
+            contract_json_schema,
+            field_contract_schema,
+        )
+
+        target_schema = field_contract_schema(
+            {item.name: item.contract_rule() for item in fields}, enforce_required=False,
+        )
+        trace_schema = contract_json_schema(AI_EVIDENCE_TRACE)
+        envelope = contract_json_schema(AI_EXTRACTION_RESPONSE)
+        # fields / evidence 两段的内容随本次的字段定义变化，其余外壳段取契约原文。
+        properties = dict(envelope["properties"])
+        properties["fields"] = target_schema
+        properties["evidence"] = {
+            "type": "object",
+            "properties": {item.name: dict(trace_schema) for item in fields},
+            "additionalProperties": False,
+        }
+        return {
+            "type": "object",
+            "properties": properties,
+            "required": list(envelope["required"]),
+            "additionalProperties": envelope["additionalProperties"],
+        }
+
+    @staticmethod
+    def _retain_raw(result: dict[str, Any], content: str) -> None:
+        """校验没通过时**保留模型原文**，并把可读原因挂上去。
+
+        这是「失败不丢数据」的落点：模型返回的类型/枚举/范围错误不是「本次
+        提取作废」的理由 —— 原文留下来，人可以复核、可以重跑、可以改契约。
+        之前这条路径抛 ``ValueError``，分块失败后若全部分块失败则整次
+        ``extract()`` 抛 ``RuntimeError``，**已抓到的内容一起丢**。
+        """
+        result["raw_responses"] = [content[:RAW_RESPONSE_LIMIT]]
+
     def _parse_response(self, content: str, fields: list[FieldDef] | None = None) -> dict[str, Any]:
-        """解析 LLM JSON 响应（S3.2.1：解析结果经 validate_ai_output 校验）。"""
+        """解析 LLM JSON 响应。
+
+        **加固后（2026-12-05）**：外壳用注册契约校验，**不合规不抛异常** ——
+        记 ``schema_violations`` + ``review_required`` 并保留原文。
+
+        ★ 什么仍然抛：
+
+        * ``fields is None`` 的**旧图谱路径**语义不变（返回空结果降级）；
+        * provider 不可用 / Egress 拒绝 / 预算耗尽 / 响应超限 / 非 JSON HTTP 响应 ——
+          那些发生在 ``_post_with_retry`` 之前或之中，**根本到不了这里**。
+          本函数只处理「provider 答了，但答得不合契约」。
+        """
         # 尝试提取 JSON（可能有 markdown 包裹）
+        raw = content
         content = content.strip()
         if content.startswith("```"):
             # 移除 markdown 代码块标记
@@ -613,37 +687,40 @@ class AIGraphExtractor:
                 parsed = safe_json_loads(match.group())
         if not isinstance(parsed, dict):
             if fields is not None:
-                raise ValueError("AI 响应不是 JSON 对象")
-            LOGGER.warning("无法解析 AI 响应为 JSON: %.200s", content)
+                LOGGER.warning("AI 响应不是 JSON 对象，保留原文并转人工复核")
+                invalid: dict[str, Any] = {
+                    "fields": {}, "confidence": 0.0, "schema_violations": ["AI 响应不是 JSON 对象"],
+                    "review_required": True,
+                }
+                self._retain_raw(invalid, raw)
+                return invalid
+            LOGGER.warning("无法解析 AI 响应为 JSON")
             return {"fields": {}, "confidence": 0.0}
-        try:
-            from ..services.ai_safety import validate_ai_output
 
-            result = validate_ai_output(parsed, {
-                "fields": dict,
-                "confidence": (int, float),
-                "evidence": dict,
-                "messages": list,
-                "nodes": list,
-                "edges": list,
-                "summary": str,
-            })
-            if fields is not None:
-                confidence = result.get("confidence", 0.0)
-                if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
-                    raise ValueError("AI 置信度需要 0 到 1 之间的数字")
-                self._assess_target(result, fields)
-            return result
-        except ValueError as exc:
-            if fields is not None:
-                raise
-            # LLM 返回未声明字段/类型错误——按不可信输入降级，不中断管线
-            LOGGER.warning("AI 输出校验未通过，按空结果降级: %s", exc)
-            return {"fields": {}, "confidence": 0.0}
+        from ..quality.schema_registry import AI_EXTRACTION_RESPONSE, inspect_contract_values
+
+        outcome = inspect_contract_values(AI_EXTRACTION_RESPONSE, parsed)
+        result: dict[str, Any] = (
+            parsed if fields is None else {
+                field.name: parsed[field.name] for field in AI_EXTRACTION_RESPONSE.fields if field.name in parsed
+            }
+        )
+        violations = list(outcome.violations)
+        if outcome.missing:
+            violations.append(f"响应缺少必填项: {', '.join(outcome.missing)}")
+        if violations:
+            LOGGER.warning("AI 响应不合契约，保留原文并转人工复核")
+            result["schema_violations"] = violations
+            result["review_required"] = True
+        if fields is not None:
+            self._assess_target(result, fields)
+        if result.get("schema_violations"):
+            self._retain_raw(result, raw)
+        return result
 
     @staticmethod
     def _assess_target(result: dict[str, Any], fields: list[FieldDef]) -> None:
-        from ..services.ai_safety import validate_target_fields
+        from ..quality.schema_registry import inspect_target_fields
 
         if not fields:
             return  # Legacy graph-only responses have no declared target fields.
@@ -651,9 +728,20 @@ class AIGraphExtractor:
         if len(schema) != len(fields) or any(not name.strip() for name in schema):
             raise ValueError("AI 目标字段名称必须非空且唯一")
         values = result.get("fields", {})
-        missing = validate_target_fields(values, schema)
-        result["missing_required"] = missing
-        result["review_required"] = bool(missing or result.get("conflicts") or result.get("failed_chunks") or result.get("unsupported_fields"))
+        values = values if isinstance(values, dict) else {}
+        outcome = inspect_target_fields(values, schema)
+        result["missing_required"] = list(outcome.missing)
+        violations = list(outcome.violations)
+        if violations:
+            # ★ 加固前：这里抛 ValueError ⇒ 分块失败 ⇒ 全失败时整次提取抛
+            #   RuntimeError，已抓到的数据一起丢。现在保留原文并转复核。
+            LOGGER.warning("AI 字段值不合契约，转人工复核")
+            existing = result.get("schema_violations")
+            result["schema_violations"] = [*existing, *violations] if isinstance(existing, list) else violations
+        result["review_required"] = bool(
+            outcome.missing or violations or result.get("schema_violations")
+            or result.get("conflicts") or result.get("failed_chunks") or result.get("unsupported_fields")
+        )
 
     @staticmethod
     def _ground_fields(result: dict[str, Any], chunk: str) -> None:
@@ -664,7 +752,8 @@ class AIGraphExtractor:
         evidence = evidence if isinstance(evidence, dict) else {}
         unsupported: list[str] = []
         grounded: dict[str, Any] = {}
-        for name, value in result.get("fields", {}).items():
+        values = result.get("fields", {})
+        for name, value in (values.items() if isinstance(values, dict) else ()):
             trace = evidence.get(name, {})
             quote = trace.get("quote") if isinstance(trace, dict) else None
             quote = " ".join(quote.split()) if isinstance(quote, str) else ""
@@ -693,9 +782,17 @@ class AIGraphExtractor:
         sources: dict[str, list[int]] = {}
         grounding: dict[str, list[dict[str, Any]]] = {}
         unsupported: set[str] = set()
+        violations: list[str] = []
+        raw_responses: list[str] = []
+        raw_response_count = 0
         for index, r in enumerate(results):
             chunk_fields = r.get("fields", {})
             chunk_index = r.get("_chunk_index", index)
+            violations.extend(f"chunk[{chunk_index}]: {reason}" for reason in r.get("schema_violations", ()))
+            for response in r.get("raw_responses", ()):
+                raw_response_count += 1
+                if len(raw_responses) < RAW_RESPONSE_MAX_CHUNKS:
+                    raw_responses.append(response)
             if isinstance(chunk_fields, dict):
                 for name, value in chunk_fields.items():
                     source_grounding = r.get("grounding", {}).get(name)
@@ -735,6 +832,9 @@ class AIGraphExtractor:
             "grounding": grounding,
             "unsupported_fields": sorted(unsupported),
             "confidence_semantics": "model_self_report_unvalidated",
+            "schema_violations": violations,
+            "raw_responses": raw_responses,
+            "raw_responses_omitted": raw_response_count - len(raw_responses),
         }
 
 

@@ -76,7 +76,9 @@ async def test_graph_native_guidance_keeps_zero_false_and_local_validation(monke
 
     async def post(*args, **kwargs):
         captured.append(kwargs["payload"])
-        return {"choices": [{"message": {"content": json.dumps({"fields": values, "confidence": 0.9})}}]}
+        return {"choices": [{"message": {"content": json.dumps({
+            "fields": values, "confidence": 0.9, "evidence": {},
+        })}}]}
 
     monkeypatch.setattr(extractor, "_post_with_retry", post)
     fields = [FieldDef("price", field_type="number", required=True), FieldDef("stock", field_type="boolean")]
@@ -89,8 +91,13 @@ async def test_graph_native_guidance_keeps_zero_false_and_local_validation(monke
     else:
         assert "response_format" not in captured[0]
     values["price"] = False
-    with pytest.raises(ValueError, match="类型错误"):
-        await extractor._extract_chunk("fixture", fields, 256, session=object())
+    invalid = await extractor._extract_chunk("fixture", fields, 256, session=object())
+    assert invalid["review_required"] is True
+    assert any("类型错误" in reason for reason in invalid["schema_violations"])
+    assert json.loads(invalid["raw_responses"][0])["fields"]["price"] is False
+    merged = extractor._merge_results([invalid], 1, fields=fields)
+    assert merged["raw_responses"] == invalid["raw_responses"]
+    assert merged["schema_violations"]
 
 
 @pytest.mark.asyncio

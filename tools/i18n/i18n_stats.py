@@ -137,7 +137,22 @@ def main(argv: list[str] | None = None) -> int:
         metavar="RATIO",
         help="最低覆盖率（0~1 比例），配合 --check 使用",
     )
+    parser.add_argument("--max-dynamic", type=int, help="Maximum existing dynamic gettext call sites")
     args = parser.parse_args(argv)
+
+    if args.max_dynamic is not None:
+        if str(PROJECT_ROOT) not in sys.path:
+            sys.path.insert(0, str(PROJECT_ROOT))
+        from tools.i18n.extract_i18n import GUI_DIR, dynamic_message_locations
+
+        locations = dynamic_message_locations(GUI_DIR)
+        if len(locations) > args.max_dynamic:
+            print(
+                f"动态 gettext 调用有 {len(locations)} 处，超过基线 {args.max_dynamic}。"
+                "用 extract_i18n.py --list-dynamic 查看位置，并把新文案改成静态格式串。",
+                file=sys.stderr,
+            )
+            return 1
 
     stats = measure()
 

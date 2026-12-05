@@ -43,6 +43,14 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 #: 这份名单只用于"回落"和"给用户看的内置说明"，**不是**强制白名单。
 BUILTIN_ENGINES: tuple[str, ...] = ("paddle", "tesseract")
 
+#: 市场组件在独立运行时中执行，宿主识别其清单名称即可。
+_COMPONENT_ENGINES: tuple[str, ...] = ("doctr", "easyocr", "rapidocr")
+
+
+def component_engine_names() -> list[str]:
+    """可用于受签名组件清单的 OCR 引擎名。"""
+    return sorted(set(BUILTIN_ENGINES) | set(_COMPONENT_ENGINES) | _ENGINES.keys())
+
 
 def register_engine(
     name: str,

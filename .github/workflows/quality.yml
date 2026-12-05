@@ -205,7 +205,7 @@ jobs:
       # C-#19：MainWindow 组合根规模 ratchet（行数 / 方法数 / 最长方法只降不升）
       - run: python tools/gates/check_main_window_size.py
       # C-#4 / C-#27：英文翻译覆盖率下限门禁（实测 20.5%；阈值 20.0% 只防下滑，补译完成后上调）
-      - run: python tools/i18n/i18n_stats.py --check --min-coverage 0.20
+      - run: python tools/i18n/i18n_stats.py --check --min-coverage 0.22 --max-dynamic 193
       # C-#4 / C-#27：.po/.pot 格式与占位符校验（msgfmt --check-format）。
       # ★ ubuntu-latest **不预装** gettext（实测 `msgfmt: command not found`，exit 127），
       #   所以上面的 apt 步骤显式装了 gettext；Windows/macOS 平台同类校验待补装后纳入矩阵。
@@ -337,6 +337,7 @@ jobs:
       - run: python tools/gates/check_test_platform_defaults.py
       # 配置白名单必须从 schema 派生（手抄会在加字段时漏同步）
       - run: python tools/gates/check_schema_derived_whitelists.py
+      - run: python tools/gates/check_schema_drift_coverage.py
       # 目录遍历必须在进入前剪枝（rglob 后过滤会白跑十几万条目）
       - run: python tools/gates/check_walk_pruning.py
       # view 组件清单：文档必须逐个覆盖代码里的 COMPONENT_TYPES（文档与代码不同步不报错）

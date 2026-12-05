@@ -247,6 +247,23 @@ class AIServiceCenterDialog(QDialog):
         self._provider_type.currentIndexChanged.connect(self._on_provider_changed)
         provider_layout.addRow(_("服务类型："), self._provider_type)
 
+        # 诚实的能力标注：本地小模型 ≠ 云端。选中 local 时才显示，避免对云端用户造成噪声。
+        # 文案是行为口径而非装饰 —— 用户据此决定「简单抽取用本地、复杂契约走云端或人工复核」。
+        self._local_capability_hint = QLabel(
+            _(
+                "本地模型适合简单字段抽取（标题、价格、日期等少量扁平字段）；"
+                "复杂契约（多层嵌套、枚举约束、跨字段比较）准确率明显低于云端，"
+                "建议改用云端模型或对结果做人工复核。\n"
+                "本项目不内嵌推理栈、不做量化/微调、不托管模型 —— 推理由你本机的 "
+                "Ollama 等服务负责。装模型前请先核它的许可（Qwen3 为 Apache-2.0；"
+                "Gemma、Llama 为自定义条款）。"
+            )
+        )
+        self._local_capability_hint.setWordWrap(True)
+        self._local_capability_hint.setAccessibleName(_("本地模型能力边界说明"))
+        self._local_capability_hint.setVisible(False)
+        provider_layout.addRow(self._local_capability_hint)
+
         self._base_url = QLineEdit()
         self._base_url.setPlaceholderText("https://api.openai.com/v1")
         provider_layout.addRow(_("API 地址："), self._base_url)
@@ -453,7 +470,13 @@ class AIServiceCenterDialog(QDialog):
         defaults = {
             "openai": ("https://api.openai.com/v1", "gpt-4o"),
             "openai_compatible": ("https://api.openai.com/v1", ""),
-            "local": ("http://localhost:11434/v1", "llama3"),
+            # ★ 2026-12-05：地址由 `localhost` 改为**字面回环 IP** `127.0.0.1`。
+            #   实测 `extraction/ai_graph.Provider.permits_keyless_local()` 只认
+            #   `ipaddress.ip_address(host).is_loopback`，`localhost` 主机名被判为**非**回环
+            #   ⇒ 无 Key 的本地提取在发起任何请求之前就被 fail-closed 拒绝。
+            #   而 `services/ai_providers` 那一侧两者都算私有目标。两条路径判据不同，
+            #   只有字面回环 IP 同时满足 —— 预设给 `localhost` 等于给用户一个用不上的配置。
+            "local": ("http://127.0.0.1:11434/v1", "llama3"),
             "custom": ("", ""),
             "disabled": ("", ""),
         }
@@ -462,6 +485,8 @@ class AIServiceCenterDialog(QDialog):
             self._base_url.setText(api_url)
         if model:
             self._model_name.setText(model)
+        # 能力边界说明只在选中本地模型时出现（对云端用户是噪声）。
+        self._local_capability_hint.setVisible(provider_type == "local")
         is_enabled = provider_type != "disabled"
         self._base_url.setEnabled(is_enabled)
         self._model_name.setEnabled(is_enabled)

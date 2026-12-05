@@ -243,6 +243,7 @@ Art. 53(1)(d) 要求的「训练内容公开摘要」，按委员会 2025-07-24 
 
 ```yaml
 storage:
+  records_fts_enabled: false
   objects:
     backend: local        # local 或 s3
     local_directory: .
@@ -259,6 +260,8 @@ storage:
     artifacts_days: 90
     diagnostics_days: 14
 ```
+
+`records_fts_enabled` 默认关闭。设为 `true` 后，运行任务或执行 `omnicrawler search` 会为已有记录建立索引。关闭后再次运行任务即停止维护索引。
 
 SQLite 始终是本地恢复权威；外部后端是记录镜像。`max_errors` 限制摘要中保留的最近失败数（`0` 表示不保留样本），但 `storage.error_counts` 始终记录每个镜像后端的完整失败计数，避免长任务因重复故障无限占用内存。错误样本同时保留在兼容字段 `storage_warnings`。
 
@@ -677,6 +680,17 @@ extract:
   scene: null
   table_selector: table        # mode: table 时的表格选择器（2026-12-05 补；examples/configs/table.yaml 带它）
 ```
+
+`mode: table` 的抽取结果会附带**结构保真度二值判据**（`evidence._quality.table_fidelity`），任一项不过即 `review_required`：
+
+| 键 | 检查 | 判定规则 |
+|---|---|---|
+| `shape` | 行数/列数与源一致 | 本行展开列数 == 参照列数（有表头时是表头列数，无表头时是本表最宽行）；产出记录数 == 源数据行数；展开未触发列数上限截断 |
+| `header` | 表头是否识别 | 存在表头行（首行含 `th` 或位于 `thead` 内）；表头只一行；表头名不为空、不重复 |
+| `cells` | 单元格是否为空/跨列 | 本行无 `colspan>1` / `rowspan>1`；无空单元格；无被覆盖的列；span 属性是合法正整数 |
+| `numeric` | 数值列是否可解析为数字 | 对每个「数值列」（该列非空值 ≥2 个且其中 ≥60% 可解析为数字），本行该列的非空值必须可解析 |
+
+★ **边界（如实说明，不是能力承诺）**：复杂跨页/合并单元格表格**不保证结构正确**，会被标记为需人工复核。colspan/rowspan 只做列对齐展开、不做语义还原，被覆盖的列留空；多行表头只取第一行；`tfoot` 汇总行按数据行导出并标记；单元格内嵌套表格不拆解。`numeric` 判不出数值列时 `assessed` 为 `false` —— 那是「不适用」，不是「已验证通过」。`mode: auto` 不会路由到 TableProcessor，抽表格必须显式写 `mode: table`。
 
 **http**
 

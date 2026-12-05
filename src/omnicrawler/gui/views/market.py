@@ -343,6 +343,7 @@ class MarketView(
             base=self._base,
             trust_source=self._trust_source,
             app_config=self._app_config,
+            bundled_catalog_dir=self._bundled_catalog_dir,
         )
         # ★ 2026-11-29：``kernel_selected`` 此前**没有任何最终消费者** ——
         #   用户在「浏览器内核」页选了 firefox 之后，选择只写进 QSettings

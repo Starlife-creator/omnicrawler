@@ -41,6 +41,7 @@ from ..commands import recovery as cmd_recovery
 from ..commands import run_status as cmd_status
 from ..commands import run_task as cmd_run
 from ..commands import schedule as cmd_schedule
+from ..commands import search as cmd_search
 from ..commands import security as cmd_security
 from ..commands import task as cmd_task
 from ..commands import template as cmd_template
@@ -53,6 +54,7 @@ from ..plugins.plugins import TrustPromptResult, set_default_trust_prompter
 from ..services.doctor import run_doctor
 from ..services.retention import apply_retention, plan_retention, serialize_plan
 from ..services.server import serve
+from ._json_envelope import command_exit, reason_from_exception_chain
 
 Handler = Callable[[argparse.Namespace], None]
 _registry: dict[str, Handler] = {}
@@ -230,7 +232,7 @@ def _run_plugins(args: argparse.Namespace) -> None:
         plugin_id = getattr(args, "plugin_id", None)
         if not plugin_id:
             _json({"ok": False, "error": "scaffold-contract2 需要 --plugin-id <id>"})
-            raise SystemExit(2)
+            raise SystemExit(2) from command_exit(reason="config_invalid")
         display_name = getattr(args, "display_name", None) or ""
         output_dir = _ScaffoldPath(getattr(args, "output_dir", "."))
         try:
@@ -239,7 +241,7 @@ def _run_plugins(args: argparse.Namespace) -> None:
             )
         except (ValueError, FileExistsError) as exc:
             _json({"ok": False, "error": str(exc)})
-            raise SystemExit(2)
+            raise SystemExit(2) from command_exit(reason="config_invalid")
         _json({
             "ok": True,
             "plugin_dir": str(root),
@@ -265,7 +267,7 @@ def _run_plugins(args: argparse.Namespace) -> None:
             analysis = review_analyze(_ReviewPath(review_target))
         except (OSError, SyntaxError, UnicodeDecodeError) as exc:
             _json({"ok": False, "error": f"分析失败: {exc}"})
-            raise SystemExit(2)
+            raise SystemExit(2) from command_exit(reason="config_invalid")
         _json({"ok": True, "analysis": analysis.to_dict()})
         raise SystemExit(0)
     if command == "audit":
@@ -291,7 +293,7 @@ def _run_plugins(args: argparse.Namespace) -> None:
             config = load_config(args.config) if args.config else None
             if config is None:
                 _json({"ok": False, "error": "--export-egress 需要 --config 指向工作区配置"})
-                raise SystemExit(2)
+                raise SystemExit(2) from command_exit(reason="config_invalid")
             state = StateStore(config.workspace / "state.sqlite3")
             count = export_egress_cooccurrence(state, _ExportPath(egress_export))
             _json({"ok": True, "exported": count, "file": egress_export})
@@ -304,11 +306,11 @@ def _run_plugins(args: argparse.Namespace) -> None:
         local = getattr(args, "local", None)
         if not local:
             _json({"ok": False, "error": "plugins audit 需要 --local <dir> 指定插件目录"})
-            raise SystemExit(2)
+            raise SystemExit(2) from command_exit(reason="config_invalid")
         results = audit_local_directory(_Path(local))
         if not results:
             _json({"ok": False, "error": f"未在 {local} 找到插件（需含 plugin.py 的目录）"})
-            raise SystemExit(2)
+            raise SystemExit(2) from command_exit(reason="config_invalid")
         # ★ 2026-11-28：`probe_sandbox_backend()` 此前**零调用方**。
         #
         #   它做的是「真的 spawn 一次子进程跑 system.info 往返」—— 比
@@ -337,7 +339,7 @@ def _run_plugins(args: argparse.Namespace) -> None:
             "isolation_ratio": _security_metrics().isolation_ratio(),
         }
         _json(payload)
-        raise SystemExit(0 if payload["ok"] else 1)
+        raise SystemExit(0 if payload["ok"] else 1) from command_exit(reason="plugin_invalid")
     from ..pipeline import build_registry  # 惰性：见文件头说明
 
     config = load_config(args.config) if args.config else None
@@ -378,7 +380,7 @@ def _run_tutorial(args: argparse.Namespace) -> None:
         )
         if created is None:
             _json({"ok": False, "error": f"没有第 {step_number} 步（范围 1-10）"})
-            raise SystemExit(2)
+            raise SystemExit(2) from command_exit(reason="config_invalid")
         _json({
             "ok": True,
             "workspace": str(target),
@@ -395,7 +397,7 @@ def _run_tutorial(args: argparse.Namespace) -> None:
     step = get_tutorial_step(step_number)
     if step is None:
         _json({"ok": False, "error": f"没有第 {step_number} 步（范围 1-10）"})
-        raise SystemExit(2)
+        raise SystemExit(2) from command_exit(reason="config_invalid")
     _json({
         "number": step.number,
         "title": step.title,
@@ -481,7 +483,7 @@ def _run_runtime_verify(args: argparse.Namespace) -> None:
 
     report = verify_runtime_manifest(Path(args.root))
     _json(report)
-    raise SystemExit(0 if report["ok"] else 1)
+    raise SystemExit(0 if report["ok"] else 1) from command_exit(reason="runtime_integrity")
 
 
 @_register("import-easyspider")
@@ -733,23 +735,23 @@ def _run_component_in_subprocess(args: argparse.Namespace) -> None:
 
     component_dir = str(getattr(args, "component_dir", "") or "").strip()
     if not component_dir:
-        raise SystemExit("components run 需要 --component-dir <已装配组件目录>")
+        raise SystemExit("components run 需要 --component-dir <已装配组件目录>") from command_exit(reason="config_invalid")
     root = Path(component_dir).expanduser()
     if not root.is_dir():
-        raise SystemExit(f"组件目录不存在：{root}")
+        raise SystemExit(f"组件目录不存在：{root}") from command_exit(reason="config_invalid")
 
     raw_payload = str(getattr(args, "payload", "") or "").strip()
     if raw_payload.startswith("@"):
         payload_file = Path(raw_payload[1:]).expanduser()
         if not payload_file.is_file():
-            raise SystemExit(f"payload 文件不存在：{payload_file}")
+            raise SystemExit(f"payload 文件不存在：{payload_file}") from command_exit(reason="config_invalid")
         raw_payload = payload_file.read_text(encoding="utf-8")
     try:
         payload = json.loads(raw_payload) if raw_payload else {}
     except json.JSONDecodeError as exc:
-        raise SystemExit(f"--payload 不是合法 JSON：{exc}") from exc
+        raise SystemExit(f"--payload 不是合法 JSON：{exc}") from command_exit(reason="config_invalid")
     if not isinstance(payload, dict):
-        raise SystemExit("--payload 顶层必须是 JSON 对象")
+        raise SystemExit("--payload 顶层必须是 JSON 对象") from command_exit(reason="config_invalid")
 
     try:
         # **按组件形态分流**：`native`（浏览器内核）直接 exec 自带可执行文件，
@@ -780,7 +782,7 @@ def _run_component_in_subprocess(args: argparse.Namespace) -> None:
                 print(f"已校验文件：{checked} 个")
             result = run_component(spec, payload)
     except ComponentRunnerError as exc:
-        raise SystemExit(str(exc)) from exc
+        raise SystemExit(str(exc)) from command_exit(reason=reason_from_exception_chain(exc, "component_invalid"))
 
     _json(result)
 
@@ -801,13 +803,15 @@ def _run_component_recipe(args: argparse.Namespace) -> None:
 
     recipe = str(getattr(args, "recipe", "") or "").strip()
     if not recipe:
-        raise SystemExit("components 需要 --recipe <recipe.json>")
+        raise SystemExit("components 需要 --recipe <recipe.json>") from command_exit(reason="config_invalid")
 
     if args.action == "inspect-recipe":
         try:
             _json(describe_recipe(recipe))
         except RecipeInstallError as exc:
-            raise SystemExit(str(exc)) from exc
+            raise SystemExit(str(exc)) from command_exit(
+                reason=reason_from_exception_chain(exc, "component_invalid"),
+            )
         return
 
     component_root = str(getattr(args, "component_root", "") or "").strip()
@@ -823,7 +827,9 @@ def _run_component_recipe(args: argparse.Namespace) -> None:
         try:
             plan = describe_recipe(recipe)
         except RecipeInstallError as exc:
-            raise SystemExit(str(exc)) from exc
+            raise SystemExit(str(exc)) from command_exit(
+                reason=reason_from_exception_chain(exc, "component_invalid"),
+            )
         from ..services.component_install import format_bytes
 
         total = int(plan.get("declared_total_bytes") or 0)
@@ -860,7 +866,9 @@ def _run_component_recipe(args: argparse.Namespace) -> None:
             recipe, component_root, egress=EgressBroker(config)
         )
     except RecipeInstallError as exc:
-        raise SystemExit(str(exc)) from exc
+        raise SystemExit(str(exc)) from command_exit(
+                reason=reason_from_exception_chain(exc, "component_invalid"),
+            )
     print(dumps_summary(summary))
 
 
@@ -887,9 +895,9 @@ def _run_models(args: argparse.Namespace) -> None:
     if status == "cancelled":
         return
     if status == "unavailable":
-        raise SystemExit(3)
+        raise SystemExit(3) from command_exit(reason="dependency_missing")
     if status == "failed":
-        raise SystemExit(4)
+        raise SystemExit(4) from command_exit(reason="download_failed")
 
 
 @_register("self-update")
@@ -1178,7 +1186,7 @@ def _run_validate(args: argparse.Namespace) -> None:
         "warnings": [*warnings, *config.migration_notes],
         "workspace": str(config.workspace),
     })
-    raise SystemExit(1 if errors else 0)
+    raise SystemExit(1 if errors else 0) from command_exit(reason="config_invalid")
 
 
 @_register("doctor")
@@ -1201,7 +1209,9 @@ def _run_run_or_resume(args: argparse.Namespace) -> None:
         strict=bool(getattr(args, "strict", False)),
     )
     _json(result)
-    raise SystemExit(int(result.get("exit_code", 0)))
+    raise SystemExit(int(result.get("exit_code", 0))) from command_exit(
+        reason=str(result.get("failure_reason") or "internal_error"),
+    )
 
 
 @_register("status")
@@ -1216,6 +1226,20 @@ def _run_export(args: argparse.Namespace) -> None:
 
     load_config(args.config)
     _json(ApplicationService(args.config).export(args.run_id))
+
+
+@_register("search")
+def _run_search(args: argparse.Namespace) -> None:
+    # B4-1：记录全文检索。检索语义全在 `StateStore.search_records` 一处，
+    # 这里只把 argparse 参数透传过去 —— 不在 handler 里另写一份查询或排序。
+    load_config(args.config)
+    _json(cmd_search.execute(
+        args.config,
+        args.text,
+        run_id=getattr(args, "run_id", None),
+        limit=int(getattr(args, "limit", 50)),
+        offset=int(getattr(args, "offset", 0)),
+    ))
 
 
 @_register("reprocess")
@@ -1256,14 +1280,14 @@ def _run_convert(args: argparse.Namespace) -> None:
     if getattr(args, "preset_file", None) or getattr(args, "preset", None):
         if not getattr(args, "preset", None):
             print("convert: --preset-file 需要同时指定 --preset NAME", file=sys.stderr)
-            raise SystemExit(2)
+            raise SystemExit(2) from command_exit(reason="config_invalid")
         from ..services.document_facade import convertx_preset
 
         try:
             preset = convertx_preset(args.preset, args.preset_file)
         except (KeyError, ValueError) as exc:
             print(f"convert: {exc}", file=sys.stderr)
-            raise SystemExit(2) from exc
+            raise SystemExit(2) from command_exit(reason="config_invalid", suggestion=str(exc))
         for warning in preset.warnings:
             print(f"convert: WARN {warning}", file=sys.stderr)
 

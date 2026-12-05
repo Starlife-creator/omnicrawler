@@ -39,11 +39,12 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
 from ..core.errors import PolicyBlockedError
-from .component_recipe import RecipeError, install_from_recipe, load_recipe, recipe_digest
+from .component_recipe import RecipeError, install_from_recipe, load_recipe, recipe_digest, validate_recipe
 
 
 class RecipeInstallError(RuntimeError):
@@ -97,6 +98,57 @@ def install_recipe_file(
     except RecipeError as exc:
         raise RecipeInstallError(f"recipe 校验失败：{exc}") from exc
 
+    result = _install_recipe(
+        recipe, component_root, egress=egress, downloader=downloader, work_dir=work_dir,
+    )
+    result["recipe_file"] = str(path)
+    return result
+
+
+def install_catalog_recipe(
+    source: str,
+    recipe_file: str,
+    expected_digest: str,
+    component_root: str | Path,
+    *,
+    egress: Any = None,
+    downloader: Any = None,
+) -> dict[str, Any]:
+    """装配来自已验证市场条目的 recipe，下载构件前先核对配方摘要。"""
+    from ..plugins.market_client import fetch_resource
+    from ..security.paths import require_workspace_path
+
+    if not source or not re.fullmatch(r"components/(?:[A-Za-z0-9_.-]+/)+recipe\.json", recipe_file):
+        raise RecipeInstallError("市场条目的 recipe 路径无效")
+    if any(part in {".", ".."} for part in recipe_file.split("/")):
+        raise RecipeInstallError("市场条目的 recipe 路径越界")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+        raise RecipeInstallError("市场条目缺少有效的 recipe 摘要")
+    if not source.startswith(("https://", "http://")):
+        require_workspace_path(recipe_file, root=source, what="组件 recipe")
+
+    try:
+        raw = fetch_resource(source, recipe_file, egress=egress)
+        recipe = json.loads(raw)
+        if not isinstance(recipe, dict) or recipe_digest(recipe) != expected_digest:
+            raise RecipeInstallError("recipe 摘要与已签名市场目录不一致")
+        validate_recipe(recipe)
+    except (OSError, UnicodeError, json.JSONDecodeError, RecipeError) as exc:
+        raise RecipeInstallError(f"无法读取市场 recipe：{exc}") from exc
+
+    result = _install_recipe(recipe, component_root, egress=egress, downloader=downloader)
+    result["recipe_file"] = recipe_file
+    return result
+
+
+def _install_recipe(
+    recipe: dict[str, Any],
+    component_root: str | Path,
+    *,
+    egress: Any = None,
+    downloader: Any = None,
+    work_dir: str | Path | None = None,
+) -> dict[str, Any]:
     digest = recipe_digest(recipe)
 
     # **必须先把安装根建出来**：`install_from_recipe` 用
@@ -124,7 +176,6 @@ def install_recipe_file(
     result = dict(summary) if isinstance(summary, dict) else {"summary": summary}
     # 引擎已返回 recipe_digest；仅在缺失时补算，避免覆盖它算出的值。
     result.setdefault("recipe_digest", digest)
-    result["recipe_file"] = str(path)
     return result
 
 

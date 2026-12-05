@@ -13,9 +13,6 @@ from collections.abc import Callable
 from re import Pattern
 from typing import Any
 
-from ..i18n import _
-
-
 class LogParser:
     """日志行解析器。
 
@@ -31,13 +28,13 @@ class LogParser:
     # 统计信息正则（S3.3.1：匹配真实 CLI 输出——"提取记录: 45"/"采集页面: 3"/"下载附件: 2"）
     STAT_PATTERNS: dict[str, Pattern] = {
         "pages": re.compile(
-            _(r"(?:已处理|爬取|采集|crawled?)\s*(?:页面|页|pages?)?\s*[:：]?\s*(\d+)")
+            r"(?:已处理|爬取|采集|crawled?)\s*(?:页面|页|pages?)?\s*[:：]?\s*(\d+)"
         ),
         "records": re.compile(
-            _(r"(?:提取|extracted?)\s*(?:记录|条|records?)?\s*[:：]?\s*(\d+)")
+            r"(?:提取|extracted?)\s*(?:记录|条|records?)?\s*[:：]?\s*(\d+)"
         ),
         "downloaded": re.compile(
-            _(r"(?:下载|downloaded?)\s*(?:附件|文件|files?)?\s*[:：]?\s*(\d+)")
+            r"(?:下载|downloaded?)\s*(?:附件|文件|files?)?\s*[:：]?\s*(\d+)"
         ),
     }
 

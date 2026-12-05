@@ -10,6 +10,8 @@ from ..core.safe_data import safe_json_loads
 from ..core.utils import atomic_write, utcnow
 from ..security.security_audit import pii_summary
 from ..state import StateStore
+from .schema_registry import DatasetContract, contract_drift_kinds, contract_from_field_rules
+from .semantic_changes import DRIFT_MIN_RECORDS, detect_semantic_drift
 
 LOGGER = logging.getLogger(__name__)
 
@@ -34,6 +36,81 @@ def notifiable_changes(report: dict[str, Any]) -> dict[str, int]:
         for key, value in total.items()
         if value - baseline.get(key, 0) > 0
     }
+
+
+def notifiable_drift(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """返回当前交付中可提示用户的漂移发现。"""
+    drift = report.get("semantic_drift", {})
+    return list(drift.get("findings", ())) if drift.get("status") == "compared" else []
+
+
+def _drift_report(
+    config: AppConfig, state: StateStore, run_id: str | None, current_data: list[Any],
+) -> dict[str, Any]:
+    rules = config.section("extract").get("fields")
+    contract = contract_from_field_rules(config.project_name, rules if isinstance(rules, dict) else None)
+    if not contract.fields:
+        return {"status": "no_contract", "findings": []}
+    if not run_id:
+        return {"status": "single_run_required", "findings": []}
+    current = [row for row in current_data if isinstance(row, dict)]
+    if len(current) < DRIFT_MIN_RECORDS:
+        return {"status": "insufficient_samples", "findings": []}
+
+    setup = state.checkpoint(run_id, "setup", "setup") or {}
+    scope = setup.get("payload", {}).get("comparison_scope")
+    if not scope:
+        return {"status": "scope_unavailable", "findings": []}
+
+    # 复用采集写下的任务标识和比较范围，只选择之前成功的同任务运行。
+    # 一个工作区可能服务于多个任务，直接取最近一个 run 会混入不同的数据集。
+    baseline = state.rows(
+        """
+        SELECT previous.run_id
+        FROM runs AS current
+        JOIN run_identities AS current_task ON current_task.run_id = current.run_id
+        JOIN run_identities AS previous_task ON previous_task.task_key = current_task.task_key
+        JOIN runs AS previous ON previous.run_id = previous_task.run_id
+        JOIN stage_checkpoints AS setup ON setup.run_id = previous.run_id
+        WHERE current.run_id = ? AND previous.rowid < current.rowid
+          AND previous.status = 'succeeded' AND setup.stage = 'setup'
+          AND setup.idempotency_key = 'setup'
+          AND json_extract(setup.payload_json, '$.comparison_scope') = ?
+        ORDER BY previous.rowid DESC LIMIT 1
+        """,
+        (run_id, scope),
+    )
+    if not baseline:
+        return {"status": "no_baseline", "findings": []}
+    previous_id = baseline[0]["run_id"]
+    previous_rows = state.rows("SELECT data_json FROM records WHERE run_id=?", (previous_id,))
+    previous = [
+        payload for row in previous_rows
+        if isinstance(payload := safe_json_loads(row["data_json"], default=None), dict)
+    ]
+    if len(previous) < DRIFT_MIN_RECORDS:
+        return {"status": "insufficient_samples", "baseline_run_id": previous_id, "findings": []}
+
+    findings = []
+    for field in contract.fields:
+        kinds = contract_drift_kinds(DatasetContract(contract.dataset, contract.version, (field,)))
+        name = field.name
+        for finding in detect_semantic_drift(
+            {name: [row.get(name) for row in previous]},
+            {name: [row.get(name) for row in current]},
+            kinds=kinds,
+        ):
+            entry = finding.to_dict()
+            if finding.kind == "enum_set":
+                before_values = set(finding.before["values"])
+                after_values = set(finding.after["values"])
+                entry["before"] = {"distinct_values": len(before_values), "records": len(previous)}
+                entry["after"] = {"distinct_values": len(after_values), "records": len(current)}
+                entry["detail"] = (
+                    f"枚举值新增 {len(after_values - before_values)} 种、消失 {len(before_values - after_values)} 种"
+                )
+            findings.append(entry)
+    return {"status": "compared", "baseline_run_id": previous_id, "findings": findings}
 
 
 def build_quality_report(
@@ -131,6 +208,7 @@ def build_quality_report(
             row["change_type"]: row["count"] for row in baseline_changes
         },
         "fields": fields,
+        "semantic_drift": _drift_report(config, state, run_id, data_payloads),
         "pii_candidates": pii_summary(
             [payload for payload in data_payloads if isinstance(payload, dict)]
         ),
@@ -174,6 +252,11 @@ def _render_html(report: dict[str, Any]) -> str:
         else ""
     )
     changes = html.escape(json.dumps(report.get("semantic_changes", {}), ensure_ascii=False))
+    drift_items = "".join(
+        f"<li>{html.escape(item['field'])} · {html.escape(item['detail'])}</li>"
+        for item in notifiable_drift(report)
+    )
+    drift_html = f'<section><h2>语义漂移</h2><ul>{drift_items}</ul></section>' if drift_items else ""
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>OmniCrawler 数据质量报告</title>
 <style>body{{font-family:system-ui,'Microsoft YaHei',sans-serif;background:#f5f7fb;color:#172033;margin:0;padding:32px}}
@@ -182,4 +265,4 @@ def _render_html(report: dict[str, Any]) -> str:
 table{{width:100%;border-collapse:collapse}}th,td{{padding:10px;border-bottom:1px solid #edf0f5;text-align:left}}code{{white-space:pre-wrap}}</style></head>
 <body><div class="wrap"><h1>数据质量报告</h1><div class="sub">{html.escape(str(report['project']))} · {html.escape(str(report.get('run_id') or '全部运行'))}</div>
 <div class="cards">{card_html}</div>{notice_html}<section><h2>字段健康度</h2><table><thead><tr><th>字段</th><th>完整度</th><th>有效</th><th>异常</th></tr></thead><tbody>{rows}</tbody></table></section>
-<section style="margin-top:12px"><h2>语义变化</h2><code>{changes}</code></section></div></body></html>"""
+<section style="margin-top:12px"><h2>语义变化</h2><code>{changes}</code></section>{drift_html}</div></body></html>"""

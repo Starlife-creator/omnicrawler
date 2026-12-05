@@ -50,7 +50,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.utils import excel_safe
-from ..core.workers import ROWS_PER_PAGE, CsvIndexWorker, JsonlSearchWorker
+from ..core.workers import ROWS_PER_PAGE, CsvIndexWorker, JsonlSearchWorker, RecordSearchWorker
 from ..design_system import repolish_widget
 from ..i18n import _
 
@@ -547,6 +547,31 @@ def format_row_inspector_text(
     return "\n".join(lines)
 
 
+def _format_fulltext_results(
+    query: str, total: int, results: Sequence[Mapping[str, Any]],
+) -> str:
+    """把全文检索命中渲染成可读文本（纯函数，便于单测）。
+
+    每条给出：序号 / record_id / 来源 URL / 记录类型 / BM25 分数 / snippet。
+    snippet 里 FTS5 用 ``<b>`` 标出命中片段 —— 这里原样保留，由阅读者自行判断；
+    不做 HTML 渲染（面板是 QPlainTextEdit）。
+    """
+    lines: list[str] = [
+        _("【全文检索】关键词：{0} · 共 {1} 条命中").format(query, total),
+        "",
+    ]
+    for index, item in enumerate(results, 1):
+        lines.append(_("{0}. {1}").format(index, str(item.get("record_id", ""))))
+        lines.append(_("   来源: {0}").format(str(item.get("source_url", ""))))
+        lines.append(_("   类型: {0}").format(str(item.get("record_type", ""))))
+        lines.append(_("   分数: {0}").format(str(item.get("score", ""))))
+        snippet = str(item.get("snippet", "")).strip()
+        if snippet:
+            lines.append(_("   片段: {0}").format(snippet))
+        lines.append("")
+    return "\n".join(lines)
+
+
 class ResultTable(QWidget):
     """结果查看页 — CSV 表格 + 分页 + 导出。
 
@@ -575,6 +600,8 @@ class ResultTable(QWidget):
         self._export_thread: ExportThread | None = None
         self._evidence_worker: JsonlSearchWorker | None = None
         self._current_evidence_record: dict | None = None  # 当前选中的 JSONL 记录
+        #: 全文检索 worker（每次检索一个；旧任务未结束时先中断它）。
+        self._search_worker: RecordSearchWorker | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -590,6 +617,20 @@ class ResultTable(QWidget):
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._apply_filter)
         info_layout.addWidget(self._search)
+
+        # ★ B4-1：**全表**全文检索（FTS5）—— 与上面的「当前页搜索」是两件事。
+        #
+        # 「当前页搜索」是 QSortFilterProxyModel 上的正则过滤，只看**已加载的那一页**
+        # （1000 行）；这个框查的是**整个状态库**里已采集的全部记录，走 SQLite FTS5
+        # 倒排索引 + BM25 排序。两个框互不干扰：清空这个框即回到普通浏览。
+        #
+        # 走后台 worker（C-#13）：不在 UI 线程开连接、不开 StateStore。
+        self._fulltext = QLineEdit()
+        self._fulltext.setPlaceholderText(_("全文检索全部已采集记录（≥3 字符，回车执行）"))
+        self._fulltext.setClearButtonEnabled(True)
+        self._fulltext.setAccessibleName(_("全文检索全部已采集记录"))
+        self._fulltext.returnPressed.connect(self._run_fulltext_search)
+        info_layout.addWidget(self._fulltext)
 
         # 刷新按钮
         refresh_btn = QPushButton(_("手动刷新"))
@@ -919,6 +960,8 @@ class ResultTable(QWidget):
         立即返回 True 表示已派发索引任务。
         表头与行计数到位后通过 indexing_finished 信号回调更新 UI。
         """
+        if self._filepath != filepath:
+            self._cancel_fulltext_search()
         self._filepath = filepath
         if not filepath.is_file():
             self._info_label.setText(_("未找到结果文件，请确认爬虫已正确输出。点击【手动刷新】重试。"))
@@ -1288,6 +1331,96 @@ class ResultTable(QWidget):
             QMessageBox.information(self, _("导出成功"), _(f"已导出到: {msg}"))
         else:
             QMessageBox.critical(self, _("导出失败"), msg)
+
+    # ---- B4-1：全表全文检索（FTS5，后台 worker）----
+
+    def _state_database(self) -> Path | None:
+        """从当前已加载的 CSV 定位状态库（``state.sqlite3``）。
+
+        结果 CSV 在 ``<workspace>/output/records.csv`` 或 ``<workspace>/records.csv``，
+        状态库在 ``<workspace>/state.sqlite3`` —— 向上找两层即可。找不到返回 None，
+        由调用方给用户一条可操作的提示。
+        """
+        if self._filepath is None:
+            return None
+        for parent in (self._filepath.parent, self._filepath.parent.parent):
+            candidate = parent / "state.sqlite3"
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def _run_fulltext_search(self) -> None:
+        """对整个状态库执行全文检索（不阻塞 UI）。"""
+        from ..widgets.toast import ToastManager
+
+        needle = self._fulltext.text().strip()
+        if not needle:
+            # 清空即回到普通浏览：把检索结果面板收掉。
+            self._clear_fulltext_results()
+            return
+        database = self._state_database()
+        if database is None:
+            ToastManager.instance().warning(
+                _("未找到状态库 state.sqlite3；全文检索需要已采集的任务工作区")
+            )
+            return
+        self._cancel_fulltext_search()
+        self._info_label.setText(_("正在检索「{0}」…").format(needle))
+        self._search_worker = RecordSearchWorker(database, needle, parent=self)
+        self._search_worker.finished_search.connect(self._on_fulltext_results)
+        self._search_worker.failed.connect(self._on_fulltext_failed)
+        self._search_worker.interrupted.connect(self._on_fulltext_interrupted)
+        self._search_worker.finished.connect(self._on_fulltext_worker_finished)
+        self._search_worker.finished.connect(self._search_worker.deleteLater)
+        self._search_worker.start()
+
+    def _on_fulltext_results(self, payload: object) -> None:
+        """检索完成（主线程）：把命中渲染到证据面板。"""
+        if self.sender() is not self._search_worker:
+            return  # 旧任务的迟到结果，已被新检索取代
+        if not isinstance(payload, dict):
+            self._on_fulltext_failed(_("检索结果形态异常"))
+            return
+        results = payload.get("results") or []
+        total = int(payload.get("total", 0))
+        query = str(payload.get("query", ""))
+        if not results:
+            self._info_label.setText(_("全文检索「{0}」：0 条命中").format(query))
+            self._evidence.setPlainText(_("未找到包含「{0}」的记录。").format(query))
+            return
+        self._info_label.setText(
+            _("全文检索「{0}」：{1} 条命中（显示前 {2} 条）").format(query, total, len(results))
+        )
+        self._evidence.setPlainText(_format_fulltext_results(query, total, results))
+
+    def _on_fulltext_failed(self, message: str) -> None:
+        """检索失败（主线程）：把原因如实显示，不吞。"""
+        if self.sender() is not self._search_worker:
+            return
+        self._info_label.setText(_("全文检索失败"))
+        self._evidence.setPlainText(_("全文检索失败：{0}").format(message))
+
+    def _on_fulltext_interrupted(self) -> None:
+        """检索被取消（主线程，正常终态）。"""
+        if self.sender() is not self._search_worker:
+            return
+        self._info_label.setText(_("全文检索已取消"))
+
+    def _on_fulltext_worker_finished(self) -> None:
+        sender = self.sender()
+        if sender is self._search_worker:
+            self._search_worker = None
+
+    def _cancel_fulltext_search(self) -> None:
+        if self._search_worker is not None:
+            self._search_worker.requestInterruption()
+            self._search_worker = None
+
+    def _clear_fulltext_results(self) -> None:
+        """清空检索框后复位信息栏与面板（回到普通浏览）。"""
+        self._cancel_fulltext_search()
+        self._evidence.setPlainText("")
+        self._info_label.setText(_("总行数（近似）: {:,} 行").format(self._model.total_rows))
 
     def _open_folder(self) -> None:
         """打开结果文件夹。"""

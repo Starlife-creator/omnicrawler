@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, TypeVar, overload
 
 from .._version import __version__
+from ..core.errors import SearchQueryError
 from ..core.logging_utils import configure_logging
 from ..core.runtime_paths import configure_runtime_environment
 from ..core.utils import atomic_write_text, parse_key_values, user_agent
@@ -66,7 +67,7 @@ USER_COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("开始一个新任务", ("task", "init", "wizard", "validate", "tutorial")),
     ("运行与试跑", ("sample", "run", "resume", "control", "preflight")),
     ("模板", ("templates", "gen-templates")),
-    ("查看结果与导出", ("status", "export", "reprocess", "compare-runs", "timeline")),
+    ("查看结果与导出", ("status", "export", "search", "reprocess", "compare-runs", "timeline")),
     ("诊断与修复", ("doctor", "capabilities", "recovery", "repair", "regression",
                    "runtime-verify", "security-report", "plan", "benchmark")),
     ("能力与组件", ("components", "browser-kernels", "models", "plugins",
@@ -594,6 +595,11 @@ def _print_error_hint(exc: Exception) -> None:
             hints.append("配置中缺少入口 URL；请在 source.seeds 中至少填写一个网址")
         elif "template" in msg or "模板" in str(exc):
             hints.append("模板不存在；运行 omnicrawler templates list 查看可用模板")
+        elif isinstance(exc, SearchQueryError):
+            # ★ B4-1：检索输入不合法（检索词过短 / 分页越界）不是「配置坏了」，
+            # doctor 帮不上忙。原先落到 else 分支提示「运行 doctor 检查配置有效性」，
+            # 实测会把用户引向完全无关的排查方向 —— 错误的建议比没有建议更糟。
+            hints.append(exc.suggestion)
         else:
             hints.append("请运行 omnicrawler doctor -c <配置> 检查配置有效性")
     elif isinstance(exc, PermissionError):

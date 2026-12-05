@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import math
-import re
 import statistics
 from collections.abc import Callable
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
 from ..core.models import ExtractedRecord
 from ..core.safe_data import safe_regex_search
+from .numeric_literal import numeric_value
 from .schema_registry import validate_target_fields
+from .table_fidelity import assess_table_fidelity
 
 # ── B-P3-1：质量评分权重（模块顶部命名常量，取值依据见注释）────────────────────────────
 # 取值依据：
@@ -42,28 +43,14 @@ def _compile_confidence_thresholds(fields: dict[str, Any]) -> dict[str, float]:
 
 
 def _numeric_value(value: Any, *, money: bool = False) -> Decimal:
-    """Read a finite decimal without deleting units or arbitrary characters."""
-    if isinstance(value, bool):
-        raise ValueError("boolean is not a number")
-    text = str(value).strip()
-    if len(text) > 4096:
-        raise ValueError("numeric value is too long")
-    pattern = r"[+-]?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
-    if not re.fullmatch(pattern, text):
-        if not money:
-            raise ValueError("not a decimal literal")
-        from .normalizers import parse_money
+    """Read a finite decimal without deleting units or arbitrary characters.
 
-        text = str(parse_money(text))
-        if not re.fullmatch(pattern, text):
-            raise ValueError("unrecognized money value")
-    try:
-        number = Decimal(text.replace(",", ""))
-    except InvalidOperation as exc:
-        raise ValueError("invalid decimal") from exc
-    if not number.is_finite():
-        raise ValueError("non-finite number")
-    return number
+    ★ 判据本体在叶子模块 :mod:`omnicrawler.quality.numeric_literal` ——
+      ``table_fidelity`` 也要用同一个十进制判据，而两者互相 import 会构成
+      import 环（`check_architecture` 的环预算单调门禁会判红）。下沉到叶子模块
+      后**仍是一份真源**，没有复制正则。
+    """
+    return numeric_value(value, money=money)
 
 
 def _missing(value: Any) -> bool:
@@ -287,7 +274,13 @@ def assess_record(
         }
         for name in fields
     }
+    # B4-2：表格结构保真度二值判据。抽取侧（TableProcessor）把源结构事实写进
+    # evidence["_table_structure"]，这里判定并把「任一项不过」并入 review_required。
+    # ★ 只有 applicable（确实是表格行）时才参与 —— 非表格记录不受影响。
+    table_fidelity = assess_table_fidelity(record.evidence)
+    table_fidelity_issues = table_fidelity["problems"] if table_fidelity["applicable"] else []
     return {
+        "table_fidelity": table_fidelity,
         "review_policy": review_policy,
         "missing_fields": missing_fields,
         "field_checks": field_checks,
@@ -305,7 +298,8 @@ def assess_record(
             missing
             or errors
             or evidence_issues
-            # ★ 只有这一支受 review_low_confidence 控制：其余三条都是
+            or table_fidelity_issues
+            # ★ 只有这一支受 review_low_confidence 控制：其余几条都是
             #   「数据不对」而不是「置信度不高」，不该被一个阈值开关放行。
             or (review_low_confidence and score < threshold)
             or (review_policy == "recall" and missing_fields)
@@ -381,6 +375,22 @@ def assess_records(
             for key, value in prior_quality.items():
                 if key == "review_required":
                     quality[key] = bool(quality[key] or value)
+                elif key == "table_fidelity":
+                    # B4-2：两条保真度判据都要算数 —— 前置阶段判过的结构问题
+                    # 不能被本次「表格看起来没问题」覆盖掉。
+                    current = quality.get(key)
+                    if isinstance(current, dict) and isinstance(value, dict):
+                        if bool(value.get("review_required")):
+                            current["review_required"] = True
+                            current.setdefault("problems", [])
+                            current["problems"] = [
+                                *current.get("problems", []),
+                                *(
+                                    item for item in value.get("problems", [])
+                                    if item not in current.get("problems", [])
+                                ),
+                            ]
+                            quality["review_required"] = True
                 elif key not in quality:
                     quality[key] = value
         if unique_by:

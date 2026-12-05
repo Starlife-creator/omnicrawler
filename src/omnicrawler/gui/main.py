@@ -85,7 +85,7 @@ from .runner.env_checker import (
     find_project_root,
 )
 from .runner.worker_task_runner import WorkerTaskRunner as TaskRunner
-from .settings import AppSettings
+from .settings import AppSettings, apply_saved_gui_language
 from .shortcuts import GlobalShortcutManager
 from .theme_bridge import install_theme_apply_handler
 from .views.task_history import TaskHistory
@@ -1626,7 +1626,7 @@ def main() -> int:
     """
     # S3.1.7：运行时环境配置从模块顶层迁入 main()——import gui.main 无副作用
     configure_runtime_environment()
-
+    apply_saved_gui_language()
     parser = argparse.ArgumentParser(
         prog="omnicrawler-gui",
         description=_("OmniCrawler GUI 工作台 — 可视化爬虫配置与管理工具"),

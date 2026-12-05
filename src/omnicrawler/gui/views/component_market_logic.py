@@ -79,6 +79,7 @@ class ComponentEntry:
     recipe_digest: str
     declared_total_bytes: int
     artifacts: list[ComponentArtifact] = field(default_factory=list)
+    source: str = ""
 
     @property
     def hosts(self) -> list[str]:
@@ -151,6 +152,7 @@ def parse_component_entry(entry: dict[str, Any]) -> ComponentEntry | None:
         recipe_digest=str(entry.get("recipe_digest") or ""),
         declared_total_bytes=total,
         artifacts=artifacts,
+        source=str(entry.get("_source") or ""),
     )
 
 

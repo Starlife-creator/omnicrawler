@@ -37,6 +37,7 @@
 - [困难 OCR 的有界重试](ADAPTIVE_OCR.md)：低质触发、预算、备选文本保留与强制复核。
 - [发现清单与选择性补采](DISCOVERY_COVERAGE.md)：未跟随链接、拒绝原因、历史线索与安全重访。
 - [低门槛使用指南](UX_GUIDE.md)
+- [完全离线运行（本地模型）](LOCAL_MODEL_OFFLINE.md)：用 Ollama 等本机 OpenAI 兼容端点让 AI 增强能力「数据不出本机」；含能力边界声明、模型许可核对与三条明确不做。
 - [FAQ](FAQ.md)
 
 ### 桌面与交互

@@ -91,6 +91,22 @@ class ConfigParseError(ValueError, OmniCrawlError):
     exit_code = 2
 
 
+class SearchQueryError(ValueError, OmniCrawlError):
+    """记录全文检索的输入不合法（检索词过短 / 分页参数越界）。
+
+    属「改输入才能解决」⇒ 按退出码契约是 **2**（用法/校验失败），不是 1。
+    与 ``ConfigParseError`` 同理：声明在异常类上，CLI 两处错误边界从
+    ``getattr(exc, "exit_code", 1)`` 取值，不按类名猜。
+    """
+
+    code = "search_query_error"
+    suggestion = (
+        "检索词至少 3 个字符（trigram 分词器按 3 字符滑窗建索引，更短的查询"
+        "命中不到任何记录）；--limit 需在 1-1000，--offset 需非负。"
+    )
+    exit_code = 2
+
+
 class SelectorSyntaxError(OmniCrawlError):
     code = "selector_syntax_error"
     suggestion = "CSS/XPath/JSONPath 选择器语法错误；请使用浏览器开发者工具验证选择器，或在模板中使用系统推荐的选择器。"
