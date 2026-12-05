@@ -188,6 +188,9 @@ jobs:
   #   ★ **无 tag 守卫**：手工派发也要跑 —— 那正是我们验证产物可用的方式。
   #   ★ `release` job 已把本 job 列入 `needs` ⇒ **产物不可用则不发布**（L0.5 闸门）。
   portable-smoke:
+    permissions:
+      contents: read
+      attestations: read
     needs: [verify-python-version, build-windows-portable, build-linux-portable, build-macos-portable]
     strategy:
       fail-fast: false
@@ -254,6 +257,34 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/downloaded
+      - name: 验证归档来源证明
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_DIRECTORY: ${{ runner.temp }}/downloaded
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: |
+          python - <<'PYTHON'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          suffixes = {"linux": ".tar.xz", "macos": ".dmg", "windows": ".zip"}
+          suffix = suffixes[os.environ["TARGET_PLATFORM"]]
+          directory = Path(os.environ["ARTIFACT_DIRECTORY"])
+          archives = sorted(directory.glob(f"OmniCrawler-*Portable-*{suffix}"))
+          if not archives:
+              raise SystemExit(f"No portable archive to verify in {directory}")
+          for archive in archives:
+              subprocess.run(
+                  [
+                      "gh", "attestation", "verify", str(archive),
+                      "--repo", os.environ["GITHUB_REPOSITORY"],
+                      "--source-digest", os.environ["GITHUB_SHA"],
+                  ],
+                  check=True,
+              )
+          PYTHON
       # ★ 单行命令：Windows runner 的默认 shell 是 pwsh，反斜杠续行在那里不成立。
       # C-#15：保留解压目录，供后续文档清单复核步骤使用。
       - name: 解压并冒烟（包内入口 + 本地 fixture 站点）

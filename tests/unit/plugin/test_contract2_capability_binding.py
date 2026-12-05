@@ -324,6 +324,7 @@ def test_loader_binds_declared_capabilities_and_audit_to_subprocess(tmp_path, mo
     from omnicrawler.plugins.plugin_runtime import PluginNetworkClient
     from omnicrawler.plugins.plugins import SIGNATURE_POLICY_DEVELOPER, Registry, load_local_plugins
     from omnicrawler.sdk.data import DatasetReader
+    from omnicrawler.security.egress import EgressBroker
 
     package = tmp_path / "plugins" / "bindings"
     package.mkdir(parents=True)
@@ -350,8 +351,7 @@ def test_loader_binds_declared_capabilities_and_audit_to_subprocess(tmp_path, mo
         "egress": {"maximum_requests": 3},
     }
     config = AppConfig(tmp_path / "task.yaml", tmp_path, raw_config, tmp_path, ())
-    issued = Mock()
-    egress = SimpleNamespace(issue_capability=issued)
+    egress = EgressBroker(config)
     audit = Mock()
     host = SimpleNamespace(close=Mock(), _state_store=None, _run_id="")
     binding = Mock(return_value=host)
@@ -364,12 +364,14 @@ def test_loader_binds_declared_capabilities_and_audit_to_subprocess(tmp_path, mo
         registry, ["plugins/"], tmp_path, approved_permissions=permissions,
         signature_policy=SIGNATURE_POLICY_DEVELOPER, config=config, egress=egress,
     )
-    issued.assert_called_once_with(
-        "bindings", domains=("api.example.com",), purposes=("plugin",), maximum_requests=3,
-    )
     captured = binding.call_args.kwargs
     assert isinstance(captured["network_client"], PluginNetworkClient)
     assert captured["network_client"].egress is egress
+    capability = captured["network_client"].capability
+    assert capability.subject == "bindings"
+    assert capability.domains == ("api.example.com",)
+    assert capability.purposes == ("plugin",)
+    assert capability.maximum_requests == 3
     assert isinstance(captured["dataset_reader"], DatasetReader)
     assert captured["daily_quota"] is not None
     assert captured["secrets_allowlist"] == ("model_key",)

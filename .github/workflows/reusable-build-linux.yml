@@ -92,15 +92,61 @@ jobs:
           path: .cache/playwright
           key: playwright-linux-${{ steps.playwright-version.outputs.version }}
 
-      - name: 构建便携包
+      - name: 预置锁定依赖与 Chromium 缓存
+        shell: bash
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/release-uv-cache
+        run: |
+          set -euo pipefail
+          browser_args=()
+          if compgen -G "$PLAYWRIGHT_BROWSERS_PATH/chromium-*" >/dev/null; then
+            browser_args=(--browser-cache-path "$PLAYWRIGHT_BROWSERS_PATH")
+          fi
+          bash build_linux.sh --prepare-cache-only --build-root "$RUNNER_TEMP/release-cache-prep" "${browser_args[@]}"
+
+      - name: 缓存旧版本更新清单
         shell: bash
         run: |
-          browserArgs=()
-          if [ -d ".cache/playwright" ]; then
-            browserArgs=(--browser-cache-path .cache/playwright)
-          fi
-          bash build_linux.sh --edition Standard \
-            --release-output "$RUNNER_TEMP/artifacts-linux" "${browserArgs[@]}"
+          "$RUNNER_TEMP/release-cache-prep/venv/bin/python" - <<'PYTHON'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "tools/builders")
+          from build_update_delta import _fetch_baseline
+
+          cache = Path(os.environ["RUNNER_TEMP"]) / "release-baselines"
+          cache.mkdir()
+          for version in filter(None, os.environ["OMNICRAWL_DELTA_BASELINES"].split(",")):
+              _fetch_baseline(
+                  url_base=os.environ["OMNICRAWL_RELEASE_URL_BASE"],
+                  version=version,
+                  platform="linux",
+                  edition="standard",
+                  scratch=cache,
+              )
+          PYTHON
+
+      - name: 从干净检出断网构建便携包
+        shell: bash
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/release-uv-cache
+        run: |
+          set -euo pipefail
+          offline_source="$RUNNER_TEMP/offline-source"
+          git worktree add --detach "$offline_source" "$GITHUB_SHA"
+          test -z "$(git -C "$offline_source" status --porcelain)"
+          sudo unshare --net bash -c '
+            set -euo pipefail
+            ip link set lo up
+            test "$(ip -o link show | wc -l)" -eq 1
+            exec setpriv --reuid "$1" --regid "$2" --clear-groups \
+              env HOME="$3" PATH="$4" UV_CACHE_DIR="$5" OMNICRAWL_DELTA_BASELINES="$6" "${@:7}"
+          ' _ "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$UV_CACHE_DIR" "$OMNICRAWL_DELTA_BASELINES" \
+            bash "$offline_source/build_linux.sh" --offline --edition Standard \
+              --browser-cache-path "$PLAYWRIGHT_BROWSERS_PATH" \
+              --baseline-cache-path "$RUNNER_TEMP/release-baselines" \
+              --build-root "$RUNNER_TEMP/offline-build" --release-output "$RUNNER_TEMP/artifacts-linux"
 
       - name: 校验分版本体积预算
         run: |

@@ -24,7 +24,10 @@ EDITION="Standard"
 BUILD_ROOT=""
 RELEASE_OUTPUT=""
 BROWSER_CACHE_PATH=""
+BASELINE_CACHE_PATH=""
 SKIP_BROWSER_DOWNLOAD=0
+PREPARE_CACHE_ONLY=0
+OFFLINE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -32,7 +35,10 @@ while [[ $# -gt 0 ]]; do
     --build-root) BUILD_ROOT="$2"; shift 2 ;;
     --release-output) RELEASE_OUTPUT="$2"; shift 2 ;;
     --browser-cache-path) BROWSER_CACHE_PATH="$2"; shift 2 ;;
+    --baseline-cache-path) BASELINE_CACHE_PATH="$2"; shift 2 ;;
     --skip-browser-download) SKIP_BROWSER_DOWNLOAD=1; shift ;;
+    --prepare-cache-only) PREPARE_CACHE_ONLY=1; shift ;;
+    --offline) OFFLINE=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -43,6 +49,17 @@ case "$EDITION" in
 esac
 
 PROJECT_ROOT="$(pwd)"
+if [[ "$OFFLINE" -eq 1 ]]; then
+  if [[ -z "$BROWSER_CACHE_PATH" || "$PREPARE_CACHE_ONLY" -eq 1 ]]; then
+    echo "--offline requires --browser-cache-path and a previously prepared dependency cache." >&2
+    exit 2
+  fi
+  if [[ -n "${OMNICRAWL_DELTA_BASELINES:-}" && ! -d "$BASELINE_CACHE_PATH" ]]; then
+    echo "--offline with delta baselines requires --baseline-cache-path." >&2
+    exit 2
+  fi
+  export UV_OFFLINE=1
+fi
 
 # ---- Python 版本断言（与 pyproject requires-python >=3.13 对齐）-----------
 if ! python3 -c 'import sys; sys.exit(0 if sys.version_info>=(3,13) else 1)' 2>/dev/null; then
@@ -147,6 +164,11 @@ for shell in "$BROWSERS_ROOT"/chromium_headless_shell-*; do
     rm -rf "$shell"
   fi
 done
+
+if [[ "$PREPARE_CACHE_ONLY" -eq 1 ]]; then
+  echo "Locked dependencies and Chromium cache are prepared."
+  exit 0
+fi
 
 # ---- PyInstaller 构建 --------------------------------------------------------
 rm -rf "$BINARY_ROOT" "$WORK_ROOT"
@@ -302,12 +324,25 @@ DELTA_ARGS_FILE="$BUILD_ROOT/.delta-args.txt"
 PREV_ARGS_FILE="$BUILD_ROOT/.previous-args.txt"
 : > "$DELTA_ARGS_FILE"
 : > "$PREV_ARGS_FILE"
+BASELINE_ARGS=()
 if [[ -n "${OMNICRAWL_DELTA_BASELINES:-}" ]]; then
+  if [[ "$OFFLINE" -eq 1 ]]; then
+    IFS=',' read -r -a BASELINE_VERSIONS <<< "$OMNICRAWL_DELTA_BASELINES"
+    for version in "${BASELINE_VERSIONS[@]}"; do
+      manifest="$BASELINE_CACHE_PATH/.baseline-$version.json"
+      if [[ -f "$manifest" ]]; then
+        BASELINE_ARGS+=(--baseline-manifest "$version=$manifest")
+      fi
+    done
+  else
+    BASELINE_ARGS=(--baselines "$OMNICRAWL_DELTA_BASELINES" --baseline-url-base "$OMNICRAWL_RELEASE_URL_BASE")
+  fi
+fi
+if [[ "${#BASELINE_ARGS[@]}" -gt 0 ]]; then
   "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/builders/build_update_delta.py" \
     --payload-archive "$RELEASE_ARCHIVE" \
     --version "$APP_VERSION" --platform linux --edition "$EDITION_LC" \
-    --baselines "$OMNICRAWL_DELTA_BASELINES" \
-    --baseline-url-base "$OMNICRAWL_RELEASE_URL_BASE" \
+    "${BASELINE_ARGS[@]}" \
     --out-dir "$RELEASE_OUTPUT" --scratch-dir "$BUILD_ROOT" \
     --emit-args "$DELTA_ARGS_FILE" --emit-previous-args "$PREV_ARGS_FILE" \
     || echo "[WARN] 变更包产出失败 ⇒ 本版只发布全量（客户端会走全量，不会卡住）" >&2

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.3.0 - 2026-12-06
+
 ### 破坏性变更（升级前必读）
 
 - **`browser.stealth_level` 默认值 `low` → `off`**：无头浏览器**默认不再注入**
@@ -47,6 +49,12 @@
   校验不逃逸 → 只读导入根（**永不**进可写根）。缺依赖**加载期 fail-closed 拒载**，
   不再静默降级。
 - **审计不可静默**：`audit_hook` 为 None 时不再静默跳过，改为每会话一次 WARNING。
+
+
+- 记录全文检索新增 CLI `search` 和 GUI 入口。按任务显式启用 FTS5，旧库可重建索引。
+- 表格显式抽取新增网格保真度复核。AI 响应不合契约时保留原文并转人工复核，质量报告会标出可比较交付批次中的语义漂移。
+- GUI 支持在设置菜单选择界面语言，CLI JSON 提供稳定的错误原因和重试建议。
+- 便携包组件安装从验签市场条目定位配方，并在装配前核验配方摘要。市场修正三个 OCR 引擎的名称和三个组件的展示标题。
 
 ### 修复
 
@@ -111,6 +119,12 @@
   load time** instead of silently degrading.
 - **Auditing is no longer silent.** A `None` audit hook used to skip every event; it now
   warns once per session.
+
+
+- CLI and GUI offer opt-in FTS5 search, with index backfill for existing workspaces.
+- Explicit table extraction adds structural review. AI extraction preserves the raw response for review when a contract fails. Quality reports show drift between comparable delivery batches.
+- GUI settings expose language selection, and CLI JSON provides stable exit reasons and retry guidance.
+- Portable component installation locates recipes through the verified catalog and checks their digest before assembly. The market corrects three OCR engine names and three display titles.
 
 **Fixed**
 
