@@ -1,7 +1,4 @@
-"""QSettings 封装模块。
-
-管理应用持久化设置：最近文件、主题、快捷键、项目根目录、隐私选项等。
-"""
+"""用户级首选项与应用状态，使用 QSettings 持久化。"""
 
 import os
 from typing import Optional, TypeVar, cast
@@ -52,7 +49,7 @@ def apply_saved_gui_language() -> None:
 
 
 class AppSettings:
-    """应用设置管理器，封装 QSettings 读写。"""
+    """管理独立于任务 YAML 的用户设置。"""
 
     _instance: Optional["AppSettings"] = None
 

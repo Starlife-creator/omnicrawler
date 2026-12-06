@@ -2034,7 +2034,7 @@ msgid "切换请勿打扰模式"
 msgstr ""
 
 #: src/omnicrawler/gui/delegates/menu.py:145
-msgid "切换项目目录..."
+msgid "切换工作区目录..."
 msgstr ""
 
 #: src/omnicrawler/gui/views/result_table.py:861
@@ -4540,7 +4540,7 @@ msgid "打开统一错误中心"
 msgstr ""
 
 #: src/omnicrawler/gui/delegates/menu.py:85
-msgid "打开配置(&O)..."
+msgid "打开任务(&O)..."
 msgstr ""
 
 #: src/omnicrawler/gui/command_palette.py:560
@@ -5080,7 +5080,22 @@ msgid "新建配置"
 msgstr ""
 
 #: src/omnicrawler/gui/delegates/menu.py:81
-msgid "新建配置(&N)"
+msgid "新建任务(&N)"
+msgstr ""
+
+msgid "任务(&T)"
+msgstr ""
+
+msgid "更新源..."
+msgstr ""
+
+msgid "更新源"
+msgstr ""
+
+msgid "HTTPS 更新镜像地址（留空使用官方更新源）"
+msgstr ""
+
+msgid "请输入有效的 HTTPS 更新镜像地址，或留空。"
 msgstr ""
 
 #: src/omnicrawler/gui/views/market_sources_dialog.py:66
@@ -8630,7 +8645,7 @@ msgid "费用上限："
 msgstr ""
 
 #: src/omnicrawler/gui/delegates/toolbar.py:69
-msgid "资源:"
+msgid "任务资源:"
 msgstr ""
 
 #: src/omnicrawler/gui/widgets/resource_monitor.py:76

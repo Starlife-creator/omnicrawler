@@ -154,6 +154,66 @@ def test_toast_automatically_removes_itself_after_its_duration(monkeypatch):
     app.processEvents()
 
 
+def test_user_settings_stay_separate_when_switching_tasks(monkeypatch, tmp_path):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+
+    from omnicrawler.gui import settings
+    from omnicrawler.gui.i18n import _
+    from omnicrawler.gui.main import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    ini = tmp_path / "settings.ini"
+    monkeypatch.setattr(
+        settings, "make_qsettings", lambda *_args: QSettings(str(ini), QSettings.Format.IniFormat)
+    )
+    monkeypatch.setattr(settings.AppSettings, "_instance", None)
+    monkeypatch.setattr(MainWindow, "_on_first_launch", lambda self: None)
+    profile = settings.AppSettings.instance()
+    profile.project_root = str(tmp_path)
+    profile.ui_mode = "professional"
+    profile.update_feed_url = "https://mirror.example.org/updates"
+    window = MainWindow()
+
+    try:
+        assert window._config_path is None
+        assert window._mode_combo.currentData() == "professional"
+        menus = {action.text(): action.menu() for action in window.menuBar().actions()}
+        preferences = {action.text() for action in menus[_("设置(&S)")].actions()}
+        task_actions = {action.text() for action in menus[_("任务(&T)")].actions()}
+        for label in (_("界面语言 / Language"), _("主题"), _("更新源...")):
+            assert label in preferences
+            assert label not in task_actions
+        for label in (_("定时任务..."), _("运行前检查与小样本试跑..."), _("插件管理与权限...")):
+            assert label in task_actions
+            assert label not in preferences
+
+        for resource_profile in ("economy", "performance"):
+            task = tmp_path / f"{resource_profile}.yaml"
+            task.write_text(
+                f"project: {{name: {resource_profile}}}\n"
+                f"resources: {{profile: {resource_profile}}}\n"
+                "source: {kind: static_html, seeds: [https://example.org/]}\n",
+                encoding="utf-8",
+            )
+            window._config_delegate._open_recent(str(task))
+            assert window._config_path == task
+            assert window._resource_profile_combo.currentData() == resource_profile
+            assert window._mode_combo.currentData() == "professional"
+            assert window._settings.update_feed_url == "https://mirror.example.org/updates"
+
+        task_content = task.read_bytes()
+        window._theme_manager.apply_ui_mode("developer")
+        profile.sync()
+        assert settings.AppSettings().ui_mode == "developer"
+        assert window._resource_profile_combo.currentData() == "performance"
+        assert task.read_bytes() == task_content
+    finally:
+        window.deleteLater()
+        app.processEvents()
+
+
 def test_toast_stack_fits_wrapped_warning_and_shrinks_after_dismissal(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QMainWindow

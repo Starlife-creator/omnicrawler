@@ -78,11 +78,11 @@ class MenuBuilder(_BaseDelegate):
         # File menu
         file_menu = menubar.addMenu(_("文件(&F)"))
         assert file_menu is not None
-        new_action = QAction(_("新建配置(&N)"), mw)
+        new_action = QAction(_("新建任务(&N)"), mw)
         new_action.triggered.connect(mw._config_delegate.new_config)
         file_menu.addAction(new_action)
 
-        open_action = QAction(_("打开配置(&O)..."), mw)
+        open_action = QAction(_("打开任务(&O)..."), mw)
         open_action.setShortcut(QKeySequence.StandardKey.Open)
         open_action.triggered.connect(mw._config_delegate.open_config)
         file_menu.addAction(open_action)
@@ -121,7 +121,10 @@ class MenuBuilder(_BaseDelegate):
         quit_action.triggered.connect(mw.close)
         file_menu.addAction(quit_action)
 
-        # Settings menu
+        task_menu = menubar.addMenu(_("任务(&T)"))
+        assert task_menu is not None
+
+        # User preferences
         settings_menu = menubar.addMenu(_("设置(&S)"))
         assert settings_menu is not None
         self._add_language_menu(settings_menu)
@@ -146,7 +149,7 @@ class MenuBuilder(_BaseDelegate):
         update_source_action.triggered.connect(mw._chrome.configure_update_source)
         settings_menu.addAction(update_source_action)
 
-        switch_project_action = QAction(_("切换项目目录..."), mw)
+        switch_project_action = QAction(_("切换工作区目录..."), mw)
         switch_project_action.triggered.connect(mw._env_checker.switch_project)
         settings_menu.addAction(switch_project_action)
 
@@ -161,38 +164,38 @@ class MenuBuilder(_BaseDelegate):
 
         mw._schedule_action = QAction(_("定时任务..."), mw)
         mw._schedule_action.triggered.connect(mw._manage_schedules)
-        settings_menu.addAction(mw._schedule_action)
+        task_menu.addAction(mw._schedule_action)
 
         preflight_action = QAction(_("运行前检查与小样本试跑..."), mw)
         preflight_action.triggered.connect(mw._show_preflight)
-        settings_menu.addAction(preflight_action)
+        task_menu.addAction(preflight_action)
 
         error_center_action = QAction(_("打开统一错误中心"), mw)
         error_center_action.triggered.connect(mw._open_error_center)
-        settings_menu.addAction(error_center_action)
+        task_menu.addAction(error_center_action)
 
         from ..views.task_tools import open_task_tools
 
         task_tools_action = QAction(_("模板、交付分析与恢复..."), mw)
         task_tools_action.triggered.connect(lambda: open_task_tools(mw))
-        settings_menu.addAction(task_tools_action)
+        task_menu.addAction(task_tools_action)
 
         compare_runs_action = QAction(_("对比两次运行..."), mw)
         compare_runs_action.triggered.connect(mw._show_run_comparison)
-        settings_menu.addAction(compare_runs_action)
+        task_menu.addAction(compare_runs_action)
 
         plugin_action = QAction(_("插件管理与权限..."), mw)
         plugin_action.triggered.connect(mw._manage_plugins)
-        settings_menu.addAction(plugin_action)
+        task_menu.addAction(plugin_action)
 
         pdf_region_action = QAction(_("PDF 页面框选字段..."), mw)
         pdf_region_action.triggered.connect(lambda: mw._show_pdf_region_dialog())
-        settings_menu.addAction(pdf_region_action)
+        task_menu.addAction(pdf_region_action)
 
         recorder_action = QAction(_("录制网页操作..."), mw)
         recorder_action.setToolTip(_("打开浏览器，正常点击和输入；关闭窗口后自动写入当前配置"))
         recorder_action.triggered.connect(mw._record_browser_actions)
-        settings_menu.addAction(recorder_action)
+        task_menu.addAction(recorder_action)
 
         # ★ 2026-11-29：站点智能识别此前**没有任何 GUI 入口**。
         #
@@ -208,7 +211,7 @@ class MenuBuilder(_BaseDelegate):
             _("安全探测当前任务的网址：识别页面类型、CMS、分页线索，并推荐可套用的模板。")
         )
         inspect_action.triggered.connect(self._inspect_current_site)
-        settings_menu.addAction(inspect_action)
+        task_menu.addAction(inspect_action)
 
         settings_menu.addSeparator()
         ai_center_action = QAction(_("AI 服务中心..."), mw)

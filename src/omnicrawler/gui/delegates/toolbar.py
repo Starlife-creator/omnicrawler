@@ -66,7 +66,7 @@ class ToolbarManager(_BaseDelegate):
         toolbar.addWidget(preflight_btn)
         toolbar.addSeparator()
 
-        mw._resource_label = QLabel(_("资源:"))
+        mw._resource_label = QLabel(_("任务资源:"))
         toolbar.addWidget(mw._resource_label)
         mw._resource_profile_combo = QComboBox()
         mw._resource_profile_combo.addItem(_("省电"), "economy")

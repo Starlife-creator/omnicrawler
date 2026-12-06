@@ -643,8 +643,8 @@ msgid "切换请勿打扰模式"
 msgstr "Toggle do-not-disturb mode"
 
 #: src\omnicrawler\gui\delegates.py:135
-msgid "切换项目目录..."
-msgstr "Switch project directory..."
+msgid "切换工作区目录..."
+msgstr "Switch workspace directory..."
 
 #: src\omnicrawler\gui\main.py:937
 msgid "创建离线演示"
@@ -1138,8 +1138,8 @@ msgid "打开模板库 ({0})"
 msgstr "Open template library ({0})"
 
 #: src\omnicrawler\gui\delegates.py:90
-msgid "打开配置(&O)..."
-msgstr "Open config(&O)..."
+msgid "打开任务(&O)..."
+msgstr "Open task (&O)..."
 
 #: src\omnicrawler\gui\delegates.py:632
 msgid "指定的路径无效"
@@ -1227,8 +1227,26 @@ msgid "新建配置"
 msgstr "New Config"
 
 #: src\omnicrawler\gui\delegates.py:86
-msgid "新建配置(&N)"
-msgstr "New config(&N)"
+msgid "新建任务(&N)"
+msgstr "New task (&N)"
+
+msgid "任务(&T)"
+msgstr "Task (&T)"
+
+msgid "任务资源:"
+msgstr "Task resources:"
+
+msgid "更新源..."
+msgstr "Update source..."
+
+msgid "更新源"
+msgstr "Update source"
+
+msgid "HTTPS 更新镜像地址（留空使用官方更新源）"
+msgstr "HTTPS update mirror URL (leave blank for the official source)"
+
+msgid "请输入有效的 HTTPS 更新镜像地址，或留空。"
+msgstr "Enter a valid HTTPS update mirror URL, or leave it blank."
 
 #: src\omnicrawler\gui\main.py:1646
 msgid "无 GUI 模式（与 --run 等效，不显示图形界面）"
