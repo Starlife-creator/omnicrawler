@@ -23,6 +23,39 @@ def _read_bounded(path: Path) -> bytes:
     return value
 
 
+def _first_fixture_difference(expected: Any, actual: Any) -> dict[str, Any] | None:
+    """Bound the diagnostic and avoid re-serializing values into verification history."""
+    def compare(want: Any, seen: Any, path: tuple[str | int, ...]) -> dict[str, Any] | None:
+        if type(want) is not type(seen):
+            return {"path": list(path), "kind": "type", "expected": type(want).__name__,
+                    "actual": type(seen).__name__}
+        if isinstance(want, dict):
+            for key in sorted(want.keys() | seen.keys()):
+                node = (*path, key[:120])
+                if key not in want or key not in seen:
+                    return {"path": list(node), "kind": "unexpected_field" if key not in want else "missing_field"}
+                difference = compare(want[key], seen[key], node)
+                if difference:
+                    return difference
+            return None
+        if isinstance(want, list):
+            for index, (left, right) in enumerate(zip(want, seen, strict=False)):
+                difference = compare(left, right, (*path, index))
+                if difference:
+                    return difference
+            if len(want) != len(seen):
+                return {"path": list(path), "kind": "length", "expected": len(want), "actual": len(seen)}
+            return None
+        if want != seen or isinstance(want, float) and str(want) != str(seen):
+            return {"path": list(path), "kind": "value"}
+        return None
+
+    try:
+        return compare(expected, actual, ())
+    except RecursionError:
+        return {"path": [], "kind": "nesting_limit"}
+
+
 def verify_fixture(catalog: Any, template_id: str, url: str, fixture: Path, expected: Path,
                    *, values: dict[str, Any] | None = None, store: VerificationStore | None = None) -> dict[str, Any]:
     record = catalog.get(template_id)
@@ -59,6 +92,8 @@ def verify_fixture(catalog: Any, template_id: str, url: str, fixture: Path, expe
         report["status"] = "passed" if digest(actual) == digest(truth) else "failed"
         report["verification"] = "fixture_verified" if report["status"] == "passed" else "unverified"
         report["diagnostic"] = "" if report["status"] == "passed" else "processor_output_mismatch"
+        if report["status"] == "failed":
+            report["first_difference"] = _first_fixture_difference(truth, actual) or {"path": [], "kind": "digest"}
     except Exception as exc:
         report["diagnostic"] = type(exc).__name__
     (store or VerificationStore()).record(report)

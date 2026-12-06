@@ -30,6 +30,7 @@ def test_failed_fixture_quarantines_only_bound_scope_and_success_restores(tmp_pa
     assert catalog.recommend(probe)
     result = verify_fixture(catalog, "fixture/demo", probe.url, body, expected)
     assert result["status"] == "failed" and result["verification"] == "unverified"  # False is not numeric zero.
+    assert result["first_difference"] == {"path": [0, "price"], "kind": "type", "expected": "bool", "actual": "int"}
     assert catalog.recommend(probe) == []
     assert catalog.recommend(TemplateProbe("https://example.test/other"))
     raw["template"]["version"] = "1.0.1"
@@ -80,3 +81,20 @@ def test_empty_truth_does_not_create_vacuous_verification(tmp_path):
         verify_fixture(catalog, "fixture/demo", "https://example.test/items", body, expected)
     assert VerificationStore().history("fixture/demo") == []
     assert catalog.recommend(TemplateProbe("https://example.test/items"))
+
+
+def test_html_golden_sample_replays_and_reports_first_field_without_values(tmp_path):
+    catalog, source, raw, body, expected = fixture_task(tmp_path)
+    raw["extract"] = {"mode": "html", "item_selector": "li", "fields": {"price": {"selector": "b"}}}
+    source.write_text(yaml.safe_dump(raw), encoding="utf8")
+    body.write_text("<ul><li><b>one</b></li><li><b>two</b></li></ul>", encoding="utf8")
+    expected.write_text('[{"price":"one"},{"price":"two"}]', encoding="utf8")
+    store = VerificationStore(tmp_path / "author.sqlite")
+    receipt = verify_fixture(catalog, "fixture/demo", "https://example.test/items", body, expected, store=store)
+    repeated = verify_fixture(catalog, "fixture/demo", "https://example.test/items", body, expected, store=store)
+    assert receipt["ok"] and receipt["actual_sha256"] == repeated["actual_sha256"]
+    expected.write_text('[{"price":"one"},{"price":"private-fixture-marker"}]', encoding="utf8")
+    mismatch = verify_fixture(catalog, "fixture/demo", "https://example.test/items", body, expected, store=store)
+    assert not mismatch["ok"]
+    assert mismatch["first_difference"] == {"path": [1, "price"], "kind": "value"}
+    assert "private-fixture-marker" not in str(mismatch) and "private-fixture-marker" not in str(store.history("fixture/demo"))
