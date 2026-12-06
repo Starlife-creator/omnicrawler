@@ -1239,6 +1239,40 @@ def _run_delivery(args: argparse.Namespace) -> None:
     _json(create_bundle(config.workspace / "state.sqlite3", Path(args.output), args.run_id, args.field))
 
 
+@_register("preview-notifications")
+def _run_notification_preview(args: argparse.Namespace) -> None:
+    from ..state.record_notification_policy import preview_notification_policy
+
+    with Path(args.fixture).open("rb") as file:
+        raw = file.read(8 * 1024 * 1024 + 1)
+    if len(raw) > 8 * 1024 * 1024:
+        raise ValueError("通知预演输入超过 8 MiB")
+    fixture = json.loads(raw)
+    if not isinstance(fixture, dict) or set(fixture) != {"history", "previous_policy", "proposed_policy"}:
+        raise ValueError("需要 history、previous_policy 与 proposed_policy")
+    if not isinstance(fixture["history"], list) or not all(
+        isinstance(fixture[field], dict) for field in ("previous_policy", "proposed_policy")
+    ):
+        raise ValueError("history 应为数组，两份规则应为对象")
+    _json(preview_notification_policy(fixture["history"], fixture["previous_policy"], fixture["proposed_policy"]))
+
+
+@_register("result-facets")
+def _run_result_facets(args: argparse.Namespace) -> None:
+    from ..services.result_facets import load_quality_snapshot
+
+    config = load_config(args.config)
+    snapshot = load_quality_snapshot(config.workspace / "state.sqlite3", args.run_id)
+    result = {"run_id": snapshot.run_id, "counts": None if snapshot.counts is None else dict(snapshot.counts),
+              "reason": snapshot.reason, "record_ids": None}
+    if snapshot.reason is None:
+        result["record_ids"] = [
+            record.record_id for record in snapshot.select(args.status, query=args.query, offset=args.offset,
+                                                           limit=args.limit)
+        ]
+    _json(result)
+
+
 @_register("search")
 def _run_search(args: argparse.Namespace) -> None:
     # B4-1：记录全文检索。检索语义全在 `StateStore.search_records` 一处，

@@ -49,6 +49,15 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     create.add_argument("--output", "-o", required=True)
     verify = commands.add_parser("verify", help="离线核对交付包，不解压到磁盘")
     verify.add_argument("bundle")
+    notification_preview = sub.add_parser("preview-notifications", help="离线对照两份通知规则；不会发通知")
+    notification_preview.add_argument("fixture", help="包含 history、previous_policy、proposed_policy 的 JSON 文件")
+    facets = sub.add_parser("result-facets", help="从同一结果快照统计并筛选质量状态")
+    facets.add_argument("--config", "-c", required=True)
+    facets.add_argument("--run-id")
+    facets.add_argument("--status", choices=["valid", "review", "unassessed"])
+    facets.add_argument("--query", default="")
+    facets.add_argument("--offset", type=int, default=0)
+    facets.add_argument("--limit", type=int, default=100)
     # ★ B4-1：记录全文检索（FTS5，零新依赖）。
     #
     # 放在 export 之后：它是「看结果」这一段里的动作，与 status / export / timeline 同组。

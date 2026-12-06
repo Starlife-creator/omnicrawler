@@ -1,0 +1,13 @@
+# 离线检查结果与通知规则
+
+## 全量结果质量分面
+
+    omnicrawler result-facets -c job.yaml --run-id RUN_ID --status unassessed --limit 20
+
+计数和记录 ID 来自同一个只读运行快照，而不是当前 CSV 页。质量分类包括 valid（已检查且无需复核）、review（需要复核）和 unassessed（未评价或无法读取评价）。未指定运行则取最近启动的一次。预算超限时 counts 为 null，reason 解释原因，不把未统计写成零。默认至多处理 10,000 条、读取 16 MiB 持久化文本。
+
+## 对照通知规则
+
+    omnicrawler preview-notifications history.json
+
+输入包含 history、previous_policy 和 proposed_policy。history 是同一个实体从初始基线起的顺序观察，每条含 observed_at（ISO 时间）和 data（当时的对象）；规则用和任务配置相同的通知策略字段。报告区分会发送、被抑制和证据不足，给出原因。预演不改生产规则、基线和队列，不发送通知。它不读取线上发送回执；不要把模拟结果当成实际投递证明。
