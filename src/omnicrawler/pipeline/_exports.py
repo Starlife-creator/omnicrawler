@@ -125,6 +125,14 @@ class _PipelineExports(_PipelineBase):
         if self.config.section("download").get("verified_pdf_manifest", False):
             from ..pipeline_ops.provenance import write_pdf_source_manifest
             delivery = write_pdf_source_manifest(self.workspace, self.state, run_id=run_id)
+        removals = None
+        if status == "succeeded" and self.config.section("updates").get("notifications", {}).get("include_removed") is True:
+            from ..services.record_deletions import finalize_removed
+
+            # Collection completion is evidence for deletion comparison, not a
+            # successful delivery. Exporters must see the confirmed changes in
+            # their initial input so the files and their receipts agree.
+            removals = finalize_removed(self.config, self.state, run_id, provisional_collection_status=status)
         exported = self._run_exports(run_id)
         self.metrics.record_stage("export", time.monotonic() - export_started)
         summary: dict[str, Any] = {
@@ -149,19 +157,6 @@ class _PipelineExports(_PipelineBase):
         summary["storage_warnings"] = summary["storage"]["recent_errors"]
         from ..services.record_notifications import dispatch, report
 
-        removals = None
-        if status == "succeeded" and self.config.section("updates").get("notifications", {}).get("include_removed") is True:
-            from ..services.record_deletions import finalize_removed
-
-            # Deletion confirmation requires the durable completion state and
-            # coverage. Rebuild only the local report if the facts changed.
-            self.state.finish_run(run_id, status, summary)
-            removals = finalize_removed(self.config, self.state, run_id)
-            summary.update(self.state.stats(run_id))
-            if removals.get("removed") and isinstance(exported.get("quality"), dict):
-                from ..quality.quality_report import build_quality_report
-
-                exported["quality"] = build_quality_report(self.config, self.state, run_id)
         try:
             summary["notifications"] = dispatch(self.config, egress=self.egress) if status == "succeeded" else report(self.config)
         except Exception as exc:

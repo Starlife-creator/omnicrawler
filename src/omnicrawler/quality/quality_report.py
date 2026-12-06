@@ -125,11 +125,11 @@ def _drift_report(
         return {"status": "no_baseline", "findings": []}
     previous_id = baseline[0]["run_id"]
     previous_rows = state.rows("SELECT data_json FROM records WHERE run_id=?", (previous_id,))
-    previous = [
+    previous_delivery = [
         payload for row in previous_rows
         if isinstance(payload := safe_json_loads(row["data_json"], default=None), dict)
     ]
-    previous, previous_source = _drift_population(state, previous_id, previous)
+    previous, previous_source = _drift_population(state, previous_id, previous_delivery)
     if previous is None:
         return {"status": "incremental_coverage_incomplete", "baseline_run_id": previous_id, "findings": []}
     if len(previous) < DRIFT_MIN_RECORDS:

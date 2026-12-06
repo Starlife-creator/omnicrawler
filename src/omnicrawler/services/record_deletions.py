@@ -13,7 +13,10 @@ from ..state.notification_queue import enqueue_event
 from .record_notifications import notification_binding
 
 
-def finalize_removed(config: AppConfig, state: StateStore, run_id: str) -> dict[str, Any]:
+def finalize_removed(
+    config: AppConfig, state: StateStore, run_id: str, *,
+    provisional_collection_status: str | None = None,
+) -> dict[str, Any]:
     """Atomically retain the fact, presence tombstone and durable target event."""
     binding = notification_binding(config)
     if not binding or config.section("updates").get("notifications", {}).get("include_removed") is not True:
@@ -22,20 +25,35 @@ def finalize_removed(config: AppConfig, state: StateStore, run_id: str) -> dict[
     if not task_key.startswith("id:") or not scope or not config.section("updates").get("identity_fields"):
         return {"removed": 0, "reasons": ["stable_identity_required"]}
     with state._lock, state.conn:
+        # Hold a single database snapshot from coverage verification through the
+        # tombstone, event and receipt writes, including with other connections.
+        if not state.conn.in_transaction:
+            state.conn.execute("BEGIN IMMEDIATE")
         saved = state.checkpoint(run_id, "record_removal", "finalize")
         if saved is not None:
             return saved["payload"]
         previous = state.conn.execute(
             "SELECT r.run_id FROM runs r JOIN run_identities i ON i.run_id=r.run_id "
             "WHERE i.task_key=? AND r.rowid<(SELECT rowid FROM runs WHERE run_id=?) "
-            "AND r.status IN ('succeeded','completed') ORDER BY r.rowid DESC LIMIT 1", (task_key, run_id),
+            "AND (r.status IN ('succeeded','completed') OR EXISTS ("
+            "SELECT 1 FROM stage_checkpoints c WHERE c.run_id=r.run_id "
+            "AND c.stage='record_removal' AND c.idempotency_key='finalize' AND c.status='succeeded' "
+            "AND json_extract(c.payload_json, '$.collection_complete')=1)) "
+            "ORDER BY r.rowid DESC LIMIT 1", (task_key, run_id),
         ).fetchone()
         result: dict[str, Any] = {"removed": 0, "reasons": ["baseline"]}
         now = utcnow()
         if previous is not None:
-            comparison = compare_runs(state, previous["run_id"], run_id)
+            comparison = compare_runs(
+                state, previous["run_id"], run_id, provisional_collection_status=provisional_collection_status,
+            )
             result = {"removed": 0, "before_run": previous["run_id"],
                       "reasons": comparison["deletion_confirmation_reasons"]}
+            if provisional_collection_status is not None and not result["reasons"]:
+                # This collection can be used as a baseline even if its
+                # exporter fails. Otherwise a later run may announce the same
+                # removal again against the last successfully delivered run.
+                result["collection_complete"] = True
             for item in comparison["changes"]:
                 if item["change_type"] != "removed" or item.get("confirmed") is not True:
                     continue

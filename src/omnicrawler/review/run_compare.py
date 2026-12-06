@@ -8,7 +8,11 @@ from ..quality.semantic_changes import compare_record_data, record_identity, sem
 from ..state import StateStore
 
 
-def compare_runs(state: StateStore, before_run: str, after_run: str) -> dict[str, Any]:
+def compare_runs(
+    state: StateStore, before_run: str, after_run: str, *,
+    provisional_collection_status: str | None = None,
+) -> dict[str, Any]:
+    """Compare durable runs, or verify live collection while delivery is still pending."""
     identity_rows = state.rows(
         "SELECT run_id, task_key FROM run_identities WHERE run_id IN (?,?)", (before_run, after_run),
     )
@@ -25,7 +29,7 @@ def compare_runs(state: StateStore, before_run: str, after_run: str) -> dict[str
     keys = sorted(set(before) | set(after))
     run_rows = state.rows("SELECT run_id, status, summary_json FROM runs WHERE run_id IN (?,?)", (before_run, after_run))
     statuses = {row["run_id"]: row["status"] for row in run_rows}
-    reasons = _deletion_reasons(state, before_run, after_run, run_rows)
+    reasons = _deletion_reasons(state, before_run, after_run, run_rows, provisional_collection_status)
     identity_changed = before_settings.get("identity_fields", []) != after_settings.get("identity_fields", [])
     if identity_changed:
         reasons.append("identity_contract_changed")
@@ -106,15 +110,21 @@ def _records(state: StateStore, run_id: str, identity_fields: tuple[str, ...] = 
 
 def _deletion_reasons(
     state: StateStore, before_run: str, after_run: str, runs: list[dict[str, Any]],
+    provisional_collection_status: str | None,
 ) -> list[str]:
     after = next((row for row in runs if row["run_id"] == after_run), {})
     reasons: list[str] = []
     # 只有「完整成功」才敢把记录消失判成删除：旧词 `completed` 是 `succeeded` 的别名，
     # 这里按真源归一后再比，避免同一判据在别处又写成一份字面量集合。
-    raw_status = str(after.get("status") or "")
+    raw_status = str(provisional_collection_status if provisional_collection_status is not None else after.get("status") or "")
     if STATUS_ALIASES.get(raw_status.casefold(), raw_status.casefold()) not in COMPLETE_RUN_STATES:
         reasons.append("run_incomplete")
-    summary = json.loads(after.get("summary_json") or "{}")
+    # Frontier is workspace-wide. Read live state only while closing collection;
+    # historical comparisons must use their own persisted coverage instead.
+    summary = (
+        state.stats(after_run) if provisional_collection_status is not None
+        else json.loads(after.get("summary_json") or "{}")
+    )
     delivery = (summary.get("export") or {}).get("delivery") or {}
     frontier = summary.get("frontier") or {}
     if delivery.get("budget_exhausted") or delivery.get("frontier_pending") or any(

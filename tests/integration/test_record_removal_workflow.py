@@ -7,11 +7,12 @@ import pytest
 import yaml
 
 from omnicrawler.core.config import load_config
+from omnicrawler.core.models import CrawlRequest, ExtractedRecord, FetchResult
 from omnicrawler.pipeline import Pipeline
 
 
-@pytest.mark.parametrize("include_removed", [True, False])
-def test_complete_removal_and_reappearance_share_durable_notices(tmp_path, include_removed):
+@pytest.mark.parametrize("include_removed, fail_export_once", [(True, False), (False, False), (True, True)])
+def test_complete_removal_and_reappearance_share_durable_notices(tmp_path, include_removed, fail_export_once):
     items, received = [{"id": 1, "price": 100}], []
 
     class Handler(BaseHTTPRequestHandler):
@@ -53,23 +54,55 @@ def test_complete_removal_and_reappearance_share_durable_notices(tmp_path, inclu
             assert pipeline.run()["status"] == "succeeded"
         assert received == []
         items.clear()
+        failed_run_id = None
+        if fail_export_once:
+            with Pipeline(config) as pipeline:
+                def failed_export(_config, state, run_id, _options):
+                    assert state.rows("SELECT status FROM runs WHERE run_id=?", (run_id,)) == [{"status": "running"}]
+                    assert state.stats(run_id)["semantic_changes"] == 1
+                    assert state.checkpoint(run_id, "record_removal", "finalize")["payload"]["collection_complete"]
+                    assert received == []
+                    raise OSError("fixture exporter write failed")
+
+                pipeline.registry.exporters["default"] = failed_export
+                with pytest.raises(OSError, match="fixture exporter write failed"):
+                    pipeline.run()
+                failed_run = pipeline.state.latest_run()
+                assert failed_run["status"] == "failed"
+                failed_run_id = failed_run["run_id"]
+                assert not pipeline.state.rows(
+                    "SELECT 1 FROM run_state_events WHERE run_id=? AND to_state='succeeded'", (failed_run_id,),
+                )
+                assert pipeline.state.export_commit(f"{failed_run_id}:export:default")["status"] == "failed"
+                assert len(pipeline.state.rows("SELECT 1 FROM target_deliveries")) == 1
+            assert received == []
+
         with Pipeline(config) as pipeline:
             removed = pipeline.run()
+            run_id = removed["run_id"]
+            committed = pipeline.state.export_commit(f"{run_id}:export:default")
+            assert committed["status"] == "succeeded"
         assert removed["status"] == "succeeded"
-        assert removed["semantic_changes"] == int(include_removed)
+        expected_removed = int(include_removed and not fail_export_once)
+        assert removed["semantic_changes"] == expected_removed
         persisted = json.loads((config.workspace / "output/pipeline_summary.json").read_text(encoding="utf8"))
         assert persisted["semantic_changes"] == removed["semantic_changes"]
         report = json.loads((config.workspace / "output/quality_report.json").read_text(encoding="utf8"))
-        assert report["semantic_changes"].get("removed", 0) == int(include_removed)
+        export_summary = json.loads((config.workspace / "output/summary.json").read_text(encoding="utf8"))
+        assert report["semantic_changes"].get("removed", 0) == expected_removed
         assert removed["export"]["quality"]["semantic_changes"] == report["semantic_changes"]
+        committed_quality = committed["result"]["quality"]
+        assert committed_quality == export_summary["quality"] == removed["export"]["quality"]
+        assert {key: value for key, value in committed_quality.items() if key != "files"} == report
         html = (config.workspace / "output/quality_report.html").read_text(encoding="utf8")
-        assert ("&quot;removed&quot;: 1" in html) == include_removed
+        assert ("&quot;removed&quot;: 1" in html) == bool(expected_removed)
         assert len(received) == int(include_removed)
         if include_removed:
             assert received[0]["details"]["change_type"] == "removed"
             assert received[0]["details"]["confirmed"] is True
             assert received[0]["details"]["before"] == {"id": 1, "price": 100}
             assert received[0]["details"]["after"] is None
+            assert received[0]["run_id"] == (failed_run_id or run_id)
         with Pipeline(config) as pipeline:
             assert pipeline.run()["status"] == "succeeded"
         assert len(received) == int(include_removed)
@@ -83,3 +116,41 @@ def test_complete_removal_and_reappearance_share_durable_notices(tmp_path, inclu
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_pending_frontier_blocks_provisional_removal_before_export(tmp_path, monkeypatch):
+    url = "http://127.0.0.1:1/items"
+    path = tmp_path / "task.yaml"
+    path.write_text(yaml.safe_dump({
+        "project": {"name": "Removals", "task_id": "pending-fixture", "workspace": str(tmp_path / "work")},
+        "source": {"kind": "rest", "seeds": [url]},
+        "updates": {"enabled": True, "identity_fields": ["id"], "notifications": {
+            "enabled": True, "include_removed": True, "webhook_url": "http://127.0.0.1:1/events",
+        }},
+        "outputs": {"jsonl": True, "csv": False, "xlsx": False},
+    }), encoding="utf-8")
+    from omnicrawler.services import record_notifications
+
+    monkeypatch.setattr(record_notifications, "dispatch", lambda *_args, **_kwargs: {"deliveries": []})
+    with Pipeline(load_config(path)) as pipeline:
+        state = pipeline.state
+
+        def observe(records):
+            run_id = state.start_run("Removals", str(path), task_id="pending-fixture")
+            state.save_checkpoint(run_id, "setup", "setup", {
+                "comparison_scope": "same-scope", "semantic_settings": {"identity_fields": ["id"]},
+            })
+            response = FetchResult(CrawlRequest(url), url, 200, {}, b"fixture", 0)
+            state.save_response(run_id, response, None)
+            state.save_record_observation(run_id, response, records)
+            return run_id
+
+        before = observe([ExtractedRecord(url, "item", {"id": 1})])
+        state.finish_run(before, "succeeded", {})
+        after = observe([])
+        state.enqueue(CrawlRequest(url + "?page=2"))
+        result = pipeline._stage_exports(after, "succeeded", 1, None, None)
+        assert result["notifications"]["removals"]["removed"] == 0
+        assert "collection_incomplete" in result["notifications"]["removals"]["reasons"]
+        assert result["export"]["delivery"]["frontier_pending"] == 1
+        assert not state.rows("SELECT 1 FROM target_deliveries")
