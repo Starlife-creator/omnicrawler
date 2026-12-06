@@ -40,6 +40,15 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     export = sub.add_parser("export", help="重新导出数据库结果")
     export.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     export.add_argument("--run-id", help="要导出的运行 id（见 status；缺省导出最近一次）")
+    delivery = sub.add_parser("delivery", help="生成并离线校验数据交付包")
+    commands = delivery.add_subparsers(dest="delivery_action", required=True)
+    create = commands.add_parser("create", help="从指定运行生成选定字段的离线交付包")
+    create.add_argument("--config", "-c", required=True)
+    create.add_argument("--run-id", required=True)
+    create.add_argument("--field", action="append", required=True)
+    create.add_argument("--output", "-o", required=True)
+    verify = commands.add_parser("verify", help="离线核对交付包，不解压到磁盘")
+    verify.add_argument("bundle")
     # ★ B4-1：记录全文检索（FTS5，零新依赖）。
     #
     # 放在 export 之后：它是「看结果」这一段里的动作，与 status / export / timeline 同组。

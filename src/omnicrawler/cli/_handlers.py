@@ -1228,6 +1228,17 @@ def _run_export(args: argparse.Namespace) -> None:
     _json(ApplicationService(args.config).export(args.run_id))
 
 
+@_register("delivery")
+def _run_delivery(args: argparse.Namespace) -> None:
+    from ..services.delivery_bundle import create_bundle, verify_bundle
+
+    if args.delivery_action == "verify":
+        _json(verify_bundle(Path(args.bundle)))
+        return
+    config = load_config(args.config)
+    _json(create_bundle(config.workspace / "state.sqlite3", Path(args.output), args.run_id, args.field))
+
+
 @_register("search")
 def _run_search(args: argparse.Namespace) -> None:
     # B4-1：记录全文检索。检索语义全在 `StateStore.search_records` 一处，
