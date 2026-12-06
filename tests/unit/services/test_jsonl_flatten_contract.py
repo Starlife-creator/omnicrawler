@@ -12,7 +12,7 @@
 ## 已经测出来的两条真实差异
 
 ```
-exporters._flatten    -> {"author.name": "张三", "author.age": 3, "tags": "[...]"}
+exporters._flatten_paths    -> {"author.name": "张三", "author.age": 3, "tags": "[...]"}
 table_io._flatten_to  -> {"author": "{\"name\": \"张三\", ...}", "tags": "[...]"}
 ```
 
@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pytest
 
-from omnicrawler.pipeline.exporters import _flatten as exporter_flatten
+from omnicrawler.pipeline.exporters import _flatten_paths
 from omnicrawler.services.table_io._jsonl import _flatten_to, read_jsonl, write_jsonl
 
 
@@ -60,7 +60,7 @@ def _round_trip(tmp_path: Path, record: dict[str, object]) -> dict[str, object]:
 def test_nested_dict_is_dumped_whole_instead_of_flattened(tmp_path: Path) -> None:
     """现状：`data.author` 是一个**字符串**，不是 `author.name` / `author.age` 两列。
 
-    这与 `exporters._flatten` 的递归展开**不同**。若哪天真要统一，这条会红 ——
+    这与 `exporters._flatten_paths` 的递归展开**不同**。若哪天真要统一，这条会红 ——
     那正是提醒你「用户看到的列名要变了」的信号，不是让你直接把断言改掉。
     """
     record = _round_trip(tmp_path, _record(author={"name": "张三", "age": 3}))
@@ -82,8 +82,9 @@ def test_the_two_flatten_helpers_disagree_on_column_names() -> None:
     """同名近义的两个函数产出不同列名 —— 这就是"两份口径"的实物证据。"""
     sample = {"author": {"name": "张三"}, "tags": ["x"], "price": 9.9}
 
-    exported: dict[str, object] = {}
-    exporter_flatten("", sample, exported)
+    paths: dict[tuple[str, ...], object] = {}
+    _flatten_paths((), sample, paths)
+    exported = {".".join(path): value for path, value in paths.items()}
     table_io: dict[str, object] = {}
     _flatten_to("", sample, table_io)
 
