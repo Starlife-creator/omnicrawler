@@ -1278,14 +1278,14 @@ def _run_result_facets(args: argparse.Namespace) -> None:
 
     config = load_config(args.config)
     snapshot = load_quality_snapshot(config.workspace / "state.sqlite3", args.run_id)
-    result = {"run_id": snapshot.run_id, "counts": None if snapshot.counts is None else dict(snapshot.counts),
-              "reason": snapshot.reason, "record_ids": None}
+    record_ids = None
     if snapshot.reason is None:
-        result["record_ids"] = [
+        record_ids = [
             record.record_id for record in snapshot.select(args.status, query=args.query, offset=args.offset,
                                                            limit=args.limit)
         ]
-    _json(result)
+    _json({"run_id": snapshot.run_id, "counts": None if snapshot.counts is None else dict(snapshot.counts),
+           "reason": snapshot.reason, "record_ids": record_ids})
 
 
 @_register("search")

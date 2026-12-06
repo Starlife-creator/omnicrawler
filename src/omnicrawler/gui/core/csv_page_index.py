@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import csv
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 
@@ -18,7 +18,7 @@ def index_csv_pages(
         if not first_line:
             return [], 0, [0]
 
-        def lines():
+        def lines() -> Iterator[str]:
             yield first_line.decode("utf-8-sig", errors="replace")
             for line in iter(stream.readline, b""):
                 yield line.decode("utf-8", errors="replace")
