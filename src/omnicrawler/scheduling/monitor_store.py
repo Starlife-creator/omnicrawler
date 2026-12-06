@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -146,6 +146,14 @@ class MonitorStore:
         if self._claims.get((event_id, target_id)) == token:
             self._claims.pop((event_id, target_id), None)
 
+    def suppress_desktop(self, rule_id: str, event_id: str, reason: str) -> None:
+        """Record a skipped desktop receipt; keep the event and independent targets intact."""
+        with self.connection() as connection:
+            connection.execute("UPDATE deliveries SET status='suppressed',error=?,lease_until=0,lease_token='' "
+                               "WHERE rule_id=? AND event_id=? AND lease_until<=? "
+                               "AND status IN ('pending','retrying','failed','sending')",
+                               (reason, rule_id, event_id, time.time()))
+
     def fail(self, event_id: str, *, target_id: str = "", error: str = "notification_failed", delay: float | None = None, permanent: bool = False, lease_token: str = "") -> None:
         with self.connection() as connection:
             table = "target_deliveries" if target_id else "deliveries"
@@ -163,11 +171,14 @@ class MonitorStore:
         if self._claims.get((event_id, target_id)) == token:
             self._claims.pop((event_id, target_id), None)
 
-    def revoke_targets(self, active: dict[str, set[str]], *, rule_ids: set[str] | None = None) -> None:
+    def revoke_targets(self, active: dict[str, set[str]], *, rule_ids: set[str] | None = None,
+                       event_ids: set[str] | None = None) -> None:
         with self.connection() as connection:
             rows = connection.execute("SELECT event_id,target_id,rule_id FROM target_deliveries WHERE status IN ('pending','retrying','sending','failed') "
-                "AND (? OR rule_id IN (SELECT value FROM json_each(?)))",
-                (rule_ids is None, json.dumps(sorted(rule_ids or set())))).fetchall()
+                "AND (? OR rule_id IN (SELECT value FROM json_each(?))) "
+                "AND (? OR event_id IN (SELECT value FROM json_each(?)))",
+                (rule_ids is None, json.dumps(sorted(rule_ids or set())),
+                 event_ids is None, json.dumps(sorted(event_ids or set())))).fetchall()
             for row in rows:
                 if row["target_id"] not in active.get(row["rule_id"], set()):
                     connection.execute("UPDATE target_deliveries SET status='cancelled',lease_until=0 WHERE event_id=? AND target_id=?",
@@ -177,6 +188,15 @@ class MonitorStore:
         with self.connection() as connection:
             return [json.loads(row[0]) for row in connection.execute(
                 "SELECT body_json FROM observations WHERE rule_id=? ORDER BY id DESC LIMIT 100", (rule_id,))]
+
+    def desktop_event_detail(self, rule_id: str, event_id: str) -> dict[str, Any] | None:
+        """Read one explicitly selected historical change; never dispatch or claim it."""
+        if self.delivery_only or not self.path.is_file():
+            return None
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            row = connection.execute("SELECT body_json FROM deliveries WHERE event_id=? AND rule_id=?",
+                                     (event_id, rule_id)).fetchone()
+        return json.loads(row[0]) if row else None
 
     def report(self) -> list[dict[str, Any]]:
         if not self.path.is_file():

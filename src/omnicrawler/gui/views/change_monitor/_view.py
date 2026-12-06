@@ -6,7 +6,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QCoreApplication, QEvent, QTimer, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QColor, QContextMenuEvent
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -29,6 +28,7 @@ from omnicrawler.gui.i18n import _
 from omnicrawler.gui.widgets.charts import BarChart
 from omnicrawler.gui.widgets.empty_state import EmptyState
 from omnicrawler.gui.widgets.toast import ToastManager
+from omnicrawler.scheduling.monitor_store import MonitorStore, default_monitor_dir
 
 from ._dialogs import ChangeEventDialog, NewRuleDialog
 from ._workers import _CheckWorker
@@ -431,7 +431,7 @@ class ChangeMonitorView(QWidget):
         return super().event(event)
 
     def _delivery_action(self, mode: str) -> None:
-        if self._shutting_down or self._paused or self._worker is not None:
+        if self._shutting_down or self._worker is not None or (self._paused and mode != "status"):
             return
         self._worker = _CheckWorker(self._rules_data, self, fetcher=self._fetcher, mode=mode)
         self._start_check(self._worker, self._on_delivery_status if mode == "status" else self._on_check_finished)
@@ -447,19 +447,39 @@ class ChangeMonitorView(QWidget):
         dialog.setAccessibleName(_("通知投递状态"))
         dialog.resize(720, 420)
         layout = QVBoxLayout(dialog)
-        text = QTextEdit()
-        text.setReadOnly(True)
-        text.setAccessibleName(_("每个目标的状态、尝试次数和原因"))
+        receipts = QListWidget()
+        receipts.setAccessibleName(_("每个目标的状态、尝试次数和原因"))
         statuses = {"pending": _("待发送"), "retrying": _("等待重试"), "sending": _("发送中"),
-                    "failed": _("发送失败"), "submitted": _("已提交"), "suppressed": _("规则抑制"), "cancelled": _("目标已撤销")}
-        text.setPlainText("\n".join(f"{row['rule_id']} | {row['target_id'][:20]} | "
-                                     f"{statuses.get(row['status'], row['status'])} | {row['attempts']} | {row['error']}" for row in rows)
-                          or _("尚无投递记录。已提交不代表用户已读。"))
-        layout.addWidget(text)
+                    "failed": _("发送失败"), "submitted": _("已提交"), "suppressed": _("已抑制"), "cancelled": _("目标已撤销")}
+        for row in rows:
+            item = QListWidgetItem(f"{row['rule_id']} | {row['target_id'][:20]} | "
+                                   f"{statuses.get(row['status'], row['status'])} | {row['attempts']} | {row['error']}")
+            item.setData(Qt.ItemDataRole.UserRole, (row["rule_id"], row["event_id"]))
+            receipts.addItem(item)
+        layout.addWidget(QLabel(_("选择一条记录可查看历史变化。已提交不代表用户已读。") if rows else _("尚无投递记录。")))
+        layout.addWidget(receipts)
+        detail_btn = QPushButton(_("查看所选变化详情"))
+        detail_btn.setEnabled(False)
+        receipts.currentRowChanged.connect(lambda index: detail_btn.setEnabled(index >= 0))
+
+        def show_selected() -> None:
+            item = receipts.currentItem()
+            if item is not None:
+                self._open_historical_event(*item.data(Qt.ItemDataRole.UserRole))
+
+        detail_btn.clicked.connect(show_selected)
+        layout.addWidget(detail_btn)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         dialog.exec()
+
+    def _open_historical_event(self, rule_id: str, event_id: str) -> None:
+        event = MonitorStore(default_monitor_dir()).desktop_event_detail(rule_id, event_id)
+        if event is None:
+            ToastManager.instance().info(_("这条历史变化的详情已不可用。"))
+        else:
+            self._show_event_detail(event)
 
     def _periodic_check(self) -> None:
         """定时器触发的后台检查。"""
@@ -526,6 +546,8 @@ class ChangeMonitorView(QWidget):
         if events_list:
             self._status_label.setText(_(f"检测到 {len(events_list)} 个变化"))
             self._set_status_style("warning", bold=True)
+            store = MonitorStore(default_monitor_dir())
+            first_submitted = None
 
             # 更新 rules_data 中的 last_hash/last_checked
             for event in events_list:
@@ -534,28 +556,25 @@ class ChangeMonitorView(QWidget):
                     if rule.get("rule_id") == ed["rule_id"]:
                         rule["last_hash"] = ed["current_hash"]
                         rule["last_checked"] = ed["detected_at"]
-                        # 桌面通知
-                        if (self._notify_desktop_cb.isChecked() and ed.get("notification_eligible", True)
-                                and "desktop" in rule.get("notify_methods", ["desktop"])):
-                            self.desktop_notify.emit(
-                                _(f"变更监控: {ed['rule_name']}"),
-                                ed.get("diff_summary", _("检测到变化")),
-                            )
+                        if not ed.get("notification_eligible", True):
+                            break  # Policy-suppressed observations already have a durable receipt.
+                        if self._paused or not self._notify_desktop_cb.isChecked() or "desktop" not in rule.get("notify_methods", ["desktop"]):
+                            reason = "monitor_paused" if self._paused else "desktop_disabled"
+                            store.suppress_desktop(ed["rule_id"], event.event_id, reason)
+                            break
+                        lease = store.claim(event.event_id)
+                        if lease:
+                            self.desktop_notify.emit(_(f"变更监控: {ed['rule_name']}"), ed.get("diff_summary", _("检测到变化")))
+                            store.acknowledge(event.event_id, lease_token=lease)
+                            if first_submitted is None:
+                                first_submitted = ed
                         break
 
             self._save_rules()
             self._refresh_list()
             self._refresh_overview(events_list)
-            # Receipt means the view submitted the event, never that a user read it.
-            from omnicrawler.scheduling.monitor_store import MonitorStore, default_monitor_dir
-            store = MonitorStore(default_monitor_dir())
-            for event in events_list:
-                if event.notification_eligible:
-                    store.acknowledge(event.event_id)
-
-            # 弹出详情
-            first_event = events_list[0]
-            self._show_event_detail(first_event.to_dict())
+            if first_submitted is not None:
+                self._show_event_detail(first_submitted)
         else:
             failures = sum(item.get("status") == "failed" for item in report.values())
             observed = any(item.get("status") in {"baseline", "unchanged", "condition_not_met"} for item in report.values())

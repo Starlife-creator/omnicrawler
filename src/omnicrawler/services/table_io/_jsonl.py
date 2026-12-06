@@ -21,6 +21,10 @@ from ._common import (
     register_writer,
 )
 
+# Both native writers emit "data"; the pipeline also includes the two state
+# identifiers. Arbitrary top-level fields belong to the application, not us.
+_NATIVE_RECORD_KEYS = frozenset((*_BASE_COLUMNS, "data", "evidence", "run_id", "request_fingerprint"))
+
 
 @register_reader(".jsonl", ".ndjson")
 def read_jsonl(path: Path, options: dict[str, Any]) -> CanonicalRecords:
@@ -72,7 +76,12 @@ def _iter_jsonl(path: Path, options: dict[str, Any]) -> Iterator[dict[str, Any]]
                     raise ValueError(f"JSONL 记录无效（行 {line_num}）: 必须是 JSON 对象")
                 _record_rejection(options, line_num, "必须是 JSON 对象")
                 continue
-            if flat_mode and isinstance(obj.get("data"), dict):
+            if (
+                flat_mode
+                and isinstance(obj.get("data"), dict)
+                and ("record_id" in obj or "evidence" in obj)
+                and obj.keys() <= _NATIVE_RECORD_KEYS
+            ):
                 flat: dict[str, Any] = {
                     k: obj.get(k) for k in _BASE_COLUMNS if k in obj
                 }

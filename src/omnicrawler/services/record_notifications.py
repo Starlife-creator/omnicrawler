@@ -34,7 +34,7 @@ def notification_binding(config: AppConfig) -> dict[str, Any] | None:
             "config_sha256": hashlib.sha256(json.dumps(config.raw, sort_keys=True, default=str).encode()).hexdigest()}
 
 
-def report(config: AppConfig) -> dict[str, Any]:
+def report(config: AppConfig, *, event_ids: set[str] | None = None) -> dict[str, Any]:
     path = config.workspace / "state.sqlite3"
     rule = rule_for(config)
     if not path.is_file():
@@ -43,9 +43,11 @@ def report(config: AppConfig) -> dict[str, Any]:
         connection.row_factory = sqlite3.Row
         if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='target_deliveries'").fetchone():
             return {"enabled": rule.enabled, "deliveries": []}
+        selection = "" if event_ids is None else " AND event_id IN (SELECT value FROM json_each(?))"
+        params = (rule.rule_id,) if event_ids is None else (rule.rule_id, json.dumps(sorted(event_ids)))
         rows = connection.execute(
             "SELECT event_id,rule_id,target_id,status,attempts,next_attempt,error,body_json "
-            "FROM target_deliveries WHERE rule_id=? ORDER BY rowid DESC LIMIT 200", (rule.rule_id,)).fetchall()
+            f"FROM target_deliveries WHERE rule_id=?{selection} ORDER BY rowid DESC LIMIT 200", params).fetchall()
     deliveries = []
     for row in rows:
         item = dict(row)
@@ -59,15 +61,24 @@ def dispatch(config: AppConfig, *, egress: Any = None, force: bool = False,
              event_ids: set[str] | None = None) -> dict[str, Any]:
     rule = rule_for(config)
     path = config.workspace / "state.sqlite3"
-    if not path.is_file():
-        return report(config)
     if event_ids is not None:
-        known = {row["event_id"] for row in report(config)["deliveries"]}
-        if not event_ids or not event_ids <= known:
+        if not event_ids or not path.is_file():
             raise ValueError("只能补发当前任务明确选中的历史通知")
+        # Validate the entire selection before touching any receipts. The 200-row
+        # display window and the dispatcher's bounded batch are not ownership checks.
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            table = connection.execute("SELECT 1 FROM sqlite_master WHERE name='target_deliveries'").fetchone()
+            if not table or connection.execute(
+                "SELECT COUNT(DISTINCT event_id) FROM target_deliveries WHERE rule_id=? "
+                "AND event_id IN (SELECT value FROM json_each(?))",
+                (rule.rule_id, json.dumps(sorted(event_ids))),
+            ).fetchone()[0] != len(event_ids):
+                raise ValueError("只能补发当前任务明确选中的历史通知")
+    elif not path.is_file():
+        return report(config)
     with StateStore(path):
         pass  # The versioned migration owns delivery schema upgrades.
     queue = MonitorStore(path, delivery_only=True)
     dispatch_webhooks(queue, [rule], egress if egress is not None else EgressBroker(config),
                       force=force, scope_rule_ids={rule.rule_id}, event_ids=event_ids)
-    return report(config)
+    return report(config, event_ids=event_ids)

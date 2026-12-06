@@ -96,3 +96,41 @@ def test_delivery_adapter_rejects_future_database_without_changes(tmp_path):
     with pytest.raises(ValueError, match="升级"):
         MonitorStore(path, delivery_only=True).pending({"task-rule"}, target=True)
     assert path.read_bytes() == before
+
+
+def test_exact_retry_uses_task_ownership_not_recent_report_or_unrelated_rows(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from omnicrawler.core.config import DEFAULTS, AppConfig, deep_merge
+    from omnicrawler.scheduling import webhook
+    from omnicrawler.services.record_notifications import dispatch, report, rule_for
+    from omnicrawler.state.notification_queue import enqueue_event
+
+    config = AppConfig(tmp_path / "task.yaml", tmp_path, deep_merge(DEFAULTS, {
+        "project": {"name": "records", "task_id": "a"},
+        "updates": {"notifications": {"enabled": True, "webhook_url": "https://example.invalid/events"}},
+    }), tmp_path)
+    rule = rule_for(config)
+    target = webhook.webhook_target_id(rule)
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        for number in range(205):
+            enqueue_event(state.conn, rule.rule_id, {"event_id": str(number)}, targets=[target], desktop=False)
+        enqueue_event(state.conn, rule.rule_id, {"event_id": "unselected-retired"}, targets=["retired"], desktop=False)
+        enqueue_event(state.conn, "another-task", {"event_id": "foreign"}, targets=[target], desktop=False)
+        state.conn.commit()
+    recent = report(config)["deliveries"]
+    assert len(recent) == 200 and "0" not in {row["event_id"] for row in recent}
+    opener = MagicMock()
+    opener.open.return_value.__enter__.return_value.status = 204
+    opener.open.return_value.__enter__.return_value.read.return_value = b""
+    monkeypatch.setattr(webhook, "build_safe_opener", lambda *_args, **_kwargs: opener)
+    for ids in (set(), {"0", "foreign"}, {"0", "missing"}):
+        with pytest.raises(ValueError, match="当前任务"):
+            dispatch(config, force=True, event_ids=ids, egress=MagicMock())
+    opener.open.assert_not_called()
+    result = dispatch(config, force=True, event_ids={"0"}, egress=MagicMock())
+    assert [(row["event_id"], row["status"]) for row in result["deliveries"]] == [("0", "submitted")]
+    opener.open.assert_called_once()
+    assert json.loads(opener.open.call_args.args[0].data)["event_id"] == "0"
+    with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM target_deliveries WHERE event_id!='0' AND status!='pending'").fetchone()[0] == 0

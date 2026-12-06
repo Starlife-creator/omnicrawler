@@ -54,6 +54,30 @@ def _round_trip(tmp_path: Path, record: dict[str, object]) -> dict[str, object]:
     return read_jsonl(source, {})[0]
 
 
+@pytest.mark.parametrize("record", [
+    {"data": {"value": 2}},
+    {"data": {"value": 2}, "created_at": "today", "owner": "application"},
+    {"record_id": "application-id", "data": {"value": 2}, "metadata": {"version": 1}},
+    {"evidence": {"units": "kg"}, "data": {"value": 2}, "label": "sample"},
+])
+def test_application_rows_with_a_data_column_keep_their_original_shape(tmp_path: Path, record) -> None:
+    assert _round_trip(tmp_path, record) == record
+
+
+def test_native_envelopes_still_flatten_without_a_filename_hint(tmp_path: Path) -> None:
+    source = tmp_path / "anything.ndjson"
+    source.write_text("\n".join(json.dumps(row) for row in (
+        {"record_id": "sample", "data": {"value": 2}},
+        {"data": {"value": 3}, "evidence": {}},  # nested writer without base columns
+        {**_record(value=4), "run_id": "run1", "request_fingerprint": "fp1"},
+    )), encoding="utf-8")
+    first, second, third = read_jsonl(source, {})
+    assert first == {"record_id": "sample", "value": 2}
+    assert second == {"value": 3}
+    assert third["record_id"] == "real-id" and third["value"] == 4
+    assert "data" not in third
+
+
 # ── 现状 ①：嵌套 dict 只下探一层，整体 dumps 成字符串 ──────────────────────
 
 

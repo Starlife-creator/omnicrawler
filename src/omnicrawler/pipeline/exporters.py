@@ -56,7 +56,7 @@ def _infer_column_type(
 ) -> str:
     """确定 DuckDB 列类型。契约优先，有实际样本且类型冲突时告警。
 
-    INTEGER 样本能由 DOUBLE 表示时按同一数值类型处理。未声明时沿用样本推断。
+    整数样本与声明的 DOUBLE 均视作数值类型。未声明时按样本的整数范围推断。
     声明的类型必须在 DDL 白名单内，调用方仍须先校验列名。
     """
     if declared is not None and declared not in ALLOWED_EXPORT_SQL_TYPES:
@@ -64,7 +64,7 @@ def _infer_column_type(
     inferred = _infer_sample_column_type(name, records)
     if declared is None:
         return inferred
-    numeric_widening = inferred == "INTEGER" and declared == "DOUBLE"
+    numeric_widening = inferred in {"INTEGER", "BIGINT"} and declared == "DOUBLE"
     if inferred != declared and not numeric_widening and any(row.get(name) is not None for row in records):
         LOGGER.warning("DuckDB 列 %s 的样本类型 %s 与契约 %s 不一致，采用契约", name, inferred, declared)
     return declared
@@ -72,6 +72,8 @@ def _infer_column_type(
 
 def _infer_sample_column_type(name: str, records: list[dict[str, Any]]) -> str:
     kinds: set[str] = set()
+    needs_bigint = False
+    fits_bigint = True
     for row in records:
         value = row.get(name)
         if value is None:
@@ -80,6 +82,10 @@ def _infer_sample_column_type(name: str, records: list[dict[str, Any]]) -> str:
             kinds.add("bool")
         elif isinstance(value, int):
             kinds.add("int")
+            if not -(2**31) <= value < 2**31:
+                needs_bigint = True
+                if not -(2**63) <= value < 2**63:
+                    fits_bigint = False
         elif isinstance(value, float):
             kinds.add("float")
         else:
@@ -87,7 +93,9 @@ def _infer_sample_column_type(name: str, records: list[dict[str, Any]]) -> str:
     if not kinds:
         return "VARCHAR"  # 全 NULL——无类型证据，保守 VARCHAR
     if kinds <= {"int"}:
-        return "INTEGER"
+        # Preserve the previous failure for integers beyond signed 64-bit rather
+        # than silently delivering rounded floating-point values or text.
+        return "BIGINT" if needs_bigint and fits_bigint else "INTEGER"
     if kinds <= {"int", "float"}:
         return "DOUBLE"
     if kinds <= {"bool"}:

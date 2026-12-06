@@ -24,9 +24,12 @@ def enqueue_event(connection: sqlite3.Connection, rule_id: str, event: dict[str,
     body = json.dumps(event, ensure_ascii=False)
     eligible = event.get("notification_eligible", True)
     if desktop:
-        status = "suppressed" if not eligible else "pending" if pending else "submitted"
-        connection.execute("INSERT OR IGNORE INTO deliveries(event_id,rule_id,body_json,status) VALUES(?,?,?,?)",
-                           (event["event_id"], rule_id, body, status))
+        # Merely recording an observation is not a submission to a desktop receiver.
+        reason = str(event.get("notification_reason") or "rule_suppressed") if not eligible else ""
+        if not reason and not pending:
+            reason = "desktop_not_requested"
+        connection.execute("INSERT OR IGNORE INTO deliveries(event_id,rule_id,body_json,status,error) VALUES(?,?,?,?,?)",
+                           (event["event_id"], rule_id, body, "suppressed" if reason else "pending", reason))
     for target in targets:
         connection.execute("INSERT OR IGNORE INTO target_deliveries(event_id,target_id,rule_id,body_json,status) VALUES(?,?,?,?,?)",
                            (event["event_id"], target, rule_id, body, "pending" if eligible else "suppressed"))

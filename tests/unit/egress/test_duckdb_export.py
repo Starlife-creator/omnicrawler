@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from omnicrawler.core.config import load_config
-from omnicrawler.pipeline.exporters import _validate_column_names, export_all
+from omnicrawler.pipeline.exporters import _infer_column_type, _validate_column_names, export_all
 from omnicrawler.state import StateStore
 
 # ── Column name validation (ADR-0001) ──────────────────────────
@@ -119,6 +119,37 @@ def _insert_record(state: StateStore, run_id: str, data: dict) -> None:
 
 class TestDuckDBExport:
     """Integration tests for DuckDB export with column validation."""
+
+    def test_inferred_integer_widths_round_trip_exactly(self, tmp_path: Path) -> None:
+        duckdb = pytest.importorskip("duckdb")
+        config_path, config = _make_config(tmp_path, {"jsonl": False, "csv": False, "duckdb": True})
+        with StateStore(config.workspace / "state.sqlite3") as state:
+            run_id = state.start_run("duckdb_test", str(config_path))
+            _insert_record(state, run_id, {
+                "minimum": -(2**63), "maximum": 2**63 - 1, "identifier": 2**53 + 1,
+                "count": 1, "flag": True,
+            })
+            summary = export_all(config, state, run_id)
+
+        with duckdb.connect(summary["files"]["duckdb"], read_only=True) as conn:
+            assert conn.execute(
+                "SELECT minimum, maximum, identifier, count, flag FROM records"
+            ).fetchone() == (-(2**63), 2**63 - 1, 2**53 + 1, 1, True)
+            assert conn.execute(
+                "SELECT typeof(minimum), typeof(maximum), typeof(identifier), typeof(count), typeof(flag) FROM records"
+            ).fetchone() == ("BIGINT", "BIGINT", "BIGINT", "INTEGER", "BOOLEAN")
+
+    def test_inferred_widening_keeps_contracts_and_mixed_type_rules(self) -> None:
+        def inferred(*values: object, declared: str | None = None) -> str:
+            return _infer_column_type("n", [{"n": value} for value in values], declared)
+
+        assert inferred(-(2**31), 2**31 - 1) == "INTEGER"
+        assert inferred(1, None, 2**31) == inferred(-(2**31) - 1, None, 1) == "BIGINT"
+        assert inferred(2**31, True) == "VARCHAR"
+        assert inferred(2**31, 1.5) == "DOUBLE"
+        assert inferred(2**31, declared="INTEGER") == "INTEGER"
+        # Retain the rejection path for an integer outside the supported signed range.
+        assert inferred(2**63, 2**32) == inferred(-(2**63) - 1) == "INTEGER"
 
     def test_duckdb_export_normal_columns(self, tmp_path: Path) -> None:
         """Normal column names should export successfully to DuckDB."""
