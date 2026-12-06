@@ -100,6 +100,9 @@ check_runtime_deps() {
   local missing=()
   local pairs=(
     "libegl1:libEGL.so.1"
+    "libpulse0:libpulse.so.0"
+    "libva2:libva.so.2"
+    "libva-drm2:libva-drm.so.2"
     "libxcb-icccm4:libxcb-icccm.so.4"
     "libxcb-keysyms1:libxcb-keysyms.so.1"
     "libxcb-image0:libxcb-image.so.0"

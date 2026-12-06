@@ -227,7 +227,7 @@ jobs:
             libegl1 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 \
             libxcb-shape0 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 \
             libxcb-cursor0 libxcb-xinerama0 libxcb-xfixes0 libxcb-randr0 libxcb-glx0 \
-            desktop-file-utils
+            libpulse0 libva2 libva-drm2 desktop-file-utils
       # ★ macOS：paddlepaddle 的 arm64 轮子里，`libblas.dylib` 的 install_name
       #   指向 **Homebrew 的 libgomp 绝对路径**
       #   （`/opt/homebrew/opt/gcc/lib/gcc/current/libgomp.1.dylib`），

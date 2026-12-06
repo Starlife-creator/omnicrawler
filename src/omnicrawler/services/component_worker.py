@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -128,7 +129,7 @@ def _probe_paddle(module_name: str, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 #: engine → 适配器。新增引擎只需在这里登记，不必改 runner。
-_ADAPTERS = {
+_ADAPTERS: dict[str, Callable[[str, dict[str, Any]], dict[str, Any]]] = {
     "generic": _probe_generic,
     "paddle": _probe_paddle,
     **{name: partial(_probe_generic, engine=name) for name in WHEELPACK_OCR_ENGINES},

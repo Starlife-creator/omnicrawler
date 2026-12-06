@@ -46,7 +46,7 @@ cd OmniCrawler
 
 ## 前置依赖
 
-GUI 需要 13 个 Qt/X11 运行库与一套中文字体（与 CI 的构建/冒烟环境同一清单）。
+GUI 需要 Qt/X11、QtMultimedia 运行库和中文字体。CI 构建与冒烟环境同样安装这些运行库。
 脚本**只检测并报告**缺什么、给出对应的 `apt-get` 命令，**不会**自动安装 ——
 那需要 root，而本脚本刻意不碰系统域。
 
@@ -54,7 +54,8 @@ GUI 需要 13 个 Qt/X11 运行库与一套中文字体（与 CI 的构建/冒�
 sudo apt-get install -y --no-install-recommends \
   libegl1 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-shape0 \
   libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 libxcb-cursor0 \
-  libxcb-xinerama0 libxcb-xfixes0 libxcb-randr0 libxcb-glx0 fonts-noto-cjk
+  libxcb-xinerama0 libxcb-xfixes0 libxcb-randr0 libxcb-glx0 \
+  libpulse0 libva2 libva-drm2 fonts-noto-cjk
 ```
 
 Tesseract 与 OCR 语言包同为系统依赖，见 [安装、运行与平台矩阵](INSTALLATION.md)。
