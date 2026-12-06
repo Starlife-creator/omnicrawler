@@ -1,10 +1,11 @@
-"""CLI `--help` 的 section 顺序必须**显式且完整**（W6.7-②）。
+"""CLI 注册与帮助用法行的 section 顺序必须**显式且完整**（W6.7-②）。
 
 ## 背景
 
 section 顺序此前是 `build_parser()` 里的一行元组字面量 —— 新加 section 时它自然落在**末尾**
 （`pdf` 就是这么排到最后去的），"顺序"于是成了注册动作的副产品而不是一个决定。
-现在有 `SECTION_ORDER` 常量（规则：用户旅程），并由本文件守卫：
+现在有 `SECTION_ORDER` 常量（按代码段注册）；帮助末尾的用户分组独立展示。
+本文件守卫：
 
 1. `_parsers/` 下**每个**模块都必须在 `SECTION_ORDER` 里（新加 section 忘登记 ⇒ 判红）；
 2. `SECTION_ORDER` 里每个名字都必须真的是 `_parsers` 下的模块（写错名 ⇒ 判红）；
@@ -13,6 +14,7 @@ section 顺序此前是 `build_parser()` 里的一行元组字面量 —— 新�
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -93,40 +95,31 @@ def test_every_section_contributes_commands() -> None:
     assert not empty, f"这些 section 没注册任何子命令：{empty}"
 
 
+def _usage_commands(help_text: str) -> list[str]:
+    """Extract the top-level argparse `{command,...} ...` choices as exact tokens."""
+    synopsis = help_text.split("\n\n", 1)[0]
+    match = re.search(r"\{([^{}]+)\}\s+\.\.\.\s*$", synopsis)
+    assert match is not None, f"帮助用法行缺少子命令列表：{synopsis}"
+    return [command.strip() for command in match[1].split(",")]
+
+
 def test_help_lists_every_section_command() -> None:
     """行为冒烟：`--help` 必须列出每个 section 注册的子命令。"""
     from omnicrawler.cli._main import build_parser
 
-    help_text = build_parser().format_help()
-    assert help_text.strip(), "帮助文本为空"
-    missing: list[str] = []
+    listed = set(_usage_commands(build_parser().format_help()))
     for name, commands in _commands_per_section().items():
-        missing += [f"{name}:{command}" for command in commands if command not in help_text]
-    assert not missing, f"帮助里找不到这些子命令：{missing}"
+        assert not (missing := set(commands) - listed), f"帮助里找不到 {name} 的子命令：{sorted(missing)}"
 
 
 def test_help_orders_sections_by_the_declared_order() -> None:
-    """`pdf` 曾经"自然排在最末" —— 现在顺序必须跟 SECTION_ORDER 一致。
-
-    判定：取每段**第一个**子命令在帮助里的首次出现位置，要求**递增**。
-    """
+    """检查用法行的注册顺序，不把独立的用户分组当成注册表。"""
     from omnicrawler.cli._main import SECTION_ORDER, build_parser
 
-    help_text = build_parser().format_help()
     mapping = _commands_per_section()
-    positions: list[tuple[str, int]] = []
-    for name in SECTION_ORDER:
-        commands = mapping[name]
-        if not commands:
-            continue
-        first = min((help_text.find(command) for command in commands if command in help_text), default=-1)
-        assert first >= 0, f"{name} 的子命令一个都没出现在帮助里"
-        positions.append((name, first))
-
-    ordered = [name for name, _ in sorted(positions, key=lambda item: item[1])]
-    assert ordered == [name for name, _ in positions], (
-        f"帮助里的段顺序与 SECTION_ORDER 不一致：实际 {ordered}，期望 {[n for n, _ in positions]}"
-    )
+    expected = [command for name in SECTION_ORDER for command in mapping[name]]
+    # `preview-notifications` must not count as an early occurrence of the ops `notifications` command.
+    assert _usage_commands(build_parser().format_help()) == expected
 
 
 def test_cli_help_sections_cover_every_registered_command() -> None:

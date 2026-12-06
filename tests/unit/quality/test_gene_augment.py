@@ -9,22 +9,29 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Any
 
+from omnicrawler.core.models import CrawlRequest, ExtractedRecord, FetchResult
 from omnicrawler.quality.gene_augment import MAX_AUGMENT_FIELDS_PER_PAGE, gene_augment_html
 from omnicrawler.state.scene_store import SceneStore
 
+_FIXTURE_URL = "https://example.invalid/fixture"
 
-def _html(body: str):
-    """构造最小 FetchResult 兼容对象（decode_body 只读 body + content-type）。"""
-    return SimpleNamespace(
-        body=body.encode("utf-8"),
+
+def _html(body: str) -> FetchResult:
+    """用真实响应模型测试解码和补提，不发送 HTTP 请求。"""
+    return FetchResult(
+        request=CrawlRequest(_FIXTURE_URL),
+        final_url=_FIXTURE_URL,
+        status=200,
         headers={"content-type": "text/html; charset=utf-8"},
+        body=body.encode("utf-8"),
+        elapsed_seconds=0.0,
     )
 
 
-def _rec(data: dict):
-    return SimpleNamespace(data=data)
+def _rec(data: dict[str, Any]) -> ExtractedRecord:
+    return ExtractedRecord(_FIXTURE_URL, "item", data)
 
 
 def _seed_gene(db, scene: str, slot: str, selector: str, selector_type: str = "css") -> None:

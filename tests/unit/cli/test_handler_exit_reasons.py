@@ -4,9 +4,12 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import sys
 from collections import Counter
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -79,3 +82,28 @@ def test_policy_reason_overrides_retry_words(custom_json: bool, capsys) -> None:
     assert "security-report" in error["suggestion"]
     if custom_json:
         assert payload["message"] == "429 / timeout"
+
+
+def test_reprocess_failed_summary_declares_a_nonretryable_reason(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from omnicrawler.cli import _handlers
+
+    summary = {"status": "failed", "failures": 1, "export_refreshed": False}
+    pipeline = MagicMock()
+    pipeline.return_value.__enter__.return_value.reprocess_records.return_value = summary
+    monkeypatch.setitem(sys.modules, "omnicrawler.pipeline", SimpleNamespace(Pipeline=pipeline))
+    monkeypatch.setattr(_handlers, "load_config", lambda path: path)
+
+    handler = _handlers.lookup("reprocess")
+    assert handler is not None
+    with pytest.raises(SystemExit) as caught:
+        envelope.run_with_envelope(
+            "reprocess", handler, argparse.Namespace(config="unused.yaml", run_id=None, record_id=None),
+        )
+    assert caught.value.code == 1
+    payload = json.loads(capsys.readouterr().out)
+    reason = payload.pop("exit_reason")
+    assert payload == summary
+    assert reason["reason"] == "internal_error"
+    assert reason["is_retryable"] is False

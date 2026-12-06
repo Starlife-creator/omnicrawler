@@ -35,8 +35,17 @@ from pathlib import Path
 
 from omnicrawler.core.config import AppConfig
 from omnicrawler.core.utils import excel_safe
-from omnicrawler.pipeline import exporters
+from omnicrawler.pipeline.exporters import export_all
 from omnicrawler.state.state_store import StateStore
+
+# 刻意混入：缺字段、None、超长值、公式前缀、中文、引号、逗号。
+_PAYLOADS: tuple[dict[str, str | int | None], ...] = (
+    {"title": "正常", "url": "https://e.com/1", "price": 1},
+    {"title": None, "url": "https://e.com/2"},
+    {"title": "=SUM(A1)", "url": "@user", "price": 3},
+    {"title": 'a,b"c', "url": "https://e.com/4", "price": 4},
+    {"title": "x" * 40000, "url": "https://e.com/5", "price": 5},
+)
 
 
 def _seed(tmp_path: Path) -> tuple[AppConfig, StateStore, str]:
@@ -50,18 +59,11 @@ def _seed(tmp_path: Path) -> tuple[AppConfig, StateStore, str]:
     config = AppConfig(tmp_path / "c.yaml", tmp_path, raw, work)
     state = StateStore(work / "state.sqlite3")
     run_id = state.start_run("t", "c.yaml")
-    # 刻意混入：缺字段、None、超长值、公式前缀、中文、引号、逗号
-    rows = []
-    payloads = [
-        {"title": "正常", "url": "https://e.com/1", "price": 1},
-        {"title": None, "url": "https://e.com/2"},
-        {"title": "=SUM(A1)", "url": "@user", "price": 3},
-        {"title": "a,b\"c", "url": "https://e.com/4", "price": 4},
-        {"title": "x" * 40000, "url": "https://e.com/5", "price": 5},
+    rows = [
+        (f"r{i}", payload["url"], "html_item", "2026-01-01",
+         json.dumps(payload, ensure_ascii=False), "{}", run_id, f"fp{i}")
+        for i, payload in enumerate(_PAYLOADS)
     ]
-    for i, payload in enumerate(payloads):
-        rows.append((f"r{i}", payload.get("url", ""), "html_item", "2026-01-01",
-                     json.dumps(payload, ensure_ascii=False), "{}", run_id, f"fp{i}"))
     with state.conn:
         state.conn.executemany(
             "INSERT INTO records(record_id,source_url,record_type,created_at,"
@@ -71,42 +73,29 @@ def _seed(tmp_path: Path) -> tuple[AppConfig, StateStore, str]:
     return config, state, run_id
 
 
-def _dictwriter_reference(headers: list[str], records: list[dict]) -> str:
+def _dictwriter_reference(headers: list[str], records: list[dict[str, str | int | None]]) -> bytes:
     """参考实现：原来的 DictWriter + 生成器。"""
     buffer = io.StringIO(newline="")
     writer = csv.DictWriter(buffer, fieldnames=headers, extrasaction="ignore")
     writer.writeheader()
     writer.writerows({key: excel_safe(value) for key, value in row.items()} for row in records)
-    return buffer.getvalue()
+    return buffer.getvalue().encode("utf-8-sig")
 
 
 def test_csv_output_matches_dictwriter(tmp_path: Path) -> None:
     """实际导出的 records.csv 内容必须与 DictWriter 参考实现逐字节相同。"""
     config, state, run_id = _seed(tmp_path)
-    exporters._export_delivery(config, state, run_id)
+    with state:
+        summary = export_all(config, state, run_id)
+    actual = Path(summary["files"]["csv"]).read_bytes()
 
-    csv_path = config.workspace / "output" / "records.csv"
-    assert csv_path.is_file(), "没有生成 records.csv"
-    # 必须用 newline="" 读：`read_text` 会做通用换行转换（\r\n -> \n），
-    # 那样比对的就不是文件真实字节了，而 csv 模块写的是 \r\n。
-    with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
-        actual = handle.read()
-
-    # 用同样的数据重建参考输出
-    raw_rows = state.rows("SELECT * FROM records ORDER BY created_at, record_id", ())
-    records: list[dict] = []
-    for row in raw_rows:
-        flat = {
-            "record_id": row["record_id"], "source_url": row["source_url"],
-            "record_type": row["record_type"], "created_at": row["created_at"],
-        }
-        data_flat: dict = {}
-        exporters._flatten("", json.loads(row["data_json"]), data_flat)
-        for key, value in data_flat.items():
-            flat[f"data.{key}" if key in flat else key] = value
-        records.append(flat)
-
-    headers = list(records[0]) if records else []
+    # 使用固定字段与预期顺序，不依赖导出器内部的字段展开实现。
+    headers = ["record_id", "source_url", "record_type", "created_at", "title", "url", "price"]
+    records = [
+        {"record_id": f"r{i}", "source_url": payload["url"], "record_type": "html_item",
+         "created_at": "2026-01-01", **payload}
+        for i, payload in enumerate(_PAYLOADS)
+    ]
     expected = _dictwriter_reference(headers, records)
 
     assert actual == expected, (
@@ -117,7 +106,8 @@ def test_csv_output_matches_dictwriter(tmp_path: Path) -> None:
 def test_missing_field_becomes_empty_string(tmp_path: Path) -> None:
     """记录缺少某列时写空串，不是 "None"。"""
     config, state, run_id = _seed(tmp_path)
-    exporters._export_delivery(config, state, run_id)
-    csv_path = config.workspace / "output" / "records.csv"
+    with state:
+        summary = export_all(config, state, run_id)
+    csv_path = Path(summary["files"]["csv"])
     text = csv_path.read_text(encoding="utf-8-sig")
     assert "None" not in text.replace("NoneType", ""), "缺失值被写成了字符串 None"

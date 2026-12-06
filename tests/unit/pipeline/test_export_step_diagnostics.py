@@ -47,17 +47,27 @@ def test_failed_delivery_preserves_failure_class_without_sensitive_message(tmp_p
     with StateStore(config.workspace / "state.sqlite3") as store:
         run = _seed(store, config)
 
-        original_open = Path.open
+        target = Path(export_all(config, store, run)["files"]["jsonl"])
+        previous = target.read_bytes()
+        original_replace = Path.replace
+        failure = OSError("private-location?token=secret")
+        staged_paths: list[Path] = []
 
-        def fail(path, *args, **kwargs):
-            if path.name == "records.jsonl":
-                raise OSError("private-location?token=secret")
-            return original_open(path, *args, **kwargs)
+        def fail_publish(path: Path, destination: Path) -> Path:
+            if destination == target:
+                staged_paths.append(path)
+                raise failure
+            return original_replace(path, destination)
 
-        monkeypatch.setattr(Path, "open", fail)
-        with pytest.raises(OSError):
+        # JSONL is written to a staged file before replacing its final path.
+        monkeypatch.setattr(Path, "replace", fail_publish)
+        with pytest.raises(OSError) as raised:
             export_all(config, store, run)
+        assert raised.value is failure
         step = store.checkpoint(run, "export", "step:delivery")
     assert step is not None and step["status"] == "failed"
     assert step["payload"]["error_type"] == "OSError"
     assert "secret" not in str(step)
+    assert target.read_bytes() == previous
+    staged, = staged_paths
+    assert staged != target and not staged.exists()

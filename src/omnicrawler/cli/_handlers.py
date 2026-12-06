@@ -1311,7 +1311,8 @@ def _run_reprocess(args: argparse.Namespace) -> None:
         summary = pipeline.reprocess_records(args.run_id, record_id=args.record_id)
     _json(summary)
     if summary["status"] == "failed":
-        raise SystemExit(1)
+        # 重提取汇总记录失败数，但不区分具体原因；不要从摘要文案猜能否重试。
+        raise SystemExit(1) from command_exit(reason="internal_error")
 
 
 @_register("serve")

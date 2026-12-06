@@ -475,7 +475,8 @@ GATES: tuple[Gate, ...] = (
         description="发布环境实际安装版本与 uv.lock 逐包一致",
         script="tools/gates/check_sbom_lock.py",
         needs_args=("sbom", "lock"),
-        ci_note="需先在目标平台按 edition 构建并生成 SBOM。",
+        declared_ci_flags=("--producer-manifest",),
+        ci_note="需先在目标平台按 edition 构建并生成 SBOM；CI 发布汇总时另传 --producer-manifest 核对生成方的 SHA-256。",
     ),
     Gate(
         name="check_tool_wiring",
