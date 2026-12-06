@@ -4,14 +4,41 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
 from ...security.paths import require_workspace_path
 from ..core.run_states import is_terminal
 from ..i18n import _
 from ..navigation import NavKey
 from ..widgets.toast import ToastManager
-from . import navigation_host
-from ._base import _BaseDelegate
+from ._window_ref import _WindowDelegate
+from .navigation_host import goto_nav
+
+if TYPE_CHECKING:
+    from ..core.config_model import CrawlConfig
+    from ..runner.worker_task_runner import WorkerTaskRunner
+    from ..views.chart_view import ChartView
+    from ..views.file_list import FileList
+    from ..views.result_table import ResultTable
+
+
+class _WorkspaceSource(Protocol):
+    def current_workspace(self) -> Path: ...
+
+
+class _DeliveryHost(Protocol):
+    """Only the window state used to present results; widgets are wired after construction."""
+
+    _project_root: Path
+    _config: CrawlConfig
+    _task_runner: WorkerTaskRunner
+    _result_table: ResultTable
+    _chart_view: ChartView
+    _file_list: FileList
+
+    @property
+    def _run_delegate(self) -> _WorkspaceSource: ...
+
 
 _RECORD_FORMATS = ("csv", "jsonl", "xlsx", "parquet", "duckdb")
 _MAX_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -69,7 +96,7 @@ class _Selection:
     explicit_csv: Path | None = None
 
 
-class ResultDelivery(_BaseDelegate):
+class ResultDelivery(_WindowDelegate[_DeliveryHost]):
     _selection: _Selection | None = None
     _config_workspace: Path | None = None
     _navigating = False
@@ -100,7 +127,7 @@ class ResultDelivery(_BaseDelegate):
         # Do not let that implicit load overwrite this explicit click/drop.
         self._navigating = True
         try:
-            navigation_host.goto_nav(self._mw, NavKey.RESULTS)
+            goto_nav(self._mw, NavKey.RESULTS)
         finally:
             self._navigating = False
 

@@ -24,7 +24,7 @@ def test_extended_rule_fields_round_trip_without_losing_legacy_values():
 def test_suppressed_changes_are_quiet_but_openable_from_history(tmp_path, monkeypatch):
     from datetime import UTC, datetime
 
-    from omnicrawler.gui.views.change_monitor import _view, _CheckWorker
+    from omnicrawler.gui.views.change_monitor import _CheckWorker, _view
     from omnicrawler.scheduling.change_detector import ChangeEvent
     from omnicrawler.scheduling.monitor_store import MonitorStore
 
@@ -40,23 +40,26 @@ def test_suppressed_changes_are_quiet_but_openable_from_history(tmp_path, monkey
     view.desktop_notify.connect(lambda title, message: notices.append(title))
     try:
         events = []
-        for key in ("policy", "method", "allowed", "global", "idle"):
-            event = ChangeEvent(key, key, "https://example.invalid", datetime.now(UTC), "before", "after",
-                                event_id=key, notification_eligible=key != "policy",
-                                notification_reason="cooldown" if key == "policy" else "")
-            view._rules_data.append({"rule_id": key, "notify_methods": [] if key == "method" else ["desktop"]})
-            store.save(key, {}, event.to_dict(), pending=key != "idle", targets=["fixture-target"])
+        for scenario in ("policy", "method", "allowed", "global", "idle"):
+            event = ChangeEvent(
+                scenario, scenario, "https://example.invalid", datetime.now(UTC), "before", "after",
+                event_id=scenario,
+                notification_eligible=scenario != "policy",
+                notification_reason="cooldown" if scenario == "policy" else "",
+            )
+            view._rules_data.append({"rule_id": scenario, "notify_methods": [] if scenario == "method" else ["desktop"]})
+            store.save(scenario, {}, event.to_dict(), pending=scenario != "idle", targets=["fixture-target"])
             events.append(event)
         worker.checked.emit(events[:3])
         assert len(notices) == 1 and [event["event_id"] for event in details] == ["allowed"]
         view._notify_desktop_cb.setChecked(False)
         worker.checked.emit(events[3:4])
         assert len(notices) == len(details) == 1
-        for key in ("policy", "method", "global", "idle"):
-            view._open_historical_event(key, key)
-            assert details[-1]["event_id"] == key
+        for scenario in ("policy", "method", "global", "idle"):
+            view._open_historical_event(scenario, scenario)
+            assert details[-1]["event_id"] == scenario
         receipts = {(r["event_id"], r["target_id"]): r for r in store.report()}
-        assert [receipts[(key, "desktop")]["status"] for key in ("policy", "method", "global", "idle")] == ["suppressed"] * 4
+        assert [receipts[(scenario, "desktop")]["status"] for scenario in ("policy", "method", "global", "idle")] == ["suppressed"] * 4
         assert receipts[("idle", "desktop")]["error"] == "desktop_not_requested"
         assert receipts[("method", "fixture-target")]["status"] == "pending"
         assert len(notices) == 1
