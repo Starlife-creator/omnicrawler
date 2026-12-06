@@ -298,4 +298,9 @@ CREATE INDEX IF NOT EXISTS idx_plugin_state_namespace
     ON plugin_state(project_scope, plugin_id, author_fingerprint, schema_version);
 """
 
-SCHEMA += DELIVERY_SCHEMA
+# Keep the run-only index above: insertion-order consumers sort by rowid, not created_at.
+# The additive v2 path uses the same DDL as new databases.
+RECORDS_DELIVERY_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_records_delivery_order ON records(run_id, created_at, record_id);
+"""
+SCHEMA += RECORDS_DELIVERY_INDEX + DELIVERY_SCHEMA

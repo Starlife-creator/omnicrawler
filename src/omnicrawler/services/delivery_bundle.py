@@ -110,15 +110,16 @@ def _projected_rows(
         """
         WITH source AS (
             SELECT data_json, CASE WHEN ? THEN evidence_json END AS evidence, created_at, record_id
-            FROM records WHERE run_id=? ORDER BY created_at, record_id LIMIT ?
+            FROM records WHERE run_id=?
         ), sized AS (
             SELECT *, length(CAST(data_json AS BLOB)) + coalesce(length(CAST(evidence AS BLOB)), 0) AS bytes
             FROM source
         )
+        -- A single outer ORDER BY/LIMIT lets older SQLite stream the index without a second sort.
         SELECT CASE WHEN bytes <= ? THEN data_json END, CASE WHEN bytes <= ? THEN evidence END, bytes
-        FROM sized ORDER BY created_at, record_id
+        FROM sized ORDER BY created_at, record_id LIMIT ?
         """,
-        (bool(quality), run_id, _MAX_PREVIEW_SCAN_ROWS + 1 if preview else -1, row_budget, row_budget),
+        (bool(quality), run_id, row_budget, row_budget, _MAX_PREVIEW_SCAN_ROWS + 1 if preview else -1),
     )
     statuses = set(quality)
     used = 0

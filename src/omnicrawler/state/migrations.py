@@ -8,6 +8,8 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
+from .schema import RECORDS_DELIVERY_INDEX
+
 SCHEMA_VERSION = 2
 
 
@@ -55,6 +57,7 @@ def initialize_schema(conn: sqlite3.Connection, path: Path, schema: str) -> None
             # column on insert and continue to read the same MIME field.
             if not any(row[1] == "charset" for row in conn.execute("PRAGMA table_info(responses)")):
                 conn.execute("ALTER TABLE responses ADD COLUMN charset TEXT")
+            conn.execute(RECORDS_DELIVERY_INDEX)
             conn.commit()
             return
         backup = _backup(conn, path, version)
