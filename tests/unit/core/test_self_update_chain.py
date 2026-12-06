@@ -157,7 +157,9 @@ def test_published_update_verifies_release_identity_offline(tmp_path: Path) -> N
         "edition": "standard",
         "assets": {"windows-standard": {"name": "portable.zip", "sha256": "a" * 64, "size": 10}},
     }
-    (expected / "update-windows-standard.unsigned.json").write_text(json.dumps(doc), encoding="utf-8")
+    (expected / "update-windows-standard.unsigned.json").write_text(
+        json.dumps(doc, sort_keys=True, indent=2), encoding="utf-8",
+    )
     doc["signature"] = base64.b64encode(key.sign(canonical_feed_bytes(doc))).decode("ascii")
     (staged / "update-windows-standard.json").write_text(json.dumps(doc), encoding="utf-8")
     assert verify_downloaded_updates(
@@ -167,6 +169,45 @@ def test_published_update_verifies_release_identity_offline(tmp_path: Path) -> N
         verify_downloaded_updates(
             expected, staged, version="1.3.0", trusted_public_key=key.public_key().public_bytes_raw(),
         )
+
+
+def test_published_update_rejects_valid_signature_from_prior_build_of_same_tag(tmp_path: Path) -> None:
+    import base64
+    import json
+
+    import pytest
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from omnicrawler.services.update_feed import UpdateFeedError, canonical_feed_bytes
+    from tools.releasing.update_asset_status import verify_downloaded_updates
+
+    expected = tmp_path / "expected"
+    staged = tmp_path / "downloaded"
+    expected.mkdir()
+    staged.mkdir()
+    key = Ed25519PrivateKey.generate()
+    prior_build = {
+        "version": "1.4.0",
+        "platform": "windows",
+        "edition": "standard",
+        "assets": {"windows-standard": {"name": "portable.zip", "sha256": "a" * 64, "size": 10}},
+    }
+    current_build = {
+        **prior_build,
+        "assets": {"windows-standard": {"name": "portable.zip", "sha256": "b" * 64, "size": 10}},
+    }
+    (expected / "update-windows-standard.unsigned.json").write_text(json.dumps(current_build), encoding="utf-8")
+    signature = base64.b64encode(key.sign(canonical_feed_bytes(prior_build))).decode("ascii")
+    downloaded = staged / "update-windows-standard.json"
+    downloaded.write_text(json.dumps({**prior_build, "signature": signature}), encoding="utf-8")
+    public_key = key.public_key().public_bytes_raw()
+
+    with pytest.raises(ValueError, match="differs from the current build"):
+        verify_downloaded_updates(expected, staged, version="1.4.0", trusted_public_key=public_key)
+
+    downloaded.write_text(json.dumps({**current_build, "signature": signature}), encoding="utf-8")
+    with pytest.raises(UpdateFeedError):
+        verify_downloaded_updates(expected, staged, version="1.4.0", trusted_public_key=public_key)
 
 
 def test_release_report_distinguishes_presence_and_verification() -> None:
