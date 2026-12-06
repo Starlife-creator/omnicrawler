@@ -13,7 +13,7 @@
 ```
 push main
   → quality.yml（6 job：test×3 平台 / docker / windows-full-dependency-matrix / gui-and-browser）
-  → e2e.yml（Python 3.12 / Chromium E2E）
+  → e2e.yml（Linux / Chromium E2E，Python 3.13）
   → 两者全绿后才可：git tag -f v<ver> <commit> && git push --force origin refs/tags/v<ver>
   → release.yml（版本/快速门禁 + reusable workflow 编排）
     → reusable-build-{windows,linux,macos}.yml（三平台并行）
