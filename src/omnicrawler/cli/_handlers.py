@@ -1248,7 +1248,10 @@ def _run_reprocess(args: argparse.Namespace) -> None:
 
     config = load_config(args.config)
     with Pipeline(config) as pipeline:
-        _json(pipeline.reprocess_records(args.run_id, record_id=args.record_id))
+        summary = pipeline.reprocess_records(args.run_id, record_id=args.record_id)
+    _json(summary)
+    if summary["status"] == "failed":
+        raise SystemExit(1)
 
 
 @_register("serve")

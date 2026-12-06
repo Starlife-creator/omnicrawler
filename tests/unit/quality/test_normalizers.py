@@ -109,6 +109,10 @@ def test_date_iso_and_ambiguous() -> None:
     # 月/日歧义（M/D 与 D/M 无法区分）→ 不猜
     ambiguous = normalize_cell("8/9/2026", "date", NormalizePolicy(), require_uniform=False)
     assert ambiguous.changed is False and ambiguous.skipped is True
+    assert normalize_cell("2024/02/29", "date", NormalizePolicy(), require_uniform=False).value == "2024-02-29"
+    for invalid in ("2025/02/29", "2024-02-31", "31/14/2025", "0000/01/01"):
+        cell = normalize_cell(invalid, "date", NormalizePolicy(), require_uniform=False)
+        assert cell.value == invalid and not cell.changed and cell.skipped
 
 
 def test_url_tracking_stripped() -> None:

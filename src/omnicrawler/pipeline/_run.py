@@ -17,7 +17,7 @@ from ..core.errors import (
     TaskStoppedError,
     describe_error,
 )
-from ..core.models import CrawlRequest, FetchResult
+from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
 from ..extraction import extractors
 from ..fetching.domain_semaphore import _resolve_scope
 from ..fetching.streams import collect_sse, collect_websocket
@@ -32,6 +32,10 @@ from ..services.progress import ProgressTracker, StageSpec, TaskProgressEvent
 from ._mixin_base import _PipelineBase
 
 LOGGER = logging.getLogger("omnicrawler")
+
+
+class _IncompleteReprocessError(Exception):
+    """Abort the derived SQLite writes when one or more archives fail."""
 
 
 def _comparison_scope(config: Any) -> str:
@@ -619,89 +623,88 @@ class _PipelineRun(_PipelineBase):
                 raise RuntimeError(f"Archived response hash mismatch; existing records were not reset: {path}")
             prepared.append((row, path))
 
-        reset = self.state.reset_record_stage(run_id)
-        setup = (self.state.checkpoint(run_id, "setup", "setup") or {}).get("payload", {})
-        self.state.save_checkpoint(run_id, "setup", "setup", {
-            **setup, "comparison_scope": _comparison_scope(self.config),
-                    "semantic_settings": self.config.section("updates"),
-        })
         self.state.add_audit_event(
             "reprocess_records_started", run_id=run_id, actor="local-user",
-            details={"responses": len(prepared), "reset": reset},
+            details={"responses": len(prepared)},
         )
         self._emit("before_reprocess", run_id=run_id, responses=len(prepared))
         processed = 0
-        failures = 0
+        failures: list[tuple[CrawlRequest, Exception]] = []
+        pending_writes: list[tuple[str, CrawlRequest, list[ExtractedRecord]]] = []
+
+        def defer_sink_write(target_run: str, request: CrawlRequest, records: list[ExtractedRecord]) -> None:
+            if self.record_sinks.sinks:
+                pending_writes.append((target_run, request, records))
+
         if tracker is not None:
-            tracker.begin_stage("reprocess_extract", expected_items=max(1, len(prepared)))
-        for index, (row, path) in enumerate(prepared, 1):
-            try:
-                request = CrawlRequest(
-                    str(row["url"]),
-                    meta={"_fingerprint_override": str(row["request_fingerprint"]), "reprocessed": True},
-                )
-                body = path.read_bytes()
-                if hashlib.sha256(body).hexdigest() != row["content_sha256"]:
-                    raise RuntimeError("Archived response changed after preflight")
-                result = FetchResult(
-                    request,
-                    str(row["final_url"]),
-                    int(row["status_code"]),
-                    {"content-type": str(row["content_type"] or "application/octet-stream")},
-                    body,
-                    float(row["elapsed_seconds"] or 0),
-                )
-            except Exception as exc:
-                failures += 1
-                self.state.add_error(
-                    run_id,
-                    CrawlRequest(str(row["url"]), meta={"_fingerprint_override": str(row["request_fingerprint"])}),
-                    "reprocess",
-                    exc,
-                    retryable=True,
-                )
-                self.diagnostics.failure(run_id, "reprocess", exc)
-                self._emit("on_error", run_id=run_id, stage="reprocess", error=exc, request=None)
-                if tracker is not None:
-                    tracker.set_item_progress(index, len(prepared))
-                if callback:
-                    callback(
-                        "reprocess_progress",
-                        {"processed": index, "total": len(prepared), "failures": failures},
+            tracker.begin_stage("reprocess_extract", expected_items=len(prepared))
+        try:
+            with self.state.record_stage_transaction():
+                reset = self.state.reset_record_stage(run_id)
+                setup = (self.state.checkpoint(run_id, "setup", "setup") or {}).get("payload", {})
+                self.state.save_checkpoint(run_id, "setup", "setup", {
+                    **setup, "comparison_scope": _comparison_scope(self.config),
+                    "semantic_settings": self.config.section("updates"),
+                })
+                for index, (row, path) in enumerate(prepared, 1):
+                    request = CrawlRequest(
+                        str(row["url"]),
+                        meta={"_fingerprint_override": str(row["request_fingerprint"]), "reprocessed": True},
                     )
-                continue
-            try:
-                self._handle_result(
-                    run_id, result, 0, persist_response=False, discover=False
-                )
-                processed += 1
-            except Exception as exc:
-                failures += 1
-                self.state.add_error(run_id, request, "reprocess", exc, retryable=True)
-                self.diagnostics.failure(run_id, "reprocess", exc, request=request, result=result)
-                self._emit("on_error", run_id=run_id, stage="reprocess", error=exc, request=request)
+                    result = None
+                    try:
+                        body = path.read_bytes()
+                        if hashlib.sha256(body).hexdigest() != row["content_sha256"]:
+                            raise RuntimeError("Archived response changed after preflight")
+                        result = FetchResult(
+                            request, str(row["final_url"]), int(row["status_code"]),
+                            {"content-type": str(row["content_type"] or "application/octet-stream")},
+                            body, float(row["elapsed_seconds"] or 0),
+                        )
+                        self._handle_result(
+                            run_id, result, 0, persist_response=False, discover=False,
+                            write_records=defer_sink_write,
+                        )
+                        processed += 1
+                    except Exception as exc:
+                        self.diagnostics.failure(run_id, "reprocess", exc, request=request, result=result)
+                        failures.append((request, exc))
+                    if tracker is not None:
+                        tracker.set_item_progress(index, len(prepared))
+                    if callback:
+                        callback(
+                            "reprocess_progress",
+                            {"processed": index, "total": len(prepared), "failures": len(failures)},
+                        )
+                if failures:
+                    raise _IncompleteReprocessError
+        except _IncompleteReprocessError:
+            reset = {}
+            exported = {}
+            for request, error in failures:
+                self.state.add_error(run_id, request, "reprocess", error)
+                self._emit("on_error", run_id=run_id, stage="reprocess", error=error, request=request)
             if tracker is not None:
-                tracker.set_item_progress(index, len(prepared))
-            if callback:
-                callback(
-                    "reprocess_progress",
-                    {"processed": index, "total": len(prepared), "failures": failures},
-                )
-        if tracker is not None:
-            tracker.end_stage("reprocess_extract")
-            tracker.begin_stage("reprocess_export")
-        exported = self._run_exports(run_id, force=True)
-        if tracker is not None:
-            tracker.end_stage("reprocess_export")
-            tracker.finish()
+                tracker.fail("重提取未完成，已保留上次结果")
+        else:
+            for target_run, request, records in pending_writes:
+                self.record_sinks.write(target_run, request, records)
+            if tracker is not None:
+                tracker.end_stage("reprocess_extract")
+                tracker.begin_stage("reprocess_export")
+            exported = self._run_exports(run_id, force=True)
+            if tracker is not None:
+                tracker.end_stage("reprocess_export")
+                tracker.finish()
         self.metrics.record_stage("reprocess", time.monotonic() - reprocess_started)
         summary = {
             "run_id": run_id,
-            "status": "succeeded",
+            "status": "failed" if failures else "succeeded",
             "has_errors": bool(failures),
             "reprocessed_responses": processed,
             "manual_review_required": bool(reset.get("preserved_records")),
-            "failures": failures,
+            "failures": len(failures),
+            "export_refreshed": not failures,
             "reset": reset,
             **self.state.stats(run_id),
             "export": exported,

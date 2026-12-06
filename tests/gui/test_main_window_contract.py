@@ -233,9 +233,7 @@ def test_every_menu_action_is_wired(main_window) -> None:  # type: ignore[no-unt
     menubar = main_window.menuBar()
     assert menubar is not None
     titles = [action.text() for action in menubar.actions()]
-    assert len(titles) == 3, f"菜单栏顶层项数变了：{titles}"
-    for expected in ("文件", "设置", "帮助"):
-        assert any(expected in title for title in titles), f"缺少「{expected}」菜单"
+    assert titles == ["文件(&F)", "任务(&T)", "设置(&S)", "帮助(&H)"]
 
     actions = _menu_actions(main_window)
     assert len(actions) >= 25, f"可点菜单动作过少（{len(actions)}），疑似装配漏项"

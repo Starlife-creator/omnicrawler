@@ -37,7 +37,7 @@ def test_run_selects_monitor_and_workspace_returns_directly(tmp_path, monkeypatc
     window._config_path = tmp_path / "task.yaml"
     window._project_root = tmp_path
     window._omnicrawler_available = True
-    window._task_runner = SimpleNamespace(is_running=False, start=lambda cfg: started,
+    window._task_runner = SimpleNamespace(is_running=False, state="running", start=lambda cfg: started,
                                          config_path=window._config_path, get_pid=lambda: None)
     window._task_history = SimpleNamespace(add_record=lambda **kwargs: None)
     window._resource_monitor = SimpleNamespace(set_pid=lambda pid: None)

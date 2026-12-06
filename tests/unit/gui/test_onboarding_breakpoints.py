@@ -252,6 +252,8 @@ class _RunnerStub:
     def __init__(self) -> None:
         self.started: list[bool] = []
         self.config_path: Any = None
+        self.is_running = False
+        self.state = "running"
 
     def start(self, config: Any, resume: bool = False) -> bool:
         self.started.append(resume)

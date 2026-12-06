@@ -30,6 +30,51 @@ def test_corrupt_archive_is_rejected_before_existing_record_reset(tmp_path):
         assert not pipeline.state.rows("SELECT * FROM audit_events WHERE action='reprocess_records_started'")
 
 
+def test_batch_reprocess_keeps_previous_delivery_until_every_source_succeeds(tmp_path, monkeypatch):
+    with Pipeline(config(tmp_path)) as pipeline:
+        run = pipeline.state.start_run("safe", "task.yaml")
+        raw_dir = pipeline.workspace / "raw"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        for index in (1, 2):
+            request = CrawlRequest(f"https://example.org/{index}")
+            raw = raw_dir / f"{index}.html"
+            body = f"<b>{index * 11}</b>".encode()
+            raw.write_bytes(body)
+            response = FetchResult(request, request.url, 200, {"content-type": "text/html"}, body, 0)
+            pipeline.state.save_response(run, response, str(raw))
+            pipeline.state.save_records(run, request, [ExtractedRecord(request.url, "item", {"amount": index * 100})])
+        edited = pipeline.state.rows("SELECT record_id FROM records WHERE source_url LIKE '%/2'")[0]["record_id"]
+        pipeline.state.edit_record(edited, "amount", 222)
+        pipeline._run_exports(run, force=True)
+        csv_path = pipeline.workspace / "output" / "records.csv"
+        previous_csv = csv_path.read_bytes()
+        previous_records = pipeline.state.rows("SELECT * FROM records ORDER BY source_url")
+        previous_quality = pipeline.state.quality_stats(run)
+        handle_result = pipeline._handle_result
+
+        def fail_on_second_source(run_id, result, depth, **kwargs):
+            if result.final_url.endswith("/2"):
+                raise RuntimeError("second source could not be extracted")
+            return handle_result(run_id, result, depth, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pipeline, "_handle_result", fail_on_second_source)
+            failed = pipeline.reprocess_records(run)
+        assert failed["status"] == "failed"
+        assert failed["failures"] == 1 and failed["reprocessed_responses"] == 1
+        assert not failed["export_refreshed"]
+        assert pipeline.state.rows("SELECT * FROM records ORDER BY source_url") == previous_records
+        assert pipeline.state.quality_stats(run) == previous_quality
+        assert csv_path.read_bytes() == previous_csv
+        assert pipeline.state.rows("SELECT * FROM errors WHERE stage='reprocess'")
+
+        succeeded = pipeline.reprocess_records(run)
+        assert succeeded["status"] == "succeeded" and succeeded["export_refreshed"]
+        recovered = pipeline.state.rows("SELECT data_json FROM records ORDER BY source_url")
+        assert [json.loads(row["data_json"])["amount"] for row in recovered] == ["11", 222]
+        assert csv_path.read_bytes() != previous_csv
+
+
 def test_review_candidate_has_contract_quality_and_acceptance_cannot_hide_it(tmp_path):
     with Pipeline(config(tmp_path)) as pipeline:
         run = pipeline.state.start_run("safe", "task.yaml")

@@ -106,7 +106,15 @@ class BrokerArtifactsMixin:
             stream.flush()
             os.fsync(stream.fileno())
             stream.close()
-            os.replace(entry["partial"], entry["target"])
+            # Windows rename refuses an existing destination. On POSIX, link
+            # publishes atomically with the same no-overwrite guarantee.
+            if os.name == "nt":
+                os.rename(entry["partial"], entry["target"])
+            else:
+                os.link(entry["partial"], entry["target"])
+        except FileExistsError as exc:
+            self._abort_artifact_stream(handle)
+            raise CapabilityError(E_RESOURCE, f"工件已存在，拒绝覆盖: {entry['name']}") from exc
         except OSError as exc:
             self._abort_artifact_stream(handle)
             raise CapabilityError(E_RESOURCE, f"工件提交失败: {exc}") from exc
@@ -119,7 +127,7 @@ class BrokerArtifactsMixin:
             "sha256": digest,
         }
         self.committed_artifacts.append({**result, "path": str(entry["target"])})
-        del self._artifact_streams[handle]
+        self._abort_artifact_stream(handle)
         return result
 
     def _cap_artifact_stream_abort(self, payload: dict[str, Any]) -> dict[str, Any]:

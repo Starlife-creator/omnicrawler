@@ -80,6 +80,11 @@ class WorkerTaskRunner(QObject):
     def config_path(self) -> Path | None:
         return self._yaml_path
 
+    @property
+    def delivery_workspace(self) -> Path | None:
+        session = self._backend.session
+        return Path(session.workspace) if session is not None else None
+
     def set_omnicrawler_path(self, command_path: str) -> None:
         if self.is_running:
             raise RuntimeError(_("任务运行期间不能切换 omnicrawler 命令"))

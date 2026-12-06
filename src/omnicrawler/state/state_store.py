@@ -3,8 +3,11 @@ from __future__ import annotations
 import re
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from types import TracebackType
+from typing import Any, Literal, Self, cast
 
 from ..core.database_lease import database_lease
 from .migrations import initialize_schema
@@ -24,6 +27,29 @@ class _ClosedConnection:
 
     def __getattr__(self, _name: str) -> Any:
         raise RuntimeError("StateStore 已关闭，禁止继续操作")
+
+
+class _StateConnection(sqlite3.Connection):
+    """Keep individual state writes within the enclosing record-stage transaction."""
+
+    reprocessing = False
+
+    def __enter__(self) -> Self:
+        if self.reprocessing:
+            self.execute("SAVEPOINT record_stage_write")
+        else:
+            super().__enter__()
+        return self
+
+    def __exit__(
+        self, typ: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None
+    ) -> Literal[False]:
+        if not self.reprocessing:
+            return super().__exit__(typ, value, traceback)
+        if typ is not None:
+            self.execute("ROLLBACK TO record_stage_write")
+        self.execute("RELEASE record_stage_write")
+        return False
 
 
 class StateStore(
@@ -47,7 +73,7 @@ class StateStore(
         self._lease = database_lease(path)
         self._lease.__enter__()
         try:
-            self.conn = sqlite3.connect(path, timeout=60, check_same_thread=False)
+            self.conn = sqlite3.connect(path, timeout=60, check_same_thread=False, factory=_StateConnection)
             self.conn.row_factory = sqlite3.Row
             self.conn.execute("PRAGMA busy_timeout=60000")
             # ★ B4-1：`records` 的 FTS5 同步触发器要求 recursive_triggers=ON。
@@ -73,6 +99,18 @@ class StateStore(
                 connection.close()
             self._lease.__exit__(None, None, None)
             raise
+
+    @contextmanager
+    def record_stage_transaction(self) -> Iterator[None]:
+        """Publish a complete generation of derived SQLite records in a single commit."""
+        connection = cast(_StateConnection, self.conn)
+        with self._lock, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.reprocessing = True
+            try:
+                yield
+            finally:
+                connection.reprocessing = False
 
     @staticmethod
     def _require_run_id(run_id: str | None) -> str | None:

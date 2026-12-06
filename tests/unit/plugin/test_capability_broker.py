@@ -117,6 +117,27 @@ def test_opaque_artifact_stream_aborts_and_enforces_quota(tmp_path: Path) -> Non
     assert not list((tmp_path / "artifacts").glob("*"))
 
 
+def test_same_name_artifact_commit_preserves_first_delivery(tmp_path: Path) -> None:
+    brokers = [_make_broker(permissions={"artifacts:write"}, artifact_root=tmp_path) for _ in range(2)]
+    handles = []
+    for broker, contents in zip(brokers, (b"first", b"second"), strict=True):
+        opened = broker.dispatch("artifact.stream.open", {"name": "result.bin"})
+        handle = {"handle": opened["handle"]}
+        handles.append(handle)
+        broker.dispatch("artifact.stream.write", {**handle, "content_b64": base64.b64encode(contents).decode()})
+
+    first, second = brokers
+    result = first.dispatch("artifact.stream.commit", handles[0])
+    published = first.committed_artifacts.copy()
+    with pytest.raises(plugin_broker.CapabilityError, match="拒绝覆盖") as error:
+        second.dispatch("artifact.stream.commit", handles[1])
+    assert error.value.code == plugin_broker.E_RESOURCE
+    assert (tmp_path / "result.bin").read_bytes() == b"first"
+    assert first.committed_artifacts == published and published[0]["sha256"] == result["sha256"]
+    assert not second.committed_artifacts
+    assert not list(tmp_path.glob("*.part"))
+
+
 def test_opaque_artifact_stream_requires_explicit_permission(tmp_path: Path) -> None:
     broker = _make_broker(artifact_root=tmp_path)
     with pytest.raises(plugin_broker.CapabilityError) as error:

@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
@@ -293,24 +294,23 @@ def _try_date(value: str) -> tuple[str, str] | None:
     match = _DATE_YMD_RE.match(text)
     if match:
         year, month, day = (int(part) for part in match.groups())
-        canonical = f"{year:04d}-{month:02d}-{day:02d}"
-        return canonical, "日期统一 ISO"
-    match = _DATE_DMY_RE.match(text)
-    if match:
+    else:
+        match = _DATE_DMY_RE.match(text)
+        if not match:
+            return None
         first, second, year = (int(part) for part in match.groups())
         if year < 100:
             year += 2000
-        if not 1 <= year <= 9999 or not 1 <= first <= 31 or not 1 <= second <= 31:
-            return None
         if first <= 12 and second <= 12:
             return None  # 月/日歧义（M/D 与 D/M 无法区分）→ 不猜
         if first > 12:
             day, month = first, second  # 日/月/年
         else:
             day, month = second, first  # 月/日/年
-        canonical = f"{year:04d}-{month:02d}-{day:02d}"
-        return canonical, "日期统一 ISO"
-    return None
+    try:
+        return date(year, month, day).isoformat(), "日期统一 ISO"
+    except ValueError:
+        return None
 
 
 def _try_url(value: str, *, strip_tracking: bool) -> tuple[str, str] | None:

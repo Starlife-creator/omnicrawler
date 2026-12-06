@@ -480,12 +480,17 @@ def test_editor_toolbar_works_from_monitor_home_and_results(monkeypatch):
 
 @pytest.mark.parametrize("terminal,expected", [("succeeded", 100), ("finished", 100),
                                               ("partial_success", 33), ("failed", 33), ("cancelled", 33)])
-def test_terminal_progress_matches_completion_and_ignores_late_updates(terminal, expected):
+def test_terminal_progress_matches_completion_and_ignores_late_updates(tmp_path, terminal, expected):
     from PySide6.QtWidgets import QApplication, QLabel, QProgressBar, QPushButton, QWidget
 
+    from omnicrawler.gui.core.run_states import is_delivered, is_success
     from omnicrawler.gui.delegates.run_controller import RunController
     app = QApplication.instance() or QApplication([])
     owner = QWidget()
+    loaded = []
+    opened = []
+    exported = []
+    history = []
     # Exercise the real delegate and progress widget with explicit Qt ownership.
     # Full MainWindow execution is covered by the native desktop acceptance.
     window = SimpleNamespace(
@@ -493,17 +498,25 @@ def test_terminal_progress_matches_completion_and_ignores_late_updates(terminal,
         _status_indicator=SimpleNamespace(state="idle"), _monitor_status=SimpleNamespace(state="idle"),
         _status_text=QLabel(owner), _monitor_status_text=QLabel(owner),
         _run_btn=QPushButton(owner), _stop_btn=QPushButton(owner), _pause_btn=QPushButton(owner),
-        _task_elapsed_timer=None, _running_task_id=None, _config=SimpleNamespace(task_id="fixture"),
-        _task_history=SimpleNamespace(update_record=lambda *_: None),
-        _settings=SimpleNamespace(auto_open_result=False, sound_enabled=False, markdown_export_enabled=False),
-        _auto_load_results=lambda: None, _tray_icon=None,
+        _task_elapsed_timer=None, _running_task_id=None, _project_root=tmp_path,
+        _config=SimpleNamespace(task_id="a", workspace="old-a", download=SimpleNamespace(output_dir="downloads-a")),
+        _task_history=SimpleNamespace(update_record=lambda *args: history.append(args)),
+        _settings=SimpleNamespace(auto_open_result=True, sound_enabled=False, markdown_export_enabled=True),
+        _task_runner=SimpleNamespace(delivery_workspace=tmp_path / "resolved-a"),
+        _auto_load_results=lambda *args: loaded.append(args), _tray_icon=None,
+        _open_result_folder=opened.append, _export_markdown=exported.append,
         _resource_monitor=SimpleNamespace(set_pid=lambda *_: None), _task_start_time=None,
     )
     controller = RunController(window)
     try:
+        controller._capture_delivery()
+        window._config = SimpleNamespace(task_id="b", workspace="b", download=SimpleNamespace(output_dir="downloads-b"))
         controller.on_task_state_changed("running")
         controller.on_progress(33, "https://example.test/last")
         controller.on_task_state_changed(terminal)
+        assert history == [("a", terminal)]
+        assert loaded == ([(tmp_path / "resolved-a", tmp_path / "resolved-a" / "downloads-a")] if is_delivered(terminal) else [])
+        assert opened == exported == ([tmp_path / "resolved-a"] if is_success(terminal) else [])
         assert window._progress_bar.maximum() == 100 and window._progress_bar.value() == expected
         controller.on_progress(20, "https://example.test/late")
         assert window._progress_bar.value() == expected

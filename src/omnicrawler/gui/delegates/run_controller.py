@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging as _run_logging
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,12 @@ from ..widgets.toast import ToastManager
 from ._base import _BaseDelegate
 
 
+@dataclass(frozen=True, slots=True)
+class _RunDelivery:
+    workspace: Path
+    download_dir: str
+
+
 class RunController(_BaseDelegate):
     """Task execution, stop, progress tracking, and state callbacks."""
 
@@ -26,6 +33,25 @@ class RunController(_BaseDelegate):
     #: 用类级 ``None`` 默认值 + 首次使用时创建，而不是重写 ``__init__``——
     #: 后者要在类型层引一次 ``MainWindow``，白添一条进环的依赖。
     _login_hint_gate: LoginHintGate | None = None
+    _delivery: _RunDelivery | None = None
+    _starting = False
+
+    def current_workspace(self) -> Path:
+        mw = self._mw
+        return (mw._project_root / Path(mw._config.workspace).expanduser()).resolve()
+
+    def _capture_delivery(self, workspace: Path | None = None) -> _RunDelivery:
+        mw = self._mw
+        workspace = workspace if workspace is not None else self.current_workspace()
+        mw._running_task_id = mw._config.task_id
+        self._delivery = _RunDelivery(workspace, mw._config.download.output_dir)
+        return self._delivery
+
+    def attach(self, session_file: Path) -> None:
+        self._capture_delivery(session_file.parent)
+        if not self._mw._task_runner.attach(session_file):
+            self._mw._running_task_id = None
+            self._delivery = None
 
     def toggle_pause(self) -> None:
         mw = self._mw
@@ -86,6 +112,9 @@ class RunController(_BaseDelegate):
         # 插件 warning 不阻断）呈现为带安装按钮的对话框；用户拒装原生依赖 ⇒ 中止。
         if not self._ensure_dependencies():
             return
+        if mw._task_runner.is_running:
+            ToastManager.instance().info(_("任务正在运行，请先停止或等待完成。"))
+            return
         if not mw._config_path:
             mw._config_delegate.save_config_as()
             if not mw._config_path:
@@ -111,20 +140,29 @@ class RunController(_BaseDelegate):
         # 此前先 `start()` 再赋值，而 `start()` 可能**同步**就走到终态并派发状态回调 ——
         # 回调里的终态分支会把 `_running_task_id` 清成 None，随后这行赋值又把它写回，
         # 于是"结束后应清空"永远不成立（macOS 极快结束的用例上稳定复现）。
-        task_id = mw._config.task_id  # 局部 `str`：属性是 `str | None`，这里要的是确定的归属
-        mw._running_task_id = task_id
-        ok = mw._task_runner.start(mw._config, resume=True) if resume else mw._task_runner.start(mw._config)
+        task_id, project_name = mw._config.task_id, mw._config.project_name
+        delivery = self._capture_delivery()
+        self._starting = True
+        try:
+            ok = mw._task_runner.start(mw._config, resume=True) if resume else mw._task_runner.start(mw._config)
+        finally:
+            self._starting = False
         if not ok:
             # 启动失败 ⇒ 本次没有归属，不能把它留给下一次状态回调
             mw._running_task_id = None
+            self._delivery = None
         if ok:
             run_config_path = mw._task_runner.config_path or mw._config_path
+            workspace = getattr(mw._task_runner, "delivery_workspace", None) or delivery.workspace
             mw._task_history.add_record(
-                task_id=task_id, project_name=mw._config.project_name,
+                task_id=task_id, project_name=project_name,
                 config_path=str(run_config_path),
-                workspace=str(mw._project_root / mw._config.workspace), status="running")
-            mw._resource_monitor.set_pid(mw._task_runner.get_pid())
-            mw._set_status(_("运行中"))
+                workspace=str(workspace), status="running")
+            if is_terminal(mw._task_runner.state):
+                mw._task_history.update_record(task_id, mw._task_runner.state)
+            else:
+                mw._resource_monitor.set_pid(mw._task_runner.get_pid())
+                mw._set_status(_("运行中"))
         else:
             mw._run_btn.setEnabled(True)
             mw._stop_btn.setEnabled(False)
@@ -309,19 +347,28 @@ class RunController(_BaseDelegate):
                 mw._task_elapsed_timer = None
             # S3.1.3：结束记录归属启动时的 task_id（运行中切换配置不串历史）
             completed_task_id = mw._running_task_id or mw._config.task_id
-            mw._task_history.update_record(completed_task_id, state)
+            if not self._starting:
+                mw._task_history.update_record(completed_task_id, state)
             mw._running_task_id = None
+            delivery, self._delivery = self._delivery, None
+            workspace = (
+                getattr(mw._task_runner, "delivery_workspace", None) or delivery.workspace
+                if delivery is not None else None
+            )
             if is_delivered(state):
                 # 取消也把**已采到的**结果载入结果页（"已有有效输出受保护"）；
                 # 下面的自动打开目录/自动导出/提示音只属于正常完成。
-                mw._auto_load_results()
+                if workspace is None or delivery is None:
+                    mw._auto_load_results()
+                else:
+                    mw._auto_load_results(workspace, workspace / delivery.download_dir)
             if is_success(state):
                 if mw._settings.auto_open_result:
-                    mw._open_result_folder()
+                    mw._open_result_folder(workspace)
                 if mw._settings.sound_enabled and not mw._dnd_mode:
                     QApplication.beep()
                 if mw._settings.markdown_export_enabled:
-                    mw._export_markdown()
+                    mw._export_markdown(workspace)
                 if mw._tray_icon and mw._tray_icon.isVisible():
                     icon = QSystemTrayIcon.MessageIcon.Information
                     mw._tray_icon.showMessage(_("OmniCrawler"), _("任务已完成！"), icon, 5000)
@@ -390,11 +437,9 @@ class RunController(_BaseDelegate):
         worker.start()
         ToastManager.instance().info(_("正在独立工作区试跑 {0} 页，不会改变正式任务断点").format(pages))
 
-    def export_markdown(self) -> None:
+    def export_markdown(self, workspace: Path | None = None) -> None:
         mw = self._mw
-        workspace = Path(mw._config.workspace).expanduser()
-        if not workspace.is_absolute():
-            workspace = mw._project_root / workspace
+        workspace = workspace if workspace is not None else self.current_workspace()
         csv_path = next(
             (
                 path

@@ -6,12 +6,13 @@ import json
 import logging
 import mimetypes
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from ..core.errors import ExtractionError
-from ..core.models import CrawlRequest, FetchResult
+from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
 from ..extraction import extractors
 from ..extraction.api_discovery import write_discovery_bundle
 from ..extraction.topic_filter import evaluate_topic, filter_records
@@ -116,6 +117,7 @@ class _PipelineExtract(_PipelineBase):
         *,
         persist_response: bool = True,
         discover: bool = True,
+        write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
     ) -> None:
         raw_path: Path | None = None
         archive = (
@@ -178,7 +180,10 @@ class _PipelineExtract(_PipelineBase):
             refreshed = self._fetch_checked(run_id, request)
             if refreshed.status == 304:
                 raise ExtractionError("提取依赖已变化，但重新请求仍未返回正文，不能复用旧字段")
-            self._handle_result(run_id, refreshed, maximum_depth, persist_response=persist_response, discover=discover)
+            self._handle_result(
+                run_id, refreshed, maximum_depth, persist_response=persist_response,
+                discover=discover, write_records=write_records,
+            )
             return
 
         # S4.5 P3#136：choose_processor 只调一次（binary 判定与提取选择共用）
@@ -376,7 +381,7 @@ class _PipelineExtract(_PipelineBase):
                 self._capture_capsules(run_id, result, outcome.records, extract_sec)
                 self.state.save_records(run_id, result.request, outcome.records, deduplicate_by=deduplicate_by)
                 self.state.save_record_observation(run_id, result, outcome.records)
-                self.record_sinks.write(run_id, result.request, outcome.records)
+                (write_records or self.record_sinks.write)(run_id, result.request, outcome.records)
                 self.metrics.increment("omnicrawler_records_total", len(outcome.records), processor=processor_name)
                 self._emit(
                     "after_extract",

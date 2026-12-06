@@ -126,6 +126,9 @@ class EnvironmentChecker(_BaseDelegate):
 
     def switch_project(self) -> None:
         mw = self._mw
+        if mw._task_runner.is_running:
+            ToastManager.instance().warning(_("当前任务运行期间无法切换工作区目录。"))
+            return
         directory = QFileDialog.getExistingDirectory(mw, _("选择 OmniCrawler 项目根目录"), str(mw._project_root))
         if directory:
             mw._project_root = Path(directory)

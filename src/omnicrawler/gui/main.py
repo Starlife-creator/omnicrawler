@@ -804,7 +804,7 @@ class MainWindow(QMainWindow):
         self._result_controller = ResultController(service)
         session_file = Path(service.load()["config"]["workspace"]) / "worker-session.json"
         if session_file.is_file() and not self._task_runner.is_running:
-            self._task_runner.attach(session_file)
+            self._run_delegate.attach(session_file)
 
     # ================================================================
     #  任务工作台/YAML 编辑器同步
@@ -1402,11 +1402,8 @@ class MainWindow(QMainWindow):
                 _("该任务下没有找到结果文件（records.csv）：{0}").format(ws_path)
             )
 
-    def _auto_load_results(self) -> None:
-        # A14：workspace 可能含 ~ 等用户目录标记，需 expanduser 后判断绝对路径
-        workspace = Path(self._config.workspace).expanduser()
-        if not workspace.is_absolute():
-            workspace = self._project_root / workspace
+    def _auto_load_results(self, workspace: Path | None = None, download_dir: Path | None = None) -> None:
+        workspace = workspace if workspace is not None else self._run_delegate.current_workspace()
         csv_path = next(
             (path for path in (workspace / "output" / "records.csv", workspace / "records.csv") if path.is_file()),
             None,
@@ -1417,19 +1414,16 @@ class MainWindow(QMainWindow):
         download_dir = (
             workspace / "artifacts"
             if (workspace / "artifacts").is_dir()
-            else workspace / self._config.download.output_dir
+            else download_dir or workspace / self._config.download.output_dir
         )
         if download_dir.is_dir():
             self._file_list.set_directory(download_dir)
 
-    def _export_markdown(self) -> None:
-        self._run_delegate.export_markdown()
+    def _export_markdown(self, workspace: Path | None = None) -> None:
+        self._run_delegate.export_markdown(workspace)
 
-    def _open_result_folder(self) -> None:
-        # A14：workspace 可能含 ~ 等用户目录标记，需 expanduser 后判断绝对路径
-        workspace = Path(self._config.workspace).expanduser()
-        if not workspace.is_absolute():
-            workspace = self._project_root / workspace
+    def _open_result_folder(self, workspace: Path | None = None) -> None:
+        workspace = workspace if workspace is not None else self._run_delegate.current_workspace()
         if workspace.is_dir():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(workspace)))
 
