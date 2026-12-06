@@ -1224,9 +1224,13 @@ def main() -> int:
     if args.portable_zip:
         errors.extend(check_portable_zip(args.portable_zip.resolve(), verify_payloads=args.portable_deep))
     if args.portable_zip_dir:
-        archives = sorted(args.portable_zip_dir.resolve().glob("*Windows-Portable-*.zip"))
+        directory = args.portable_zip_dir.resolve()
+        archives = sorted(itertools.chain(
+            directory.glob("*Windows-Portable.zip"),
+            directory.glob("*Windows-Portable-*.zip"),
+        ))
         if not archives:
-            errors.append(f"no portable ZIP found in {args.portable_zip_dir.resolve()}")
+            errors.append(f"no portable ZIP found in {directory}")
         for archive in archives:
             errors.extend(
                 f"{archive.name}: {error}"

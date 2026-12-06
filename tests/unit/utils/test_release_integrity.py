@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import re
+import sys
 import zipfile
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from tools.gates.check_release_integrity import (
     check_source_zip,
     check_wheel,
     check_wheel_requirements_against_lock,
+    main,
 )
 
 
@@ -186,7 +188,7 @@ def _write_portable(
             archive.writestr(f"OmniCrawler/{name}", content)
 
 
-def test_portable_zip_accepts_edition_less_names(tmp_path):
+def test_portable_zip_accepts_edition_less_names(tmp_path, monkeypatch):
     """★★ 2026-12-04：包名去掉 `-Standard`、EDITION.txt 去掉版本名后必须同样通过。
 
     同时验证**旧名仍可用**（1.2.7 及以前已发布的资产不能因改名而验不过。
@@ -196,6 +198,12 @@ def test_portable_zip_accepts_edition_less_names(tmp_path):
     files: dict[str, bytes] = {}
     _write_portable(new_archive, "", files=files)
     assert check_portable_zip(new_archive, verify_payloads=True) == []
+    project_root = Path(__file__).resolve().parents[3]
+    monkeypatch.setattr(sys, "argv", [
+        "check_release_integrity.py", str(project_root),
+        "--portable-zip-dir", str(tmp_path), "--portable-deep",
+    ])
+    assert main() == 0
 
     # 旧格式：包名带 edition + EDITION.txt 带版本名
     old_archive = tmp_path / "OmniCrawler-2.1.0-Windows-Portable-Standard.zip"
