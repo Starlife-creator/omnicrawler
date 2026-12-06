@@ -29,3 +29,5 @@ omnicrawler run -c (Join-Path $demo task.yaml)
 ```sh
 python -B -m pytest -q examples/sec_company_concept/test_normalize.py
 ```
+
+分享注意：原生 CSV/JSONL 的来源字段用于本地追溯，会包含输入文件的绝对路径。不要直接对外转交含该字段的原生导出。用项目的命名视图或显式字段制作数据交付包，可只保留所选指标与申报字段，排除来源路径和原始证据。

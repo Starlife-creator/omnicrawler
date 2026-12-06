@@ -6,36 +6,35 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterable
-from contextlib import closing
+from collections.abc import Generator, Iterable, Iterator
+from contextlib import closing, contextmanager
+from itertools import islice
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 from zipfile import ZIP_STORED, ZipFile
 
+from ..core.run_state import TERMINAL_RUN_STATES
 from ..core.utils import json_text
+from .delivery_views import DeliveryView, field_names, load_unique_json, project_fields
+from .result_facets import classify_record_quality
 
 _MANIFEST = "datapackage.json"
 _RECORDS = "records.jsonl"
 _MAX_BYTES = 256 * 1024 * 1024
 _MAX_ROW = 4 * 1024 * 1024
 _MAX_MANIFEST = 512 * 1024
+_MAX_SOURCE_ROW_BYTES = 16 * 1024 * 1024
+_MAX_PREVIEW_LIMIT = 100
+_MAX_PREVIEW_SCAN_ROWS = 10_000
+_MAX_PREVIEW_SCAN_BYTES = 16 * 1024 * 1024
 _TYPES = {type(None): "null", bool: "boolean", int: "integer", float: "number", str: "string",
           dict: "object", list: "array"}
 _RUN_ID = re.compile(r"[a-zA-Z0-9_-]{1,80}")
 
 
-def _field_names(fields: Iterable[str]) -> list[str]:
-    names = list(fields)
-    if not 1 <= len(names) <= 256 or any(
-        not isinstance(name, str) or not name.strip() or len(name) > 200 for name in names
-    ) or len(names) != len(set(names)):
-        raise ValueError("必须指定 1–256 个不重复的字段名")
-    return names
-
-
 def _row(raw: str | bytes) -> dict[str, Any]:
-    value = json.loads(raw)
+    value = load_unique_json(raw)
     if not isinstance(value, dict):
         raise ValueError("交付记录必须是 JSON 对象")
     # Reject infinity/NaN even when it occurs inside a selected object or array.
@@ -66,9 +65,9 @@ def _profile(rows: Iterable[bytes], fields: list[str]) -> dict[str, Any]:
 
 
 def _run_receipt(status: str, run_id: str, summary_json: str | None) -> dict[str, str]:
-    if not _RUN_ID.fullmatch(run_id) or status not in {"succeeded", "failed", "cancelled", "partial"}:
+    if not _RUN_ID.fullmatch(run_id) or (status not in TERMINAL_RUN_STATES and status != "partial"):
         raise ValueError("请指定已结束的运行")
-    summary = json.loads(summary_json or "{}")
+    summary = load_unique_json(summary_json or "{}")
     if not isinstance(summary, dict):
         raise ValueError("运行回执无效")
     export = summary.get("export") or {}
@@ -83,30 +82,106 @@ def _run_receipt(status: str, run_id: str, summary_json: str | None) -> dict[str
     return {"id": run_id, "status": status, "coverage": "partial" if incomplete else "not_asserted"}
 
 
-def create_bundle(database: Path, target: Path, run_id: str, fields: Iterable[str]) -> dict[str, Any]:
+@contextmanager
+def _delivery_run(database: Path, run_id: str) -> Iterator[tuple[sqlite3.Connection, dict[str, str]]]:
+    uri = database.resolve(strict=True).as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        conn.execute("BEGIN")
+        stored = conn.execute("SELECT status, summary_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if stored is None:
+            raise ValueError("找不到所选运行")
+        yield conn, _run_receipt(stored[0], run_id, stored[1])
+
+
+class _PreviewScanLimitError(Exception):
+    """The next preview source record exceeds the scan budget."""
+
+
+def _projected_rows(
+    conn: sqlite3.Connection, run_id: str, names: Iterable[str], quality: tuple[str, ...], *,
+    preview: bool = False,
+) -> Generator[tuple[dict[str, Any], bytes], None, None]:
+    row_budget = min(_MAX_SOURCE_ROW_BYTES, _MAX_PREVIEW_SCAN_BYTES) if preview else _MAX_SOURCE_ROW_BYTES
+    cursor = conn.execute(
+        """
+        WITH source AS (
+            SELECT data_json, CASE WHEN ? THEN evidence_json END AS evidence, created_at, record_id
+            FROM records WHERE run_id=? ORDER BY created_at, record_id LIMIT ?
+        ), sized AS (
+            SELECT *, length(CAST(data_json AS BLOB)) + coalesce(length(CAST(evidence AS BLOB)), 0) AS bytes
+            FROM source
+        )
+        SELECT CASE WHEN bytes <= ? THEN data_json END, CASE WHEN bytes <= ? THEN evidence END, bytes
+        FROM sized ORDER BY created_at, record_id
+        """,
+        (bool(quality), run_id, _MAX_PREVIEW_SCAN_ROWS + 1 if preview else -1, row_budget, row_budget),
+    )
+    statuses = set(quality)
+    used = 0
+    with closing(cursor):
+        for index, (data, evidence, size) in enumerate(cursor, 1):
+            used += size
+            if preview and (index > _MAX_PREVIEW_SCAN_ROWS or used > _MAX_PREVIEW_SCAN_BYTES):
+                raise _PreviewScanLimitError
+            if size > _MAX_SOURCE_ROW_BYTES:
+                if preview:
+                    raise _PreviewScanLimitError
+                raise ValueError("原始交付记录或质量证据超过读取限额")
+            if statuses and classify_record_quality(evidence) not in statuses:
+                continue
+            selected = project_fields(_row(data), names)
+            line = (json.dumps(selected, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+            if len(line) > _MAX_ROW:
+                if preview:
+                    raise _PreviewScanLimitError
+                raise ValueError("交付记录超过单行限额")
+            yield selected, line
+
+
+def preview_bundle(
+    database: Path, run_id: str, view: DeliveryView, *, limit: int = 20, offset: int = 0,
+) -> dict[str, Any]:
+    """Preview a bounded prefix after applying exactly the same filter as delivery."""
+    if type(limit) is not int or not 1 <= limit <= _MAX_PREVIEW_LIMIT or type(offset) is not int or offset < 0:
+        raise ValueError("预览数量须为 1–100，偏移量须为非负整数")
+    rows: list[dict[str, Any]] = []
+    reason: str | None = None
+    with _delivery_run(database, run_id) as (conn, receipt):
+        projected = _projected_rows(conn, run_id, view.fields, view.quality, preview=True)
+        with closing(projected):
+            try:
+                for row, _ in islice(projected, min(offset, _MAX_PREVIEW_SCAN_ROWS), None):
+                    if len(rows) == limit:
+                        reason = "limit"
+                        break
+                    rows.append(row)
+            except _PreviewScanLimitError:
+                reason = "scan_budget"
+    return {"view": view.to_dict(), "run": receipt, "rows": rows, "truncated": reason is not None,
+            "truncation_reason": reason}
+
+
+def create_bundle(
+    database: Path, target: Path, run_id: str, fields: Iterable[str] | None = None, *,
+    view: DeliveryView | None = None,
+) -> dict[str, Any]:
     """Read a consistent SQLite snapshot and publish without replacing user files."""
-    names = _field_names(fields)
+    if (fields is None) == (view is None):
+        raise ValueError("请在交付字段与已保存的交付视图中选择一种")
+    names = list(view.fields) if view is not None else field_names(fields or ())
+    quality = view.quality if view is not None else ()
     if target.exists():
         raise FileExistsError(target)
     with NamedTemporaryFile(dir=target.parent, prefix=".delivery-", suffix=".zip", delete=False) as staging:
         temporary = Path(staging.name)
     try:
-        uri = database.resolve(strict=True).as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as conn, ZipFile(temporary, "w", ZIP_STORED) as bundle:
-            conn.execute("BEGIN")
-            stored = conn.execute("SELECT status, summary_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
-            if stored is None:
-                raise ValueError("找不到所选运行")
-            receipt = _run_receipt(stored[0], run_id, stored[1])
+        with _delivery_run(database, run_id) as (conn, receipt), ZipFile(temporary, "w", ZIP_STORED) as bundle:
             with bundle.open(_RECORDS, "w") as destination:
-                def records() -> Iterable[bytes]:
-                    for (data,) in conn.execute(
-                        "SELECT data_json FROM records WHERE run_id=? ORDER BY created_at, record_id", (run_id,),
-                    ):
-                        selected = {key: value for key, value in _row(data).items() if key in names}
-                        line = (json_text(selected) + "\n").encode("utf-8")
-                        yield line
-                        destination.write(line)
+                def records() -> Iterator[bytes]:
+                    with closing(_projected_rows(conn, run_id, names, quality)) as projected:
+                        for _, line in projected:
+                            yield line
+                            destination.write(line)
 
                 resource = _profile(records(), names)
             manifest = {"profile": "omnicrawler-delivery-v1", "run": receipt, "resources": [resource]}
@@ -143,7 +218,7 @@ def verify_bundle(path: Path) -> dict[str, Any]:
             raise ValueError("交付清单缺少结果资源")
         stored = resources[0]
         try:
-            fields = _field_names(field["name"] for field in stored["schema"]["fields"])
+            fields = field_names(field["name"] for field in stored["schema"]["fields"])
         except (KeyError, TypeError) as exc:
             raise ValueError("交付清单缺少字段契约") from exc
         with bundle.open(_RECORDS) as source:

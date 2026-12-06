@@ -56,7 +56,8 @@ class QualitySnapshot:
         return tuple(islice(filter(matches, self._rows), offset, offset + limit))
 
 
-def _classify(raw: str) -> str:
+def classify_record_quality(raw: str) -> str:
+    """Classify a persisted record by the same quality vocabulary as facets."""
     try:
         evidence = json.loads(raw)
     except (ValueError, RecursionError):
@@ -132,7 +133,7 @@ def load_quality_snapshot(
             for record_id, url, kind, data, evidence in cursor:
                 if cancelled and cancelled():
                     return unavailable("cancelled")
-                status = _classify(evidence)
+                status = classify_record_quality(evidence)
                 counts[status] += 1
                 rows.append(FacetRecord(record_id, url, kind, data, evidence, status))
             return QualitySnapshot(run_id, None, MappingProxyType(counts), tuple(rows))

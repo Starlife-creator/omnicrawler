@@ -1230,13 +1230,28 @@ def _run_export(args: argparse.Namespace) -> None:
 
 @_register("delivery")
 def _run_delivery(args: argparse.Namespace) -> None:
-    from ..services.delivery_bundle import create_bundle, verify_bundle
+    from ..services.delivery_bundle import create_bundle, preview_bundle, verify_bundle
+    from ..services.delivery_views import load_unique_json, load_view, save_view
 
     if args.delivery_action == "verify":
         _json(verify_bundle(Path(args.bundle)))
         return
+    if args.delivery_action == "view-save":
+        with Path(args.definition).open("rb") as stream:
+            definition = stream.read(128 * 1024 + 1)
+        if len(definition) > 128 * 1024:
+            raise ValueError("命名交付视图定义超过 128 KiB")
+        _json(save_view(Path(args.view_dir), load_unique_json(definition)).to_dict())
+        return
     config = load_config(args.config)
-    _json(create_bundle(config.workspace / "state.sqlite3", Path(args.output), args.run_id, args.field))
+    database = config.workspace / "state.sqlite3"
+    view_dir = Path(args.view_dir) if args.view_dir else config.workspace / "delivery_views"
+    view = load_view(view_dir, args.view) if args.view else None
+    if args.delivery_action == "view-preview":
+        assert view is not None
+        _json(preview_bundle(database, args.run_id, view, limit=args.limit, offset=args.offset))
+        return
+    _json(create_bundle(database, Path(args.output), args.run_id, args.field, view=view))
 
 
 @_register("preview-notifications")
