@@ -70,7 +70,7 @@ class FileList(QWidget):
         layout.addWidget(self._empty_state)
         layout.addWidget(self._list)
 
-    def set_directory(self, directory: Path) -> None:
+    def set_directory(self, directory: Path | None) -> None:
         """设置要显示的目录。"""
         self._directory = directory
         self.refresh()

@@ -10,7 +10,7 @@ import csv
 import io
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -102,25 +102,8 @@ class CsvStreamModel(QAbstractTableModel):
         立即返回 True 表示已派发索引任务。
         表头和行计数通过 finished_indexing 信号通知；失败通过 failed。
         """
-        # 取消尚未完成的旧索引任务
-        if self._index_worker is not None and self._index_worker.isRunning():
-            self._index_worker.requestInterruption()
-            self._index_worker.quit()
-            self._index_worker.wait(2000)
-
-        self.beginResetModel()
+        self.clear()
         self._filepath = filepath
-        try:
-            self._file_size = filepath.stat().st_size
-        except OSError:
-            self._file_size = 0
-        self._rows = []
-        self._line_offsets = []
-        self._byte_offsets = []
-        self._headers = []
-        self._total_rows = 0
-        self.endResetModel()
-
         self.indexing_started.emit()
 
         self._index_worker = CsvIndexWorker(filepath, parent=self)
@@ -131,10 +114,27 @@ class CsvStreamModel(QAbstractTableModel):
         self._index_worker.start()
         return True
 
+    def clear(self) -> None:
+        # A finished thread may already have queued a result on the GUI thread.
+        if self._index_worker is not None:
+            self._index_worker.requestInterruption()
+            self._index_worker = None
+        self.beginResetModel()
+        self._filepath = None
+        self._rows = []
+        self._headers = []
+        self._line_offsets = []
+        self._byte_offsets = []
+        self._file_size = self._total_rows = 0
+        self.last_error = None
+        self.endResetModel()
+
     def _on_indexed(
         self, headers: list, total_rows: int, file_size: float, offsets: list[int] | None = None
     ) -> None:
         """索引完成回调（主线程）。"""
+        if self.sender() is not self._index_worker:
+            return
         self.beginResetModel()
         self._headers = headers
         self._total_rows = total_rows
@@ -149,7 +149,8 @@ class CsvStreamModel(QAbstractTableModel):
 
     def _on_index_failed(self, message: str) -> None:
         """索引失败回调（主线程）。"""
-        self.indexing_failed.emit(message)
+        if self.sender() is self._index_worker:
+            self.indexing_failed.emit(message)
 
     def _on_index_worker_interrupted(self) -> None:
         """索引任务被取消（主线程）。仅当前任务有效。"""
@@ -586,6 +587,9 @@ class ResultTable(QWidget):
         # 信息栏
         info_layout = QHBoxLayout()
         self._info_label = QLabel(_("未加载数据"))
+        self._info_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._info_label.setWordWrap(True)
+        self._info_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         info_layout.addWidget(self._info_label)
         info_layout.addStretch()
 
@@ -761,6 +765,9 @@ class ResultTable(QWidget):
         self._evidence_cache: dict[str, dict] = {}
         self._showing_data = False
         self._selected_row_dict: dict[str, str] | None = None
+        self._scope_database: Path | None = None
+        self._scope_run_id: str | None = None
+        self.refresh_from_origin: Callable[[], None] | None = None
 
     # ---- 公共 API ----
 
@@ -936,19 +943,40 @@ class ResultTable(QWidget):
             )
         return len(proxy_rows)
 
+    def clear(self, message: str, *, database: Path | None = None, run_id: str | None = None) -> None:
+        """Forget all rows, derived data and actions from the previous result."""
+        self._filepath = None
+        self._scope_database, self._scope_run_id = database, run_id
+        self._cancel_fulltext_search()
+        if self._evidence_worker is not None:
+            self._evidence_worker.requestInterruption()
+            self._evidence_worker = None
+        self._evidence_cache.clear()
+        self._selected_row_dict = self._current_evidence_record = None
+        self._model.clear()
+        self._current_page = 0
+        self._update_pagination()
+        self._showing_data = False
+        self._loading_bar.hide()
+        self._open_evidence_btn.setEnabled(False)
+        self._copy_row_json_btn.setEnabled(False)
+        self._copy_cell_btn.setEnabled(False)
+        self._evidence.clear()
+        self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
+        self._info_label.setText(message)
+
     def load_csv(self, filepath: Path) -> bool:
         """异步加载 CSV 文件。
 
         立即返回 True 表示已派发索引任务。
         表头与行计数到位后通过 indexing_finished 信号回调更新 UI。
         """
-        if self._filepath != filepath:
-            self._cancel_fulltext_search()
-        self._filepath = filepath
         if not filepath.is_file():
-            self._info_label.setText(_("未找到结果文件，请确认爬虫已正确输出。点击【手动刷新】重试。"))
+            self.clear(_("未找到结果文件，请确认爬虫已正确输出。点击【手动刷新】重试。"))
             return False
-
+        if self._filepath is not None and self._filepath != filepath:
+            self.clear("")
+        self._filepath = filepath
         self._current_page = 0
         self._info_label.setText(_("正在加载结果…"))
         self._model.load_file_async(filepath)
@@ -1079,6 +1107,8 @@ class ResultTable(QWidget):
 
     def _on_evidence_found(self, record_id: str, record: dict) -> None:
         """证据查找成功回调（主线程）。"""
+        if self.sender() is not self._evidence_worker:
+            return
         self._evidence_cache[record_id] = record
         while len(self._evidence_cache) > _EVIDENCE_CACHE_MAX:
             # FIFO：淘汰最早写入的那条。
@@ -1090,6 +1120,8 @@ class ResultTable(QWidget):
 
     def _on_evidence_not_found(self, record_id: str) -> None:
         """证据查找未命中回调（主线程）。"""
+        if self.sender() is not self._evidence_worker:
+            return
         self._current_evidence_record = None
         self._open_evidence_btn.setEnabled(False)
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
@@ -1097,6 +1129,8 @@ class ResultTable(QWidget):
 
     def _on_evidence_failed(self, message: str) -> None:
         """证据查找失败回调（主线程）。"""
+        if self.sender() is not self._evidence_worker:
+            return
         self._current_evidence_record = None
         self._open_evidence_btn.setEnabled(False)
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
@@ -1182,7 +1216,9 @@ class ResultTable(QWidget):
 
     def refresh(self) -> None:
         """手动刷新。"""
-        if self._filepath and self._filepath.is_file():
+        if self.refresh_from_origin is not None:
+            self.refresh_from_origin()
+        elif self._filepath:
             self.load_csv(self._filepath)
 
     # ---- 分页 ----
@@ -1332,13 +1368,13 @@ class ResultTable(QWidget):
         return None
 
     def _choose_quality_run(self) -> None:
-        database = self._state_database()
+        database = self._scope_database or self._state_database()
         if database is None:
             QMessageBox.information(
                 self, _("整次运行质量"), _("未计算：未在当前结果附近找到工作区状态库 state.sqlite3。"),
             )
             return
-        self.open_quality_facets(database)
+        self.open_quality_facets(database, run_id=self._scope_run_id)
 
     def open_quality_facets(self, database: Path, *, run_id: str | None = None) -> ResultFacetsDialog:
         """Open a separately scoped dialog; callers may prefill a known run identity."""

@@ -15,7 +15,9 @@ def history_instance(record: dict[str, Any]) -> tuple[str, str]:
     return (str(record.get("task_id", "")), str(record.get("started_at", "")))
 
 
-def update_latest_history_record(path: Path, task_id: str, status: str, finished_at: str) -> None:
+def update_latest_history_record(
+    path: Path, task_id: str, status: str, finished_at: str, *, history_run_id: str = "", run_id: str = "",
+) -> None:
     if not path.is_file():
         return
     stat = path.stat()
@@ -31,9 +33,12 @@ def update_latest_history_record(path: Path, task_id: str, status: str, finished
                 record = json.loads(line)
             except (UnicodeDecodeError, json.JSONDecodeError):
                 continue  # Preserve lines whose schema or encoding we do not understand.
-            if isinstance(record, dict) and record.get("task_id") == task_id:
+            if (isinstance(record, dict) and record.get("task_id") == task_id
+                    and (not history_run_id or record.get("history_run_id") == history_run_id)):
                 record["status"] = status
                 record["finished_at"] = finished_at
+                if history_run_id and run_id:
+                    record["run_id"] = run_id
                 target_offset = offset
                 ending = b"\r\n" if line.endswith(b"\r\n") else (b"\n" if line.endswith(b"\n") else b"")
                 replacement = json.dumps(record, ensure_ascii=False).encode("utf-8") + ending

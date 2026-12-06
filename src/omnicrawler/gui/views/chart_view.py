@@ -120,15 +120,14 @@ class ChartView(QWidget):
 
     def clear(self) -> None:
         """清空图表并回到初始状态。"""
-        if self._worker is not None and self._worker.isRunning():
+        if self._worker is not None:
             self._worker.requestInterruption()
-            self._worker.quit()
-            self._worker.wait(1000)
         self._worker = None
         self._remove_bars()
         self._loading_bar.setVisible(False)
         self._set_summary(_("尚未加载结果统计"))
         self._filepath = None
+        self._showing_data = False
         self.setVisible(False)
 
     # ------------------------------------------------------------------
@@ -139,6 +138,8 @@ class ChartView(QWidget):
         self, headers: list, sample_rows: list, present: dict, total_rows: int,
     ) -> None:
         """CSV 加载完成回调。"""
+        if self.sender() is not self._worker:
+            return
         self._loading_bar.setVisible(False)
 
         rows = total_rows
@@ -214,6 +215,8 @@ class ChartView(QWidget):
 
     def _on_failed(self, message: str) -> None:
         """CSV 加载失败回调。"""
+        if self.sender() is not self._worker:
+            return
         self._loading_bar.setVisible(False)
         self._remove_bars()
         self._set_summary(_("加载失败：{0}").format(message), error=True)

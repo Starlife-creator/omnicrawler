@@ -54,6 +54,7 @@ class WorkerTaskRunner(QObject):
         self._backend = LocalWorkerBackend(worker_command=_derive_worker_command(omnicrawler_path))
         self._state = "idle"
         self._current_task_id = ""
+        self.delivery_run_id = ""  # Pipeline identity, not the GUI task or worker session ID.
         self._yaml_path: Path | None = None
         # S3.3.1：日志解析器——增量读取 worker 日志，解析 PROGRESS 行驱动进度条
         self._parser = LogParser(on_progress=self.progress.emit)
@@ -85,6 +86,15 @@ class WorkerTaskRunner(QObject):
         session = self._backend.session
         return Path(session.workspace) if session is not None else None
 
+    @property
+    def history_identity(self) -> dict[str, str]:
+        session = self._backend.session
+        return {"history_run_id": session.session_id, "run_id": self.delivery_run_id} if session else {}
+
+    def _capture_run_id(self, result: dict[str, object]) -> None:
+        run_id = result.get("run_id")
+        self.delivery_run_id = run_id if isinstance(run_id, str) else ""
+
     def set_omnicrawler_path(self, command_path: str) -> None:
         if self.is_running:
             raise RuntimeError(_("任务运行期间不能切换 omnicrawler 命令"))
@@ -115,6 +125,7 @@ class WorkerTaskRunner(QObject):
         configs.mkdir(parents=True, exist_ok=True)
         timestamp = (config.created_at or utcnow()).replace(":", "-").replace("T", "_")[:19]
         self._yaml_path = configs / f"{config.project_name}_{timestamp}.yaml"
+        self.delivery_run_id = ""
         try:
             save_yaml(config, self._yaml_path)
             result = self._backend.start(self._yaml_path, resume=True) if resume else self._backend.start(self._yaml_path)
@@ -130,6 +141,7 @@ class WorkerTaskRunner(QObject):
             self._set_state("failed")
             return False
         self._current_task_id = config.task_id
+        self._capture_run_id(result)
         self._set_state(normalize_state(str(result.get("status", "running"))))
         self.log_line.emit(_("独立本地Worker已启动；关闭或重启GUI不会终止任务。"), "info")
         # S3.3.1：接管 LogParser——增量读取 worker 日志（workspace/logs/local-worker.log）。
@@ -145,11 +157,13 @@ class WorkerTaskRunner(QObject):
         return True
 
     def attach(self, session_file: Path) -> bool:
+        self.delivery_run_id = ""
         try:
             result = self._backend.attach(session_file)
         except Exception as exc:
             self.log_line.emit(_(f"无法重新连接Worker: {exc}"), "error")
             return False
+        self._capture_run_id(result)
         self._set_state(normalize_state(str(result.get("status", "running"))))
         self._poller.start()
         self.log_line.emit(_("已重新连接工作区中的本地Worker。"), "info")
@@ -254,6 +268,7 @@ class WorkerTaskRunner(QObject):
         status = str(result.get("status", "running"))
         if is_terminal(status):
             self._poller.stop()
+            self._capture_run_id(result)
             # 终态前再收一次尾部日志：worker 写完最后一行到 status 变终态之间有窗口，
             # 750ms 的轮询可能正好落在中间，漏掉的就是「失败原因」那一行。
             self._drain_worker_log()

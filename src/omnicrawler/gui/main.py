@@ -75,6 +75,7 @@ from .delegates import (
 from .delegates import (
     RunController as RunDelegate,
 )
+from .delegates.result_delivery import ResultDelivery
 from .design_system import VisualTokens
 from .i18n import _
 from .navigation import (
@@ -302,6 +303,7 @@ class MainWindow(QMainWindow):
         self._env_checker = EnvironmentChecker(self)
         self._help_dialogs = HelpDialogManager(self)
         self._run_delegate = RunDelegate(self)
+        self._result_delivery = ResultDelivery(self)
         self._config_delegate = ConfigDelegate(self)
         self._login_session = LoginSessionDelegate(self)
         self._central_area = CentralAreaBuilder(self)
@@ -354,6 +356,8 @@ class MainWindow(QMainWindow):
         self._toolbar_manager.setup()
         self._chrome.setup_status_bar()
         self._central_area.setup()
+        self._result_table.refresh_from_origin = self._result_delivery.refresh
+        self._result_delivery.workspace_changed()
         self._chrome.restore_workspace_background()
         self._chrome.setup_help_center()
         self._theme_manager.apply_ui_mode(self._settings.ui_mode)
@@ -567,6 +571,7 @@ class MainWindow(QMainWindow):
         self._task_runner.log_line.connect(self._run_delegate.on_log_line)
         self._task_runner.progress.connect(self._run_delegate.on_progress)
         self._task_runner.state_changed.connect(self._run_delegate.on_task_state_changed)
+        self._task_runner.state_changed.connect(self._result_delivery.run_state_changed)
         self._task_runner.task_finished.connect(self._run_delegate.on_task_finished)
 
         self._autosave = AutosaveManager(self._project_root)
@@ -593,6 +598,7 @@ class MainWindow(QMainWindow):
         old_autosave, old_task_history = self._autosave, self._task_history
         self._build_project_components()
         old_autosave.transfer_to(self._autosave)
+        self._result_delivery.workspace_changed()
         old_task_history.deleteLater()
 
     def _check_for_updates(self) -> None:
@@ -653,13 +659,7 @@ class MainWindow(QMainWindow):
     # ================================================================
 
     def _refresh_results_page(self) -> None:
-        if self._result_controller is not None:
-            self._result_controller.query()
-        # 走公开的 current_path，不再跨对象读私有 `_filepath`（§A-34）
-        if hasattr(self, "_result_table") and self._result_table.current_path:
-            self._result_table.refresh()
-        if hasattr(self, "_chart_view") and self._chart_view.current_path:
-            self._chart_view.load_csv(self._chart_view.current_path)
+        self._result_delivery.refresh()
         ToastManager.instance().success(_("结果页已刷新"))
 
     def _format_yaml_from_shortcut(self) -> None:
@@ -801,6 +801,7 @@ class MainWindow(QMainWindow):
         )
 
     def _bind_application_controllers(self) -> None:
+        self._result_delivery.workspace_changed()
         # U3：配置保存/重载后让登录会话页重新取一次配置（含 userspace/session 段改动）
         self._login_session.invalidate()
         self._plugin_market.set_app_config(self._market_app_config())
@@ -827,6 +828,7 @@ class MainWindow(QMainWindow):
         连续编辑会堆积多个。现在改用**单个可重启的定时器**做去抖，标志只在
         「真正在写编辑器」的那一小段里为真（那才是它要挡的回声）。
         """
+        self._result_delivery.workspace_changed()
         self._workspace_sync_timer.start()
 
     def _sync_workspace_to_editor(self) -> None:
@@ -844,6 +846,7 @@ class MainWindow(QMainWindow):
         try:
             self._task_canvas.notify_external_edit(config)
             self._config = self._task_canvas.get_config()
+            self._result_delivery.workspace_changed()
             self._config_delegate.schedule_draft()
             if self._config is not config:
                 self._workspace_sync_timer.start()
@@ -1383,47 +1386,11 @@ class MainWindow(QMainWindow):
         if self._config_delegate._open_recent(config_path):
             navigation_host.goto_nav(self, NavKey.WORKSPACE)
 
-    def _load_history_results(self, workspace: str) -> None:
-        # A14：workspace 可能含 ~ 等用户目录标记，需 expanduser 后判断绝对路径
-        ws_path = Path(workspace).expanduser()
-        if not ws_path.is_absolute():
-            ws_path = self._project_root / ws_path
-        csv_path = next(
-            (path for path in (ws_path / "output" / "records.csv", ws_path / "records.csv") if path.is_file()),
-            None,
-        ) if ws_path.is_dir() else None
-        if csv_path:
-            self._result_table.load_csv(csv_path)
-            self._chart_view.load_csv(csv_path)
-            files = next(
-                (path for path in (ws_path / "artifacts", ws_path / "downloads") if path.is_dir()),
-                ws_path,
-            )
-            self._file_list.set_directory(files)
-            navigation_host.goto_nav(self, NavKey.RESULTS)
-        else:
-            # ★ 修 §A-25：此前没有 else —— 缺 results.csv 时点了「查看结果」毫无反应，
-            # 用户无法区分「没结果」与「按钮坏了」。
-            ToastManager.instance().warning(
-                _("该任务下没有找到结果文件（records.csv）：{0}").format(ws_path)
-            )
+    def _load_history_results(self, workspace: str, run_id: str | None = None) -> None:
+        self._result_delivery.open_history(workspace, run_id)
 
     def _auto_load_results(self, workspace: Path | None = None, download_dir: Path | None = None) -> None:
-        workspace = workspace if workspace is not None else self._run_delegate.current_workspace()
-        csv_path = next(
-            (path for path in (workspace / "output" / "records.csv", workspace / "records.csv") if path.is_file()),
-            None,
-        )
-        if csv_path:
-            self._result_table.load_csv(csv_path)
-            self._chart_view.load_csv(csv_path)
-        download_dir = (
-            workspace / "artifacts"
-            if (workspace / "artifacts").is_dir()
-            else download_dir or workspace / self._config.download.output_dir
-        )
-        if download_dir.is_dir():
-            self._file_list.set_directory(download_dir)
+        self._result_delivery.load_workspace(workspace, download_dir)
 
     def _export_markdown(self, workspace: Path | None = None) -> None:
         self._run_delegate.export_markdown(workspace)
@@ -1550,10 +1517,7 @@ class MainWindow(QMainWindow):
             if suffix in (".yaml", ".yml"):
                 self._config_delegate._open_recent(str(path))
             elif suffix == ".csv":
-                self._result_table.load_csv(path)
-                self._chart_view.load_csv(path)
-                # 走导航而不是直接改栈：否则侧栏仍停在原页面（§A-24）
-                navigation_host.goto_nav(self, NavKey.RESULTS)
+                self._result_delivery.open_file(path)
                 ToastManager.instance().success(_("结果文件已加载: {0}").format(path.name))
             elif suffix == ".zip":
                 self._config_delegate._import_from_path(path)

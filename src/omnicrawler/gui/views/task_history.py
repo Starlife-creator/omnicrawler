@@ -90,11 +90,11 @@ class TaskHistory(BaseView):
 
     Signals:
         load_config_requested: 请求加载历史配置 (config_path)。
-        view_results_requested: 请求查看结果 (workspace)。
+        view_results_requested: 请求查看结果 (workspace, pipeline run_id)；旧记录的 ID 为空。
     """
 
     load_config_requested = Signal(str)  # config_path
-    view_results_requested = Signal(str)  # workspace
+    view_results_requested = Signal(str, str)
     history_changed = Signal()
 
     def __init__(
@@ -324,11 +324,11 @@ class TaskHistory(BaseView):
         return [dict(record) for record in self._records[:max(0, limit)]]
 
     def add_record(self, task_id: str, project_name: str, config_path: str,
-                   workspace: str, status: str = "running") -> None:
+                   workspace: str, status: str = "running", *, history_run_id: str = "", run_id: str = "") -> None:
         """添加新的历史记录。"""
         record = {
             "task_id": task_id,
-            "history_run_id": uuid4().hex,
+            "history_run_id": history_run_id or uuid4().hex,
             "project_name": project_name,
             "config_path": config_path,
             "workspace": workspace,
@@ -337,6 +337,8 @@ class TaskHistory(BaseView):
             "finished_at": None,
         }
 
+        if run_id:
+            record["run_id"] = run_id
         self._records.insert(0, record)
 
         # 写入文件
@@ -351,10 +353,11 @@ class TaskHistory(BaseView):
 
         self.load_history()
 
-    def update_record(self, task_id: str, status: str) -> None:
+    def update_record(self, task_id: str, status: str, *, history_run_id: str = "", run_id: str = "") -> None:
         """更新任务状态。"""
         try:
-            update_latest_history_record(self.history_path, task_id, status, localnow())
+            update_latest_history_record(self.history_path, task_id, status, localnow(),
+                                         history_run_id=history_run_id, run_id=run_id)
         except Exception as exc:
             # A3：更新失败不再静默
             ToastManager.instance().error(_("更新历史记录失败：{0}").format(exc))
@@ -427,7 +430,8 @@ class TaskHistory(BaseView):
         record = item.data(Qt.ItemDataRole.UserRole)
         workspace = record.get("workspace", "")
         if workspace:
-            self.view_results_requested.emit(workspace)
+            run_id = record.get("run_id")
+            self.view_results_requested.emit(workspace, run_id if isinstance(run_id, str) else "")
 
     def _on_item_double_clicked(self, item: QListWidgetItem) -> None:
         """双击加载配置。"""

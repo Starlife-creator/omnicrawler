@@ -157,9 +157,10 @@ class RunController(_BaseDelegate):
             mw._task_history.add_record(
                 task_id=task_id, project_name=project_name,
                 config_path=str(run_config_path),
-                workspace=str(workspace), status="running")
+                workspace=str(workspace), status="running", **getattr(mw._task_runner, "history_identity", {}))
             if is_terminal(mw._task_runner.state):
-                mw._task_history.update_record(task_id, mw._task_runner.state)
+                mw._task_history.update_record(task_id, mw._task_runner.state,
+                                               **getattr(mw._task_runner, "history_identity", {}))
             else:
                 mw._resource_monitor.set_pid(mw._task_runner.get_pid())
                 mw._set_status(_("运行中"))
@@ -348,7 +349,8 @@ class RunController(_BaseDelegate):
             # S3.1.3：结束记录归属启动时的 task_id（运行中切换配置不串历史）
             completed_task_id = mw._running_task_id or mw._config.task_id
             if not self._starting:
-                mw._task_history.update_record(completed_task_id, state)
+                mw._task_history.update_record(completed_task_id, state,
+                                               **getattr(mw._task_runner, "history_identity", {}))
             mw._running_task_id = None
             delivery, self._delivery = self._delivery, None
             workspace = (

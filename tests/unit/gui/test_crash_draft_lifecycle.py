@@ -39,6 +39,8 @@ class _EditorWindow(QWidget):
         self._settings = SimpleNamespace(add_recent_file=lambda *args: None)
         self._autosave = AutosaveManager(project_root, self)
         self._autosave._timer.setInterval(20)
+        # The fixture borrows editor slots without constructing the Results page.
+        self._result_delivery = SimpleNamespace(workspace_changed=lambda: None)
         self._config_delegate = ConfigManager(self)
         self._config_delegate.refresh_recent_menu = lambda: None
         self._yaml_editor = YamlEditor(self)

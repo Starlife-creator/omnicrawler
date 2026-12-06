@@ -330,7 +330,7 @@ class HomePage(QWidget):
     open_workspace = Signal()
     open_recent = Signal()
     open_recent_config = Signal(str)
-    open_recent_results = Signal(str)
+    open_recent_results = Signal(str, str)
     open_results = Signal()
     open_schedule = Signal()
     #: §A-27：把自然语言入口识别到的需求原文交给 PDF 工作台（此前只写了
@@ -646,8 +646,10 @@ class HomePage(QWidget):
             row_layout.addWidget(edit)
             results = QPushButton(_("查看结果"))
             results.setEnabled(bool(workspace))
+            run_id = record.get("run_id")
+            run_id = run_id if isinstance(run_id, str) else ""
             results.clicked.connect(
-                lambda _checked=False, path=workspace: self.open_recent_results.emit(path)
+                lambda _checked=False, path=workspace, rid=run_id: self.open_recent_results.emit(path, rid)
             )
             row_layout.addWidget(results)
             self._recent_tasks_layout.addWidget(row)

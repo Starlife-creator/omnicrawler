@@ -111,7 +111,7 @@ def test_home_exposes_low_barrier_actions(monkeypatch):
 
     configs, results = [], []
     home.open_recent_config.connect(configs.append)
-    home.open_recent_results.connect(results.append)
+    home.open_recent_results.connect(lambda workspace, run_id: results.append((workspace, run_id)))
     home.set_recent_tasks([{
         "project_name": "news",
         "status": "finished",
@@ -123,7 +123,7 @@ def test_home_exposes_low_barrier_actions(monkeypatch):
     recent_buttons["继续编辑"].click()
     recent_buttons["查看结果"].click()
     assert configs == ["configs/news.yaml"]
-    assert results == ["work/news"]
+    assert results == [("work/news", "")]
     home.deleteLater()
     app.processEvents()
 

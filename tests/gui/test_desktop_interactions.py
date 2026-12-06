@@ -247,11 +247,11 @@ def test_task_history_persistence_cleanup_and_signals(qt_app, tmp_path, monkeypa
     assert history._list.count() == 1
     loaded, viewed = [], []
     history.load_config_requested.connect(loaded.append)
-    history.view_results_requested.connect(viewed.append)
+    history.view_results_requested.connect(lambda workspace, run_id: viewed.append((workspace, run_id)))
     history._list.setCurrentRow(0)
     history._load_selected()
     history._view_results()
-    assert loaded == [str(config)] and viewed
+    assert loaded == [str(config)] and viewed == [(str(tmp_path / "work"), "")]
     old = dict(history._records[0])
     old["task_id"] = "old"
     old["started_at"] = (datetime.now() - timedelta(days=90)).isoformat()
