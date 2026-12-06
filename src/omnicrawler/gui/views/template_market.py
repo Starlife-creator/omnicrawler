@@ -13,6 +13,8 @@ from typing import Any, cast
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import (
+    QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -340,6 +342,9 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._verify_btn = QPushButton(_("校验"))
         self._verify_btn.clicked.connect(self._on_verify)
         btn_row.addWidget(self._verify_btn)
+        self._trial_btn = QPushButton(_("试用固定样本"))
+        self._trial_btn.clicked.connect(self._preview_sample)
+        btn_row.addWidget(self._trial_btn)
         btn_row.addStretch(1)
         detail_layout.addLayout(btn_row)
         splitter.addWidget(detail_panel)
@@ -588,6 +593,48 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._populate_list()
         self._update_action_buttons()
 
+    def _preview_sample(self) -> None:
+        from ...services.market_template_trial import preview_sample, write_new_draft
+        from .market_aggregation import selected_install_source
+        from .plugin_market_logic import _compatibility
+        from .template_parameters import TemplateParametersDialog
+
+        tid = self._selected_id
+        entry = self._entry_of(tid) if tid else None
+        if not tid or not entry or _compatibility(entry)[0] != "compatible":
+            return
+        try:
+            _, trust, _ = selected_install_source(
+                self._catalog or {}, entry, _configured_sources(self._app_config),
+                self._catalog_url, self._trust_source,
+            )
+            catalog, record, evidence = preview_sample(self._dest_root / tid, entry, trust)
+            if not evidence["ok"]:
+                ToastManager.instance().warning(_("固定样本与预期结果不一致，未创建草稿"))
+                return
+            preview = QMessageBox(self)
+            preview.setWindowTitle(_("固定样本通过"))
+            preview.setText(_("离线样本核对通过（{0} 条记录），没有访问网站。").format(evidence["actual_records"]))
+            preview.setInformativeText(_("可展开查看最多 5 条样例，再决定是否填写参数并另存新草稿。"))
+            preview.setDetailedText(evidence["preview"])
+            preview.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            preview.setDefaultButton(QMessageBox.StandardButton.No)
+            if preview.exec() != QMessageBox.StandardButton.Yes:
+                return
+            values = {}
+            if record.metadata.placeholders:
+                dialog = TemplateParametersDialog(record.metadata.placeholders, {}, self)
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    return
+                values = dialog.values()
+            rendered = catalog.render(record, values, strict=True)
+            target, _ = QFileDialog.getSaveFileName(self, _("另存为新草稿"), "", "YAML (*.yaml *.yml)")
+            if target:
+                write_new_draft(Path(target), rendered)
+                ToastManager.instance().success(_("模板草稿已另存；当前任务未改动"))
+        except Exception as exc:
+            ToastManager.instance().warning(_("无法完成模板试用：{0}").format(type(exc).__name__))
+
     def _on_verify(self) -> None:
         tid = self._selected_id
         if not tid or not self._is_installed(tid):
@@ -619,3 +666,17 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._install_btn.setText(_("安装所选版本") if installed else _("安装"))
         self._uninstall_btn.setEnabled(installed)
         self._verify_btn.setEnabled(installed)
+        from ...services.market_template_trial import sample_present
+        from .plugin_market_logic import _compatibility
+
+        entry = self._entry_of(tid) if tid else None
+        if not installed or not tid or not entry:
+            notice = _("安装已签名的模板后可试用固定样本")
+        elif _compatibility(entry)[0] != "compatible":
+            notice = _compatibility(entry)[1]
+        elif not sample_present(self._dest_root / tid):
+            notice = _("没有固定样本，只能查看说明")
+        else:
+            notice = ""
+        self._trial_btn.setEnabled(not notice)
+        self._trial_btn.setToolTip(notice)
