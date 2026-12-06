@@ -34,7 +34,7 @@ from ...plugins.market_client import (
     download_template_and_verify,
     fetch_catalog_verified,
     fetch_resource,
-    verify_installed_template,
+    verify_market_installation,
 )
 from ...services.scenario_cards import describe_card
 from ..core.background_worker import BackgroundWorker
@@ -604,7 +604,7 @@ class TemplateMarketView(WorkerOwnedWidget):
         if not tid or not entry or _compatibility(entry)[0] != "compatible":
             return
         try:
-            _, trust, _ = selected_install_source(
+            _source, trust, _entry_identity = selected_install_source(
                 self._catalog or {}, entry, _configured_sources(self._app_config),
                 self._catalog_url, self._trust_source,
             )
@@ -628,7 +628,7 @@ class TemplateMarketView(WorkerOwnedWidget):
                     return
                 values = dialog.values()
             rendered = catalog.render(record, values, strict=True)
-            target, _ = QFileDialog.getSaveFileName(self, _("另存为新草稿"), "", "YAML (*.yaml *.yml)")
+            target, _selected_filter = QFileDialog.getSaveFileName(self, _("另存为新草稿"), "", "YAML (*.yaml *.yml)")
             if target:
                 write_new_draft(Path(target), rendered)
                 ToastManager.instance().success(_("模板草稿已另存；当前任务未改动"))
@@ -640,7 +640,11 @@ class TemplateMarketView(WorkerOwnedWidget):
         if not tid or not self._is_installed(tid):
             ToastManager.instance().warning(_("未选择已安装模板"))
             return
-        ok, reason = verify_installed_template(self._dest_root, tid, self._trust_source)
+        ok, reason = verify_market_installation(
+            self._dest_root, tid, template=True, default_trust=self._trust_source,
+            default_sources=(self._catalog_url, str(self._local_fallback), self._bundled_catalog_dir),
+            configured_sources=_configured_sources(self._app_config),
+        )
         (ToastManager.instance().success if ok else ToastManager.instance().error)(
             _(f"{tid} 模板校验{'通过' if ok else '失败'}：{reason}")
         )

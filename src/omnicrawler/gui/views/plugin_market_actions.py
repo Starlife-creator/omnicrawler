@@ -14,7 +14,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ...plugins.market_client import verify_installed
+from ...plugins.market_client import verify_market_installation
 from ..i18n import _
 from ..widgets.toast import ToastManager
 from .plugin_market_logic import _install_block_reason
@@ -35,7 +35,12 @@ class MarketActionsMixin(_Base):
     """插件动作域：安装状态查询 + 启用/禁用 + 卸载/验签。"""
 
     # ---- 宿主契约：实例属性（由 MarketView.__init__ / 类体提供）----
+    _base: Path
     _dest_root: Path
+    _local_fallback: Path
+    _catalog_url: str
+    _catalog_sources: list[dict[str, Any]]
+    _bundled_catalog_dir: str
     _trust_source: str
     _selected_id: str | None
     _enabled_plugin_ids: set[str]
@@ -141,7 +146,13 @@ class MarketActionsMixin(_Base):
         if not pid or not self._is_installed(pid):
             ToastManager.instance().warning(_("未选择已安装插件"))
             return
-        ok, reason = verify_installed(self._dest_root, pid, self._trust_source)
+        bundled = self._bundled_catalog_dir
+        ok, reason = verify_market_installation(
+            self._dest_root, pid, template=False, default_trust=self._trust_source,
+            default_sources=(self._catalog_url, str(self._local_fallback), bundled,
+                             str(self._base / bundled) if bundled else ""),
+            configured_sources=self._catalog_sources,
+        )
         if ok:
             ToastManager.instance().success(_(f"{pid} 签名校验通过"))
         else:

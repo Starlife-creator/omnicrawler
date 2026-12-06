@@ -388,6 +388,16 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _market_install_origin(catalog_url: str, trust_source: str) -> dict[str, str]:
+    from .identity import public_key_bytes_from_pem
+
+    # Do not put catalog credentials or public-key paths in installation receipts.
+    return {
+        "catalog_sha256": _sha256(catalog_url.encode("utf-8")),
+        "maintainer_sha256": _sha256(public_key_bytes_from_pem(trust_source)),
+    }
+
+
 def _write_install_meta(
     dest_dir: Path,
     *,
@@ -396,6 +406,7 @@ def _write_install_meta(
     sig_name: str,
     main_bytes: bytes,
     sig_bytes: bytes,
+    origin: dict[str, str],
     extra_files: dict[str, bytes] | None = None,
 ) -> None:
     """写安装元数据锁文件（插件/模板通用）。
@@ -411,6 +422,7 @@ def _write_install_meta(
         "signature_file": sig_name,
         "signature_sha256": _sha256(sig_bytes),
         "installed_at": datetime.now(UTC).isoformat(),
+        "market_origin": origin,
     }
     if extra_files:
         meta["extra_files"] = {name: _sha256(data) for name, data in extra_files.items()}
@@ -496,6 +508,7 @@ def _download_manifest_package(
     egress: EgressBroker | None,
     tombstones: list[dict[str, Any]] | None = None,
     plugin_id: str | None = None,
+    origin_catalog_url: str | None = None,
 ) -> Path:
     """Download and verify every creator-signed payload byte before install."""
     from pathlib import PurePosixPath
@@ -594,6 +607,7 @@ def _download_manifest_package(
                     "signature_sha256": _sha256((staging / f"{main_name}.sig").read_bytes()),
                     "installed_at": datetime.now(UTC).isoformat(),
                     "package_manifest_sha256": verified.manifest_sha256,
+                    "market_origin": _market_install_origin(origin_catalog_url or catalog_url, trust_source),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -699,6 +713,7 @@ def download_and_verify(
             egress=egress,
             tombstones=tombstones,
             plugin_id=plugin_id,
+            origin_catalog_url=catalog_url,
         )
     plugin_bytes = fetch_resource(asset_base, entry["plugin_file"], timeout=timeout, egress=egress)
     sig_bytes = fetch_resource(asset_base, entry["signature_file"], timeout=timeout, egress=egress)
@@ -730,6 +745,7 @@ def download_and_verify(
         raise PermissionError(
             f"插件 {plugin_id} 已安装完整签名包，拒绝用旧式单文件目录覆盖"
         )
+    origin = _market_install_origin(catalog_url, trust_source)
     dest_dir.mkdir(parents=True, exist_ok=True)
     plugin_path = dest_dir / "plugin.py"
     plugin_path.write_bytes(plugin_bytes)
@@ -754,6 +770,7 @@ def download_and_verify(
         sig_name="plugin.py.sig",
         main_bytes=plugin_bytes,
         sig_bytes=sig_bytes,
+        origin=origin,
         extra_files=extra_files or None,
     )
     listing_rel = entry.get("description_file")
@@ -767,6 +784,27 @@ def download_and_verify(
     return plugin_path
 
 
+def _verify_manifest_installation(
+    dest_dir: Path, package_id: str, package_type: str, trust_source: str,
+) -> tuple[bool, str]:
+    from ..i18n import _
+
+    try:
+        from .identity import public_key_bytes_from_pem
+        from .package_manifest import verify_package
+
+        verified = verify_package(
+            dest_dir,
+            maintainer_public_key=public_key_bytes_from_pem(trust_source),
+            require_maintainer=True,
+        )
+        if (verified.package_id, verified.package_type) != (package_id, package_type):
+            return False, _("签名包与已安装项目不匹配")
+    except Exception as exc:  # noqa: BLE001
+        return False, _("整包校验失败：{0}").format(exc)
+    return True, "verified-package"
+
+
 def verify_installed(dest_root: str | Path, plugin_id: str, trust_source: str) -> tuple[bool, str]:
     """Re-verify an already-installed plugin against the trust root.
 
@@ -774,18 +812,7 @@ def verify_installed(dest_root: str | Path, plugin_id: str, trust_source: str) -
     """
     dest_dir = Path(dest_root) / plugin_id
     if (dest_dir / "package.manifest.json").is_file():
-        try:
-            from .identity import public_key_bytes_from_pem
-            from .package_manifest import verify_package
-
-            verify_package(
-                dest_dir,
-                maintainer_public_key=public_key_bytes_from_pem(trust_source),
-                require_maintainer=True,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return False, f"完整包校验失败: {exc}"
-        return True, "verified-package"
+        return _verify_manifest_installation(dest_dir, plugin_id, "plugin", trust_source)
     plugin_path = dest_dir / "plugin.py"
     sig_path = dest_dir / "plugin.py.sig"
     if not plugin_path.is_file() or not sig_path.is_file():
@@ -859,6 +886,7 @@ def download_template_and_verify(
         raise PermissionError(
             f"模板 {template_id} 已安装完整签名包，拒绝用旧式单文件目录覆盖"
         )
+    origin = _market_install_origin(catalog_url, trust_source)
     dest_dir.mkdir(parents=True, exist_ok=True)
     template_path = dest_dir / "template.yaml"
     template_path.write_bytes(template_bytes)
@@ -870,6 +898,7 @@ def download_template_and_verify(
         sig_name="template.yaml.sig",
         main_bytes=template_bytes,
         sig_bytes=sig_bytes,
+        origin=origin,
     )
     listing_rel = entry.get("description_file")
     if listing_rel:
@@ -885,6 +914,8 @@ def download_template_and_verify(
 def verify_installed_template(dest_root: str | Path, template_id: str, trust_source: str) -> tuple[bool, str]:
     """Re-verify an already-installed market template against the trust root."""
     dest_dir = Path(dest_root) / template_id
+    if (dest_dir / "package.manifest.json").is_file():
+        return _verify_manifest_installation(dest_dir, template_id, "template", trust_source)
     template_path = dest_dir / "template.yaml"
     sig_path = dest_dir / "template.yaml.sig"
     if not template_path.is_file() or not sig_path.is_file():
@@ -894,3 +925,66 @@ def verify_installed_template(dest_root: str | Path, template_id: str, trust_sou
         return False, meta_reason
     ok = verify_bytes(template_path.read_bytes(), sig_path.read_bytes(), trust_source)
     return ok, "verified" if ok else "签名校验失败"
+
+
+def verify_market_installation(
+    dest_root: str | Path,
+    package_id: str,
+    *,
+    template: bool,
+    default_trust: str,
+    default_sources: Sequence[str],
+    configured_sources: Sequence[Mapping[str, Any]],
+) -> tuple[bool, str]:
+    """Verify offline with the installed origin, never a current catalog winner."""
+    from ..i18n import _
+
+    if not (_TEMPLATE_ID_RE if template else _ID_RE).fullmatch(package_id):
+        return False, _("安装项目 ID 无效")
+    verify = verify_installed_template if template else verify_installed
+    unavailable = _("无法确认所用市场签名：请恢复原市场源及其公钥，或从可信市场重新安装。")
+    receipt = Path(dest_root) / package_id / _INSTALL_META
+    try:
+        try:
+            metadata = json.loads(receipt.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            return False, _("安装来源记录损坏")
+        if "market_origin" not in metadata:
+            # Old official installs can still prove their signature under the
+            # default trusted key. Do not guess custom roots.
+            ok, reason = verify(dest_root, package_id, default_trust)
+            return (ok, reason) if ok else (False, unavailable)
+        origin = metadata["market_origin"]
+        if not isinstance(origin, dict) or not all(
+            isinstance(origin.get(key), str) and re.fullmatch(r"[a-f0-9]{64}", origin[key])
+            for key in ("catalog_sha256", "maintainer_sha256")
+        ):
+            return False, _("安装来源记录损坏")
+        # Configured entries take precedence over implicit sources, including
+        # disabled entries. The receipt can never specify a key or key path.
+        configured = [
+            item for item in configured_sources
+            if _sha256(str(item.get("url") or "").strip().encode("utf-8")) == origin["catalog_sha256"]
+        ]
+        if configured:
+            candidates = [
+                (str(item.get("url") or "").strip(), str(item.get("trust") or "").strip() or default_trust)
+                for item in configured if item.get("enabled", True)
+            ]
+        else:
+            candidates = [
+                (url, default_trust) for url in default_sources
+                if url and _sha256(url.encode("utf-8")) == origin["catalog_sha256"]
+            ]
+        for url, trust in candidates:
+            try:
+                matches = _market_install_origin(url, trust) == origin
+            except (ImportError, OSError, TypeError, ValueError):
+                continue  # Removed/invalid configured key, not a signature failure.
+            if matches:
+                return verify(dest_root, package_id, trust)
+        return False, unavailable
+    except (ImportError, OSError, TypeError, ValueError):
+        return False, _("无法读取或校验已安装项目的来源记录")
