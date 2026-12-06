@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import csv
 import json
+from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 from omnicrawler.core.config import load_config
 from omnicrawler.pipeline.exporters import _infer_column_type, export_all
+from omnicrawler.services.result_facets import load_quality_snapshot
 from omnicrawler.state import StateStore
 
 
@@ -113,3 +118,51 @@ def test_jsonl_does_not_duplicate_data_columns(tmp_path: Path) -> None:
     assert "evidence_json" not in first
     assert first["data"] == {"title": "Alpha", "amount": 1200}
     assert first["evidence"] == {"raw": "Alpha"}
+
+
+@pytest.mark.parametrize("format_name", ["csv", "xlsx"])
+def test_quality_delivery_agrees_with_facets(tmp_path: Path, format_name: str) -> None:
+    if format_name == "xlsx":
+        openpyxl = pytest.importorskip("openpyxl")
+    config = load_config(_config(tmp_path))
+    config.section("outputs")["xlsx"] = format_name == "xlsx"
+    db = config.workspace / "state.sqlite3"
+    assessed = {"review_required": False, "validation_errors": [], "missing_required": [], "score": 0}
+    unknown = {**assessed, "assessment": "unassessed", "score": 0.9}
+    cases = {
+        "zero": (assessed, "valid"),
+        "ordinary-review": ({**assessed, "duplicate": True}, "review"),
+        "explicit-unknown": (unknown, "unassessed"),
+        "explicit-unknown-review": ({**unknown, "review_required": True}, "unassessed"),
+    }
+    with StateStore(db) as state:
+        run_id = state.start_run("exp", str(config.path))
+        with state.conn:
+            state.conn.executemany(
+                "INSERT INTO records(record_id,run_id,request_fingerprint,source_url,record_type,"
+                "data_json,evidence_json,created_at) VALUES(?,?,'fp','local:fixture','item','{}',?,'now')",
+                [(key, run_id, json.dumps({"_quality": value})) for key, (value, _) in cases.items()],
+            )
+        files = export_all(config, state, run_id)["files"]
+
+    if format_name == "csv":
+        with Path(files["quality_csv"]).open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+    else:
+        with closing(openpyxl.load_workbook(files["xlsx"], read_only=True)) as book:
+            headers, *values = book["质量与复核"].values
+            rows = [dict(zip(headers, row, strict=True)) for row in values]
+
+    snapshot = load_quality_snapshot(db, run_id)
+    statuses = {row.record_id: row.status for row in snapshot.select()}
+    assert statuses == {key: status for key, (_, status) in cases.items()}
+    assert {row["record_id"] for row in rows} == set(cases)
+    for row in rows:
+        status = statuses[row["record_id"]]
+        assert row["status"] == ("review_required" if status == "review" else status)
+        if status == "unassessed":
+            assert row["score"] == ("" if format_name == "csv" else None)
+            assert row["review_required"] == ("" if format_name == "csv" else None)
+        else:
+            assert row["score"] == ("0" if format_name == "csv" else 0)
+            assert not isinstance(row["score"], bool)

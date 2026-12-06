@@ -10,8 +10,13 @@ def record_quality_counts(evidence: Iterable[Any]) -> dict[str, int]:
     for item in evidence:
         counts["records"] += 1
         quality = item.get("_quality") if isinstance(item, dict) else None
-        if (not isinstance(quality, dict) or type(quality.get("review_required")) is not bool
-                or not isinstance(quality.get("validation_errors"), list) or not isinstance(quality.get("missing_required"), list)):
+        if (
+            not isinstance(quality, dict)
+            or quality.get("assessment") == "unassessed"
+            or type(quality.get("review_required")) is not bool
+            or not isinstance(quality.get("validation_errors"), list)
+            or not isinstance(quality.get("missing_required"), list)
+        ):
             counts["unassessed"] += 1
             continue
         counts["assessed"] += 1

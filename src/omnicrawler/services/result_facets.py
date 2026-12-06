@@ -62,9 +62,6 @@ def classify_record_quality(raw: str) -> str:
         evidence = json.loads(raw)
     except (ValueError, RecursionError):
         return "unassessed"
-    quality = evidence.get("_quality") if isinstance(evidence, dict) else None
-    if isinstance(quality, dict) and quality.get("assessment") == "unassessed":
-        return "unassessed"
     # Reuse the persisted-contract metric, including invalid, duplicate and anomaly flags.
     counts = record_quality_counts((evidence,))
     return next(status for status in STATUSES if counts[status])
