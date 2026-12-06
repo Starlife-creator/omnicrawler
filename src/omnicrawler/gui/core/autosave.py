@@ -8,8 +8,8 @@ from __future__ import annotations
 import copy
 import logging
 import threading
-import time
 from pathlib import Path
+from uuid import uuid4
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -54,11 +54,11 @@ class AutosaveManager(QObject):
         self._project_root = Path(project_root)
         self._config: CrawlConfig | None = None
         self._draft_path: Path | None = None
-        self._last_save_time: float = 0.0
         self._draft_lock = threading.Lock()
         self._draft_generation = 0
         self._timer = QTimer(self)
-        self._timer.timeout.connect(self._on_timer)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.save_now)
         self._timer.setInterval(max(1_000, int(interval_ms)))
 
     @property
@@ -66,17 +66,28 @@ class AutosaveManager(QObject):
         """自动保存目录路径。"""
         return self._project_root / AUTOSAVE_DIR
 
-    def set_config(self, config: CrawlConfig) -> None:
-        """设置当前活跃配置并启动定时保存。
+    @property
+    def has_pending_draft(self) -> bool:
+        return self._draft_path is not None
 
-        Args:
-            config: 当前爬虫配置对象。
-        """
-        with self._draft_lock:
-            self._draft_generation += 1
-            self._config = config
-            self._draft_path = self._get_draft_path(config)
-        self._timer.start()
+    def transfer_to(self, successor: AutosaveManager) -> None:
+        """Keep the active recovery file when changing the project folder."""
+        config, draft_path = self._config, self._draft_path
+        self.reset()
+        if config is not None and draft_path is not None:
+            successor.set_config(config, recovered_path=draft_path)
+
+    def set_config(self, config: CrawlConfig, *, recovered_path: Path | None = None) -> None:
+        """Schedule the latest state without postponing a pending write on each edit."""
+        if recovered_path is not None:
+            self._draft_path = recovered_path
+        elif self._draft_path is None:
+            # Revisions may share a task_id, and YAML can change it mid-edit.
+            # Own a separate path for this document session, not the task identity.
+            self._draft_path = self.autosave_dir / f"{AUTOSAVE_PREFIX}{uuid4().hex}.yaml"
+        self._config = config
+        if not self._timer.isActive():
+            self._timer.start()
 
     def stop(self) -> None:
         """停止定时保存。"""
@@ -95,7 +106,10 @@ class AutosaveManager(QObject):
         # 直接传进写盘线程，与主线程的并发修改竞争，可能序列化出撕裂草稿。
         snapshot = copy.deepcopy(self._config)
         draft_path = self._draft_path
-        generation = self._draft_generation
+        self.stop()
+        with self._draft_lock:
+            self._draft_generation += 1
+            generation = self._draft_generation
 
         def _write() -> None:
             try:
@@ -106,18 +120,25 @@ class AutosaveManager(QObject):
                 self.save_failed.emit(_(f"自动保存失败: {exc}"))
 
         threading.Thread(target=_write, name="omnicrawler-autosave", daemon=True).start()
-        self._last_save_time = time.time()
         return True
 
-    def delete_draft(self) -> None:
-        """删除当前草稿文件。"""
+    def reset(self, *, discard: bool = False) -> None:
+        """Detach the active document, optionally removing its recovery file."""
+        self.stop()
         with self._draft_lock:
             self._draft_generation += 1
-            if self._draft_path and self._draft_path.is_file():
+            draft_path = self._draft_path
+            self._config = None
+            self._draft_path = None
+            if discard and draft_path is not None:
                 try:
-                    self._draft_path.unlink()
-                except OSError:
-                    pass
+                    draft_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    LOGGER.warning("Could not remove autosave draft %s: %s", draft_path, exc)
+
+    def delete_draft(self) -> None:
+        """Remove the active recovery file after a save or explicit discard."""
+        self.reset(discard=True)
 
     def check_for_drafts(self) -> list[Path]:
         """检测是否存在残余草稿文件。
@@ -160,18 +181,17 @@ class AutosaveManager(QObject):
         但**原因已写进日志**，用户反馈支持时能直接看到是缺文件还是坏 YAML。
         """
         try:
-            config = load_yaml(draft_path)
+            return load_yaml(draft_path)
         except Exception as exc:  # noqa: BLE001 - 草稿损坏不该让 GUI 崩
             LOGGER.warning(_("草稿加载失败（%s）：%s"), draft_path, exc)
             return None
-        self._config = config
-        self._draft_path = draft_path
-        return config
 
     def scan_and_emit(self) -> None:
         """扫描残余草稿并发射信号。"""
         drafts = self.check_for_drafts()
         for draft in drafts:
+            if draft == self._draft_path:
+                continue
             # 跳过空文件
             try:
                 if draft.stat().st_size == 0:
@@ -180,13 +200,3 @@ class AutosaveManager(QObject):
             except OSError:
                 continue
             self.draft_found.emit(str(draft))
-
-    def _get_draft_path(self, config: CrawlConfig) -> Path:
-        """根据配置生成草稿文件路径。"""
-        return self.autosave_dir / f"{AUTOSAVE_PREFIX}{config.task_id}.yaml"
-
-    def _on_timer(self) -> None:
-        """定时器回调：执行自动保存。"""
-        # 如果 60 秒内未保存过则执行
-        if time.time() - self._last_save_time >= AUTOSAVE_INTERVAL_MS / 1000:
-            self.save_now()

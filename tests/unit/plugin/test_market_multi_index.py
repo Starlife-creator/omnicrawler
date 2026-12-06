@@ -75,6 +75,7 @@ def test_single_source_path_still_works(tmp_path: Path) -> None:
     assert [p["id"] for p in result["plugins"]] == ["demo"]
     assert result["plugins"][0]["_trust"] == "official"
     assert result["plugins"][0]["_source"] == str(market)
+    assert result["plugins"][0]["_source_index"] == result["sources"][0]["_source_index"] == 0
     # `generated_at` 与 `sequence` 是防重放所需的元数据
     # （`sequence` 单调递增，用于拒绝回退的旧目录）—— 实现增强后
     # 一并回显在 sources 里，让上层能看到每个源的版本水位。
@@ -84,6 +85,7 @@ def test_single_source_path_still_works(tmp_path: Path) -> None:
             "kind": "curated",
             "trust": "official",
             "ok": True,
+            "_source_index": 0,
             "error": "",
             "count": 1,
             "generated_at": "2026-09-29T00:00:01+00:00",
@@ -119,6 +121,13 @@ def test_two_sources_merge_with_labels_and_priority(tmp_path: Path) -> None:
     assert by_id["from-official"]["_trust"] == "official"
     assert by_id["from-community"]["_trust"] == "community"
     assert all(s["ok"] for s in result["sources"])
+    # Entry sort order follows priority; source indices keep their input order.
+    reports = {s["_source_index"]: s["url"] for s in result["sources"]}
+    assert reports == {0: str(community), 1: str(official)}
+    for plugin_id, source_index in (("from-official", 1), ("from-community", 0)):
+        entry = by_id[plugin_id]
+        assert entry["_source_index"] == source_index
+        assert entry["_source"] == reports[source_index]
 
 
 def test_failed_source_is_visible_and_others_survive(tmp_path: Path) -> None:
@@ -239,3 +248,6 @@ def test_templates_are_aggregated_separately(tmp_path: Path) -> None:
 
     assert [t["id"] for t in result["templates"]] == ["tpl"]
     assert [p["id"] for p in result["plugins"]] == ["plug"]
+    template, report = result["templates"][0], result["sources"][0]
+    assert template["_source_index"] == report["_source_index"] == 0
+    assert template["_source"] == report["url"] == str(market)

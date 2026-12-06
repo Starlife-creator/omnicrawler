@@ -1,0 +1,196 @@
+"""Crash recovery tracks an edit session without consuming its only durable copy."""
+
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("PySide6.QtWidgets")
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox, QWidget  # noqa: E402
+
+from omnicrawler.gui.core import config_serializer  # noqa: E402
+from omnicrawler.gui.core.autosave import AutosaveManager  # noqa: E402
+from omnicrawler.gui.core.config_model import CrawlConfig  # noqa: E402
+from omnicrawler.gui.delegates.config_manager import ConfigManager  # noqa: E402
+from omnicrawler.gui.main import MainWindow  # noqa: E402
+from omnicrawler.gui.views.task_canvas import TaskCanvas  # noqa: E402
+from omnicrawler.gui.views.yaml_editor import YamlEditor  # noqa: E402
+from omnicrawler.gui.widgets.toast import ToastManager  # noqa: E402
+
+
+class _EditorWindow(QWidget):
+    """Use the real editor slots without booting network or project services."""
+
+    _on_workspace_changed = MainWindow._on_workspace_changed
+    _sync_workspace_to_editor = MainWindow._sync_workspace_to_editor
+    _on_editor_sync_to_form = MainWindow._on_editor_sync_to_form
+    _on_draft_found = MainWindow._on_draft_found
+
+    def __init__(self, project_root):
+        super().__init__()
+        self._project_root = project_root
+        self._config = CrawlConfig()
+        self._config_path = None
+        self._config_label = QLabel(self)
+        self._config_history = SimpleNamespace(snapshot=lambda *args, **kwargs: None)
+        self._settings = SimpleNamespace(add_recent_file=lambda *args: None)
+        self._autosave = AutosaveManager(project_root, self)
+        self._autosave._timer.setInterval(20)
+        self._config_delegate = ConfigManager(self)
+        self._config_delegate.refresh_recent_menu = lambda: None
+        self._yaml_editor = YamlEditor(self)
+        self._task_canvas = TaskCanvas(self._config, self)
+        self._task_canvas.load_config(self._config)
+        self._yaml_editor.set_config(self._config)
+        self._updating_editor = False
+        self._updating_workspace = False
+        self._workspace_sync_timer = QTimer(self)
+        self._workspace_sync_timer.setSingleShot(True)
+        self._workspace_sync_timer.setInterval(1)
+        self._workspace_sync_timer.timeout.connect(self._sync_workspace_to_editor)
+        self._task_canvas.config_changed.connect(self._on_workspace_changed)
+        self._yaml_editor.sync_to_form.connect(self._on_editor_sync_to_form)
+        self._config_delegate.mark_document_clean()
+
+    def _bind_application_controllers(self):
+        pass
+
+    def _install_plugin_ui(self, **kwargs):
+        pass
+
+    def _refresh_canvas(self):
+        self._task_canvas.load_config(self._config)
+
+
+@pytest.fixture
+def window(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(ToastManager, "instance", lambda: SimpleNamespace(success=lambda *args: None))
+    widget = _EditorWindow(tmp_path)
+    try:
+        yield widget
+    finally:
+        widget._autosave.reset()
+        widget.deleteLater()
+
+
+def _wait_for_draft(window, project_name=None, description=None):
+    for _ in range(100):
+        drafts = window._autosave.check_for_drafts()
+        for draft in drafts:
+            config = config_serializer.load_yaml(draft)
+            if ((project_name is None or config.project_name == project_name)
+                    and (description is None or config.task_description == description)):
+                return draft
+        QTest.qWait(20)
+    pytest.fail("No crash draft contained the expected document revision")
+
+
+def _candidate(window):
+    path = window._autosave.autosave_dir / ".autosave_legacy.yaml"
+    config_serializer.save_yaml(CrawlConfig(project_name="Recovered task"), path)
+    return path
+
+
+def _answers(monkeypatch, *choices):
+    replies = iter(choices)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: next(replies))
+
+
+def test_canvas_edits_schedule_a_crash_draft_without_touching_saved_yaml(window, tmp_path):
+    saved = tmp_path / "task.yaml"
+    config_serializer.save_yaml(window._config, saved)
+    window._config_delegate.activate_document(window._config, saved)
+    window._task_canvas._desc_edit.setText("First canvas draft")
+    draft = _wait_for_draft(window, description="First canvas draft")
+
+    window._task_canvas._desc_edit.setText("Latest canvas draft")
+    assert _wait_for_draft(window, description="Latest canvas draft") == draft
+    assert config_serializer.load_yaml(saved).task_description != "Latest canvas draft"
+
+
+def test_valid_yaml_editor_edits_keep_the_same_recovery_file(window):
+    edited = deepcopy(window._config)
+    edited.seed_urls = ["https://example.invalid/"]
+    edited.project_name = "Edited YAML task"
+    window._yaml_editor._editor.selectAll()
+    window._yaml_editor._editor.insertPlainText(config_serializer.to_yaml(edited))
+    assert window._yaml_editor.flush_pending_edit()
+    draft = _wait_for_draft(window, project_name="Edited YAML task")
+
+    # A task identity edit does not change which recovery file the document owns.
+    edited.task_id = CrawlConfig().task_id
+    edited.project_name = "Edited YAML identity"
+    window._yaml_editor._editor.selectAll()
+    window._yaml_editor._editor.insertPlainText(config_serializer.to_yaml(edited))
+    assert window._yaml_editor.flush_pending_edit()
+    assert _wait_for_draft(window, project_name="Edited YAML identity") == draft
+    assert window._autosave.check_for_drafts() == [draft]
+
+
+def test_canceling_a_recovery_preserves_both_drafts_and_current_document(window, monkeypatch):
+    window._task_canvas._desc_edit.setText("Current edits")
+    current = _wait_for_draft(window, description="Current edits")
+    candidate = _candidate(window)
+    _answers(monkeypatch, QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.Cancel)
+    window._on_draft_found(str(candidate))
+
+    assert window._config.task_description == "Current edits"
+    window._task_canvas._desc_edit.setText("More current edits")
+    assert _wait_for_draft(window, description="More current edits") == current
+    assert config_serializer.load_yaml(candidate).project_name == "Recovered task"
+
+
+def test_recovery_survives_failed_or_canceled_save_as_and_clears_after_success(
+    window, tmp_path, monkeypatch,
+):
+    candidate = _candidate(window)
+    _answers(monkeypatch, QMessageBox.StandardButton.Yes)
+    window._on_draft_found(str(candidate))
+
+    assert candidate.exists()
+    assert window._config_delegate.has_unsaved_changes()
+    assert window._config_path is None
+    assert window._config.project_name == "Recovered task"
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: ("", ""))
+    assert not window._config_delegate.save_config()
+    assert candidate.exists()
+
+    destination = tmp_path / "formal.yaml"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(destination), ""))
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+
+    def fail_save(*args):
+        raise OSError("synthetic write failure")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(config_serializer, "save_yaml", fail_save)
+        assert not window._config_delegate.save_config()
+    assert candidate.exists()
+
+    assert window._config_delegate.save_config()
+    assert not candidate.exists()
+    assert config_serializer.load_yaml(destination).project_name == "Recovered task"
+    assert not window._config_delegate.has_unsaved_changes()
+
+
+def test_recovery_discard_only_removes_the_active_draft(window, tmp_path, monkeypatch):
+    candidate = _candidate(window)
+    other = candidate.with_name(".autosave_other.yaml")
+    config_serializer.save_yaml(CrawlConfig(), other)
+    _answers(monkeypatch, QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.Discard)
+    window._on_draft_found(str(candidate))
+    assert candidate.exists()
+
+    # Changing the project folder does not detach an active recovered draft.
+    next_autosave = AutosaveManager(tmp_path / "other_project", window)
+    window._autosave.transfer_to(next_autosave)
+    window._autosave = next_autosave
+    window._config_delegate.new_config()
+
+    assert not candidate.exists()
+    assert other.exists()
+    assert not window._config_delegate.has_unsaved_changes()

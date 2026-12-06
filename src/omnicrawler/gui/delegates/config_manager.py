@@ -57,12 +57,22 @@ class ConfigManager(_BaseDelegate):
     def mark_document_clean(self) -> None:
         self._document_baseline = self._document_snapshot(self._mw._config)
 
+    def _model_has_unsaved_changes(self) -> bool:
+        if self._document_baseline is None:
+            return True
+        try:
+            return self._document_snapshot(self._mw._config) != self._document_baseline
+        except (TypeError, ValueError):
+            # A model that cannot be serialized is not a clean document. Let
+            # the explicit save or worker report the underlying error.
+            return True
+
     def has_unsaved_changes(self) -> bool:
         mw = self._mw
         editor = getattr(mw, "_yaml_editor", None)
         return bool(
             editor is not None and editor.has_pending_edit()
-            or self._document_snapshot(mw._config) != self._document_baseline
+            or self._model_has_unsaved_changes()
         )
 
     def _flush_editor(self) -> bool:
@@ -75,12 +85,45 @@ class ConfigManager(_BaseDelegate):
 
     def _clear_draft(self) -> None:
         autosave = getattr(self._mw, "_autosave", None)
-        if autosave is not None:
-            autosave.stop()
+        if autosave is not None and autosave.has_pending_draft:
             autosave.delete_draft()
+
+    def schedule_draft(self) -> None:
+        mw = self._mw
+        autosave = getattr(mw, "_autosave", None)
+        if autosave is not None:
+            if self._model_has_unsaved_changes():
+                autosave.set_config(mw._config)
+            else:
+                self._clear_draft()
+
+    def restore_draft(self, draft_path: str) -> None:
+        mw = self._mw
+        buttons = QMessageBox.StandardButton
+        if QMessageBox.question(
+            mw, _("恢复草稿"),
+            _("检测到未保存的配置，是否恢复？\n\n草稿文件: {0}").format(draft_path),
+            buttons.Yes | buttons.No,
+        ) != buttons.Yes:
+            return
+        path = Path(draft_path)
+        config = mw._autosave.load_draft(path)
+        if config is None:
+            ToastManager.instance().warning(
+                _("草稿恢复失败：文件可能已被删除或内容损坏。\n草稿位置：{0}").format(draft_path)
+            )
+            return
+        if not self.confirm_unsaved_changes():
+            return
+        self.activate_document(config, None, clean=False, recovered_path=path)
+        mw._config_label.setText(_("已恢复的草稿"))
+        mw._refresh_canvas()
+        mw._install_plugin_ui(notify=True)
+        ToastManager.instance().success(_("草稿已恢复"))
 
     def confirm_unsaved_changes(self) -> bool:
         if not self.has_unsaved_changes():
+            self._clear_draft()
             return True
         buttons = QMessageBox.StandardButton
         choice = QMessageBox.question(
@@ -94,15 +137,22 @@ class ConfigManager(_BaseDelegate):
             return True
         return False
 
-    def activate_document(self, config: CrawlConfig, path: Path | None, *, clean: bool = True) -> None:
+    def activate_document(
+        self, config: CrawlConfig, path: Path | None, *, clean: bool = True,
+        recovered_path: Path | None = None,
+    ) -> None:
         mw = self._mw
-        self._clear_draft()
+        autosave = getattr(mw, "_autosave", None)
+        if autosave is not None:
+            autosave.reset()
         mw._config = config
         mw._config_path = path
         editor = getattr(mw, "_yaml_editor", None)
         if editor is not None:
             editor.set_config(config)
         self._document_baseline = self._document_snapshot(config) if clean else None
+        if autosave is not None and not clean:
+            autosave.set_config(config, recovered_path=recovered_path)
 
     def new_config(self) -> None:
         mw = self._mw
@@ -197,6 +247,7 @@ class ConfigManager(_BaseDelegate):
         try:
             mw._config_history.snapshot(destination, reason="before_save_as")
             save_yaml(candidate, destination)
+            self._clear_draft()
             self.activate_document(candidate, destination)
             mw._bind_application_controllers()
             mw._config_label.setText(mw._config_path.name)

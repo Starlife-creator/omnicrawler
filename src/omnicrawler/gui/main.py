@@ -566,9 +566,7 @@ class MainWindow(QMainWindow):
 
         self._autosave = AutosaveManager(self._project_root)
         self._autosave.draft_found.connect(self._on_draft_found)
-        self._autosave.save_failed.connect(
-            lambda msg: ToastManager.instance().warning(msg)
-        )
+        self._autosave.save_failed.connect(lambda msg: ToastManager.instance().warning(msg))
 
         self._template_loader = TemplateLoader(
             builtin_dir=package_resource("omnicrawler", "templates"),
@@ -587,16 +585,10 @@ class MainWindow(QMainWindow):
 
     def _rebuild_project_components(self) -> None:
         """S3.1.27：切换项目后重建依赖项目根的组件（不再只改标签）。"""
-        # FINAL-G1：必须先捕获旧引用再重建。原实现先 _build_project_components()
-        # 让 self._autosave/_task_history 指向新对象，再对这些"新"对象 deleteLater：
-        # 新 TaskHistory 在下轮事件循环被销毁（后续调用抛 Internal C++ object
-        # already deleted），旧 AutosaveManager/TaskRunner 则整体泄漏。
-        old_autosave = self._autosave
-        old_task_history = self._task_history
+        old_autosave, old_task_history = self._autosave, self._task_history
         self._build_project_components()
-        for widget in (old_autosave, old_task_history):
-            if isinstance(widget, QWidget):
-                widget.deleteLater()
+        old_autosave.transfer_to(self._autosave)
+        old_task_history.deleteLater()
 
     def _check_for_updates(self) -> None:
         self._chrome.check_for_updates()
@@ -833,15 +825,20 @@ class MainWindow(QMainWindow):
             self._yaml_editor.update_from_config(self._config)
         finally:
             self._updating_editor = False
+        self._config_delegate.schedule_draft()
 
     def _on_editor_sync_to_form(self, config: CrawlConfig) -> None:
         if self._updating_workspace:
             return
         self._updating_workspace = True
-        self._config = config
-        # P0：外部（YAML 编辑器）编辑 → 画布外部编辑检测（无冲突静默同步，有冲突锁定二选一）
-        self._task_canvas.notify_external_edit(config)
-        self._updating_workspace = False
+        try:
+            self._task_canvas.notify_external_edit(config)
+            self._config = self._task_canvas.get_config()
+            self._config_delegate.schedule_draft()
+            if self._config is not config:
+                self._workspace_sync_timer.start()
+        finally:
+            self._updating_workspace = False
 
     # ================================================================
     #  运行前检查与小样本试跑
@@ -1203,7 +1200,6 @@ class MainWindow(QMainWindow):
     def _commit_plugin_config_change(self) -> None:
         """同步编辑器并持久化；无正式配置路径时至少写入崩溃恢复草稿。"""
         self._sync_workspace_to_editor()
-        self._autosave.set_config(self._config)
         self._autosave.save_now()
         if self._config_path is not None:
             self._config_delegate.save_config()
@@ -1429,28 +1425,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _on_draft_found(self, draft_path: str) -> None:
-        reply = QMessageBox.question(
-            self, _("恢复草稿"),
-            _("检测到未保存的更改，是否恢复？\n\n草稿文件: {0}").format(draft_path),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            config = self._autosave.load_draft(Path(draft_path))
-            if config:
-                if not self._config_delegate.confirm_unsaved_changes():
-                    return
-                self._config_delegate.activate_document(config, None, clean=False)
-                self._config_label.setText(_("已恢复的草稿"))
-                self._refresh_canvas()
-                self._install_plugin_ui(notify=True)
-                ToastManager.instance().success(_("草稿已恢复"))
-            else:
-                # 草稿坏了或已不存在时此前**界面毫无反应**（点了「恢复」像没点过）。
-                ToastManager.instance().warning(
-                    _("草稿恢复失败：文件可能已被删除或内容损坏。\n草稿仍在：{0}").format(
-                        draft_path
-                    )
-                )
+        self._config_delegate.restore_draft(draft_path)
 
     # ================================================================
     #  窗口事件
@@ -1532,6 +1507,7 @@ class MainWindow(QMainWindow):
     def _refresh_canvas(self) -> None:
         """外部配置/模式切换后重载任务画布。"""
         self._task_canvas.load_config(self._config)
+        self._config_delegate.schedule_draft()
         if hasattr(self, "_resource_profile_combo"):
             for index in range(self._resource_profile_combo.count()):
                 if self._resource_profile_combo.itemData(index) == self._config.resource_profile:
