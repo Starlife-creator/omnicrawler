@@ -4,6 +4,15 @@
 
 > 这里保留历史测试记录。1.3.0 的验收结果见 [1.3.0 发布报告](releases/RELEASE_REPORT_1.3.0.md) 和对应 GitHub Actions 记录。
 
+## 2026-12-06 测试与发布工具链维护
+
+`constraints/quality.txt` 将 coverage.py 固定到 7.18.0（[PR #193](https://github.com/Starlife-creator/omnicrawler/pull/193)），
+将 uv 固定到 0.13.12（仅采用 [PR #195](https://github.com/Starlife-creator/omnicrawler/pull/195) 的 uv 变更）。
+三个平台构建及发布汇总工作流同步使用 uv 0.13.12；未改动 cryptography 约束或 `uv.lock`。
+
+离线复核覆盖四个工作流的 uv 版本与约束一致、发布脚本的锁定安装接线，以及项目依赖声明与锁文件一致。
+本次变更不执行平台打包或签名；覆盖率升级的已有 CI 记录见 [PR #193 的 quality 运行](https://github.com/Starlife-creator/omnicrawler/actions/runs/47603104078)。
+
 ## 2026-11-14 扫描面收口：从「三条硬编码 glob」改成「递归枚举 + 显式排除集」
 
 **起因**：有人提「给扫描面补一条『新增 .md 必被扫到』的正向断言」。先答值不值——**不值**，
