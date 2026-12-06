@@ -194,3 +194,40 @@ def test_recovery_discard_only_removes_the_active_draft(window, tmp_path, monkey
     assert not candidate.exists()
     assert other.exists()
     assert not window._config_delegate.has_unsaved_changes()
+
+
+@pytest.mark.parametrize("from_file_dialog", [False, True], ids=["recent", "open-dialog"])
+def test_reopening_current_file_keeps_edits_saved_during_confirmation(
+    window, tmp_path, monkeypatch, from_file_dialog,
+):
+    task_file = tmp_path / "task.yaml"
+    original = CrawlConfig(project_name="Original task", seed_urls=["https://example.invalid/"])
+    config_serializer.save_yaml(original, task_file)
+    window._config_delegate.activate_document(original, task_file)
+    window._refresh_canvas()
+
+    edited = deepcopy(original)
+    edited.project_name = "User's edited task"
+    window._yaml_editor._editor.selectAll()
+    window._yaml_editor._editor.insertPlainText(config_serializer.to_yaml(edited))
+    assert window._yaml_editor.flush_pending_edit()
+    assert window._config_delegate.has_unsaved_changes()
+    assert config_serializer.load_yaml(task_file).project_name == "Original task"
+
+    _answers(monkeypatch, QMessageBox.StandardButton.Save)
+    if from_file_dialog:
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(task_file), ""))
+        window._config_delegate.open_config()
+    else:
+        assert window._config_delegate._open_recent(str(task_file))
+
+    assert config_serializer.load_yaml(task_file).project_name == edited.project_name
+    assert window._config.project_name == edited.project_name
+    assert window._yaml_editor.get_config().project_name == edited.project_name
+    assert not window._config_delegate.has_unsaved_changes()
+
+    window._task_canvas._desc_edit.setText("A separate follow-up edit")
+    assert window._config_delegate.save_config()
+    saved = config_serializer.load_yaml(task_file)
+    assert saved.project_name == edited.project_name
+    assert saved.task_description == "A separate follow-up edit"

@@ -177,10 +177,20 @@ class ConfigManager(_BaseDelegate):
         mw = self._mw
         from ..core.config_serializer import load_yaml
         try:
-            config = load_yaml(Path(filepath))
+            path = Path(filepath)
+            config = load_yaml(path)
             if not self.confirm_unsaved_changes():
                 return False
-            self.activate_document(config, Path(filepath))
+            # Saving in the prompt can replace the file we just prevalidated.
+            current_path = mw._config_path
+            if current_path is not None:
+                try:
+                    reopening = path.samefile(current_path)
+                except OSError:
+                    reopening = path == current_path
+                if reopening:
+                    config = load_yaml(path)
+            self.activate_document(config, path)
             mw._bind_application_controllers()
             mw._config_label.setText(str(mw._config_path.name))
             mw._settings.add_recent_file(filepath)

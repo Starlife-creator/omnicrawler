@@ -57,16 +57,25 @@ def _drift_population(
         "SELECT idempotency_key, payload_json FROM stage_checkpoints "
         "WHERE run_id=? AND stage='record_observation'", (run_id,),
     )
-    observed = {}
+    observed: dict[str, list[dict[str, Any]]] = {}
     for row in snapshots:
+        key = row["idempotency_key"]
+        if key not in expected:
+            continue
         payload = safe_json_loads(row["payload_json"], default=None)
-        if isinstance(payload, dict) and isinstance(payload.get("records"), list):
-            observed[row["idempotency_key"]] = payload["records"]
+        records = payload.get("records") if isinstance(payload, dict) else None
+        if not isinstance(records, list):
+            return None, "incremental_coverage_incomplete"
+        data = []
+        for item in records:
+            # A corrupt snapshot cannot certify coverage, even if delivery rows
+            # are available. An explicitly observed empty list is valid.
+            if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
+                return None, "incremental_coverage_incomplete"
+            data.append(item["data"])
+        observed[key] = data
     if expected and expected <= observed.keys():
-        return [
-            item["data"] for key in sorted(expected) for item in observed[key]
-            if isinstance(item, dict) and isinstance(item.get("data"), dict)
-        ], "response_observations"
+        return [item for key in sorted(expected) for item in observed[key]], "response_observations"
     if any(not row["changed"] for row in responses):
         return None, "incremental_coverage_incomplete"
     return fallback, "delivery_records"
