@@ -165,7 +165,8 @@ def test_manifest_without_files_is_rejected(tmp_path: Path) -> None:
     assert "未声明任何文件" in str(excinfo.value)
 
 
-def test_runner_executes_in_subprocess_and_passes_env(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", ["generic", "doctr", "easyocr", "rapidocr"])
+def test_runner_executes_in_subprocess_and_passes_env(tmp_path: Path, engine: str) -> None:
     """端到端：真实子进程执行，worker 回报模块信息与 payload。
 
     **断言的是 worker 的协议**（import 组件模块 → 回报 JSON），
@@ -175,12 +176,13 @@ def test_runner_executes_in_subprocess_and_passes_env(tmp_path: Path) -> None:
     `component_runner_env()` 与 `_probe_generic` 保证，这里验证
     worker 确实起来、模块确实可 import、payload 确实透传。
     """
-    root = _build_component_rtest(tmp_path / "demo")
+    root = _build_component(tmp_path / "demo", engine=engine)
     spec = build_wheelpack_spec(root)
 
     result = run_component(spec, {"hello": "world"}, timeout=60)
 
     assert result["ok"] is True, f"worker 未回报成功：{result}"
+    assert result["engine"] == engine
     assert result["module"] == "runner_entry", (
         f"模块名解析不符：{result.get('module')!r}"
     )

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "ocr-doctr",
   "name": "ocr-doctr",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "docTR：Mindee 深度学习 OCR（PyTorch CPU 版）",
   "kind": "wheel-pack",
   "provides": [
@@ -660,7 +660,7 @@
   "entry": {
     "path": "entry.json",
     "protocol": "ocr-file-v1",
-    "engine": "doctr",
+    "engine": "generic",
     "runner": "worker-wheelpack",
     "module": "site-packages/doctr/__init__.py"
   },

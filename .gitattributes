@@ -62,8 +62,9 @@ plugins_installed/**/*.sig -text
 # 所以签名**与**被签载荷都必须 -text。两个规则缺一不可 —— 实测（core.autocrlf=true 的
 # 临时仓）只加 .sig 那条时，catalog.json 仍然 268700 字节、签名仍然验不过。
 # 与 S45 那次是**同一个形状**：规则没点名 → 落兜底 → Windows 上恰好错。
-*.sig                -text
+*.sig                binary
 market/catalog.json  -text
+market/components/** -text
 # PyInstaller 构建规格
 *.spec     text
 # 占位文件

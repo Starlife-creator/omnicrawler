@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "bf46eefb1414c7076057f7e9cb6e162de340240e8793d0f6ff0cb7175b5d96ab",
+  "recipe_digest": "92a45faa1af49355fa8640b16b6adb138263c0112301e9404efe38b2f3664df1",
   "python_version": "3.13",
   "packages": [
     "easyocr",

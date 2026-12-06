@@ -173,6 +173,25 @@ def test_hash_mismatch_reports_hash_error_not_side_effect(
     )
     assert "FileNotFoundError" not in message
 
+
+def test_assemble_compatible_ocr_recipe_uses_signed_engine_capability(tmp_path: Path) -> None:
+    payload = _build_zip("runner_entry.py")
+    recipe = _recipe(
+        "https://example.com/fixture.zip", hashlib.sha256(payload).hexdigest(), len(payload),
+    )
+    recipe["provides"] = ["ocr.rapidocr"]
+    recipe["artifacts"][0].update(extract_to="site-packages", include=["runner_entry.py"])
+    recipe["entry"].update(path="entry.json", engine="generic", module="site-packages/runner_entry.py")
+    recipe_path = _write(tmp_path, "recipe.json", recipe)
+
+    def download(_url: str, destination: Path) -> None:
+        destination.write_bytes(payload)
+
+    installed = install_recipe_file(recipe_path, tmp_path / "components", downloader=download)
+    entry = json.loads(Path(installed["entry"]).read_text(encoding="utf-8"))
+    assert entry["engine"] == "rapidocr"
+    assert json.loads(recipe_path.read_text(encoding="utf-8"))["entry"]["engine"] == "generic"
+
     # 失败后不得留下装配目录（两阶段设计：暂存区失败即整体放弃）
     root = tmp_path / "not-yet-existing-root"
     leftovers = [p.name for p in root.iterdir()] if root.is_dir() else []

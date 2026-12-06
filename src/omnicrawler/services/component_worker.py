@@ -34,8 +34,11 @@ from __future__ import annotations
 import json
 import os
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
+
+from .ocr_engines import WHEELPACK_OCR_ENGINES
 
 
 def _resolve_module_name(entry: Path, site_packages: Path) -> str:
@@ -65,7 +68,9 @@ def _resolve_module_name(entry: Path, site_packages: Path) -> str:
     return ".".join(parts)
 
 
-def _probe_generic(module_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _probe_generic(
+    module_name: str, payload: dict[str, Any], *, engine: str = "generic",
+) -> dict[str, Any]:
     """`generic` 引擎：只验证模块可 import，并回报其版本信息。
 
     这不是占位——它正是「组件装完能用」的最小判据：
@@ -76,7 +81,7 @@ def _probe_generic(module_name: str, payload: dict[str, Any]) -> dict[str, Any]:
     module = importlib.import_module(module_name)
     return {
         "ok": True,
-        "engine": "generic",
+        "engine": engine,
         "module": module_name,
         "version": str(getattr(module, "__version__", "") or ""),
         "payload_keys": sorted(payload),
@@ -126,6 +131,7 @@ def _probe_paddle(module_name: str, payload: dict[str, Any]) -> dict[str, Any]:
 _ADAPTERS = {
     "generic": _probe_generic,
     "paddle": _probe_paddle,
+    **{name: partial(_probe_generic, engine=name) for name in WHEELPACK_OCR_ENGINES},
 }
 
 

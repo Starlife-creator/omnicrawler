@@ -328,6 +328,18 @@ def component_kind(recipe: dict[str, Any]) -> str:
     return value or DEFAULT_COMPONENT_KIND
 
 
+def _wheelpack_engine(recipe: dict[str, Any], entry: dict[str, Any]) -> str:
+    """Select the OCR probe from the signed capability on compatible recipes."""
+    from .ocr_engines import WHEELPACK_OCR_ENGINES
+
+    engine = str(entry.get("engine") or "generic")
+    if engine != "generic":
+        return engine
+    provides = recipe.get("provides") or ()
+    declared = [name for name in WHEELPACK_OCR_ENGINES if f"ocr.{name}" in provides]
+    return declared[0] if len(declared) == 1 else engine
+
+
 def _validate_smoke(recipe: dict[str, Any]) -> None:
     """校验 `smoke` 声明（委托给 `component_smoke.parse_smoke`）。"""
     from .component_smoke import SmokeSpecError, parse_smoke
@@ -1587,10 +1599,11 @@ def install_from_recipe(
                 f"装配完成但入口不存在：{entry_relative}"
                 "（只有 runner=worker-wheelpack 的组件允许自动生成入口声明）",
             )
+            engine = _wheelpack_engine(recipe, entry)
             declared = {
                 "name": name,
                 "version": version,
-                "engine": str(entry.get("engine") or "generic"),
+                "engine": engine,
                 # 入口落在 site-packages 里的模块路径；由组件自身提供
                 "entry": str(entry.get("module") or "omnicrawler_component.py"),
             }
@@ -1615,7 +1628,7 @@ def install_from_recipe(
             component_manifest = {
                 "name": name,
                 "version": version,
-                "engine": str(entry.get("engine") or "generic"),
+                "engine": engine,
                 "files": file_hashes,
             }
             (assembled / "component.json").write_text(
