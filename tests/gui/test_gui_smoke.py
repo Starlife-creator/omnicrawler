@@ -284,6 +284,27 @@ def test_window_defers_close_until_auxiliary_thread_stops(monkeypatch):
     assert not window.isVisible()
 
 
+def test_fresh_window_is_clean_until_user_changes_task_resources(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from omnicrawler.gui.main import MainWindow
+
+    monkeypatch.setattr(MainWindow, "_on_first_launch", lambda self: None)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert not window._config_delegate.has_unsaved_changes()
+    window._config.resource_profile = (
+        "performance" if window._config.resource_profile == "economy" else "economy"
+    )
+    assert window._config_delegate.has_unsaved_changes()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Cancel)
+    assert not window._config_delegate.confirm_unsaved_changes()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Discard)
+    assert window.close()
+    app.processEvents()
+
+
 def test_unsaved_window_close_preserves_recovery_draft(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication

@@ -35,6 +35,53 @@ def _relative(value: str, origin: str) -> tuple[str, ...] | None:
     return result.parts if result.parts and ".." not in result.parts else None
 
 
+def _rebind_local_files(
+    raw: dict[str, Any], stage_workspace: Path, final_workspace: Path, *, origin: str, config_origin: str,
+) -> list[dict[str, str]]:
+    source = raw.get("source")
+    if not isinstance(source, dict) or not source.get("local_files"):
+        return []
+    entries = source["local_files"]
+    if not isinstance(entries, list) or not config_origin or not origin:
+        return [{"config_field": "source.local_files", "reason": "external_or_unknown_origin"}]
+    path_type = PureWindowsPath if PureWindowsPath(origin).drive else PurePosixPath
+    original_config = path_type(config_origin)
+    if not original_config.is_absolute():
+        return [{"config_field": "source.local_files", "reason": "external_or_unknown_origin"}]
+    base = original_config.parent
+    local_root = source.get("local_root")
+    if isinstance(local_root, str) and local_root:
+        base = base / local_root
+    files: list[str] = []
+    uri_map: dict[str, str] = {}
+    unresolved: list[dict[str, str]] = []
+    for index, value in enumerate(entries):
+        field = f"source.local_files[{index}]"
+        if not isinstance(value, str) or not value:
+            unresolved.append({"config_field": field, "reason": "invalid_local_file"})
+            continue
+        original = base / value
+        relative = _relative(str(original), origin)
+        if relative is None:
+            unresolved.append({"config_field": field, "reason": "external_or_unknown_origin"})
+            continue
+        if not stage_workspace.joinpath(*relative).is_file():
+            unresolved.append({"config_field": field, "reason": "referenced_file_not_in_package"})
+            continue
+        files.append(str(Path(*relative)))
+        uri_map[original.as_uri()] = final_workspace.joinpath(*relative).as_uri()
+    seeds = source.get("seeds")
+    if seeds and (not isinstance(seeds, list) or any(not isinstance(x, str) or x not in uri_map for x in seeds)):
+        unresolved.append({"config_field": "source.seeds", "reason": "unresolved_local_seed"})
+    if unresolved:
+        return unresolved
+    source["local_root"] = "workspace"
+    source["local_files"] = files
+    if seeds:
+        source["seeds"] = [uri_map[uri] for uri in seeds]
+    return []
+
+
 def _rebind_database(database: Path, stage_root: Path, final_root: Path, origin: str) -> list[dict[str, str]]:
     unresolved: list[dict[str, str]] = []
     with closing(sqlite3.connect(database)) as connection, connection:
@@ -131,6 +178,9 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
         unresolved: list[dict[str, str]] = []
         final_workspace = destination / "workspace"
         references = declared_paths(raw)
+        unresolved.extend(_rebind_local_files(
+            raw, workspace, final_workspace, origin=origin, config_origin=str(manifest.get("config_origin") or ""),
+        ))
         for section_name, field in (("source", "query_file"), ("source", "spider_file"), ("download", "output_dir")):
             section = raw.get(section_name, {})
             value = section.get(field) if isinstance(section, dict) else None

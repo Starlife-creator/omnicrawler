@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS schedules (
     enabled INTEGER NOT NULL DEFAULT 1,
     next_run_at REAL NOT NULL,
     lease_until REAL,
+    lease_token TEXT,
     last_started_at REAL,
     last_finished_at REAL,
     last_status TEXT,
@@ -41,10 +42,13 @@ class ScheduleStore:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA busy_timeout=30000")
         self.conn.executescript(SCHEMA)
-        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(schedules)")}
-        if "conditions_json" not in columns:
-            with self.conn:
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(schedules)")}
+            if "conditions_json" not in columns:
                 self.conn.execute("ALTER TABLE schedules ADD COLUMN conditions_json TEXT NOT NULL DEFAULT '{}'")
+            if "lease_token" not in columns:
+                self.conn.execute("ALTER TABLE schedules ADD COLUMN lease_token TEXT")
         # S2.5.44：并行 run_due 时共享连接的进程内互斥
         self._lock = threading.Lock()
 
@@ -92,14 +96,17 @@ class ScheduleStore:
     def set_enabled(self, schedule_id: str, enabled: bool) -> None:
         with self.conn:
             cursor = self.conn.execute(
-                "UPDATE schedules SET enabled=?, lease_until=NULL WHERE schedule_id=?",
+                "UPDATE schedules SET enabled=? WHERE schedule_id=?",
                 (int(enabled), schedule_id),
             )
             if cursor.rowcount == 0:
                 raise KeyError(schedule_id)
 
     def claim_due(self, *, now: float | None = None, lease_seconds: int = 300, limit: int = 10) -> builtins.list[dict[str, Any]]:
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
         now = time.time() if now is None else now
+        claimed: builtins.list[dict[str, Any]] = []
         with self._lock:
             self.conn.execute("BEGIN IMMEDIATE")
             try:
@@ -111,75 +118,110 @@ class ScheduleStore:
                     """,
                     (now, now, limit),
                 ).fetchall()
-                if rows:
-                    self.conn.executemany(
-                        "UPDATE schedules SET lease_until=?, last_started_at=?, last_status='running' WHERE schedule_id=?",
-                        [(now + lease_seconds, now, row["schedule_id"]) for row in rows],
+                for row in rows:
+                    token = uuid.uuid4().hex
+                    self.conn.execute(
+                        "UPDATE schedules SET lease_until=?, lease_token=?, last_started_at=?, "
+                        "last_status='running' WHERE schedule_id=?",
+                        (now + lease_seconds, token, now, row["schedule_id"]),
                     )
+                    claimed.append(dict(row, lease_token=token))
                 self.conn.commit()
             except Exception:
                 self.conn.rollback()
                 raise
-        return [dict(row) for row in rows]
+        return claimed
 
-    def finish(self, schedule_id: str, *, ok: bool, error: str = "", now: float | None = None) -> None:
+    def renew_claim(
+        self, schedule_id: str, token: str, *, lease_seconds: int = 300, now: float | None = None,
+    ) -> bool:
         now = time.time() if now is None else now
-        # FINAL-R1：必须显式事务提交——run-due 为一次性进程，裸 UPDATE 在进程
-        # 退出时被回滚，导致 next_run_at 不推进、任务在租约过期后反复重复执行。
         with self._lock, self.conn:
-            row = self.conn.execute(
-                "SELECT interval_seconds FROM schedules WHERE schedule_id=?",
-                (schedule_id,),
-            ).fetchone()
-            if row is None:
-                # S2.5.19：调度已被删除时静默兜底，不再中断整批循环
-                return
-            self.conn.execute(
+            cursor = self.conn.execute(
+                "UPDATE schedules SET lease_until=? WHERE schedule_id=? AND lease_token=? AND lease_until>?",
+                (now + lease_seconds, schedule_id, token, now),
+            )
+            return cursor.rowcount == 1
+
+    def finish(
+        self, schedule_id: str, *, ok: bool, error: str = "", now: float | None = None,
+        lease_token: str | None = None,
+    ) -> bool:
+        now = time.time() if now is None else now
+        with self._lock, self.conn:
+            cursor = self.conn.execute(
                 """
-                UPDATE schedules SET lease_until=NULL, last_finished_at=?, last_status=?, last_error=?, next_run_at=?
-                WHERE schedule_id=?
+                UPDATE schedules SET lease_until=NULL, lease_token=NULL, last_finished_at=?,
+                    last_status=?, last_error=?, next_run_at=? + interval_seconds
+                WHERE schedule_id=? AND (? IS NULL OR lease_token=?)
                 """,
-                (now, "succeeded" if ok else "failed", error[:4000], now + int(row["interval_seconds"]), schedule_id),
+                (now, "succeeded" if ok else "failed", error[:4000], now, schedule_id, lease_token, lease_token),
             )
+            return cursor.rowcount == 1
 
-    def defer(self, schedule_id: str, reason: str, *, seconds: int = 300) -> None:
-        # FINAL-R1：同 finish——defer 结果也必须落盘。
+    def defer(
+        self, schedule_id: str, reason: str, *, seconds: int = 300, lease_token: str | None = None,
+    ) -> bool:
         with self._lock, self.conn:
-            self.conn.execute(
-                "UPDATE schedules SET lease_until=NULL, last_status='waiting_condition', last_error=?, next_run_at=? WHERE schedule_id=?",
-                (reason[:4000], time.time() + max(60, seconds), schedule_id),
+            cursor = self.conn.execute(
+                "UPDATE schedules SET lease_until=NULL, lease_token=NULL, last_status='waiting_condition', "
+                "last_error=?, next_run_at=? WHERE schedule_id=? AND (? IS NULL OR lease_token=?)",
+                (reason[:4000], time.time() + max(60, seconds), schedule_id, lease_token, lease_token),
             )
+            return cursor.rowcount == 1
 
-    def run_due(self, executor: Callable[[Path], Any], *, limit: int = 10) -> builtins.list[dict[str, Any]]:
-        # S2.5.44：并行执行到期任务——长任务不再拖住后续调度
+    def run_due(
+        self, executor: Callable[[Path], Any], *, limit: int = 10, lease_seconds: int = 300,
+    ) -> builtins.list[dict[str, Any]]:
         from concurrent.futures import ThreadPoolExecutor
 
-        schedules = self.claim_due(limit=limit)
+        schedules = self.claim_due(limit=limit, lease_seconds=lease_seconds)
         if not schedules:
             return []
-        workers = min(len(schedules), 8)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [
-                pool.submit(self._run_one, schedule, executor) for schedule in schedules
-            ]
-            return [future.result() for future in futures]
+        heartbeat_stop = threading.Event()
+
+        def heartbeat() -> None:
+            while not heartbeat_stop.wait(lease_seconds / 3):
+                for schedule in schedules:
+                    self.renew_claim(schedule["schedule_id"], schedule["lease_token"], lease_seconds=lease_seconds)
+
+        ticker = threading.Thread(target=heartbeat, name="schedule-lease-heartbeat", daemon=True)
+        ticker.start()
+        try:
+            with ThreadPoolExecutor(max_workers=min(len(schedules), 8)) as pool:
+                futures = [
+                    pool.submit(self._run_one, schedule, executor, lease_seconds=lease_seconds)
+                    for schedule in schedules
+                ]
+                return [future.result() for future in futures]
+        finally:
+            heartbeat_stop.set()
+            ticker.join()
 
     def _run_one(
-        self, schedule: dict[str, Any], executor: Callable[[Path], Any],
+        self, schedule: dict[str, Any], executor: Callable[[Path], Any], *, lease_seconds: int,
     ) -> dict[str, Any]:
         from .schedule_conditions import evaluate_conditions
 
+        token = schedule["lease_token"]
+        schedule_id = schedule["schedule_id"]
+        lost = {"schedule_id": schedule_id, "ok": False, "error": "Schedule lease no longer owned"}
+        if not self.renew_claim(schedule_id, token, lease_seconds=lease_seconds):
+            return lost
         conditions = safe_json_loads(schedule.get("conditions_json") or "{}", default={})
         allowed, reason = evaluate_conditions(conditions if isinstance(conditions, dict) else {})
         if not allowed:
-            self.defer(schedule["schedule_id"], reason)
+            if not self.defer(schedule_id, reason, lease_token=token):
+                return lost
             return {
                 "schedule_id": schedule["schedule_id"], "ok": True, "deferred": True, "reason": reason,
             }
         try:
             value = executor(Path(schedule["config_path"]))
         except Exception as exc:
-            self.finish(schedule["schedule_id"], ok=False, error=f"{type(exc).__name__}: {exc}")
+            if not self.finish(schedule_id, ok=False, error=f"{type(exc).__name__}: {exc}", lease_token=token):
+                return lost
             return {"schedule_id": schedule["schedule_id"], "ok": False, "error": str(exc)}
-        self.finish(schedule["schedule_id"], ok=True)
+        if not self.finish(schedule_id, ok=True, lease_token=token):
+            return lost
         return {"schedule_id": schedule["schedule_id"], "ok": True, "result": value}

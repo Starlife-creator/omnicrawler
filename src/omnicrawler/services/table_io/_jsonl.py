@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,17 @@ from ._common import (
 @register_reader(".jsonl", ".ndjson")
 def read_jsonl(path: Path, options: dict[str, Any]) -> CanonicalRecords:
     return list(_iter_jsonl(path, options))
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("JSON number is outside the supported finite range")
+    return value
+
+
+def _reject_nonfinite(text: str) -> float:
+    raise ValueError(f"Non-standard JSON number: {text}")
 
 
 def _iter_jsonl(path: Path, options: dict[str, Any]) -> Iterator[dict[str, Any]]:
@@ -48,12 +60,12 @@ def _iter_jsonl(path: Path, options: dict[str, Any]) -> Iterator[dict[str, Any]]
             if not line:
                 continue
             try:
-                obj = json.loads(line)
-            except json.JSONDecodeError as e:
+                obj = json.loads(line, parse_float=_finite_float, parse_constant=_reject_nonfinite)
+            except ValueError as e:
                 if on_error == "abort":
                     raise ValueError(f"JSONL 解析失败（行 {line_num}）: {e}") from e
                 # skip 默认行为
-                _record_rejection(options, line_num, "JSON 语法错误")
+                _record_rejection(options, line_num, "JSON 语法或数字范围错误")
                 continue
             if not isinstance(obj, dict):
                 if on_error == "abort":
@@ -114,18 +126,18 @@ def _write_jsonl_iter(
                     ev_raw = row.get("evidence_json")
                     if isinstance(ev_raw, str):
                         try:
-                            evidence = json.loads(ev_raw)
+                            evidence = json.loads(ev_raw, parse_float=_finite_float, parse_constant=_reject_nonfinite)
                         except (TypeError, ValueError):
                             evidence = {"raw": ev_raw}
                     base["data"] = data
                     base["evidence"] = evidence
-                    fh.write(json.dumps(base, ensure_ascii=False) + "\n")
+                    fh.write(json.dumps(base, ensure_ascii=False, allow_nan=False) + "\n")
                     written += 1
                     pe.emit(written=written, total=total or 0)
             else:
                 for row in rows:
                     check_cancel(options)
-                    fh.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+                    fh.write(json.dumps(row, ensure_ascii=False, default=str, allow_nan=False) + "\n")
                     written += 1
                     pe.emit(written=written, total=total or 0)
         pe.flush(written=written, total=total or 0)

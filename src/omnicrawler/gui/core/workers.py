@@ -35,6 +35,7 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -290,33 +291,16 @@ class CsvIndexWorker(BackgroundWorker):
         没有额外 I/O。
         """
         file_size = self._path.stat().st_size
-        offsets: list[int] = []
-        headers: list[str] = []
-        total_rows = 0
-        # **一次遍历**同时拿到表头、行数与页起始偏移（二进制读，tell() 可靠）。
-        with self._path.open("rb") as handle:
-            first_line = handle.readline()
-            if not first_line:
-                return [], 0, float(file_size), [0]
-            headers = [
-                str(cell).strip()
-                for cell in next(csv.reader([first_line.decode("utf-8-sig", errors="replace")]))
-            ]
-            offsets.append(handle.tell())
-            line_in_page = 0
-            while True:
-                if self.isInterruptionRequested():
-                    break
-                chunk = handle.readline()
-                if not chunk:
-                    break
-                total_rows += 1
-                line_in_page += 1
-                if self._max_rows is not None and total_rows >= self._max_rows:
-                    break
-                if line_in_page % ROWS_PER_PAGE == 0:
-                    offsets.append(handle.tell())
-        return headers, total_rows, float(file_size), offsets or [0]
+        from .csv_page_index import index_csv_pages
+
+        headers, total_rows, offsets = index_csv_pages(
+            self._path,
+            rows_per_page=ROWS_PER_PAGE,
+            max_rows=self._max_rows,
+            cancelled=self.isInterruptionRequested,
+        )
+        return headers, total_rows, float(file_size), offsets
+
     def _emit_result(self, result: Any) -> None:
         headers, row_count, file_size, offsets = result
         self.finished_indexing.emit(headers, row_count, file_size, offsets)
@@ -416,22 +400,23 @@ class JsonlLoadWorker(BackgroundWorker):
         self._sample_limit = sample_limit
 
     def work(self) -> tuple[list[dict[str, Any]], int]:
-        records: list[dict[str, Any]] = []
+        records: deque[dict[str, Any]] = deque(maxlen=max(0, self._sample_limit))
         total = 0
         with self._path.open("r", encoding="utf-8") as handle:
             for line in handle:
                 if self.isInterruptionRequested():
-                    return records, total
+                    return list(records), total
                 line = line.strip()
                 if not line:
                     continue
                 total += 1
-                if total <= self._sample_limit:
-                    try:
-                        records.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        pass
-        return records, total
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(record, dict):
+                    records.append(record)
+        return list(records), total
 
     def _emit_result(self, result: Any) -> None:
         records, total = result

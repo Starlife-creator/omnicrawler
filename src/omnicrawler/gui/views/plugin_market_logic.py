@@ -79,6 +79,7 @@ def _permission_risk(entry: dict[str, Any]) -> tuple[str, str]:
         "temp:write",
         "resources:read",
         "surfaces:background",
+        "surfaces:foreground",
         "render:local",
     }:
         return "medium", _("需授权")
@@ -251,7 +252,7 @@ def _tombstone_reason(catalog: dict[str, Any], plugin_id: str) -> str | None:
     return None
 
 
-def _installed_permissions(plugin_dir: Path) -> list[str]:
+def _installed_scope(plugin_dir: Path) -> dict[str, Any] | None:
     """读取已安装插件声明的权限（AST 静态读，**不执行代码**）。
 
     ★ 安装元数据（install meta）只有哈希不含权限 ⇒ 只能从插件本体的
@@ -259,10 +260,31 @@ def _installed_permissions(plugin_dir: Path) -> list[str]:
     """
     from ...plugins.plugin_audit import _extract_static_metadata
 
-    meta = _extract_static_metadata(plugin_dir)
-    if not meta:
-        return []
-    return [str(item).strip() for item in meta.get("permissions", []) or [] if str(item).strip()]
+    try:
+        return _extract_static_metadata(plugin_dir)
+    except (UnicodeError, RecursionError):
+        return None
+
+
+def _installed_permissions(plugin_dir: Path) -> list[str]:
+    return list(_entry_strings(_installed_scope(plugin_dir) or {}, "permissions"))
+
+
+def _scope_diff(previous: dict[str, Any] | None, entry: dict[str, Any]) -> dict[str, list[str]]:
+    old = previous or {}
+    diff = _permission_diff(list(_entry_strings(old, "permissions")), entry)
+    old_domains = {value.casefold().rstrip(".") for value in _entry_strings(old, "domains")}
+    new_domains = _entry_strings(entry, "domains")
+    added = list(dict.fromkeys(value for value in new_domains if value.casefold().rstrip(".") not in old_domains))
+    if added:
+        diff["added_domains"] = added
+    if previous is None:
+        diff["unknown"] = [_("无法读取已安装版本的权限声明，请重新确认完整权限。")]
+    new_mode = str(entry.get("execution_mode") or "subprocess")
+    old_mode = str(old.get("execution_mode") or "subprocess")
+    if new_mode != old_mode:
+        diff["mode"] = [old_mode, new_mode]
+    return diff
 
 
 def _permission_diff(previous: list[str], entry: dict[str, Any]) -> dict[str, list[str]]:
@@ -286,6 +308,11 @@ def _permission_diff_text(diff: dict[str, list[str]]) -> str:
         lines.append(_("新增权限：") + ", ".join(diff["added"]))
     if diff.get("removed"):
         lines.append(_("移除权限：") + ", ".join(diff["removed"]))
+    if diff.get("added_domains"):
+        lines.append(_("新访问域名：") + ", ".join(diff["added_domains"]))
+    if diff.get("mode"):
+        lines.append(_("执行模式变化：") + " → ".join(diff["mode"]))
+    lines.extend(diff.get("unknown", []))
     return "\n".join(lines)
 
 

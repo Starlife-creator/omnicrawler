@@ -5,7 +5,7 @@ import copy
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import yaml
@@ -33,6 +33,9 @@ from ..template_library_dialog import TemplateLibraryDialog
 from ..widgets.toast import ToastManager
 from ._base import _BaseDelegate
 
+if TYPE_CHECKING:
+    from ..core.config_model import CrawlConfig
+
 
 def _safe_int(value: object, default: int) -> int:
     try:
@@ -44,19 +47,69 @@ def _safe_int(value: object, default: int) -> int:
 class ConfigManager(_BaseDelegate):
     """Configuration new/open/save/import/export and history management."""
 
+    _document_baseline: tuple[str, str] | None = None
+
+    @staticmethod
+    def _document_snapshot(config: CrawlConfig) -> tuple[str, str]:
+        # Generated timestamps are display metadata, not document edits.
+        return config.task_id, to_yaml(config, include_generated_header=False)
+
+    def mark_document_clean(self) -> None:
+        self._document_baseline = self._document_snapshot(self._mw._config)
+
+    def has_unsaved_changes(self) -> bool:
+        mw = self._mw
+        editor = getattr(mw, "_yaml_editor", None)
+        return bool(
+            editor is not None and editor.has_pending_edit()
+            or self._document_snapshot(mw._config) != self._document_baseline
+        )
+
+    def _flush_editor(self) -> bool:
+        mw = self._mw
+        editor = getattr(mw, "_yaml_editor", None)
+        if editor is not None and not editor.flush_pending_edit():
+            QMessageBox.warning(mw, _("无法保存"), _("请先修正 YAML 编辑器中的错误。"))
+            return False
+        return True
+
+    def _clear_draft(self) -> None:
+        autosave = getattr(self._mw, "_autosave", None)
+        if autosave is not None:
+            autosave.stop()
+            autosave.delete_draft()
+
+    def confirm_unsaved_changes(self) -> bool:
+        if not self.has_unsaved_changes():
+            return True
+        buttons = QMessageBox.StandardButton
+        choice = QMessageBox.question(
+            self._mw, _("未保存的任务修改"), _("是否保存当前任务的修改？"),
+            buttons.Save | buttons.Discard | buttons.Cancel, buttons.Cancel,
+        )
+        if choice == buttons.Save:
+            return self.save_config()
+        if choice == buttons.Discard:
+            self._clear_draft()
+            return True
+        return False
+
+    def activate_document(self, config: CrawlConfig, path: Path | None, *, clean: bool = True) -> None:
+        mw = self._mw
+        self._clear_draft()
+        mw._config = config
+        mw._config_path = path
+        editor = getattr(mw, "_yaml_editor", None)
+        if editor is not None:
+            editor.set_config(config)
+        self._document_baseline = self._document_snapshot(config) if clean else None
+
     def new_config(self) -> None:
         mw = self._mw
-        if mw._config.fields or mw._config.seed_urls:
-            reply = QMessageBox.question(
-                mw, _("新建配置"),
-                _("当前配置有未保存的更改，是否继续？"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                return
+        if not self.confirm_unsaved_changes():
+            return
         from ..core.config_model import CrawlConfig
-        mw._config = CrawlConfig()
-        mw._config_path = None
+        self.activate_document(CrawlConfig(), None)
         mw._config_label.setText(_("未保存"))
         mw._refresh_canvas()
         mw._install_plugin_ui(notify=True)
@@ -70,12 +123,14 @@ class ConfigManager(_BaseDelegate):
         if filepath:
             self._open_recent(filepath)
 
-    def _open_recent(self, filepath: str) -> None:
+    def _open_recent(self, filepath: str) -> bool:
         mw = self._mw
         from ..core.config_serializer import load_yaml
         try:
-            mw._config = load_yaml(Path(filepath))
-            mw._config_path = Path(filepath)
+            config = load_yaml(Path(filepath))
+            if not self.confirm_unsaved_changes():
+                return False
+            self.activate_document(config, Path(filepath))
             mw._bind_application_controllers()
             mw._config_label.setText(str(mw._config_path.name))
             mw._settings.add_recent_file(filepath)
@@ -83,27 +138,36 @@ class ConfigManager(_BaseDelegate):
             mw._refresh_canvas()
             mw._install_plugin_ui(notify=True)
             ToastManager.instance().success(_("配置已加载"))
+            return True
         except Exception as e:
             QMessageBox.critical(mw, _("加载失败"), str(e))
+            return False
 
-    def save_config(self) -> None:
+    def save_config(self) -> bool:
         mw = self._mw
         from ..core.config_serializer import save_yaml
         if not mw._config_path:
-            self.save_config_as()
-            return
+            return self.save_config_as()
+        if not self._flush_editor():
+            return False
         try:
             mw._config_history.snapshot(mw._config_path, reason="before_save")
             save_yaml(mw._config, mw._config_path)
+            self.mark_document_clean()
+            self._clear_draft()
             mw._bind_application_controllers()
             mw._settings.add_recent_file(str(mw._config_path))
             ToastManager.instance().success(_("已保存"))
+            return True
         except Exception as e:
             QMessageBox.critical(mw, _("保存失败"), str(e))
+            return False
 
-    def save_config_as(self) -> None:
+    def save_config_as(self) -> bool:
         mw = self._mw
         from ..core.config_serializer import save_yaml
+        if not self._flush_editor():
+            return False
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         default_name = f"{mw._config.project_name}_{timestamp}.yaml"
         filepath, _filter = QFileDialog.getSaveFileName(
@@ -111,7 +175,7 @@ class ConfigManager(_BaseDelegate):
             str(mw._project_root / "configs" / default_name),
             _("YAML 文件 (*.yaml *.yml)"))
         if not filepath:
-            return
+            return False
         destination = Path(filepath)
         candidate = copy.deepcopy(mw._config)
         if mw._config_path and destination.resolve() != mw._config_path.resolve():
@@ -122,7 +186,7 @@ class ConfigManager(_BaseDelegate):
                 [revision, independent], 0, False,
             )
             if not accepted:
-                return
+                return False
             if choice == independent:
                 candidate.task_id = str(uuid4())
                 project = candidate.passthrough.get("project")
@@ -133,15 +197,16 @@ class ConfigManager(_BaseDelegate):
         try:
             mw._config_history.snapshot(destination, reason="before_save_as")
             save_yaml(candidate, destination)
-            mw._config = candidate
-            mw._config_path = destination
+            self.activate_document(candidate, destination)
             mw._bind_application_controllers()
             mw._config_label.setText(mw._config_path.name)
             mw._settings.add_recent_file(filepath)
             self.refresh_recent_menu()
             ToastManager.instance().success(_("配置已保存"))
+            return True
         except Exception as e:
             QMessageBox.critical(mw, _("保存失败"), str(e))
+            return False
 
     def refresh_recent_menu(self) -> None:
         mw = self._mw
@@ -211,15 +276,16 @@ class ConfigManager(_BaseDelegate):
                     raise ValueError(_("无效的配置包：缺少 config.yaml"))
                 yaml_str = zf.read("config.yaml").decode("utf-8")
                 config = from_yaml(yaml_str)
-                if confirm:
+                if confirm and not self.has_unsaved_changes():
                     reply = QMessageBox.question(
                         mw, _("导入配置"),
                         _("即将导入配置 '{0}'，当前配置将被覆盖，是否继续？").format(config.project_name),
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
                     if reply != QMessageBox.StandardButton.Yes:
                         return
-                mw._config = config
-                mw._config_path = None
+                if not self.confirm_unsaved_changes():
+                    return
+                self.activate_document(config, None, clean=False)
                 mw._config_label.setText(_("已导入: ") + config.project_name)
                 mw._refresh_canvas()
                 ToastManager.instance().success(_("配置包已导入: {0}").format(path.name))
@@ -283,13 +349,15 @@ class ConfigManager(_BaseDelegate):
             return
         # 先备份再恢复；`restore` 自己会拒绝「覆盖前没有对应备份」的情况
         # （判据在 services/config_history.py，可脱 GUI 测试）。
+        if not self.confirm_unsaved_changes():
+            return
         mw._config_history.snapshot(mw._config_path, reason="before_restore")
         try:
             mw._config_history.restore(version_path, mw._config_path)
         except ValueError as exc:
             QMessageBox.critical(mw, _("恢复失败"), str(exc))
             return
-        mw._config = load_yaml(mw._config_path)
+        self.activate_document(load_yaml(mw._config_path), mw._config_path)
         mw._install_plugin_ui(notify=True)
         mw._refresh_canvas()
         ToastManager.instance().success(_("历史配置已恢复；如需撤销，可再次打开配置历史"))

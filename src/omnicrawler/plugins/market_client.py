@@ -21,10 +21,11 @@ import shutil
 import time
 import urllib.request
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, cast
 
 from ..core.errors import PolicyBlockedError
 from ..security.egress import EgressBroker
@@ -64,12 +65,13 @@ def _market_opener(egress: EgressBroker) -> urllib.request.OpenerDirector:
     )
 
 
-def _read(
+@contextmanager
+def _open_resource(
     url_or_path: str,
     *,
     timeout: float = DEFAULT_TIMEOUT,
     egress: EgressBroker | None = None,
-) -> bytes:
+) -> Iterator[BinaryIO]:
     if _is_remote(url_or_path):
         request = urllib.request.Request(url_or_path, headers={"User-Agent": _USER_AGENT})
         if egress is None:
@@ -89,11 +91,17 @@ def _read(
         opener = _market_opener(egress)
         with egress.request(url_or_path, purpose="plugin", headers=request.headers):
             with opener.open(request, timeout=timeout) as response:
-                return response.read()
-    candidate = Path(url_or_path)
-    if candidate.is_file():
-        return candidate.read_bytes()
-    raise FileNotFoundError(f"无法读取资源: {url_or_path}")
+                yield cast(BinaryIO, response)
+    else:
+        with Path(url_or_path).open("rb") as stream:
+            yield stream
+
+
+def _read(
+    url_or_path: str, *, timeout: float = DEFAULT_TIMEOUT, egress: EgressBroker | None = None,
+) -> bytes:
+    with _open_resource(url_or_path, timeout=timeout, egress=egress) as stream:
+        return stream.read()
 
 
 def _join(base: str, rel: str) -> str:
@@ -112,6 +120,16 @@ def fetch_resource(
 ) -> bytes:
     """Fetch an arbitrary catalog-relative resource (e.g. a listing file)."""
     return _read(_join(catalog_url, rel), timeout=timeout, egress=egress)
+
+
+@contextmanager
+def open_resource(
+    catalog_url: str, rel: str, *, timeout: float = DEFAULT_TIMEOUT,
+    egress: EgressBroker | None = None,
+) -> Iterator[BinaryIO]:
+    """Stream a resource through the same transport policy as fetch_resource."""
+    with _open_resource(_join(catalog_url, rel), timeout=timeout, egress=egress) as stream:
+        yield stream
 
 
 def fetch_catalog(
@@ -193,7 +211,7 @@ def aggregate_catalogs(
              "ok": ok, "error": error, "count": count}
         )
 
-    for raw_source in sources:
+    for source_index, raw_source in enumerate(sources):
         url = str(raw_source.get("url") or "").strip()
         kind = str(raw_source.get("kind") or "community")
         if not raw_source.get("enabled", True):
@@ -214,7 +232,7 @@ def aggregate_catalogs(
                 egress=egress,
             )
         except Exception as exc:  # noqa: BLE001 - 逐源失败必须可见（不含静默降级）
-            _report(url, kind, False, f"{type(exc).__name__}: {exc}", 0)
+            _report(url, kind, False, redact_log_text(f"{type(exc).__name__}: {exc}"), 0)
             continue
 
         priority = int(raw_source.get("priority", 100))
@@ -236,6 +254,7 @@ def aggregate_catalogs(
                 labelled = dict(entry)
                 labelled["_package_type"] = package_type
                 labelled["_source"] = url
+                labelled["_source_index"] = source_index
                 labelled["_trust"] = trust_level(kind)
                 labelled["_kind"] = kind
                 labelled["_priority"] = priority
@@ -253,10 +272,11 @@ def aggregate_catalogs(
                 count += 1
         source_report.append(
             {
-                "url": url,
+                "url": redact_log_text(url),
                 "kind": kind,
                 "trust": trust_level(kind),
                 "ok": True,
+                "_source_index": source_index,
                 "error": "",
                 "count": count,
                 # 索引新鲜度：镜像源常有同步周期（数分钟至数小时），
@@ -336,6 +356,18 @@ def fetch_catalog_verified(
     if resolved_cache is not None:
         save_cached_catalog(resolved_cache, catalog)
     return catalog
+
+
+def catalog_entry_identity(entry: dict[str, Any]) -> str:
+    """Identify the signed entry as shown; source aggregation labels are not payload."""
+    payload = {key: value for key, value in entry.items() if not key.startswith("_")}
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _check_selected_entry(entry: dict[str, Any], expected_entry_sha256: str | None) -> None:
+    if expected_entry_sha256 is not None and catalog_entry_identity(entry) != expected_entry_sha256:
+        raise ValueError("Selected market entry changed; refresh and confirm again")
 
 
 def resolve_entry(catalog: dict[str, Any], plugin_id: str) -> dict[str, Any]:
@@ -617,6 +649,7 @@ def download_and_verify(
     *,
     timeout: float = DEFAULT_TIMEOUT,
     egress: EgressBroker | None = None,
+    expected_entry_sha256: str | None = None,
 ) -> Path:
     """Download a plugin, verify its detached signature, and install it.
 
@@ -635,6 +668,7 @@ def download_and_verify(
         egress=egress,
     )
     entry = resolve_entry(catalog, plugin_id)
+    _check_selected_entry(entry, expected_entry_sha256)
     # G2（P0-1/P0-2）：入口先统一裁决吊销/墓碑——现代 manifest 与 legacy 单文件
     # 路径在选择安装形态前先被拦截；条目级 revoked 与目录顶层 tombstones 任一命中
     # 即拒装。已弃用（deprecated）仅提示放行。
@@ -771,6 +805,7 @@ def download_template_and_verify(
     *,
     timeout: float = DEFAULT_TIMEOUT,
     egress: EgressBroker | None = None,
+    expected_entry_sha256: str | None = None,
 ) -> Path:
     """Download a market template, verify its detached signature, and install it.
 
@@ -790,6 +825,7 @@ def download_template_and_verify(
         egress=egress,
     )
     entry = resolve_template_entry(catalog, template_id)
+    _check_selected_entry(entry, expected_entry_sha256)
     # G2（P0-2）：模板同样执行吊销/墓碑裁决，与插件路径同口径。
     from .catalog_trust import check_revocation
 

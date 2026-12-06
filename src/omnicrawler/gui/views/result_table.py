@@ -175,39 +175,15 @@ class CsvStreamModel(QAbstractTableModel):
             self._line_offsets = []
             self._byte_offsets = []
 
-            # ★ 2026-11-25：同步路径也要建**字节偏移**表 —— 否则它和异步路径
-            # 行为不一致（异步能 seek、同步只能逐行跳过）。
-            # 用二进制读才能可靠 `tell()`；表头单独用 csv 解析。
-            with open(filepath, "rb") as raw:
-                header_bytes = raw.readline()
-                if not header_bytes:
-                    self.endResetModel()
-                    return False
-                self._headers = [
-                    str(cell).strip()
-                    for cell in next(
-                        csv.reader([header_bytes.decode("utf-8-sig", errors="replace")])
-                    )
-                ]
-                self._byte_offsets.append(raw.tell())
-                # B9：完整计数（不再截断 10 万行）；内存 O(页数)。
-                row_count = 0
-                line_in_page = 0
-                while True:
-                    chunk = raw.readline()
-                    if not chunk:
-                        break
-                    row_count += 1
-                    line_in_page += 1
-                    if line_in_page % ROWS_PER_PAGE == 0:
-                        self._byte_offsets.append(raw.tell())
-                self._total_rows = row_count
-                # 行号偏移（保留原字段：其它调用方/测试仍在用）
-                self._line_offsets = list(range(0, row_count, ROWS_PER_PAGE)) or [0]
+            from ..core.csv_page_index import index_csv_pages
 
-            if self._total_rows == 0:
-                self._total_rows = 0
-            self._line_offsets = self._line_offsets or [0]
+            if self._file_size == 0:
+                self.endResetModel()
+                return False
+            self._headers, self._total_rows, self._byte_offsets = index_csv_pages(
+                filepath, rows_per_page=ROWS_PER_PAGE,
+            )
+            self._line_offsets = list(range(0, self._total_rows, ROWS_PER_PAGE)) or [0]
 
             self._load_page(0)
             self.endResetModel()
@@ -244,7 +220,7 @@ class CsvStreamModel(QAbstractTableModel):
             if offset is not None:
                 with open(self._filepath, "rb") as raw:
                     raw.seek(offset)
-                    text = io.TextIOWrapper(raw, encoding="utf-8-sig", newline="")
+                    text = io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline="")
                     reader = csv.reader(text)
                     count = 0
                     for row in reader:

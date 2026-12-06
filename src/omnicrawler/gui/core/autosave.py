@@ -55,6 +55,8 @@ class AutosaveManager(QObject):
         self._config: CrawlConfig | None = None
         self._draft_path: Path | None = None
         self._last_save_time: float = 0.0
+        self._draft_lock = threading.Lock()
+        self._draft_generation = 0
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._on_timer)
         self._timer.setInterval(max(1_000, int(interval_ms)))
@@ -70,8 +72,10 @@ class AutosaveManager(QObject):
         Args:
             config: 当前爬虫配置对象。
         """
-        self._config = config
-        self._draft_path = self._get_draft_path(config)
+        with self._draft_lock:
+            self._draft_generation += 1
+            self._config = config
+            self._draft_path = self._get_draft_path(config)
         self._timer.start()
 
     def stop(self) -> None:
@@ -91,10 +95,13 @@ class AutosaveManager(QObject):
         # 直接传进写盘线程，与主线程的并发修改竞争，可能序列化出撕裂草稿。
         snapshot = copy.deepcopy(self._config)
         draft_path = self._draft_path
+        generation = self._draft_generation
 
         def _write() -> None:
             try:
-                save_yaml(snapshot, draft_path)
+                with self._draft_lock:
+                    if generation == self._draft_generation:
+                        save_yaml(snapshot, draft_path)
             except Exception as exc:  # noqa: BLE001 - 写盘失败提示不崩溃
                 self.save_failed.emit(_(f"自动保存失败: {exc}"))
 
@@ -104,11 +111,13 @@ class AutosaveManager(QObject):
 
     def delete_draft(self) -> None:
         """删除当前草稿文件。"""
-        if self._draft_path and self._draft_path.is_file():
-            try:
-                self._draft_path.unlink()
-            except OSError:
-                pass
+        with self._draft_lock:
+            self._draft_generation += 1
+            if self._draft_path and self._draft_path.is_file():
+                try:
+                    self._draft_path.unlink()
+                except OSError:
+                    pass
 
     def check_for_drafts(self) -> list[Path]:
         """检测是否存在残余草稿文件。

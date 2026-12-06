@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig
-from ..core.utils import excel_safe, utcnow
+from ..core.utils import excel_integer_needs_text, excel_safe, utcnow
 from ..quality.artifact_integrity import verify_artifacts
 from ..quality.error_center import build_error_center
 from ..quality.output_metrics import record_quality_counts
@@ -100,14 +100,37 @@ def _infer_sample_column_type(name: str, records: list[dict[str, Any]]) -> str:
 _PAGINATION_GAP_MIN_PAGES = 4
 
 
-def _flatten(prefix: str, value: Any, output: dict[str, Any]) -> None:
+_BASE_DELIVERY_COLUMNS = {"record_id", "source_url", "record_type", "created_at"}
+
+
+def _flatten_paths(prefix: tuple[str, ...], value: Any, output: dict[tuple[str, ...], Any]) -> None:
     if isinstance(value, dict):
         for key, item in value.items():
-            _flatten(f"{prefix}.{key}" if prefix else str(key), item, output)
+            _flatten_paths((*prefix, str(key)), item, output)
     elif isinstance(value, (list, tuple)):
-        output[prefix] = json.dumps(value, ensure_ascii=False)
+        output[prefix] = json.dumps(value, ensure_ascii=False, allow_nan=False)
     else:
         output[prefix] = value
+
+
+def _delivery_field_names(paths: set[tuple[str, ...]]) -> tuple[dict[tuple[str, ...], str], set[str]]:
+    """Keep normal labels; resolve reserved and ambiguous paths consistently across rows."""
+    preferred = {path: ".".join(path) for path in paths}
+    protected = _BASE_DELIVERY_COLUMNS | set(preferred.values())
+    claimed = set(_BASE_DELIVERY_COLUMNS)
+    collisions: set[str] = set()
+    columns: dict[tuple[str, ...], str] = {}
+    for path in sorted(paths, key=lambda item: (preferred[item], len(item), item)):
+        label = preferred[path]
+        candidate = label
+        if candidate in claimed:
+            collisions.add(label)
+            candidate = "data." + label
+            while candidate in protected or candidate in claimed:
+                candidate = "data." + candidate
+        columns[path] = candidate
+        claimed.add(candidate)
+    return columns, collisions
 
 
 #: 与 `services/table_io` 的 `_MAX_CELL_CHARS` 同一个限（Excel 单格 32767，留余量）。
@@ -127,7 +150,7 @@ def _excel_cell(value: Any) -> Any:
     实测（50k 行 × 16 列 = 80 万格）：189 ms -> 171 ms，**行为完全一致**
     （含 4 万字符超长值，两边都截到 32700）。
     """
-    return excel_safe(value)
+    return excel_safe(value, preserve_integer_precision=True)
 
 
 def _preserve_previous_delivery(
@@ -220,8 +243,8 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
     raw_records = state.rows(f"SELECT * FROM records{where} ORDER BY created_at, record_id", params)
     records: list[dict[str, Any]] = []
-    # 与基础列同名的 data 字段（改名保留，见循环内注释）
-    flat_key_collisions: set[str] = set()
+    field_rows: list[dict[tuple[str, ...], Any]] = []
+    field_paths: set[tuple[str, ...]] = set()
     #: 逐行缓存「已解析的 JSON」，避免同一份数据被解析多次。
     #:
     #: **为什么需要**（2026-11-25 实测）：改动前 2 万条记录调用 `json.loads`
@@ -251,21 +274,23 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
             "source_url": redact_log_text(str(row["source_url"] or "")),
             "record_type": row["record_type"], "created_at": row["created_at"],
         }
-        # 审计（W6.4）：data 里的键若与基础字段同名，此前会**静默覆盖** record_id /
-        # source_url / record_type / created_at ⇒ CSV/XLSX/DuckDB 的列被污染且无任何提示。
-        # 现在"改名不覆盖"：冲突键写进 `data.<key>`，并汇总一条告警。
-        data_flat: dict[str, Any] = {}
         data_value = json.loads(row["data_json"])
         parsed_data.append(data_value)
         parsed_evidence.append(json.loads(row["evidence_json"]))
-        _flatten("", data_value, data_flat)
-        for key, value in data_flat.items():
-            if key in flat:
-                flat[f"data.{key}"] = value
-                flat_key_collisions.add(str(key))
-            else:
-                flat[key] = value
+        fields: dict[tuple[str, ...], Any] = {}
+        _flatten_paths((), data_value, fields)
+        field_paths.update(fields)
+        field_rows.append(fields)
         records.append(flat)
+
+    columns_by_path, flat_key_collisions = _delivery_field_names(field_paths)
+    for flat, fields in zip(records, field_rows, strict=True):
+        flat.update((columns_by_path[path], value) for path, value in fields.items())
+    column_path_overrides = [
+        {"field_path": list(path), "column": column}
+        for path, column in columns_by_path.items()
+        if ".".join(path) in flat_key_collisions
+    ]
 
     quality_headers = ["record_id", "run_id", "status", "score", "review_required",
                        "validation_errors", "missing_required", "duplicate", "anomalies"]
@@ -296,7 +321,7 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     # 交付列名冲突的告警：在产物列表就绪后统一追加（循环里只收集冲突名）
     if flat_key_collisions:
         optional_warnings.append(
-            "字段名与基础列冲突，已改名保留（不覆盖）：" + "、".join(sorted(flat_key_collisions))
+            "字段名与基础列冲突或路径重名，已改名保留（不覆盖）：" + "、".join(sorted(flat_key_collisions))
         )
     outputs = config.section("outputs")
     # 走查 R1.3：覆盖前先保护上一次的交付（空交付不得毁掉已有结果）。
@@ -308,7 +333,9 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         )
     if outputs.get("jsonl", True):
         path = output / "records.jsonl"
-        with path.open("w", encoding="utf-8") as handle:
+        from ..services.table_io._common import atomic_output
+
+        with atomic_output(path, {}) as staged, staged.open("w", encoding="utf-8") as handle:
             for row, data_value, evidence in zip(
                 raw_records, parsed_data, parsed_evidence, strict=True
             ):
@@ -321,7 +348,7 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                 clean["source_url"] = redact_log_text(str(clean.get("source_url") or ""))
                 clean["data"] = data_value
                 clean["evidence"] = evidence
-                handle.write(json.dumps(clean, ensure_ascii=False) + "\n")
+                handle.write(json.dumps(clean, ensure_ascii=False, allow_nan=False) + "\n")
         files["jsonl"] = str(path)
     # ★ 2026-11-27：两种粒度混在一张表里时，**必须说出来**。
     #
@@ -498,11 +525,13 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                     f"（{XLSX_ROW_LIMIT} 行），已截断。"
                     "CSV / JSONL 不受此限制，完整记录从那里取。"
                 )
+            text_integer_cells = 0
             for row in records[:XLSX_ROW_LIMIT]:
                 values = [row.get(key, "") for key in headers]
                 for value in values:
                     if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
                         xlsx_truncated_cells += 1
+                text_integer_cells += sum(excel_integer_needs_text(value) for value in values)
                 sheet.append([_excel_cell(value) for value in values])
             quality_sheet = workbook.create_sheet("质量与复核")
             quality_sheet.freeze_panes = "A2"
@@ -523,7 +552,10 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                     for value in values:
                         if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
                             xlsx_truncated_cells += 1
+                    text_integer_cells += sum(excel_integer_needs_text(value) for value in values)
                     sheet_obj.append([_excel_cell(value) for value in values])
+            if text_integer_cells:
+                optional_warnings.append(f"XLSX: preserved {text_integer_cells} long integer cells as text")
             path = output / "extraction_results.xlsx"
             try:
                 workbook.save(path)
@@ -544,7 +576,9 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
             )
         else:
             # S3.4.1 ③：parquet 保留原始类型（不再全 str 化），pyarrow 自动推断
-            table = pa.Table.from_pylist(records) if records else pa.table({"record_id": pa.array([], type=pa.string())})
+            from ..services.table_io._parquet import _parquet_chunk_table
+
+            table = _parquet_chunk_table(records) if records else pa.table({"record_id": pa.array([], type=pa.string())})
             path = output / "records.parquet"
             pq.write_table(table, path, compression="zstd")
             files["parquet"] = str(path)
@@ -701,6 +735,7 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         "errors": len(error_rows),
         "delivery": delivery,
         "files": files, "warnings": optional_warnings, "quality": quality_report,
+        "column_path_overrides": column_path_overrides,
         "error_center": error_center,
         "artifact_integrity": artifact_integrity,
     }

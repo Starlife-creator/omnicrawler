@@ -190,18 +190,27 @@ class ScheduleManagerDialog(QDialog):
         *,
         database: Path,
         resolve_current_config: Callable[[], Path | None],
+        project_root: Path | None = None,
     ) -> None:
         super().__init__(parent)
         self.setAccessibleName(_("定时计划管理"))
         self.setWindowTitle(_("定时任务"))
         self.resize(680, 420)
-        self._database = database
+        self._database = database.resolve()
         self._resolve_current_config = resolve_current_config
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(_(
-            _("任务保存在本地；请用系统计划任务定期执行 omnicrawler schedule run-due。")
-        )))
+        scheduler_root = (project_root or self._database.parent.parent).resolve()
+        scheduler_help = QLabel(
+            _("任务保存在本地。系统计划任务的工作目录：{0}\n命令：{1}").format(
+                scheduler_root, f'omnicrawler schedule --database "{self._database}" run-due',
+            ),
+            self,
+        )
+        scheduler_help.setTextFormat(Qt.TextFormat.PlainText)
+        scheduler_help.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        scheduler_help.setWordWrap(True)
+        layout.addWidget(scheduler_help)
         self._schedule_list = QListWidget(self)
         layout.addWidget(self._schedule_list)
 

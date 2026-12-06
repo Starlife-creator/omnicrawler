@@ -283,12 +283,13 @@ class WindowChromeBuilder(_BaseDelegate):
         box.exec()
         clicked = box.clickedButton()
         if clicked is ignore_button:
-            self.ignore_current_update_version(feed_url)
+            self.ignore_current_update_version(str(payload.get("latest_version", "")))
             return
         if clicked is not apply_button:
             return
+        identity = (str(payload.get("latest_version", "")), str(payload.get("feed_sha256", "")))
         if len(modes) == 1:
-            self.start_update_apply(modes[0], describe_apply_mode(modes[0], options), feed_url)
+            self.start_update_apply(modes[0], describe_apply_mode(modes[0], options), feed_url, identity)
             return
         chooser = QMessageBox(mw)
         chooser.setWindowTitle(_("选择更新方式"))
@@ -302,20 +303,22 @@ class WindowChromeBuilder(_BaseDelegate):
         chooser.exec()
         chosen = buttons.get(chooser.clickedButton())
         if chosen is not None:
-            self.start_update_apply(chosen, describe_apply_mode(chosen, options), feed_url)
+            self.start_update_apply(chosen, describe_apply_mode(chosen, options), feed_url, identity)
 
-    def ignore_current_update_version(self, feed_url: str) -> None:
+    def ignore_current_update_version(self, version: str) -> None:
         from ...commands import self_update as cmd_self_update
 
         try:
-            payload, _code = cmd_self_update.ignore(app_feed_url=feed_url)
+            payload = cmd_self_update.ignore_checked_version(version)
         except Exception as exc:  # noqa: BLE001
             _chrome_logging.getLogger(__name__).debug("update ignore failed: %s", exc, exc_info=True)
             ToastManager.instance().warning(_("忽略该版本失败：{0}").format(exc))
             return
         ToastManager.instance().info(str(payload.get("detail") or _("已忽略该版本")))
 
-    def start_update_apply(self, mode: str, description: str, feed_url: str) -> None:
+    def start_update_apply(
+        self, mode: str, description: str, feed_url: str, identity: tuple[str, str]
+    ) -> None:
         from ..update_check import _ApplyWorker
 
         mw = self._mw
@@ -324,7 +327,8 @@ class WindowChromeBuilder(_BaseDelegate):
         confirm.setAccessibleName(_("确认更新"))
         confirm.setIcon(QMessageBox.Icon.Warning)
         confirm.setText(
-            _("将执行：{0}\n\n这会覆盖应用文件（不会动你的工作区数据）。继续吗？").format(description)
+            _("将更新至 {0}\n{1}\n\n这会覆盖应用文件（不会动你的工作区数据）。继续吗？")
+            .format(identity[0], description)
         )
         confirm.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         confirm.setDefaultButton(QMessageBox.StandardButton.No)
@@ -334,7 +338,7 @@ class WindowChromeBuilder(_BaseDelegate):
             ToastManager.instance().info(_("更新正在进行中"))
             return
         ToastManager.instance().info(_("正在下载并应用更新……"))
-        worker = _ApplyWorker(feed_url, mode, mw)
+        worker = _ApplyWorker(feed_url, mode, mw, expected_update=identity)
         worker.finished_with.connect(self.on_update_applied)
         mw._update_apply_worker = worker
         worker.start()

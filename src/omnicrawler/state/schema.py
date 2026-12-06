@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS responses (
     final_url TEXT NOT NULL,
     status_code INTEGER NOT NULL,
     content_type TEXT,
+    charset TEXT,
     size_bytes INTEGER NOT NULL,
     content_sha256 TEXT NOT NULL,
     raw_path TEXT,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -106,6 +107,15 @@ class FetchResult:
     @property
     def content_type(self) -> str:
         return self.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+
+    @property
+    def charset(self) -> str | None:
+        match = re.search(
+            r"""(?:^|;)\s*charset\s*=\s*["']?([A-Za-z0-9._-]+)""",
+            self.headers.get("content-type", ""),
+            flags=re.IGNORECASE,
+        )
+        return match.group(1).lower() if match else None
 
     @property
     def content_hash(self) -> str:

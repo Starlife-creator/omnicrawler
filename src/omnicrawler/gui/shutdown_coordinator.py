@@ -47,7 +47,7 @@ def teardown(mw: MainWindow) -> None:
     # An unsaved or recovered draft is the only durable copy of the user's
     # work. Closing the window must not erase it. Saved configurations may
     # discard their redundant crash-recovery draft.
-    if mw._config_path is not None:
+    if mw._config_path is not None and not mw._config_delegate.has_unsaved_changes():
         mw._autosave.delete_draft()
     # 变更监测的轮询必须随窗口关闭停止（否则关闭后仍可能启动一次无人等待的检查）
     mw._change_monitor.shutdown()

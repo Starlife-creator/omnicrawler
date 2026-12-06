@@ -115,21 +115,24 @@ class MarketActionsMixin(_Base):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        import shutil
-
+        from ..core.local_installation import remove_installed_tree
         from .plugin_market_logic import _append_market_event, _installed_version
 
         target = self._dest_root / pid
         version = _installed_version(target)
         try:
-            shutil.rmtree(target, ignore_errors=True)
+            pending = remove_installed_tree(self._dest_root, target)
             self._enabled_plugin_ids.discard(pid)
             _append_market_event(self._dest_root, "uninstall", pid, version=version)
             self.uninstall_completed.emit(pid)
             ToastManager.instance().success(_(f"已卸载：{pid}"))
             self._footer.setText(_(f"已卸载 {pid}"))
-        except OSError as exc:
+            if pending:
+                ToastManager.instance().warning(_("已卸载；隔离文件有待清理：{0}").format(pending))
+        except (OSError, ValueError) as exc:
             ToastManager.instance().error(_(f"卸载失败：{exc}"))
+            self._update_action_buttons()
+            return
         self._populate_list()
         self._update_action_buttons(installed=False)
 

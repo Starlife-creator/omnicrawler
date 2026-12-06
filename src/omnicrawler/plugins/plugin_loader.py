@@ -9,6 +9,7 @@ import importlib.util
 import inspect
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,24 @@ _PLUGIN_CACHE_LOCK = threading.Lock()
 #: 插件模块缓存上限。真实部署里并存的插件数远小于它；
 #: 值取 128 是为了「开发时反复改插件」的场景也不会把旧版本全部温存。
 _PLUGIN_MODULE_CACHE_MAX_ENTRIES = 128
+
+
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.IGNORECASE | re.ASCII)
+
+
+def _require_scoped_domains(domains: tuple[str, ...]) -> None:
+    for domain in domains:
+        normalized = str(domain).strip().removesuffix(".")
+        try:
+            host = normalized.encode("idna").decode("ascii")
+        except UnicodeError:
+            host = ""
+        labels = host.split(".")
+        if len(labels) < 2 or len(host) > 253 or not all(_DNS_LABEL.fullmatch(label) for label in labels):
+            raise PermissionError(
+                f"插件 network 域名为宽泛或非法形态，拒绝加载: {domain!r}"
+                "（域名须为可解析主机名，如 api.example.com）"
+            )
 
 
 def _metadata(module: Any, path: Path) -> PluginMetadata:
@@ -502,17 +521,7 @@ def _load_local_plugin(
                 )
             # 与契约 1 同一套机械收紧（不复制判据，只复用同一段逻辑）：
             # ① 域名必须是可解析主机形态；② maximum_requests 取插件声明与配置上限的较小值。
-            for domain in static_meta.domains:
-                normalized = str(domain).strip().rstrip(".")
-                if (
-                    "." not in normalized
-                    or normalized.endswith((".", ".."))
-                    or not all(part and part.isalnum() or part == "-" for part in normalized.split("."))
-                ):
-                    raise PermissionError(
-                        f"插件 network 域名为宽泛或非法形态，拒绝加载: {domain!r}"
-                        "（域名须为可解析主机名，如 api.example.com）"
-                    )
+            _require_scoped_domains(static_meta.domains)
             from .plugin_runtime import PluginNetworkClient
 
             declared = int(static_meta.resource_limits.get("maximum_requests", 0) or 0)
@@ -778,17 +787,7 @@ def _load_local_plugin(
         #    domains=["com"] 这类访问任意 *.com 的宽泛声明）；
         # ② maximum_requests 取「插件声明」与「配置 egress.maximum_requests
         #    上限」的较小值（配置 0 表示无上限，此时仍以插件声明为准）。
-        for domain in metadata.domains:
-            normalized = str(domain).strip().rstrip(".")
-            if (
-                "." not in normalized
-                or normalized.endswith((".", ".."))
-                or not all(part and part.isalnum() or part == "-" for part in normalized.split("."))
-            ):
-                raise PermissionError(
-                    f"插件 network 域名为宽泛或非法形态，拒绝加载: {domain!r}"
-                    "（域名须为可解析主机名，如 api.example.com）"
-                )
+        _require_scoped_domains(metadata.domains)
         from .plugin_runtime import PluginNetworkClient
 
         declared = int(metadata.resource_limits.get("maximum_requests", 0))

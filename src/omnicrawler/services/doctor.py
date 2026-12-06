@@ -8,6 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..core.capabilities import capability_report
 from ..core.config import AppConfig, validate_config
@@ -80,7 +81,7 @@ def _probe_models(
 
     parsed = urlparse(base_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return {"ok": False, "detail": f"base_url 无效: {base_url!r}"}
+        return {"ok": False, "detail": "base_url 无效；请核对服务地址"}
     url = base_url.rstrip("/") + "/models"
     headers = {"Accept": "application/json"}
     if api_key:
@@ -101,8 +102,8 @@ def _probe_models(
         if exc.code in (401, 403):
             return {"ok": False, "detail": f"/models 探活返回 {exc.code}：API Key 无效或无权访问"}
         return {"ok": False, "detail": f"/models 探活返回 HTTP {exc.code}"}
-    except Exception as exc:
-        return {"ok": False, "detail": f"/models 探活失败（可能离线、地址不可达或策略拦截）: {exc}"}
+    except Exception:
+        return {"ok": False, "detail": "/models 探活失败（可能离线、地址不可达或策略拦截）"}
     names = [
         item.get("id")
         for item in (body.get("data", []) if isinstance(body, dict) else [])
@@ -111,6 +112,20 @@ def _probe_models(
     found = model in names if names else None
     hint = "在返回列表中" if found else ("不在返回列表中（请核对模型名）" if found is False else "返回列表为空")
     return {"ok": True, "detail": f"/models 探活成功；配置模型 {model!r} {hint}", "models": len(names)}
+
+
+def _diagnostic_origin(value: str) -> str:
+    """Keep only the scheme, host and port; credentials can live anywhere else."""
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return ""
+        host = parsed.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        return f"{parsed.scheme}://{host}" + (f":{parsed.port}" if parsed.port is not None else "")
+    except ValueError:
+        return ""
 
 
 def ai_health(
@@ -149,7 +164,7 @@ def ai_health(
                 pdfx_value = env_vars.get(target)
                 omni_value = env_vars.get(source)
                 if pdfx_value and omni_value and pdfx_value != omni_value:
-                    warnings.append(f"{target}={pdfx_value} 与 {source}={omni_value} 不一致，以 PDFX_LLM_* 为准")
+                    warnings.append(f"{target} 与 {source} 不一致，以 PDFX_LLM_* 为准")
             if probe:
                 probe_result = _probe_models(base_url, api_key, model, config=config)
                 if probe_result.get("ok"):
@@ -159,7 +174,7 @@ def ai_health(
     return {
         "status": status,
         "provider": provider,
-        "base_url": base_url,
+        "base_url": _diagnostic_origin(base_url),
         "model": model,
         "api_key_set": bool(api_key),
         "issues": issues,

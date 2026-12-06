@@ -148,26 +148,30 @@ class _PipelineExports(_PipelineBase):
         summary["storage"] = self.record_sinks.status()
         summary["storage_warnings"] = summary["storage"]["recent_errors"]
         from ..services.record_notifications import dispatch, report
+
+        removals = None
+        if status == "succeeded" and self.config.section("updates").get("notifications", {}).get("include_removed") is True:
+            from ..services.record_deletions import finalize_removed
+
+            # Deletion confirmation requires the durable completion state and
+            # coverage. Rebuild only the local report if the facts changed.
+            self.state.finish_run(run_id, status, summary)
+            removals = finalize_removed(self.config, self.state, run_id)
+            summary.update(self.state.stats(run_id))
+            if removals.get("removed") and isinstance(exported.get("quality"), dict):
+                from ..quality.quality_report import build_quality_report
+
+                exported["quality"] = build_quality_report(self.config, self.state, run_id)
         try:
             summary["notifications"] = dispatch(self.config, egress=self.egress) if status == "succeeded" else report(self.config)
         except Exception as exc:
             summary["notifications"] = {"status": "unavailable", "error_type": type(exc).__name__}
+        if removals is not None:
+            summary["notifications"]["removals"] = removals
         summary["egress_audit"] = self.egress.audit_status()
         self._emit("after_run", run_id=run_id, summary=summary)
         self._write_pipeline_summary(summary)
         self.state.finish_run(run_id, status, summary)
-        if status == "succeeded" and self.config.section("updates").get("notifications", {}).get("include_removed") is True:
-            from ..services.record_deletions import finalize_removed
-            removals = finalize_removed(self.config, self.state, run_id)
-            summary.update(self.state.stats(run_id))
-            try:
-                summary["notifications"] = dispatch(self.config, egress=self.egress)
-            except Exception as exc:
-                summary["notifications"] = {"status": "unavailable", "error_type": type(exc).__name__}
-            summary["notifications"]["removals"] = removals
-            summary["egress_audit"] = self.egress.audit_status()
-            self._write_pipeline_summary(summary)
-            self.state.finish_run(run_id, status, summary)
         if callback:
             callback("completed", summary)
         return summary

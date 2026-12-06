@@ -244,3 +244,64 @@ def freshness_summary(
         return ""
     parts = [f"{s['url']}: {s['note']}" for s in aging]
     return "；".join(parts)
+
+
+
+def catalog_connectivity(catalog: Mapping[str, Any]) -> tuple[str, str]:
+    """Identify the sources that actually answered, not the configured fallback URL."""
+    reports = catalog.get("sources") or []
+    if not reports:
+        source = str(catalog.get("_source") or "")
+        if not source:
+            return "unknown", ""
+        from ...security.redaction import redact_log_text
+
+        return ("online" if source.startswith(("https://", "http://")) else "snapshot"), redact_log_text(source)
+    available = [str(report.get("url") or "") for report in reports if report.get("ok")]
+    network = [url for url in available if url.startswith(("https://", "http://"))]
+    if network:
+        return ("partial" if failed_sources(catalog) else "online"), network[0]
+    if available:
+        return "snapshot", available[0]
+    return "offline", ""
+
+
+def catalog_connectivity_label(result: tuple[str, str]) -> str:
+    return {
+        "online": _("已连接"),
+        "partial": _("部分源不可用"),
+        "snapshot": _("仅本地目录快照"),
+        "offline": _("市场源全部不可用"),
+        "unknown": _("来源未确认"),
+    }[result[0]]
+
+
+
+def selected_install_source(
+    catalog: Mapping[str, Any], entry: dict[str, Any], configured: Sequence[Mapping[str, Any]],
+    default_url: str, default_trust: str,
+) -> tuple[str, str, str]:
+    from ...plugins.market_client import catalog_entry_identity
+    from ...security.redaction import redact_log_text
+
+    reports = catalog.get("sources") or []
+    if reports:
+        url = str(entry.get("_source") or "")
+        display = redact_log_text(url)
+        source_index = entry.get("_source_index")
+        if type(source_index) is not int or not url or not any(
+            item.get("ok") and item.get("_source_index") == source_index and item.get("url") == display
+            for item in reports
+        ):
+            raise ValueError("Selected source is not in the verified catalog")
+    else:
+        url = str(catalog.get("_source") or default_url)
+    matching = [
+        item for item in configured
+        if item.get("enabled", True) and str(item.get("url") or "").strip() == url
+    ]
+    if len({str(item.get("trust") or "").strip() or default_trust for item in matching}) > 1:
+        raise ValueError("The selected source has ambiguous trust settings")
+    source = matching[0] if matching else None
+    trust = (str(source.get("trust") or "").strip() if source else "") or default_trust
+    return url, trust, catalog_entry_identity(entry)

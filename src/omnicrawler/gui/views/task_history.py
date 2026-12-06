@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.utils import localnow, parse_iso_utc
+from ..core.history_io import history_instance, update_latest_history_record
 from ..core.run_states import state_icon
 from ..core.view_base import BaseView
 from ..core.workers import JsonlLoadWorker
@@ -233,10 +235,10 @@ class TaskHistory(BaseView):
 
     def _on_history_loaded(self, records: list[dict[str, Any]], _total: int) -> None:
         self._load_worker = None
-        # 加载期间可能已有新记录写入（add_record）——按 task_id 合并，别覆盖掉它。
-        merged = {str(record.get("task_id", "")): record for record in self._records}
+        # One task can have many independent runs in the append-only history.
+        merged = {history_instance(record): record for record in self._records}
         for record in records:
-            merged.setdefault(str(record.get("task_id", "")), record)
+            merged.setdefault(history_instance(record), record)
         self._apply_records(list(merged.values()))
         self._after_background_load()
 
@@ -254,7 +256,7 @@ class TaskHistory(BaseView):
         # 按时间倒序
         self._records.sort(key=lambda r: r.get("started_at", ""), reverse=True)
         # S3.2.1：内存有界（MAX_LOADED_RECORDS）；显示按 max_entries 截断，
-        # 不截断 _records——update/重写不再误删文件中更旧的记录
+        # 更新直接操作持久化历史，不从这份有界缓存重写文件。
         self._records = self._records[:MAX_LOADED_RECORDS]
         shown = self._records[: self._max_entries]
 
@@ -326,6 +328,7 @@ class TaskHistory(BaseView):
         """添加新的历史记录。"""
         record = {
             "task_id": task_id,
+            "history_run_id": uuid4().hex,
             "project_name": project_name,
             "config_path": config_path,
             "workspace": workspace,
@@ -350,18 +353,8 @@ class TaskHistory(BaseView):
 
     def update_record(self, task_id: str, status: str) -> None:
         """更新任务状态。"""
-        for record in self._records:
-            if record.get("task_id") == task_id:
-                record["status"] = status
-                record["finished_at"] = localnow()
-                break
-
-        # 重写文件
-        fp = self.history_path
         try:
-            with open(fp, "w", encoding="utf-8") as f:
-                for r in self._records:
-                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            update_latest_history_record(self.history_path, task_id, status, localnow())
         except Exception as exc:
             # A3：更新失败不再静默
             ToastManager.instance().error(_("更新历史记录失败：{0}").format(exc))

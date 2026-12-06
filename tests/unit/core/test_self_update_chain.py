@@ -21,18 +21,11 @@ r"""自更新链路的三个断点（实测后修复，各配反向断言）。
 
 from __future__ import annotations
 
-import json
-import re
 import shutil
-import subprocess
 import tempfile
-from collections.abc import Callable, Sequence
 from pathlib import Path
 
-import pytest
 import yaml
-
-from tools.child_env import utf8_env
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -119,276 +112,86 @@ def test_release_workflow_reports_unsigned_manifest() -> None:
     )
 
 
-#: jq 表达式里每个 select(...) 段的 Python 等价实现（键 = 逐字判据）。
-#: 新增段必须同时在此登记，并在 _py_signed_count 的 docstring 里写清等价依据。
-_JQ_PREDICATES: dict[str, Callable[[str], bool]] = {
-    'startswith("update-")': lambda name: name.startswith("update-"),
-    'endswith(".json")': lambda name: name.endswith(".json"),
-    'endswith(".unsigned.json") | not': lambda name: not name.endswith(".unsigned.json"),
-    # ★ 仅供反向断言：旧判据只要求 ".json" 前一个字符不是点，
-    #   而 "unsigned.json" 的 "d" 满足它 —— 所以 unsigned 也被算成已签名。
-    r'test("^update-.*[^.]\\.json$")': lambda name: re.search(
-        r"^update-.*[^.]\.json$", name
-    )
-    is not None,
-}
+def test_update_asset_check_requires_the_same_platform_names(tmp_path: Path) -> None:
+    from tools.releasing.update_asset_status import count_published_updates
 
-
-def _signing_status_step() -> dict:
-    """取「自更新清单签名状态」那一步 —— 计数判据的真源在它的 run 里。"""
-    workflow = PROJECT_ROOT / ".github" / "workflows" / "reusable-finalize-release.yml"
-    data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    matched = [
-        step
-        for step in data["jobs"]["finalize"]["steps"]
-        if "自更新清单" in str(step.get("name", ""))
-        and "--jq" in str(step.get("run") or "")
+    unsigned = [
+        "update-windows-standard.unsigned.json",
+        "update-linux-standard.unsigned.json",
+        "update-macos-standard.unsigned.json",
     ]
-    assert len(matched) == 1, (
-        f"带 --jq 的「自更新清单签名状态」步骤应恰好 1 个，实际 {len(matched)} 个"
-        " —— 找不到真源时本文件的计数断言会静默空转"
-    )
-    return matched[0]
+    for name in unsigned:
+        (tmp_path / name).touch()
+
+    assert count_published_updates(tmp_path, unsigned) == 0
+    assert count_published_updates(tmp_path, [
+        "update-windows-standard.json",
+        "update-linux-standard.json",
+        "update-obsolete-standard.json",
+    ]) == 2
+    assert count_published_updates(tmp_path, [
+        "update-windows-standard.json",
+        "update-linux-standard.json",
+        "update-macos-standard.json",
+    ]) == 3
 
 
-def _extract_jq_program(script: str) -> str:
-    """从 workflow 的 --jq '...' 里**抽出真实表达式**（不手抄第二份）。
+def test_published_update_verifies_release_identity_offline(tmp_path: Path) -> None:
+    import base64
+    import json
 
-    bash 单引号内没有转义，所以「下一个单引号」就是结束点。抽不到就判红：
-    守卫一旦失去真源，后面的计数断言全部失去意义。
-    """
-    marker = "--jq '"
-    assert marker in script, "步骤里没有 --jq '<表达式>' —— 计数判据没有真源"
-    start = script.index(marker) + len(marker)
-    end = script.index("'", start)
-    program = script[start:end]
-    assert program.strip(), "抽出的 jq 表达式是空的"
-    return program
+    import pytest
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+    from omnicrawler.services.update_feed import canonical_feed_bytes
+    from tools.releasing.update_asset_status import verify_downloaded_updates
 
-def _find_jq_binary() -> str | None:
-    """找本机可用的 jq 实现；都没有就返回 None（走 Python 复现）。"""
-    for candidate in ("jq", "gojq"):
-        found = shutil.which(candidate)
-        if found:
-            return found
-    return None
-
-
-def _jq_signed_count(binary: str, program: str, names: Sequence[str]) -> int:
-    """用**真 jq/gojq** 跑 workflow 里那条表达式，返回计数。"""
-    payload = {"assets": [{"name": name} for name in names]}
-    done = subprocess.run(
-        [binary, program],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=utf8_env(),
-        check=False,
-    )
-    assert done.returncode == 0, (
-        f"jq 表达式执行失败（退出码 {done.returncode}）：{done.stderr.strip()}"
-    )
-    return int(done.stdout.strip())
-
-
-def _split_top_level(expr: str) -> list[str]:
-    """按**括号/引号之外的** | 切段（select 段内部本身含 | not）。"""
-    parts: list[str] = []
-    current: list[str] = []
-    depth = 0
-    in_quote = False
-    for char in expr:
-        if char == '"':
-            in_quote = not in_quote
-        elif not in_quote:
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-            elif char == "|" and depth == 0:
-                parts.append("".join(current))
-                current = []
-                continue
-        current.append(char)
-    parts.append("".join(current))
-    return [part.strip() for part in parts if part.strip()]
-
-
-def _py_signed_count(program: str, names: Sequence[str]) -> int:
-    """用 Python **复现** workflow 里那条 jq 表达式的语义。
-
-    ★ 为什么用 Python 复现：CI 的 ubuntu runner 自带 jq，而开发机（尤其 Windows）
-      经常没有 —— 守卫不能因为本机缺 jq 就恒绿或整条跳过。
-
-    ★★ 语义等价怎么保证（不是「看着像」）：表达式被**逐段解析**，每段的语义由
-      _JQ_PREDICATES 提供；出现任何未登记的段就**判红**，而不是静默按旧规则数数。
-      等价性另由 test_python_reproduction_agrees_with_real_jq 用真 jq/gojq 交叉校验。
-
-      各段语义（jq 1.7.1 与 gojq 0.12.16 实测一致）：
-      * startswith(S)          ≡ str.startswith(S)
-      * endswith(S)            ≡ str.endswith(S)
-      * endswith(S) | not      ≡ not str.endswith(S)
-      * test(RE)               ≡ re.search(RE, name)（jq 的 test 是**搜索**，不锚定）
-      * | length               ≡ 计数
-    """
-    body = program.strip()
-    head, tail = "[.assets[].name", "] | length"
-    assert body.startswith(head) and body.endswith(tail), (
-        f"表达式形状变了，本复现不再适用（需人工复核语义）：{program!r}"
-    )
-    stages = _split_top_level(body[len(head) : -len(tail)])
-    assert stages, f"表达式里没有任何 select 段：{program!r}"
-    compiled: list[Callable[[str], bool]] = []
-    for stage in stages:
-        match = re.fullmatch(r"select\((.*)\)", stage, re.S)
-        assert match, f"未登记的 select 段形态，本复现不适用：{stage!r}"
-        argument = match.group(1).strip()
-        assert argument in _JQ_PREDICATES, (
-            f"select 段的判据 {argument!r} 不在已登记的语义表里 —— "
-            "要么补进 _JQ_PREDICATES 并复核等价性，要么改用真 jq 跑"
+    expected = tmp_path / "expected"
+    staged = tmp_path / "downloaded"
+    expected.mkdir()
+    staged.mkdir()
+    key = Ed25519PrivateKey.generate()
+    doc = {
+        "version": "1.4.0",
+        "platform": "windows",
+        "edition": "standard",
+        "assets": {"windows-standard": {"name": "portable.zip", "sha256": "a" * 64, "size": 10}},
+    }
+    (expected / "update-windows-standard.unsigned.json").write_text(json.dumps(doc), encoding="utf-8")
+    doc["signature"] = base64.b64encode(key.sign(canonical_feed_bytes(doc))).decode("ascii")
+    (staged / "update-windows-standard.json").write_text(json.dumps(doc), encoding="utf-8")
+    assert verify_downloaded_updates(
+        expected, staged, version="1.4.0", trusted_public_key=key.public_key().public_bytes_raw(),
+    ) == 1
+    with pytest.raises(ValueError, match="does not match release"):
+        verify_downloaded_updates(
+            expected, staged, version="1.3.0", trusted_public_key=key.public_key().public_bytes_raw(),
         )
-        compiled.append(_JQ_PREDICATES[argument])
-    return sum(1 for name in names if all(predicate(name) for predicate in compiled))
 
 
-def _signed_count(names: Sequence[str]) -> int:
-    """按 workflow 的**真实**表达式数「Release 上已签名的自更新清单」。"""
-    program = _extract_jq_program(_signing_status_step()["run"])
-    binary = _find_jq_binary()
-    if binary is not None:
-        return _jq_signed_count(binary, program, names)
-    return _py_signed_count(program, names)
-
-
-#: 实测语料（Release 上真实资产名的形态）。
-_MIXED = [
-    "update-windows-standard.unsigned.json",
-    "update-windows-standard.json",
-    "update-linux-standard.unsigned.json",
-]
-_UNSIGNED_ONLY = [
-    "update-windows-standard.unsigned.json",
-    "update-linux-standard.unsigned.json",
-    "update-macos-standard.unsigned.json",
-]
-_ALL_SIGNED = [
-    "update-windows-standard.json",
-    "update-linux-standard.json",
-    "update-macos-standard.json",
-    "update-windows-standard.unsigned.json",
-    "update-linux-standard.unsigned.json",
-    "update-macos-standard.unsigned.json",
-]
-#: 真实 Release 的资产面：签名状态文件、校验和、provenance、便携包、变更包都在其中。
-_REAL_RELEASE = [
-    "SIGNING-STATUS.json",
-    "SHA256SUMS.txt",
-    "SHA256SUMS.txt.sig",
-    "omnicrawler-provenance.json",
-    "OmniCrawler-1.2.7-Windows-Standard.zip",
-    "OmniCrawler-1.2.7-Linux-Standard.tar.gz",
-    "update-0.15.2-to-0.15.3-linux-standard.zip",
-    "update-windows-standard.unsigned.json",
-    "update-linux-standard.unsigned.json",
-    "update-macos-standard.unsigned.json",
-]
-
-
-def test_signed_count_excludes_unsigned_manifests() -> None:
-    """★★ 计数必须**排除** .unsigned.json（旧判据把它们全算成已签名）。
-
-    实测：Release 上只有 unsigned、0 份已签名时，旧正则 ^update-.*[^.]\\.json$
-    仍数出 3 ⇒ signed_count >= total ⇒ 打印「✓ 全部已签名」并 exit 0；
-    而客户端 verify_feed_document() 缺 signature 一律 fail-closed 拒绝
-    ⇒ 用户永远检不到更新，维护者看到的却是绿色 job summary。
-    """
-    count = _signed_count(_MIXED)
-    assert count == 1, f"1 份已签名 + 2 份 unsigned 应数出 1，实际 {count}"
-
-
-def test_signed_count_is_zero_when_nothing_is_signed() -> None:
-    """★★ 全是 unsigned ⇒ 必须数出 **0**（这正是旧判据报绿的那个场景）。"""
-    count = _signed_count(_UNSIGNED_ONLY)
-    assert count == 0, f"只有 unsigned 时必须数出 0，实际 {count}"
-
-
-def test_signed_count_counts_every_signed_manifest() -> None:
-    """★ 正向：三份都签好时必须数出 3（排除 unsigned 不得把已签名的少数掉）。"""
-    count = _signed_count(_ALL_SIGNED)
-    assert count == 3, f"三份已签名应数出 3，实际 {count}"
-
-
-def test_signed_count_ignores_non_manifest_assets() -> None:
-    """★ SIGNING-STATUS.json / 校验和 / provenance / 便携包 / 变更包都不得计入。"""
-    count = _signed_count(_REAL_RELEASE)
-    assert count == 0, f"真实 Release 资产面里没有任何已签名清单，应数出 0，实际 {count}"
-
-
-@pytest.mark.parametrize(
-    "name",
-    ["update.json", "update.unsigned.json", "update-x.unsigned.json"],
-)
-def test_coarse_manifest_names_are_not_counted(name: str) -> None:
-    """★ 粗粒度兼容名不在计数面内。
-
-    与 workflow 里 unsigned=("$DIR"/update-*.unsigned.json) 的 glob 对齐：
-    CI 产出的是 update-<平台>-<版本> 形态，粗粒度名不该混进分母。
-    """
-    count = _signed_count([name])
-    assert count == 0, f"{name} 不应被算作已签名清单"
-
-
-def test_jq_program_is_extracted_from_the_real_workflow() -> None:
-    """★★ 判据必须来自 workflow 真源，且语义是**排除 unsigned**。
-
-    ★ 反向对照：把 workflow 改回 test("^update-.*[^.]\\.json$") 时，
-    本文件的多条计数用例会同时变红（已用 tools/qa/reverse_assert.py 实测）。
-    """
-    program = _extract_jq_program(_signing_status_step()["run"])
-    assert ".unsigned.json" in program, "计数判据里没有 .unsigned.json —— 排除 unsigned 的语义丢了"
-    assert "not" in program, "没有取反（| not）—— 排除 unsigned 的语义丢了"
-    assert "[^.]" not in program, "仍在用「.json 前一个字符不是点」这个已被实测证伪的判据"
-
-
-def test_guard_cannot_pass_on_an_empty_selection() -> None:
-    """★★ 空集合必须判红（仓库纪律：空集恒真）。
-
-    两个方向都钉住：
-    1. 真源与语料不得为空（步骤数、select 段数、语料）；
-    2. 判据必须真的数得出东西 —— 若它「什么都不数」，unsigned_only == 0 会恒真，
-       所以必须同时成立 mixed == 1 与 all_signed == 3。
-    """
-    program = _extract_jq_program(_signing_status_step()["run"])
-    assert program.strip(), "抽出的表达式为空"
-    assert _MIXED and _UNSIGNED_ONLY and _ALL_SIGNED and _REAL_RELEASE, "语料不得为空"
-    assert _signed_count(_MIXED) == 1
-    assert _signed_count(["update-windows-standard.json"]) == 1
-    assert _signed_count([]) == 0, "资产面为空时计数为 0（真实行为，不是恒真）"
-    assert _signed_count(_MIXED) > _signed_count(_UNSIGNED_ONLY), (
-        "判据无法区分 signed 与 unsigned —— 计数恒定，守卫是空转的"
+def test_release_report_distinguishes_presence_and_verification() -> None:
+    data = yaml.safe_load(
+        (PROJECT_ROOT / ".github/workflows/reusable-finalize-release.yml").read_text(encoding="utf-8")
     )
+    step = next(
+        item["run"] for item in data["jobs"]["finalize"]["steps"]
+        if "update_asset_status.py" in item.get("run", "")
+    )
+    assert '"$matched_count" -eq "$total"' in step
+    assert "--verify-downloaded" in step and "--public-key configs/update_trust.pub.pem" in step
+    assert "signatures not verified" in step
 
 
-def test_python_reproduction_agrees_with_real_jq() -> None:
-    """★★ Python 复现与真 jq/gojq 必须逐例一致（CI 的 ubuntu runner 自带 jq）。
-
-    本机没有 jq/gojq 时这条 skip —— 行为判据不依赖它（走 Python 复现），
-    但只要有 jq 实现，就用真实现交叉校验「两者语义等价」这个前提。
-    """
-    binary = _find_jq_binary()
-    if binary is None:
-        pytest.skip("本机没有 jq/gojq，无法交叉校验（CI ubuntu-latest 自带 jq）")
-    program = _extract_jq_program(_signing_status_step()["run"])
-    for names in (_MIXED, _UNSIGNED_ONLY, _ALL_SIGNED, _REAL_RELEASE, []):
-        expected = _jq_signed_count(binary, program, names)
-        actual = _py_signed_count(program, names)
-        assert actual == expected, (
-            f"Python 复现与 {Path(binary).name} 在 {list(names)!r} 上不一致："
-            f"复现={actual} 真 jq={expected}"
-        )
+def test_portable_release_reuses_the_actual_build_sbom() -> None:
+    builders = {"linux": "build_linux.sh", "macos": "build_macos.sh", "windows": "build_windows.ps1"}
+    for platform, builder_name in builders.items():
+        name = f"omnicrawler-sbom-{platform}.cdx.json"
+        builder = (PROJECT_ROOT / builder_name).read_text(encoding="utf-8")
+        assert builder.index("generate_sbom.py") < builder.index(name)
+        workflow = PROJECT_ROOT / ".github/workflows" / f"reusable-build-{platform}.yml"
+        script = workflow.read_text(encoding="utf-8")
+        assert "metadata-venv" not in script
+        assert "check_sbom_lock.py" in script and name in script
 
 
 def _strip_py_comments(source: str) -> str:

@@ -30,6 +30,7 @@ from ..security.paths import require_workspace_path
 from ..security.policy import is_private_target
 from ..services.progress import ProgressTracker, StageSpec, TaskProgressEvent
 from ._mixin_base import _PipelineBase
+from ._reprocess_source import archived_content_type
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -579,7 +580,7 @@ class _PipelineRun(_PipelineBase):
         if not run_id:
             raise ValueError("No previous run is available for reprocessing")
         rows = self.state.rows(
-            "SELECT request_fingerprint, url, final_url, status_code, content_type, "
+            "SELECT request_fingerprint, url, final_url, status_code, content_type, charset, "
             "raw_path, elapsed_seconds, content_sha256 FROM responses WHERE run_id=? AND raw_path IS NOT NULL "
             "ORDER BY id",
             (run_id,),
@@ -658,7 +659,7 @@ class _PipelineRun(_PipelineBase):
                             raise RuntimeError("Archived response changed after preflight")
                         result = FetchResult(
                             request, str(row["final_url"]), int(row["status_code"]),
-                            {"content-type": str(row["content_type"] or "application/octet-stream")},
+                            {"content-type": archived_content_type(row)},
                             body, float(row["elapsed_seconds"] or 0),
                         )
                         self._handle_result(

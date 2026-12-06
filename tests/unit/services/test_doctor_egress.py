@@ -64,3 +64,24 @@ def test_probe_public_target_failure_is_graceful(tmp_path: Path, monkeypatch) ->
     result = _probe_models("https://llm.example.invalid/v1", "key", "model", config=config)
     assert result["ok"] is False
     assert result["detail"]
+
+def test_ai_health_excludes_credentials_from_shareable_output(monkeypatch):
+    import json
+
+    from omnicrawler.core import ai_env
+    from omnicrawler.services.doctor import ai_health
+
+    monkeypatch.setattr(ai_env, "load_ai_env", lambda _root: {
+        "OMNICRAWL_AI_PROVIDER": "openai",
+        "OMNICRAWL_AI_MODEL": "example-model",
+        "OMNICRAWL_AI_BASE_URL": "https://sample-user:fixture-pass@example.org/private-path?token=one-time#frag",
+        "OMNICRAWL_AI_API_KEY": "new-key-fixture",
+        "PDFX_LLM_API_KEY": "old-key-fixture",
+    })
+    report = ai_health(probe=False)
+    wire = json.dumps(report, ensure_ascii=False)
+    for value in ("fixture-pass", "private-path", "one-time", "new-key-fixture", "old-key-fixture"):
+        assert value not in wire
+    assert report["base_url"] == "https://example.org"
+    assert report["api_key_set"]
+    assert any("OMNICRAWL_AI_API_KEY" in line and "PDFX_LLM_API_KEY" in line for line in report["warnings"])

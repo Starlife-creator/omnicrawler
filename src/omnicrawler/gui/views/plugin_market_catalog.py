@@ -185,8 +185,10 @@ class MarketCatalogMixin(_Base):
         self._catalog = catalog
         self._state = "ready"
         self._status_indicator.state = "finished"
-        source = catalog.get("_source", self._catalog_url)
-        self._status_label.setText(_("已连接"))
+        from .market_aggregation import catalog_connectivity, catalog_connectivity_label
+
+        state, source = catalog_connectivity(catalog)
+        self._status_label.setText(catalog_connectivity_label((state, source)))
         # 截断显示来源，避免过长挤占布局
         shown = source if len(source) <= 64 else "…" + source[-62:]
         self._source_label.setText(shown)

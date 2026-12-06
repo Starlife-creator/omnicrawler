@@ -288,6 +288,7 @@ fi
 # 单文件 2GiB 上限（run 32290393108/32299759729 上传被拒）；同样内容
 # tar.xz -6 实测 1714MB（余量 334MB），零内容删减、零功能变化。
 mkdir -p "$RELEASE_OUTPUT"
+cp -- "$RELEASE_ROOT/SBOM.json" "$RELEASE_OUTPUT/omnicrawler-sbom-linux.cdx.json"
 # ★ 2026-12-04：Full 已删，只剩一个 edition ⇒ 文件名不再带 `-Standard`。
 RELEASE_ARCHIVE="$RELEASE_OUTPUT/OmniCrawler-$APP_VERSION-Linux-Portable.tar.xz"
 # 打包 tar.xz：排除运行期 logs/（与 RUNTIME-MANIFEST 的排除规则一致——

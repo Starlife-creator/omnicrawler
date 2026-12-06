@@ -76,34 +76,19 @@ fi
 #   ② PYI-5670 是 **PyInstaller 6.15 的回归**，当前锁的是 6.21.0。
 # 因此本脚本不再硬绑 3.12。**这条升级需要一次真实 macOS 构建来实证**——
 # 本机（Windows）无法验证，已在提交信息与文档里如实标注。
-FRAMEWORK_PYTHON=""
-for _candidate in /opt/homebrew/opt/python@3.13/bin/python3.13 /opt/homebrew/opt/python@3.12/bin/python3.12; do
-  if [[ -x "$_candidate" ]]; then
-    FRAMEWORK_PYTHON="$_candidate"
-    break
-  fi
-done
-if [[ -z "$FRAMEWORK_PYTHON" ]]; then
+if _python_prefix="$(brew --prefix python@3.13 2>/dev/null)" && [[ -x "$_python_prefix/bin/python3.13" ]]; then
+  FRAMEWORK_PYTHON="$_python_prefix/bin/python3.13"
+else
   echo "未找到 python@3.13（framework），尝试 brew install python@3.13 ..." >&2
   brew install python@3.13 || { echo "brew install python@3.13 失败" >&2; exit 1; }
-  FRAMEWORK_PYTHON=/opt/homebrew/opt/python@3.13/bin/python3.13
+  FRAMEWORK_PYTHON="$(brew --prefix python@3.13)/bin/python3.13"
 fi
-# 构建锁与便携运行时验收 framework Python 3.13（3.12 作为可见回退保留）。
-_py_minor=$("$FRAMEWORK_PYTHON" -c 'import sys; print(sys.version_info[1])' 2>/dev/null)
-if [[ "$_py_minor" -lt 12 ]]; then
-  echo "framework Python 需要 >=3.12，当前：$("$FRAMEWORK_PYTHON" --version 2>&1)" >&2
+# 构建与便携冒烟使用同一 framework 版本。
+if ! "$FRAMEWORK_PYTHON" -c 'import sys; sys.exit(0 if sys.version_info[:2]==(3,13) else 1)' 2>/dev/null; then
+  echo "需要 Homebrew framework Python 3.13：$FRAMEWORK_PYTHON" >&2
   exit 1
-fi
-if [[ "$_py_minor" -ne 13 ]]; then
-  echo "⚠ framework Python 是 3.$_py_minor，与 BUILD_PYTHON_VERSION=3.13 不同（见 §1.1 的 PYI-5670 记录）" >&2
 fi
 echo "framework Python: $FRAMEWORK_PYTHON ($("$FRAMEWORK_PYTHON" --version 2>&1))"
-
-# ---- Python 版本断言（与 pyproject requires-python >=3.13 对齐）-----------
-if ! "$FRAMEWORK_PYTHON" -c 'import sys; sys.exit(0 if sys.version_info>=(3,13) else 1)' 2>/dev/null; then
-  echo "需 Python ≥3.13，当前：$("$FRAMEWORK_PYTHON" --version 2>&1 || echo '未知')" >&2
-  exit 1
-fi
 
 # ---- 依赖安装（uv.lock → 隔离 venv） -----------------------------------------
 if ! command -v uv >/dev/null 2>&1; then
@@ -290,6 +275,7 @@ done
 
 # ---- 打包 dmg（失败回退 tar.gz） ----------------------------------------------
 mkdir -p "$RELEASE_OUTPUT"
+cp -- "$RELEASE_ROOT/SBOM.json" "$RELEASE_OUTPUT/omnicrawler-sbom-macos.cdx.json"
 # ★ 2026-12-04：Full 已删，只剩一个 edition ⇒ 文件名不再带 `-Standard`。
 DMG_ARCHIVE="$RELEASE_OUTPUT/OmniCrawler-$APP_VERSION-macOS-Portable.dmg"
 # -srcfolder 指向父目录，使 dmg 卷内含 OmniCrawler/ 顶层文件夹（与 Windows zip /

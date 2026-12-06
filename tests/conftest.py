@@ -260,11 +260,11 @@ def pytest_sessionfinish(session, exitstatus) -> None:
             + "\n  生产侧的会话文件看门狗最多需要 30s 让它们退出；"
             "若长期存在说明看门狗没生效（见 tests/unit/runtime/test_worker_orphan_watchdog.py）。"
         )
-        if os.environ.get("OMNICRAWLER_STRICT_PROCESS_LEAK_CHECK") == "1":
-            import pytest as _pytest
-
-            _pytest.fail(message)
-        else:
-            print("\n[worker 孤儿] " + message)
-    except BaseException:  # noqa: BLE001 - 诊断钩子绝不允许影响整轮结论
+    except (OSError, RuntimeError, subprocess.SubprocessError):
         return
+
+    if os.environ.get("OMNICRAWLER_STRICT_PROCESS_LEAK_CHECK") == "1" and not exitstatus:
+        import pytest as _pytest
+
+        session.exitstatus = _pytest.ExitCode.TESTS_FAILED
+    print("\n[worker 孤儿] " + message)

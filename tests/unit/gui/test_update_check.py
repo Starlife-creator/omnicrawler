@@ -313,14 +313,15 @@ def test_apply_worker_forwards_the_mode_switches(qapp, monkeypatch) -> None:
         return {"status": "applied", "staged_version": "1.2.3"}, cmd_self_update.EXIT_OK
 
     monkeypatch.setattr(cmd_self_update, "apply", fake_apply)
-    worker = _ApplyWorker("https://mirror.example.org/updates", MODE_VERSIONS)
+    identity = ("1.3.0", "a" * 64)
+    worker = _ApplyWorker("https://mirror.example.org/updates", MODE_VERSIONS, expected_update=identity)
     captured: list[tuple[dict, int]] = []
     worker.finished_with.connect(lambda payload, code: captured.append((payload, code)))
 
     worker.run()   # 直接跑，不开事件循环（确定性）
 
     assert seen["app_feed_url"] == "https://mirror.example.org/updates"
-    assert seen["kwargs"] == {"full": True, "to_versions": True}, "装到 versions/ 必须带两个开关"
+    assert seen["kwargs"] == {"full": True, "to_versions": True, "expected_update": identity}, "装到 versions/ 必须带两个开关"
     assert captured == [({"status": "applied", "staged_version": "1.2.3"}, cmd_self_update.EXIT_OK)]
 
 
@@ -384,6 +385,7 @@ def test_update_dialog_uses_application_source(qapp, monkeypatch, tmp_path, acti
             "status": "update-available",
             "current_version": "1.2.7",
             "latest_version": "1.3.0",
+            "feed_sha256": "b" * 64,
             "options": {
                 "auto_apply": True,
                 "incremental": {"available": action == "incremental", "size": 1024},
@@ -395,9 +397,9 @@ def test_update_dialog_uses_application_source(qapp, monkeypatch, tmp_path, acti
         applied.append((app_feed_url, kwargs))
         return {"status": "applied", "staged_version": "1.3.0"}, 0
 
-    def fake_ignore(*, app_feed_url):
-        ignored.append(app_feed_url)
-        return {"status": "ignored"}, 0
+    def fake_ignore(version):
+        ignored.append(version)
+        return {"status": "ignored"}
 
     def choose(box):
         name = box.accessibleName()
@@ -420,7 +422,7 @@ def test_update_dialog_uses_application_source(qapp, monkeypatch, tmp_path, acti
 
     monkeypatch.setattr(cmd_self_update, "check", fake_check)
     monkeypatch.setattr(cmd_self_update, "apply", fake_apply)
-    monkeypatch.setattr(cmd_self_update, "ignore", fake_ignore)
+    monkeypatch.setattr(cmd_self_update, "ignore_checked_version", fake_ignore)
     monkeypatch.setattr(_CheckWorker, "start", _CheckWorker.run)
     monkeypatch.setattr(_ApplyWorker, "start", _ApplyWorker.run)
     monkeypatch.setattr(QMessageBox, "exec", choose)
@@ -431,11 +433,11 @@ def test_update_dialog_uses_application_source(qapp, monkeypatch, tmp_path, acti
         assert checked == [feed_url]
         if not switch_task:
             assert window._config_path is None
-        assert ignored == (checked if action == "ignore" else [])
+        assert ignored == (["1.3.0"] if action == "ignore" else [])
         assert (_("确认更新") in dialogs) == (action != "ignore")
         expected_apply = {
-            "incremental": [(checked[0], {})],
-            "full": [(checked[0], {"full": True})],
+            "incremental": [(checked[0], {"expected_update": ("1.3.0", "b" * 64)})],
+            "full": [(checked[0], {"full": True, "expected_update": ("1.3.0", "b" * 64)})],
         }
         assert applied == expected_apply.get(action, [])
     finally:

@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from omnicrawler.core.utils import excel_safe
+from omnicrawler.core.utils import excel_integer_needs_text, excel_safe
 
 from ._common import (
     LOGGER,
@@ -108,6 +108,7 @@ def _write_xlsx_iter(
     written = 0
     seen = 0
     truncated_cells = 0
+    text_integer_cells = 0
     try:
         with atomic_output(path, options) as tmp:
             for row in rows:
@@ -119,7 +120,9 @@ def _write_xlsx_iter(
                 values = []
                 for key in columns:
                     value = row.get(key, "")
-                    safe = excel_safe(value)
+                    if excel_integer_needs_text(value):
+                        text_integer_cells += 1
+                    safe = excel_safe(value, preserve_integer_precision=True)
                     if isinstance(value, str) and (len(value) > 32700 or len(safe) > 32700):
                         truncated_cells += 1
                     if isinstance(safe, str):
@@ -142,6 +145,8 @@ def _write_xlsx_iter(
         wb.close()
     if truncated_cells:
         warnings.append(f"XLSX 有 {truncated_cells} 个单元格超过应用字符上限，内容已截断")
+    if text_integer_cells:
+        warnings.append(f"XLSX: preserved {text_integer_cells} long integer cells as text")
     return {
         "rows": written, "columns": columns, "warnings": warnings, "sheet": "结构化记录",
         "omitted_records": seen - written, "truncated_cells": truncated_cells,

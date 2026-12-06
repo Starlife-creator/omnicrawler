@@ -85,7 +85,7 @@ jobs:
         shell: bash
         run: |
           UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/finalize-venv" uv sync --locked --no-dev --python python \
-            --extra html --extra pdf --extra browser --extra async-http
+            --extra html --extra pdf --extra browser --extra async-http --extra security
           "$RUNNER_TEMP/finalize-venv/bin/python" tools/releasing/generate_provenance.py --artifact-dir "$RUNNER_TEMP/artifacts" \
             --output "$RUNNER_TEMP/artifacts/omnicrawler-provenance.json"
 
@@ -283,7 +283,7 @@ jobs:
             echo "|---|---|---|"
             echo "| Windows 10/11（64 位） | [OmniCrawler-${TAG#v}-Windows-Portable.zip](${REL_BASE}/OmniCrawler-${TAG#v}-Windows-Portable.zip) | 约 500 MB |"
             echo "| Linux（x86_64） | [OmniCrawler-${TAG#v}-Linux-Portable.tar.xz](${REL_BASE}/OmniCrawler-${TAG#v}-Linux-Portable.tar.xz) | 约 430 MB |"
-            echo "| macOS（Apple Silicon / Intel） | [OmniCrawler-${TAG#v}-macOS-Portable.dmg](${REL_BASE}/OmniCrawler-${TAG#v}-macOS-Portable.dmg) | 约 850 MB |"
+            echo "| macOS（Apple Silicon / arm64） | [OmniCrawler-${TAG#v}-macOS-Portable.dmg](${REL_BASE}/OmniCrawler-${TAG#v}-macOS-Portable.dmg) | 约 850 MB |"
             echo
             echo "其余资产（\`SHA256SUMS.txt\`、\`omnicrawler-sbom-*.json\`、\`omnicrawler-provenance.json\`、"
             echo "\`SIGNING-STATUS.json\`、\`update-*.unsigned.json\`）**不是给普通用户下载的** ——"
@@ -458,7 +458,7 @@ jobs:
           #       上传到同一个 Release）。如果在这里判红，**每一次发布都会红**，
           #       包括签完之后的重跑 —— 那就是本仓库反复警告的「狼来了」。
           #
-          #       正确判据：查 **Release 上是否已有签名资产**。有 ⇒ 绿；没有 ⇒ 黄灯并把补签命令
+          #       正确判据：逐个对照 **Release 的预期资产名**，只报告存在性，不能证明签名有效。缺失则把补签命令
           #       写进 job summary（人一眼看到下一步该干什么）。
           shopt -s nullglob
           unsigned=("$DIR"/update-*.unsigned.json)
@@ -466,27 +466,33 @@ jobs:
             echo "::notice::本次构建未产出任何 update-*.unsigned.json，跳过签名状态检查"
             exit 0
           fi
-          # ★★ 2026-12-05（实测）：旧判据 test("^update-.*[^.]\\.json$") 只要求
-          #   ".json" 前一个字符不是点 —— 而 "unsigned.json" 的 "d" 满足它。
-          #   实测：只有 unsigned、0 份已签名时 signed_count 仍等于 total
-          #   ⇒ 打印「✓ 全部已签名」并 exit 0；而客户端 verify_feed_document() 缺 signature
-          #   一律 fail-closed 拒绝 ⇒ 用户永远检不到更新，维护者看到的却是绿色 job summary。
-          #
-          #   判据改成**排除 unsigned**，不再靠「名字形状」：
-          #   前缀与上面的 unsigned=("$DIR"/update-*.unsigned.json) 对齐（都只认 update- 家族），
-          #   于是 SIGNING-STATUS.json / SHA256SUMS.txt / *.zip / *.sig 都不在计数面内。
-          signed_count=$(gh release view "$TAG" --json assets --jq '[.assets[].name
-            | select(startswith("update-"))
-            | select(endswith(".json"))
-            | select(endswith(".unsigned.json") | not)] | length' 2>/dev/null || echo 0)
+          if ! release_assets=$(gh release view "$TAG" --json assets); then
+            echo "::warning::Unable to read release assets; update status not verified"
+            exit 0
+          fi
+          matched_count=$(printf '%s' "$release_assets" | python tools/releasing/update_asset_status.py "$DIR")
           total=${#unsigned[@]}
-          echo "清单数：$total；Release 上已签名：$signed_count"
-          if [ "$signed_count" -ge "$total" ]; then
-            echo "✓ 全部 $total 份自更新清单已签名（客户端可用）"
+          echo "Expected update manifests: $total; exact asset names found: $matched_count"
+          if [ "$matched_count" -eq "$total" ]; then
+            verified_dir=$(mktemp -d "$RUNNER_TEMP/verified-update-feeds.XXXXXX")
+            files=()
+            for unsigned_path in "${unsigned[@]}"; do
+              asset="$(basename "$unsigned_path" .unsigned.json).json"
+              files+=(--pattern "$asset")
+            done
+            if gh release download "$TAG" --dir "$verified_dir" "${files[@]}" &&
+               "$RUNNER_TEMP/finalize-venv/bin/python" tools/releasing/update_asset_status.py "$DIR" \
+                 --verify-downloaded "$verified_dir" --version "$TAG" \
+                 --public-key configs/update_trust.pub.pem; then
+              echo "### Platform update manifests verified" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Manifest assets are present, but verification did not pass"
+              echo "### Update manifest assets present (signatures not verified)" >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 0
           fi
           {
-            echo "### ⚠ 自更新不可用（已签名 $signed_count/$total）"
+            echo "### ⚠ 自更新不可用（已签名 $matched_count/$total）"
             echo
             echo "客户端对未签名清单 **fail-closed 拒绝**，此时「检查更新」对本版会失败。"
             echo "补签后无需重跑本工作流 —— 客户端直接从 Release 取新资产。"
@@ -501,7 +507,7 @@ jobs:
             echo "gh release upload ${TAG} <临时目录>/update-*.json --clobber"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::warning::$signed_count/$total 份自更新清单已签名 —— 尚未签名的那几份客户端会拒绝（补签命令已写入 job summary）"
+          echo "::warning::$matched_count/$total 份自更新清单已签名 —— 尚未签名的那几份客户端会拒绝（补签命令已写入 job summary）"
       - name: 缺席汇总告警（黄灯语义：成功但需知悉）
         if: github.event_name == 'push'
         shell: bash

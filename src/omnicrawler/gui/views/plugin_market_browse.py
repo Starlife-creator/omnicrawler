@@ -374,8 +374,8 @@ class MarketBrowseMixin(_Base):
         can_network = self._state == "ready"
         entry = self._entry_of(pid)
         block_reason = _install_block_reason(entry, catalog=self._catalog, plugin_id=pid) if entry else ""
-        self._install_btn.setEnabled(can_network and not installed and not block_reason)
-        self._install_btn.setText(_("重装") if installed else _("安装"))
+        self._install_btn.setEnabled(bool(entry) and can_network and not block_reason)
+        self._install_btn.setText(_("安装所选版本") if installed else _("安装"))
         self._install_btn.setToolTip(block_reason)
         self._uninstall_btn.setEnabled(installed)
         self._enable_btn.setEnabled(installed and not block_reason)

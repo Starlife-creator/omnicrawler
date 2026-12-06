@@ -28,6 +28,12 @@ class SourceReviewPipeline(Protocol):
     _handle_result: Callable[..., None]
 
 
+def archived_content_type(row: dict[str, Any]) -> str:
+    mime = str(row.get("content_type") or "application/octet-stream")
+    charset = row.get("charset")
+    return f"{mime}; charset={charset}" if charset else mime
+
+
 def reprocess_source(pipeline: SourceReviewPipeline, record_id: str, *, run_id: str | None,
                      choose_processor: Callable[[FetchResult], str]) -> dict[str, Any]:
     if not record_id.strip():
@@ -63,7 +69,7 @@ def reprocess_source(pipeline: SourceReviewPipeline, record_id: str, *, run_id: 
         raise ValueError("Archive hash mismatch")
     request = CrawlRequest(str(row["url"]), meta={"_fingerprint_override": fingerprint, "reprocessed": True, "review_candidates_only": True})
     result = FetchResult(request, str(latest[0]["final_url"]), int(row["status_code"]),
-                         {"content-type": str(row["content_type"] or "application/octet-stream")}, body, float(row["elapsed_seconds"] or 0))
+                         {"content-type": archived_content_type(row)}, body, float(row["elapsed_seconds"] or 0))
     if choose_processor(result) == "binary":
         raise ValueError("Record source cannot be re-extracted as structured records")
     before = pipeline.state.checkpoint(run_id, "reprocess_candidate", fingerprint)

@@ -133,7 +133,7 @@ class RecordsMixin:
         with self._lock, self.conn:
             latest = (
                 self.conn.execute(
-                    "SELECT content_sha256, content_type, size_bytes, etag, last_modified FROM responses "
+                    "SELECT content_sha256, content_type, charset, size_bytes, etag, last_modified FROM responses "
                     "WHERE final_url=? OR url=? ORDER BY id DESC LIMIT 1",
                     (result.final_url, result.request.url),
                 ).fetchone()
@@ -143,6 +143,7 @@ class RecordsMixin:
             not_modified = result.status == 304 or bool(result.meta.get("not_modified"))
             digest = latest["content_sha256"] if not_modified and latest else result.content_hash
             content_type = latest["content_type"] if not_modified and latest else result.content_type
+            charset = latest["charset"] if not_modified and latest else result.charset
             size_bytes = int(latest["size_bytes"]) if not_modified and latest else len(result.body)
             etag = result.headers.get("etag") or (latest["etag"] if not_modified and latest else None)
             last_modified = result.headers.get("last-modified") or (
@@ -153,13 +154,13 @@ class RecordsMixin:
                 """
                 INSERT INTO responses(
                     run_id, request_fingerprint, url, final_url, status_code, content_type,
-                    size_bytes, content_sha256, raw_path, etag, last_modified,
+                    charset, size_bytes, content_sha256, raw_path, etag, last_modified,
                     changed, elapsed_seconds, fetched_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     run_id, result.request.fingerprint, result.request.url, result.final_url,
-                    result.status, content_type, size_bytes, digest,
+                    result.status, content_type, charset, size_bytes, digest,
                     raw_path, etag, last_modified,
                     int(changed), result.elapsed_seconds, now,
                 ),

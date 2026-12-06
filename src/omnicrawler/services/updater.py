@@ -244,7 +244,8 @@ class UpgradeManager:
                 target_root=target_root,
             )
         with zipfile.ZipFile(archive_path) as archive:
-            digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+            with archive_path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if digest != expected_sha256:
                 raise ValueError(
                     f"整包 sha256 与已签名清单不一致（期望 {expected_sha256}，实际 {digest}）"
@@ -303,7 +304,8 @@ class UpgradeManager:
         ★ 与 zip 分支**逐条同源**：先核整包哈希（不符则一个文件都不写）、
         同一套成员校验、同样的"用户所有区域保留"、同样的改名让位与回滚。
         """
-        digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        with archive_path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if digest != expected_sha256:
             raise ValueError(
                 f"整包 sha256 与已签名清单不一致（期望 {expected_sha256}，实际 {digest}）"
@@ -451,7 +453,7 @@ class UpgradeManager:
         pointed = self.current_pointed_version()
         stale: list[tuple[Path, int]] = []
         for package in sorted(versions.iterdir()):
-            if not package.is_dir():
+            if package.is_symlink() or not package.is_dir() or package.resolve() == self.app_root.resolve():
                 continue
             if pointed and package.name == pointed:
                 continue

@@ -401,6 +401,7 @@ if (Test-Path -LiteralPath $runtimeStateDir) {
 
 # $appVersion was already resolved at script startup — reuse it.
 New-Item -ItemType Directory -Path $releaseOutput -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $releaseRoot 'SBOM.json') -Destination (Join-Path $releaseOutput 'omnicrawler-sbom-windows.cdx.json') -ErrorAction Stop
 # ★ 2026-12-04：Full 已删，只剩一个 edition ⇒ 文件名不再带 `-Standard`。
 $releaseArchive = Join-Path $releaseOutput "OmniCrawler-$appVersion-Windows-Portable.zip"
 & $builderPython (Join-Path $projectRoot 'tools\builders\create_zip.py') $releaseRoot $releaseArchive --root-name 'OmniCrawler'

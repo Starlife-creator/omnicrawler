@@ -10,35 +10,42 @@
 from omnicrawler import sdk
 
 # 1. 校验并编译执行计划
-report = sdk.validate("configs/my_site.yaml")
-plan = sdk.compile("configs/my_site.yaml")
+report = sdk.validate(config_path)
+if not report["ok"]:
+    raise ValueError(report["errors"])
+plan = sdk.compile(config_path)
 print(plan)
 
 # 2. 运行采集任务
-result = sdk.run("configs/my_site.yaml")
+result = sdk.run(config_path)
 print(f"采集完成: {result['status']}, 记录数: {result.get('records', 0)}")
 
 # 3. 查询运行状态与数据统计
-status = sdk.query("configs/my_site.yaml")
-print(f"最新运行: {status['run']}")
-print(f"统计: {status['totals']}")
+status = sdk.query(config_path)
+run = status["run"]
+if run.get("status") == "not_started":
+    print("任务尚未运行")
+else:
+    print(f"最新运行: {run['latest_run']}")
+    print(f"统计: {run['totals']}")
 ```
 
 ## 从 TaskSpec 直接构建
 
 ```python
-from omnicrawler.sdk import TaskSpec, TaskIR, compile_task_plan
+from omnicrawler.sdk import TaskSpec, TaskIR
+from omnicrawler.pipeline_ops.plan_compiler import compile_task_plan
 
-# 从 YAML 加载 TaskSpec
-spec = TaskSpec.from_yaml("configs/my_site.yaml")
+# 根据结构化输入创建 TaskSpec
+spec = TaskSpec.from_mapping({"name": "示例任务", "seeds": ["https://example.org/"]})
 
 # 编译为 TaskIR（中间表示）
 ir = TaskIR.from_task_spec(spec)
-print(f"采集目标: {ir.goal}")
+print(f"数据入口: {ir.source['seeds']}")
 
 # 编译为可执行计划
 plan = compile_task_plan(ir)
-print(f"资源上限: {plan.resource_bounds}")
+print(f"资源估计: {plan.estimates}")
 ```
 
 ## 插件协议扩展
@@ -81,8 +88,8 @@ def handle(operation, payload):
 
 | 函数 | 稳定性 | 说明 |
 |---|---|---|
-| `validate(path)` | stable | 校验配置文件 |
-| `compile(path)` | stable | 编译执行计划 |
+| `validate(path)` | stable | 返回 `ok`、`errors`、`warnings` 和 `plan_hash` |
+| `compile(path)` | stable | 返回计划映射，含 `ir`、`estimates`、`conflicts` 和 `plan_hash` |
 | `run(path, resume=False)` | preview | 运行或恢复采集 |
 | `query(path)` | preview | 查询运行状态与统计 |
 
@@ -90,16 +97,17 @@ def handle(operation, payload):
 
 ```python
 from omnicrawler.sdk.data import DatasetReader
+from itertools import islice
 
-reader = DatasetReader("work/my_project/state.sqlite3")
-records = reader.read_records(limit=50)
+reader = DatasetReader(workspace)
+records = islice(reader.records(), 50)
 for rec in records:
-    print(rec.record_type, rec.source_url)
+    print(rec)
 
 # 查询附件清单
-attachments = reader.read_attachments()
+attachments = (artifact for artifact in reader.artifacts() if artifact.kind == "attachment")
 for att in attachments:
-    print(f"  附件: {att.local_path} ({att.size_bytes} bytes)")
+    print(f"  附件: {att.path} ({att.size_bytes} bytes)")
 ```
 
 ## 稳定性保证

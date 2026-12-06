@@ -209,9 +209,15 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._init_window_frame()
         self._init_core_state()
+        # Choose the data location before any project-scoped controller is built.
+        self._env_checker.ensure_data_mode_choice()
+        self._settings = AppSettings.instance()
+        self._dnd_mode = self._settings.dnd_enabled
         self._init_project_context()
         self._init_runtime_state()
         self._init_ui_and_signals()
+        # UI construction normalizes a fresh document before any user edit.
+        self._config_delegate.mark_document_clean()
 
     def _init_window_frame(self) -> None:
         """窗口外壳：对象名、初始运行状态、标题与尺寸。"""
@@ -339,9 +345,6 @@ class MainWindow(QMainWindow):
         """构建界面（菜单/工具栏/状态栏/中央区域/托盘）并连接全局信号。"""
         # ---- 构建 UI ----
         self._theme_manager.refresh_accessibility()
-        self._env_checker.ensure_data_mode_choice()
-        # F53：数据模式弹窗可能重置设置单例（settings.ini 换目录），重新绑定当前实例
-        self._settings = AppSettings.instance()
         self._menu_builder.setup()
         self._toolbar_manager.setup()
         self._chrome.setup_status_bar()
@@ -739,21 +742,26 @@ class MainWindow(QMainWindow):
 
         open_task_tools(self, initial_action="onboarding")
 
-    def _create_starter(self) -> None:
+    def _create_starter(self) -> bool:
         from ..services.getting_started import create_starter
 
+        if not self._config_delegate.confirm_unsaved_changes():
+            return False
         try:
             path = create_starter(self._project_root / "demos" / "getting-started")
-            self._config = load_yaml(path)
-            self._config_path = path
+            self._config_delegate.activate_document(load_yaml(path), path)
             self._config_label.setText(str(path))
             self._refresh_canvas()
             navigation_host.goto_nav(self, NavKey.WORKSPACE)
             self._set_status(_("离线入门任务已创建：先查看字段并试跑，通过后运行，再到结果页核对导出。"))
         except (OSError, ValueError) as exc:
             self._error_helper.show_error_dialog(exc, _("创建入门任务"))
+            return False
+        return True
 
     def _create_offline_demo(self) -> None:
+        if not self._config_delegate.confirm_unsaved_changes():
+            return
         # ★ B1-2① 附带修：create_demo_workspace 硬依赖 reportlab + pypdfium2（实测屏蔽后
         #   ImportError），而这次调用原先**在 try 之外** —— 未装 pdf-write/pdf extra 时
         #   点「5 分钟演示」得到的是未捕获异常而不是提示。
@@ -768,8 +776,7 @@ class MainWindow(QMainWindow):
             )
             return
         try:
-            self._config = load_yaml(demo.config)
-            self._config_path = demo.config
+            self._config_delegate.activate_document(load_yaml(demo.config), demo.config)
             self._config_label.setText(str(demo.config))
             self._refresh_canvas()
             navigation_host.goto_nav(self, NavKey.WORKSPACE)
@@ -842,8 +849,7 @@ class MainWindow(QMainWindow):
 
     def _request_trial_run(self) -> None:
         """画布「先试跑 N 页」：先持久化配置，再用画布设定的页数试跑。"""
-        self._config_delegate.save_config()
-        if not self._config_path:
+        if not self._config_delegate.save_config() or not self._config_path:
             return
         self._start_sample_run(self._task_canvas.trial_pages())
 
@@ -1267,13 +1273,15 @@ class MainWindow(QMainWindow):
                 self._config_delegate.save_config_as()
             if not self._config_path:
                 return None
-            self._config_delegate.save_config()
+            if not self._config_delegate.save_config():
+                return None
             return self._config_path
 
         dialog = ScheduleManagerDialog(
             self,
             database=self._project_root / "work" / "schedules.sqlite3",
             resolve_current_config=_resolve_current_config,
+            project_root=self._project_root,
         )
         dialog.exec()
 
@@ -1366,16 +1374,8 @@ class MainWindow(QMainWindow):
     # ================================================================
 
     def _load_history_config(self, config_path: str) -> None:
-        try:
-            self._config = load_yaml(Path(config_path))
-            self._config_path = Path(config_path)
-            self._config_label.setText(self._config_path.name)
-            self._refresh_canvas()
-            self._install_plugin_ui(notify=True)
+        if self._config_delegate._open_recent(config_path):
             navigation_host.goto_nav(self, NavKey.WORKSPACE)
-            ToastManager.instance().success(_("历史配置已加载"))
-        except Exception as e:
-            QMessageBox.critical(self, _("加载失败"), str(e))
 
     def _load_history_results(self, workspace: str) -> None:
         # A14：workspace 可能含 ~ 等用户目录标记，需 expanduser 后判断绝对路径
@@ -1437,8 +1437,9 @@ class MainWindow(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             config = self._autosave.load_draft(Path(draft_path))
             if config:
-                self._config = config
-                self._config_path = None
+                if not self._config_delegate.confirm_unsaved_changes():
+                    return
+                self._config_delegate.activate_document(config, None, clean=False)
                 self._config_label.setText(_("已恢复的草稿"))
                 self._refresh_canvas()
                 self._install_plugin_ui(notify=True)
@@ -1522,6 +1523,9 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         # 关闭清理序列整块下沉到 `gui/shutdown_coordinator.py`（顺序即契约）。
+        if not self._config_delegate.confirm_unsaved_changes():
+            event.ignore()
+            return
         shutdown_coordinator.teardown(self)
         event.accept()
 
@@ -1558,14 +1562,7 @@ class MainWindow(QMainWindow):
             path = Path(url.toLocalFile())
             suffix = path.suffix.lower()
             if suffix in (".yaml", ".yml"):
-                try:
-                    self._config = load_yaml(path)
-                    self._config_path = path
-                    self._config_label.setText(path.name)
-                    self._refresh_canvas()
-                    ToastManager.instance().success(_("配置已加载: {0}").format(path.name))
-                except Exception as e:
-                    QMessageBox.critical(self, _("加载失败"), str(e))
+                self._config_delegate._open_recent(str(path))
             elif suffix == ".csv":
                 self._result_table.load_csv(path)
                 self._chart_view.load_csv(path)

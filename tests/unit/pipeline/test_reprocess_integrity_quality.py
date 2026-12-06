@@ -91,3 +91,29 @@ def test_review_candidate_has_contract_quality_and_acceptance_cannot_hide_it(tmp
         updated = service.resolve(record_id, snapshot["token"], candidate_index=0, reason="Mapping confirmed; value still requires correction")
         assert updated["evidence"]["_quality"]["review_required"]
         assert pipeline.state.review_queue(run)
+
+def test_euc_jp_archive_replays_with_original_charset(tmp_path):
+    path = tmp_path / "labels.yaml"
+    path.write_text(
+        "project: {name: encoded-archive, workspace: work}\n"
+        "source: {kind: static_html, seeds: [https://example.org/]}\n"
+        "extract: {mode: html, enrich: false, fields: {label: {selector: b}}}\n",
+        encoding="utf-8",
+    )
+    expected = "売上：東京都"
+    with Pipeline(load_config(path)) as pipeline:
+        run = pipeline.state.start_run("labels", str(path))
+        request = CrawlRequest("https://example.org/")
+        archive = pipeline.workspace / "source.html"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        raw = f"<b>{expected}</b>".encode("euc-jp")
+        archive.write_bytes(raw)
+        pipeline.state.save_response(
+            run, FetchResult(request, request.url, 200, {"content-type": "text/html; charset=euc-jp"}, raw, 0),
+            str(archive),
+        )
+        pipeline.state.save_records(run, request, [ExtractedRecord(request.url, "item", {"label": "before"})])
+        summary = pipeline.reprocess_records(run)
+        assert summary["status"] == "succeeded", summary
+        row = pipeline.state.rows("SELECT data_json FROM records WHERE run_id=?", (run,))[0]
+        assert json.loads(row["data_json"])["label"] == expected

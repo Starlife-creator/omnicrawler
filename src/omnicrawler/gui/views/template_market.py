@@ -175,6 +175,7 @@ class _TemplateInstallWorker(BackgroundWorker):
         trust_source: str,
         egress: Any,
         parent: QWidget | None = None,
+        *, expected_entry_sha256: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._template_id = template_id
@@ -182,6 +183,7 @@ class _TemplateInstallWorker(BackgroundWorker):
         self._dest_root = dest_root
         self._trust_source = trust_source
         self._egress = egress
+        self._expected_entry_sha256 = expected_entry_sha256
 
     def work(self) -> str:
         download_template_and_verify(
@@ -189,7 +191,7 @@ class _TemplateInstallWorker(BackgroundWorker):
             self._catalog_url,
             self._dest_root,
             self._trust_source,
-            egress=self._egress,
+            egress=self._egress, expected_entry_sha256=self._expected_entry_sha256,
         )
         return self._template_id
 
@@ -409,7 +411,9 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._catalog = catalog
         self._state = "ready"
         self._status_indicator.state = "finished"
-        self._status_label.setText(_("已连接"))
+        from .market_aggregation import catalog_connectivity, catalog_connectivity_label
+
+        self._status_label.setText(catalog_connectivity_label(catalog_connectivity(catalog)))
         self._refresh_btn.setEnabled(True)
         self._populate_list()
 
@@ -516,10 +520,25 @@ class TemplateMarketView(WorkerOwnedWidget):
         if not tid or self._state != "ready":
             ToastManager.instance().warning(_("请先联网刷新并选择模板"))
             return
+        from .market_aggregation import selected_install_source
+
+        entry = self._entry_of(tid)
+        if entry is None:
+            ToastManager.instance().warning(_("目录中找不到所选模板"))
+            return
+        try:
+            source, trust, identity = selected_install_source(
+                self._catalog or {}, entry, _configured_sources(self._app_config),
+                self._catalog_url, self._trust_source,
+            )
+        except ValueError as exc:
+            ToastManager.instance().warning(str(exc))
+            return
         self._install_btn.setEnabled(False)
         self._footer.setText(_(f"正在下载并校验 {tid} ..."))
         self._install_worker = _TemplateInstallWorker(
-            tid, self._catalog_url, self._dest_root, self._trust_source, self._egress, parent=self
+            tid, source, self._dest_root, trust, self._egress, parent=self,
+            expected_entry_sha256=identity,
         )
         self._install_worker.succeeded.connect(self._on_installed)
         self._install_worker.failed.connect(self._on_install_error)
@@ -555,10 +574,17 @@ class TemplateMarketView(WorkerOwnedWidget):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        import shutil
+        from ..core.local_installation import remove_installed_tree
 
-        shutil.rmtree(self._dest_root / tid, ignore_errors=True)
+        try:
+            pending = remove_installed_tree(self._dest_root, self._dest_root / tid)
+        except (OSError, ValueError) as exc:
+            ToastManager.instance().error(_("卸载失败：{0}").format(exc))
+            self._update_action_buttons()
+            return
         ToastManager.instance().success(_(f"已卸载：{tid}"))
+        if pending:
+            ToastManager.instance().warning(_("已卸载；隔离文件有待清理：{0}").format(pending))
         self._populate_list()
         self._update_action_buttons()
 
@@ -589,7 +615,7 @@ class TemplateMarketView(WorkerOwnedWidget):
         tid = self._selected_id
         installed = self._is_installed(tid) if tid else False
         can_network = self._state == "ready"
-        self._install_btn.setEnabled(bool(tid) and can_network and not installed)
-        self._install_btn.setText(_("重装") if installed else _("安装"))
+        self._install_btn.setEnabled(bool(tid and self._entry_of(tid)) and can_network)
+        self._install_btn.setText(_("安装所选版本") if installed else _("安装"))
         self._uninstall_btn.setEnabled(installed)
         self._verify_btn.setEnabled(installed)

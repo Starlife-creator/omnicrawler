@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import time
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any
 
 from ..core.archive_security import (
     DEFAULT_ZIP_READ_LIMITS,
+    UnsafePackageError,
     copy_zip_member,
     read_zip_member,
     validate_zip_archive,
@@ -28,6 +30,15 @@ from ..state import StateStore
 from .research_package import create_research_package
 
 WORKSPACE_FORMAT = 1
+
+
+def _workspace_compression(sample: bytes) -> int:
+    # Repetitive but legitimate workspace data must not become a package
+    # rejected by the importer's compression budget. Preflight still verifies
+    # the final archive, since a bounded sample cannot predict every member.
+    if len(sample) >= 16 * 1024 and len(sample) > len(zlib.compress(sample)) * (DEFAULT_ZIP_READ_LIMITS.max_compression_ratio / 2):
+        return zipfile.ZIP_STORED
+    return zipfile.ZIP_DEFLATED
 WORKSPACE_DIRECTORIES = (
     "config_versions", "raw", "attachments", "rules", "review", "logs", "output",
     "snapshots", "temp", "components",
@@ -104,6 +115,15 @@ class WorkspaceManager:
         staged = Path(temporary)
         try:
             result = self._write_full_package(staged, exclude=target, include_outputs=include_outputs)
+            metadata_names = ("omnicrawler-package.json", "project/config.yaml", "project/workspace.json")
+            try:
+                with zipfile.ZipFile(staged) as archive:
+                    members = validate_zip_archive(archive, required=metadata_names, limits=DEFAULT_ZIP_READ_LIMITS)
+                    if any(members[name].file_size > DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes
+                           for name in metadata_names):
+                        raise UnsafePackageError("workspace metadata exceeds import size limit")
+            except UnsafePackageError as exc:
+                raise ValueError(f"Workspace archive is not restorable within import limits: {exc}") from exc
             os.replace(staged, target)
             return {**result, "created": str(target)}
         finally:
@@ -137,17 +157,23 @@ class WorkspaceManager:
                 def _add_bytes(name: str, payload: bytes) -> None:
                     nonlocal file_count
                     hashes[name] = hashlib.sha256(payload).hexdigest()
-                    archive.writestr(name, payload)
+                    archive.writestr(name, payload, compress_type=_workspace_compression(payload))
                     file_count += 1
 
                 def _add_file(name: str, path: Path) -> None:
                     # S2.5.17：流式写出，多 GB 文件不整读内存
                     nonlocal file_count
                     digest = hashlib.sha256()
-                    with archive.open(name, "w", force_zip64=True) as member, path.open("rb") as source:
-                        while chunk := source.read(1 << 20):
-                            digest.update(chunk)
-                            member.write(chunk)
+                    with path.open("rb") as source:
+                        sample = source.read(128 * 1024)
+                        info = zipfile.ZipInfo(name)
+                        info.compress_type = _workspace_compression(sample)
+                        with archive.open(info, "w", force_zip64=True) as member:
+                            digest.update(sample)
+                            member.write(sample)
+                            while chunk := source.read(1 << 20):
+                                digest.update(chunk)
+                                member.write(chunk)
                     hashes[name] = digest.hexdigest()
                     file_count += 1
 
@@ -174,9 +200,9 @@ class WorkspaceManager:
                     "project_root_origin": str(self.config.root),
                     "exports_included": include_outputs,
                 }
+                payload = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
                 archive.writestr(
-                    "omnicrawler-package.json",
-                    json.dumps(manifest, ensure_ascii=False, indent=2),
+                    "omnicrawler-package.json", payload, compress_type=_workspace_compression(payload),
                 )
         return {"created": str(target), "kind": "full", "files": file_count, "sha256": _sha256(target)}
 
@@ -247,7 +273,7 @@ class WorkspaceManager:
                                          maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes)
                 staged_config = stage / "config.yaml"
                 staged_config.write_bytes(config)
-                load_config(staged_config)
+                load_config(self.config.path, yaml_text=config.decode("utf-8"))
                 database: Path | None = None
                 if "state.sqlite3" in members:
                     database = stage / "state.sqlite3"

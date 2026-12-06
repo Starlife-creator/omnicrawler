@@ -1330,3 +1330,44 @@ def test_check_signature_failure_does_not_suggest_network_troubleshooting(tmp_pa
 
     assert code == cmd_self_update.EXIT_FAILED, payload
     assert "可以这样做" not in payload["detail"], "验签失败不该给网络排查指引"
+
+def test_second_versioned_update_keeps_previous_version_and_cleanup_plan(tmp_path, monkeypatch):
+    private, public = _keypair()
+    app = tmp_path / "app"
+    app.mkdir()
+
+    def feed_for(version):
+        feed = tmp_path / version
+        package = _write_portable_zip(
+            feed / f"OmniCrawler-{version}-Windows-Portable.zip",
+            files={"OmniCrawler.exe": version.encode(), "data.bin": version.encode()},
+        )
+        _write_full_feed(feed, private, version=version, asset_path=package, platform_key="windows-standard")
+        return _write_config(tmp_path, feed=feed, public=public)
+
+    first = feed_for("98.0.0")
+    payload, code = cmd_self_update.apply(
+        config_path=str(first), app_root=app, platform="windows", full=True, to_versions=True,
+    )
+    assert code == cmd_self_update.EXIT_OK, payload
+    previous = app / "versions" / "98.0.0"
+    previous_files = {path.relative_to(previous): path.read_bytes()
+                      for path in previous.rglob("*") if path.is_file()}
+
+    monkeypatch.setattr(cmd_self_update, "application_dir", lambda: previous)
+    monkeypatch.setattr(cmd_self_update, "install_root", lambda: app)
+    second = feed_for("99.0.0")
+    payload, code = cmd_self_update.apply(
+        config_path=str(second), platform="windows", full=True, to_versions=True,
+    )
+    assert code == cmd_self_update.EXIT_OK, payload
+    assert (app / "versions" / "current.txt").read_text(encoding="utf-8").strip() == "99.0.0"
+    assert (app / "versions" / "99.0.0" / "OmniCrawler.exe").read_bytes() == b"99.0.0"
+    assert {path.relative_to(previous): path.read_bytes()
+            for path in previous.rglob("*") if path.is_file()} == previous_files
+
+    monkeypatch.setattr(cmd_self_update, "application_dir", lambda: app / "versions" / "99.0.0")
+    plan, code = cmd_self_update.cleanup()
+    assert code == cmd_self_update.EXIT_OK
+    assert [Path(row["path"]).as_posix() for row in plan["stale_version_dirs"]] == ["versions/98.0.0"]
+    assert (previous / "OmniCrawler.exe").read_bytes() == b"98.0.0"

@@ -327,10 +327,15 @@ def parse_key_values(items: list[str], separator: str) -> dict[str, str]:
 
 
 def json_text(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str, allow_nan=False)
 
 
-def excel_safe(value: Any, max_length: int = 32700) -> Any:
+def excel_integer_needs_text(value: Any) -> bool:
+    # Excel guarantees only 15 significant decimal digits for numeric cells.
+    return isinstance(value, int) and not isinstance(value, bool) and abs(value) >= 10**15
+
+
+def excel_safe(value: Any, max_length: int = 32700, *, preserve_integer_precision: bool = False) -> Any:
     """Excel/CSV 单元格安全化（S4.4 ③：pdfx.safe_cell 统一委托此处）。
 
     - 截断超长字符串（Excel 单格上限 32767）
@@ -338,6 +343,8 @@ def excel_safe(value: Any, max_length: int = 32700) -> Any:
     """
     if value is None:
         return ""
+    if preserve_integer_precision and excel_integer_needs_text(value):
+        return str(value)
     if not isinstance(value, str):
         return value
     value = value[:max_length]

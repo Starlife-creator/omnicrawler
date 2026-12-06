@@ -56,7 +56,7 @@ def _create_yaml_handler() -> ruamel.yaml.YAML:
     return yaml
 
 
-def to_yaml(config: CrawlConfig) -> str:
+def to_yaml(config: CrawlConfig, *, include_generated_header: bool = True) -> str:
     """将 CrawlConfig 序列化为 YAML 字符串。
 
     Args:
@@ -245,6 +245,8 @@ def to_yaml(config: CrawlConfig) -> str:
     yaml_str = stream.getvalue()
 
     # 添加头部注释
+    if not include_generated_header:
+        return yaml_str
     header = (
         f"# OmniCrawler GUI v{GUI_VERSION} - "
         + _(f"生成于 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")

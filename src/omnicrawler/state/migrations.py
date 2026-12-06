@@ -51,6 +51,10 @@ def initialize_schema(conn: sqlite3.Connection, path: Path, schema: str) -> None
         if version > SCHEMA_VERSION:
             raise RuntimeError("状态库已由更新版本升级；请升级程序")
         if version == SCHEMA_VERSION:
+            # Optional response metadata is additive. Older v2 clients omit this
+            # column on insert and continue to read the same MIME field.
+            if not any(row[1] == "charset" for row in conn.execute("PRAGMA table_info(responses)")):
+                conn.execute("ALTER TABLE responses ADD COLUMN charset TEXT")
             conn.commit()
             return
         backup = _backup(conn, path, version)
@@ -65,7 +69,7 @@ def initialize_schema(conn: sqlite3.Connection, path: Path, schema: str) -> None
         if statement.strip():
             raise ValueError("状态库迁移 SQL 不完整")
         for table, columns in {
-            "responses": {"etag": "TEXT", "last_modified": "TEXT"},
+            "responses": {"etag": "TEXT", "last_modified": "TEXT", "charset": "TEXT"},
             "semantic_changes": {"baseline": "INTEGER NOT NULL DEFAULT 0"},
             "frontier": {"claimed_at": "TEXT", "worker": "TEXT"},
             "audit_events": {"chain_seq": "INTEGER", "prev_hash": "TEXT", "record_hash": "TEXT"},

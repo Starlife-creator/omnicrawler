@@ -20,6 +20,7 @@ import math
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -27,8 +28,9 @@ from .._version import __version__
 from ..core.config import AppConfig, load_config
 from ..core.config_defaults import DEFAULTS
 from ..core.runtime_paths import VERSIONS_DIRNAME, application_dir, install_root, portable_data_root
-from ..core.utils import deep_merge, user_agent
-from ..plugins.market_client import fetch_resource
+from ..core.utils import atomic_write_text, deep_merge, user_agent
+from ..core.versions import is_newer, version_key
+from ..plugins.market_client import fetch_resource, open_resource
 from ..services.update_feed import (
     DEFAULT_EDITION,
     DEFAULT_FEED_URL,
@@ -231,6 +233,29 @@ def _fetch(base: str, relative: str, config: AppConfig) -> bytes:
     return fetch_resource(base, relative, egress=egress)
 
 
+def _download_asset(
+    base: str, name: str, config: AppConfig, destination: Path, *, sha256: str, size: int,
+) -> None:
+    from ..security.egress import EgressBroker
+
+    digest = hashlib.sha256()
+    received = 0
+    egress = EgressBroker(config) if _is_remote(base) else None
+    with open_resource(base, name, egress=egress) as source, destination.open("xb") as output:
+        while chunk := source.read(1024 * 1024):
+            received += len(chunk)
+            if size and received > size:
+                raise _ApplyHardFailError("下载包超过已签名清单声明的大小")
+            digest.update(chunk)
+            output.write(chunk)
+    if digest.hexdigest() != sha256:
+        raise _ApplyHardFailError(
+            f"下载包 sha256 与更新源不一致（期望 {sha256}，实际 {digest.hexdigest()}）——已拒绝应用"
+        )
+    if size and received != size:
+        raise _ApplyHardFailError("下载包大小与已签名清单不一致")
+
+
 def _disabled_payload(reason: str) -> dict[str, Any]:
     return {
         "status": "disabled",
@@ -311,6 +336,7 @@ def check(
         "latest_version": result.latest_version,
         "feed_base": base,
         "feed_document": feed_name,
+        "feed_sha256": hashlib.sha256(raw_feed).hexdigest(),
     }
 
     # ★ 选项与体积（有更新时**总是**给出；增量是否可用取决于"有逐文件清单 ∧ 有对应变更包"）。
@@ -423,7 +449,7 @@ def _write_current_pointer(root: Path, version: str) -> Path:
     """写布局 B 的版本指针。**只新增、不移动**：应用根里那份原样保留＝天然回退。"""
     pointer = root / CURRENT_POINTER
     pointer.parent.mkdir(parents=True, exist_ok=True)
-    pointer.write_text(f"{version.strip()}\n", encoding="utf-8")
+    atomic_write_text(pointer, f"{version.strip()}\n")
     return pointer
 
 
@@ -521,7 +547,15 @@ def get_ignored_version(root: Path) -> str:
 def set_ignored_version(root: Path, version: str) -> None:
     path = _ignored_version_file(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"{version.strip()}\n", encoding="utf-8")
+    atomic_write_text(path, f"{version.strip()}\n")
+
+
+def ignore_checked_version(version: str) -> dict[str, Any]:
+    """Record the version already verified and shown by the desktop updater."""
+    if not version_key(version) or not is_newer(version, __version__):
+        raise UpdateFeedError("忽略的版本不是可用更新，请重新检查")
+    set_ignored_version(application_dir(), version)
+    return {"status": "ignored", "detail": f"已忽略版本 {version} 的更新"}
 
 
 def clear_ignored_version(root: Path) -> bool:
@@ -604,9 +638,10 @@ def cleanup(
     stale_dirs = manager.stale_version_dirs()
     plan: dict[str, Any] = {
         "app_root": str(root),
+        "install_root": str(manager.install_root),
         "pending_cleanup": pending_plan,
         "stale_version_dirs": [
-            {"path": str(package.relative_to(root)), "size": size}
+            {"path": str(package.relative_to(manager.install_root)), "size": size}
             for package, size in stale_dirs
         ],
         "freeable_bytes": sum(size for _package, size in stale_dirs),
@@ -650,6 +685,7 @@ def apply(
     force_full: bool = False,
     full: bool = False,
     to_versions: bool = False,
+    expected_update: tuple[str, str] | None = None,
 ) -> tuple[dict[str, Any], int]:
     """``self-update apply``：落地更新（**优先只下变化的那部分**）。
 
@@ -678,6 +714,8 @@ def apply(
         root, trusted_public_key=key, install_root=_layout_root(app_root=app_root, root=root)
     )
     local_package = Path(package).expanduser() if package else None
+    if local_package is not None and expected_update is not None:
+        return {"status": "failed", "detail": "在线更新确认不能用于离线包"}, EXIT_FAILED
 
     feed: Any = None
     asset: Any = None
@@ -693,6 +731,12 @@ def apply(
             raw_feed, feed_name = _fetch_feed(base, target_platform, target_edition, config)
             feed = verify_feed_document(raw_feed, trusted_public_key=key)
             _require_matching_target(feed, target_platform, target_edition)
+            if expected_update is not None and expected_update != (
+                feed.version, hashlib.sha256(raw_feed).hexdigest(),
+            ):
+                raise UpdateFeedError("更新清单已变化，请重新检查并确认")
+            if not is_newer(feed.version, __version__):
+                raise UpdateFeedError("在线更新需要更新的版本，回退请显式选择已签名的离线包")
         except Exception as exc:
             return {
                 "status": "failed",
@@ -811,20 +855,17 @@ def apply(
 
         抽成函数是为了让"增量包覆盖不到本机状态"时能**原地降级重试**（见下面的自愈分支）。
         """
-        raw = _fetch(fetch_base, target_name, config)
-        actual = hashlib.sha256(raw).hexdigest()
-        if actual != expected_sha:
-            raise _ApplyHardFailError(
-                f"下载包 sha256 与更新源不一致（期望 {expected_sha}，实际 {actual}）——已拒绝应用"
-            )
         archive_path = incoming / Path(target_name).name
-        archive_path.write_bytes(raw)
+        _download_asset(
+            fetch_base, target_name, config, archive_path, sha256=expected_sha, size=asset.size if asset else 0,
+        )
         version = feed.version if feed is not None else ""
         if to_versions:
             # 可选：装到 <安装根>/versions/<新版>/，就地那份**原样不动**＝天然回退。
             # ★ 目录与指针都放**安装根**（不是运行目录）：版本化布局下运行目录是
             #   `<安装根>/versions/<v>/`，照旧写就会套出 `<v>/versions/<新版>/`（实测可复现）。
             versions_root = manager.install_root / VERSIONS_DIRNAME / version
+            versions_root.mkdir(parents=True, exist_ok=False)
             result = manager.apply_archive(
                 archive_path,
                 strip_root=PORTABLE_ZIP_ROOT,
@@ -832,7 +873,8 @@ def apply(
                 dest_root=versions_root,
             )
             _write_current_pointer(manager.install_root, version)
-            plan["retired_entries"] = _retire_inplace_entries(root, platform=target_platform)
+            if root.resolve() == manager.install_root.resolve():
+                plan["retired_entries"] = _retire_inplace_entries(root, platform=target_platform)
             plan["versions_root"] = str(versions_root)
         else:
             # 全量·就地替换：只占一份（--full 显式选择，或本机不在增量基线内的兜底）
@@ -847,22 +889,20 @@ def apply(
         return plan, EXIT_OK
 
     # ★ "下次启动清理"的落点：先把上次挂账的残留收掉（幂等、尽力而为、不阻塞本次更新）
-    cleanup = manager.run_pending_cleanup()
-    incoming = root / ".updates" / "incoming"
-    incoming.mkdir(parents=True, exist_ok=True)
+    cleaned_previous_pending = 0 if to_versions else manager.run_pending_cleanup()["removed"]
+    incoming_root = (manager.install_root if to_versions else root) / ".updates" / "incoming"
+    incoming_root.mkdir(parents=True, exist_ok=True)
+    download_dir = TemporaryDirectory(dir=incoming_root, ignore_cleanup_errors=True)
+    incoming = Path(download_dir.name)
     deleted_removed = 0
     failed_removed: list[str] = []
     try:
         staged_version = ""
         if delta is not None:
-            raw = _fetch(feed.payload_base or base, delta.name, config)
-            actual = hashlib.sha256(raw).hexdigest()
-            if actual != delta.sha256:
-                raise _ApplyHardFailError(
-                    f"变更包 sha256 与更新源不一致（期望 {delta.sha256}，实际 {actual}）——已拒绝应用"
-                )
-            delta_path = incoming / Path(delta.name).name
-            delta_path.write_bytes(raw)
+            delta_path = incoming / f"delta-{Path(delta.name).name}"
+            _download_asset(
+                feed.payload_base or base, delta.name, config, delta_path, sha256=delta.sha256, size=delta.size,
+            )
             # ★★ 自愈：变更包只装"相对基线**变化过**"的成员，而本机可能有"两版之间没变过、
             #   但本机被删掉/改坏"的文件 —— 那些成员**不在包里**。此前会直接抛"变更包缺少清单里
             #   的文件"⇒ 整次更新失败且不自愈（用户删过一个文件就再也做不了增量更新）。
@@ -896,7 +936,7 @@ def apply(
             staged = manager.stage(local_package)
             staged_version = str(staged.get("version") or "")
             applied = manager.apply(Path(str(staged["stage"])))
-        if feed is not None:
+        if feed is not None and not to_versions:
             # 删除清单来自**已签名清单**：变更包里刻意不带删除语义（包是不可信容器）
             deleted_removed, failed_removed = _remove_deleted(feed, root)
     except _ApplyHardFailError as exc:
@@ -913,6 +953,8 @@ def apply(
             "current_version": __version__,
             "plan": plan,
         }, EXIT_FAILED
+    finally:
+        download_dir.cleanup()
 
     pending: list[str] = [str(item) for item in (applied.get("pending_cleanup") or [])]
     if failed_removed:
@@ -924,8 +966,8 @@ def apply(
     )
     if pending:
         detail += f"，另 {len(pending)} 个被占用、已登记到下次启动清理"
-    if cleanup["removed"]:
-        detail += f"；本次顺带清掉了上次挂账的 {cleanup['removed']} 个残留"
+    if cleaned_previous_pending:
+        detail += f"；本次顺带清掉了上次挂账的 {cleaned_previous_pending} 个残留"
     return {
         "status": "applied",
         "detail": detail,
@@ -934,7 +976,7 @@ def apply(
         "applied_files": applied.get("applied"),
         "pending_cleanup": pending,
         "deleted_removed": deleted_removed,
-        "cleaned_previous_pending": cleanup["removed"],
+        "cleaned_previous_pending": cleaned_previous_pending,
         "plan": plan,
     }, EXIT_OK
 

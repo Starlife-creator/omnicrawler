@@ -174,6 +174,7 @@ class _InstallWorker(BackgroundWorker):
         trust_source: str,
         egress: Any,
         parent: QWidget | None = None,
+        *, expected_entry_sha256: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._plugin_id = plugin_id
@@ -181,6 +182,7 @@ class _InstallWorker(BackgroundWorker):
         self._dest_root = dest_root
         self._trust_source = trust_source
         self._egress = egress
+        self._expected_entry_sha256 = expected_entry_sha256
 
     def work(self) -> str:
         from .plugin_market_logic import install_failure_chain
@@ -191,7 +193,7 @@ class _InstallWorker(BackgroundWorker):
                 self._catalog_url,
                 self._dest_root,
                 self._trust_source,
-                egress=self._egress,
+                egress=self._egress, expected_entry_sha256=self._expected_entry_sha256,
             )
         except Exception as exc:  # noqa: BLE001 - 在线程边界把原因链结构化打包
             raise InstallError(install_failure_chain(exc)) from exc

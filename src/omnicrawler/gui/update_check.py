@@ -243,10 +243,14 @@ class _ApplyWorker(QThread):
 
     finished_with = Signal(dict, int)
 
-    def __init__(self, feed_url: str, mode: str, parent: Any = None) -> None:
+    def __init__(
+        self, feed_url: str, mode: str, parent: Any = None,
+        *, expected_update: tuple[str, str] | None = None,
+    ) -> None:
         super().__init__(parent)
         self._feed_url = feed_url
         self._mode = mode
+        self._expected_update = expected_update
         self.finished.connect(self.deleteLater)
 
     def run(self) -> None:
@@ -256,6 +260,7 @@ class _ApplyWorker(QThread):
         try:
             payload, code = cmd_self_update.apply(
                 app_feed_url=self._feed_url,
+                expected_update=self._expected_update,
                 **apply_kwargs_for_mode(self._mode),
             )
         except Exception as exc:  # noqa: BLE001 - 异常需上抛给 UI（C12/C25）

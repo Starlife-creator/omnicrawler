@@ -325,8 +325,18 @@ class YamlEditor(QWidget):
 
     def set_config(self, config: CrawlConfig) -> None:
         """从配置对象更新编辑器内容。"""
-        self._config = config
-        self._update_editor_from_config()
+        self._sync_timer.stop()
+        self._editor.document().setModified(False)
+        self.update_from_config(config)
+
+    def has_pending_edit(self) -> bool:
+        return self._editor.document().isModified()
+
+    def flush_pending_edit(self) -> bool:
+        if self.has_pending_edit():
+            self._sync_timer.stop()
+            self._try_sync_from_editor()
+        return not self.has_pending_edit()
 
     def get_config(self) -> CrawlConfig | None:
         """获取当前编辑器中的配置。"""
@@ -340,7 +350,7 @@ class YamlEditor(QWidget):
 
     def update_from_config(self, config: CrawlConfig) -> None:
         """从表单配置同步到编辑器（由表单变更触发）。"""
-        if self._updating:
+        if self._updating or self.has_pending_edit():
             return
         self._updating = True
         self._config = config
@@ -352,6 +362,7 @@ class YamlEditor(QWidget):
         try:
             yaml_str = filepath.read_text(encoding="utf-8")
             self._editor.setPlainText(yaml_str)
+            self._editor.document().setModified(False)
             # P2-4：加载文件后以其内容为 diff 基线
             self._baseline_text = yaml_str
             self._filepath = filepath
@@ -400,6 +411,7 @@ class YamlEditor(QWidget):
             self._baseline_text = self._editor.toPlainText()
             self._sync_diff_btn_state()
             return
+        self._editor.document().setModified(True)
         self._sync_diff_btn_state()
         self._sync_timer.start(500)  # 500ms 防抖
 
@@ -424,6 +436,7 @@ class YamlEditor(QWidget):
             self.sync_status.emit(_("已同步"))
             self._config = config
             self.sync_to_form.emit(config)
+            self._editor.document().setModified(False)
 
         except Exception as e:
             self._set_editor_error_style()

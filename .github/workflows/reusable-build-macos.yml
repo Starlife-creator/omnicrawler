@@ -120,10 +120,7 @@ jobs:
       - name: 生成 SBOM 与校验和
         shell: bash
         run: |
-          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/metadata-venv" uv sync --locked --no-dev --python python \
-            --extra html --extra pdf --extra browser --extra async-http
-          "$RUNNER_TEMP/metadata-venv/bin/python" tools/releasing/generate_sbom.py \
-            --output "$RUNNER_TEMP/artifacts-macos/omnicrawler-sbom-macos.cdx.json"
+          test -s "$RUNNER_TEMP/artifacts-macos/omnicrawler-sbom-macos.cdx.json"
           python tools/gates/check_sbom_lock.py \
             --sbom "$RUNNER_TEMP/artifacts-macos/omnicrawler-sbom-macos.cdx.json" --lock uv.lock
           python tools/releasing/generate_checksums.py "$RUNNER_TEMP/artifacts-macos" \

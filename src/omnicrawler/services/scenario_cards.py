@@ -99,6 +99,21 @@ def assess_card(value: dict[str, Any], *, root: Path | None = None, today: date 
 
 
 def describe_card(entry: dict[str, Any]) -> str:
+    deprecated = entry.get("deprecated")
+    if isinstance(deprecated, str):
+        reason, replacement = deprecated.strip(), ""
+    elif isinstance(deprecated, dict):
+        reason = str(deprecated.get("reason") or "").strip()
+        replacement = str(deprecated.get("replacement") or "").strip()
+    else:
+        reason, replacement = "", ""
+    notice = f"已停更（不是吊销）：{reason}\n" if reason else ""
+    if notice and replacement:
+        notice += f"建议查看替代条目：{replacement}；现有任务不会自动迁移。\n"
+    return notice + _describe_scenario_card(entry)
+
+
+def _describe_scenario_card(entry: dict[str, Any]) -> str:
     value = entry.get("scenario_card")
     if value is None:
         return "场景验收信息：未提供；请先试采并检查输出。"

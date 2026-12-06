@@ -40,7 +40,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
+import ntpath
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -188,6 +191,7 @@ def check_mypy(paths: list[Path]) -> list[str]:
             "-m",
             "mypy",
             "--no-error-summary",
+            "--output", "json",
             "--explicit-package-bases",
             *[str(p) for p in paths],
         ],
@@ -196,20 +200,41 @@ def check_mypy(paths: list[Path]) -> list[str]:
     )
 
 
-def _filter_to_paths(lines: list[str], paths: list[Path]) -> list[str]:
-    """只保留报错位置落在 `paths` 里的 mypy 输出行。
+def _diagnostic_path(value: str) -> str:
+    if ntpath.splitdrive(value)[0]:
+        return ntpath.normcase(ntpath.normpath(value))
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        candidate = _ROOT / candidate
+    return os.path.normcase(str(candidate.resolve()))
 
-    mypy 的输出形如 `path/to/file.py:12: error: ...`；
-    `note:` / `Success:` 等无位置行一并保留（它们是上下文）。
-    """
-    wanted = {str(path) for path in paths}
+
+def _filter_to_paths(lines: list[str], paths: list[Path]) -> list[str]:
+    """Limit known diagnostics to target files, but do not turn a tool failure green."""
+    wanted = {_diagnostic_path(str(path)) for path in paths}
     kept: list[str] = []
+    outside_errors = 0
     for line in lines:
-        head = line.split(":", 1)[0]
-        if head in wanted:
-            kept.append(line)
-        elif not head.endswith(".py"):
-            kept.append(line)  # `note:`、汇总行等
+        try:
+            message = json.loads(line)
+        except ValueError:
+            message = None
+        if isinstance(message, dict) and isinstance(message.get("file"), str) and message["file"]:
+            if _diagnostic_path(message["file"]) in wanted:
+                kept.append(
+                    f'{message["file"]}:{message.get("line", "?")}: '
+                    f'{message.get("severity", "error")}: {message.get("message", line)}'
+                )
+            elif message.get("severity") != "note":
+                outside_errors += 1
+            continue
+        match = re.match(r"^(?P<path>.+?\.py):\d+(?::\d+)?:", line, re.IGNORECASE)
+        if match and _diagnostic_path(match["path"]) not in wanted:
+            outside_errors += 1
+            continue
+        kept.append(line)  # Unknown format may reflect a broken tool; preserve it.
+    if outside_errors and not kept:
+        return [f"mypy: {outside_errors} diagnostic(s) outside target files; full run did not pass"]
     return kept
 
 

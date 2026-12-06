@@ -59,6 +59,11 @@ def test_complete_removal_and_reappearance_share_durable_notices(tmp_path, inclu
         assert removed["semantic_changes"] == int(include_removed)
         persisted = json.loads((config.workspace / "output/pipeline_summary.json").read_text(encoding="utf8"))
         assert persisted["semantic_changes"] == removed["semantic_changes"]
+        report = json.loads((config.workspace / "output/quality_report.json").read_text(encoding="utf8"))
+        assert report["semantic_changes"].get("removed", 0) == int(include_removed)
+        assert removed["export"]["quality"]["semantic_changes"] == report["semantic_changes"]
+        html = (config.workspace / "output/quality_report.html").read_text(encoding="utf8")
+        assert ("&quot;removed&quot;: 1" in html) == include_removed
         assert len(received) == int(include_removed)
         if include_removed:
             assert received[0]["details"]["change_type"] == "removed"

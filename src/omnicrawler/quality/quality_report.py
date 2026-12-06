@@ -44,6 +44,34 @@ def notifiable_drift(report: dict[str, Any]) -> list[dict[str, Any]]:
     return list(drift.get("findings", ())) if drift.get("status") == "compared" else []
 
 
+def _drift_population(
+    state: StateStore, run_id: str, fallback: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]] | None, str]:
+    """Use complete per-response observations rather than a delta delivery."""
+    responses = state.rows(
+        "SELECT request_fingerprint, MIN(changed) AS changed FROM responses "
+        "WHERE run_id=? GROUP BY request_fingerprint", (run_id,),
+    )
+    expected = {row["request_fingerprint"] for row in responses}
+    snapshots = state.rows(
+        "SELECT idempotency_key, payload_json FROM stage_checkpoints "
+        "WHERE run_id=? AND stage='record_observation'", (run_id,),
+    )
+    observed = {}
+    for row in snapshots:
+        payload = safe_json_loads(row["payload_json"], default=None)
+        if isinstance(payload, dict) and isinstance(payload.get("records"), list):
+            observed[row["idempotency_key"]] = payload["records"]
+    if expected and expected <= observed.keys():
+        return [
+            item["data"] for key in sorted(expected) for item in observed[key]
+            if isinstance(item, dict) and isinstance(item.get("data"), dict)
+        ], "response_observations"
+    if any(not row["changed"] for row in responses):
+        return None, "incremental_coverage_incomplete"
+    return fallback, "delivery_records"
+
+
 def _drift_report(
     config: AppConfig, state: StateStore, run_id: str | None, current_data: list[Any],
 ) -> dict[str, Any]:
@@ -53,7 +81,11 @@ def _drift_report(
         return {"status": "no_contract", "findings": []}
     if not run_id:
         return {"status": "single_run_required", "findings": []}
-    current = [row for row in current_data if isinstance(row, dict)]
+    current, current_source = _drift_population(
+        state, run_id, [row for row in current_data if isinstance(row, dict)],
+    )
+    if current is None:
+        return {"status": "incremental_coverage_incomplete", "findings": []}
     if len(current) < DRIFT_MIN_RECORDS:
         return {"status": "insufficient_samples", "findings": []}
 
@@ -88,6 +120,9 @@ def _drift_report(
         payload for row in previous_rows
         if isinstance(payload := safe_json_loads(row["data_json"], default=None), dict)
     ]
+    previous, previous_source = _drift_population(state, previous_id, previous)
+    if previous is None:
+        return {"status": "incremental_coverage_incomplete", "baseline_run_id": previous_id, "findings": []}
     if len(previous) < DRIFT_MIN_RECORDS:
         return {"status": "insufficient_samples", "baseline_run_id": previous_id, "findings": []}
 
@@ -110,7 +145,10 @@ def _drift_report(
                     f"枚举值新增 {len(after_values - before_values)} 种、消失 {len(before_values - after_values)} 种"
                 )
             findings.append(entry)
-    return {"status": "compared", "baseline_run_id": previous_id, "findings": findings}
+    return {
+        "status": "compared", "baseline_run_id": previous_id, "findings": findings,
+        "comparison_population": {"current": current_source, "baseline": previous_source},
+    }
 
 
 def build_quality_report(

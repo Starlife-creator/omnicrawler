@@ -15,12 +15,12 @@ from .errors import ConfigParseError
 LOGGER = logging.getLogger("omnicrawler")
 
 
-def parse_yaml_mapping(config_path: Path) -> dict[str, Any]:
+def parse_yaml_mapping(config_path: Path, *, yaml_text: str | None = None) -> dict[str, Any]:
     """读取并安全解析 YAML 配置文件为顶层映射，附带行列号诊断。"""
-    if not config_path.is_file():
+    if yaml_text is None and not config_path.is_file():
         raise FileNotFoundError(f"配置文件不存在: {config_path}")
     try:
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8") if yaml_text is None else yaml_text) or {}
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         position = f"，第 {mark.line + 1} 行第 {mark.column + 1} 列" if mark is not None else ""

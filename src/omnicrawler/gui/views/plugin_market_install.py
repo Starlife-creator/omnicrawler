@@ -19,10 +19,10 @@ from .plugin_market_logic import (
     _append_market_event,
     _install_block_reason,
     _install_review_text,
-    _installed_permissions,
-    _permission_diff,
+    _installed_scope,
     _permission_diff_text,
     _permission_risk,
+    _scope_diff,
 )
 from .plugin_market_workers import _InstallWorker
 
@@ -79,12 +79,12 @@ class MarketInstallMixin(_Base):
         # §4.6（永不折叠第 5 条）：更新扩大权限必须重新呈现并处理授权。
         installed = self._is_installed(pid)
         diff = (
-            _permission_diff(_installed_permissions(self._dest_root / pid), entry)
+            _scope_diff(_installed_scope(self._dest_root / pid), entry)
             if installed
             else {"added": [], "removed": []}
         )
         diff_text = _permission_diff_text(diff)
-        widened = bool(diff.get("added"))
+        widened = any(diff.get(key) for key in ("added", "added_domains", "mode", "unknown"))
         if _permission_risk(entry)[0] != "low" or widened:
             review = _install_review_text(entry)
             if diff_text:
@@ -98,11 +98,21 @@ class MarketInstallMixin(_Base):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
+        from .market_aggregation import selected_install_source
+
+        try:
+            source, trust, identity = selected_install_source(
+                self._catalog or {}, entry, getattr(self, "_catalog_sources", ()),
+                self._catalog_url, self._trust_source,
+            )
+        except ValueError as exc:
+            ToastManager.instance().warning(str(exc))
+            return
         self._install_btn.setEnabled(False)
         self._footer.setText(_(f"正在下载并校验 {pid} ..."))
-        source = str((self._catalog or {}).get("_source") or self._catalog_url)
         self._install_worker = _InstallWorker(
-            pid, source, self._dest_root, self._trust_source, self._egress, parent=self
+            pid, source, self._dest_root, trust, self._egress, parent=self,
+            expected_entry_sha256=identity,
         )
         self._install_worker.succeeded.connect(self._on_installed)
         self._install_worker.failed.connect(self._on_install_error)

@@ -149,9 +149,8 @@ def _map_rule_values(values: list[Any], rule: Any) -> tuple[list[Any], list[str]
 
 
 def decode_body(result: FetchResult) -> str:
-    content_type = result.headers.get("content-type", "")
-    charset_match = re.search(r"charset=([\w.-]+)", content_type, flags=re.I)
-    candidates = [charset_match.group(1)] if charset_match else []
+    charset = result.charset
+    candidates = [charset] if charset else []
     candidates.extend(["utf-8", "gb18030", "latin-1"])
     for charset in candidates:
         try:

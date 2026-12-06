@@ -188,8 +188,8 @@ def test_widened_update_requires_confirmation(host: _StubHost, monkeypatch: pyte
     host._entry["permissions"] = ["files:read", "secrets:read"]
     monkeypatch.setattr(
         install_module,
-        "_installed_permissions",
-        lambda plugin_dir: ["files:read"],
+        "_installed_scope",
+        lambda plugin_dir: {"permissions": ["files:read"]},
     )
     host._on_install()
     assert len(host._asked) == 1
@@ -201,7 +201,7 @@ def test_widened_update_requires_confirmation(host: _StubHost, monkeypatch: pyte
 def test_low_risk_widened_update_still_asks(host: _StubHost, monkeypatch: pytest.MonkeyPatch) -> None:
     """§4.6 原话：即使低风险，扩权也必须重新呈现并处理授权。"""
     host._entry["permissions"] = ["export:csv"]
-    monkeypatch.setattr(install_module, "_installed_permissions", lambda plugin_dir: [])
+    monkeypatch.setattr(install_module, "_installed_scope", lambda plugin_dir: {"permissions": []})
     host._on_install()
     assert len(host._asked) == 1, "低风险但扩权 ⇒ 仍必须确认"
 

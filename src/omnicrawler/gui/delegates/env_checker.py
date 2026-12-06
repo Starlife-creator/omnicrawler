@@ -319,33 +319,12 @@ class EnvironmentChecker(_BaseDelegate):
 
     def quick_experience(self) -> None:
         mw = self._mw
-        if mw._config.fields or mw._config.seed_urls:
-            reply = QMessageBox.question(mw, _("快速体验"), _("当前配置将被覆盖，是否继续？"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            if reply != QMessageBox.StandardButton.Yes:
-                return
-        # ★ B1-2③：原实现把种子钉在 https://www.example.com/news —— 实测 **404**，
-        #   且直接调 run_task() **绕过试跑闸**（闸门原先只在 main._request_run 里）。
-        #   种子改用离线入门任务（services.getting_started.create_starter）：
-        #   source.kind=file、零网络、不依赖 PDF 栈（实测屏蔽 reportlab/pypdfium2 仍可生成）。
-        #   试跑闸本身已下沉到唯一运行出口 run_controller.run_task()，这里照常调 run_task()。
-        from ...services.getting_started import create_starter
-
-        try:
-            config_path = create_starter(mw._project_root / "demos" / "getting-started")
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(mw, _("快速体验"), _("无法生成离线示例任务：{0}").format(exc))
+        if not mw._create_starter():
             return
-        from ..core.config_serializer import load_yaml
-
-        config = load_yaml(config_path)
-        mw._config = config
-        mw._config_path = config_path
-        mw._config_label.setText(str(config_path))
-        mw._refresh_canvas()
-        ToastManager.instance().info(_("离线示例任务已加载，先试跑再点 ▶ 运行"))
-        reply = QMessageBox.question(mw, _("快速体验"), _("离线示例任务已加载！是否立即运行此任务？"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        reply = QMessageBox.question(
+            mw, _("快速体验"), _("离线示例已加载。现在试跑几条本地记录吗？"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
         if reply == QMessageBox.StandardButton.Yes:
-            # 不绕过闸门：未试跑时 run_task() 会提示「试跑已失效」并**不启动 worker**。
-            mw._run_delegate.run_task()
+            mw._request_trial_run()

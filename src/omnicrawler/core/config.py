@@ -239,9 +239,9 @@ def resolve_pdf_template(config: AppConfig, value: str | Path = DEFAULT_PDF_TEMP
 
 
 
-def load_config(path: str | Path) -> AppConfig:
+def load_config(path: str | Path, *, yaml_text: str | None = None) -> AppConfig:
     config_path = Path(path).expanduser().resolve()
-    raw = parse_yaml_mapping(config_path)
+    raw = parse_yaml_mapping(config_path, yaml_text=yaml_text)
     raw, migration_notes = migrate_config(raw)
     expanded, missing_vars = expand_env_checked(raw)
     merged = resolve_secret_refs(deep_merge(DEFAULTS, expanded))
