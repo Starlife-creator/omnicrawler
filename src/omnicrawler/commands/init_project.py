@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 from pathlib import Path
@@ -40,6 +41,15 @@ _TEMPLATE_ALIASES: dict[str, str] = {
 }
 
 
+def localized_project_id(name: str) -> str:
+    """Keep the display name in the config, never use it as a portable path."""
+    if not name.strip() or len(name) > 64 or not name.isprintable() or any(
+        part in name for part in ("..", "/", chr(92))
+    ):
+        raise ValueError(f"Invalid project name: {name!r}")
+    return "project-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
+
+
 def execute(template: str, output: str, name: str) -> dict[str, Any]:
     requested = template
     template = _TEMPLATE_ALIASES.get(template, template)
@@ -61,18 +71,21 @@ def execute(template: str, output: str, name: str) -> dict[str, Any]:
     target_dir = Path(output).expanduser().resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
     # B09-002：name 必须为纯文件名（拒绝 / \ .. 与路径穿越）；写盘前断言落点仍在 target_dir 内。
-    if not _NAME_RE.fullmatch(name):
+    project_id = name if name.isascii() else localized_project_id(name)
+    if name.isascii() and not _NAME_RE.fullmatch(name):
         raise ValueError(
             f"项目名非法（仅允许字母数字 _ . -，且不以 . 或 - 开头，最长 64 字符）: {name!r}"
         )
-    target = (target_dir / f"{name}.yaml").resolve()
+    target = (target_dir / f"{project_id}.yaml").resolve()
     if target.parent != target_dir:
         raise ValueError(f"目标路径越出输出目录: {target}")
     if target.exists():
         raise FileExistsError(f"目标已存在，不会覆盖: {target}")
     data = yaml.safe_load(source.read_text(encoding="utf-8"))
     data.setdefault("project", {})["name"] = name
-    data["project"]["workspace"] = f"work/{name}"
+    data["project"]["workspace"] = f"work/{project_id}"
+    if project_id != name:
+        data["project"]["task_id"] = project_id
     atomic_write_text(target, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
     # pdf_end_to_end 特判按**用户原始请求名**判定（别名改向后仍要带上 bundled/pdf 资产，
     # documents/pdf_collection 的 processors 引用 builtin:pdf/generic_template.yaml）。

@@ -729,11 +729,22 @@ def _wizard(output: Path) -> None:
         if ".." in raw_name or "/" in raw_name or "\\" in raw_name:
             print("   ⚠ 项目名称不能包含 '..' '/' '\\' 等路径字符，请重新输入")
             continue
+        if not raw_name.isascii():
+            from ..commands.init_project import localized_project_id
+
+            try:
+                workspace_id = localized_project_id(raw_name)
+            except ValueError:
+                print("   ✗ 请输入不超过 64 个可显示字符的项目名称")
+                continue
+            name = raw_name
+            break
         name = _NAME_RE.sub("_", raw_name).strip("_") or "my_project"
+        workspace_id = name
         if name != raw_name:
             print(f"   → 名称已净化为: {name}")
         break
-    print(f"   → 工作目录将创建在 work/{name}/\n")
+    print(f"   → 工作目录将创建在 work/{workspace_id}/\n")
 
     # Step 2: Source type
     print("② 选择来源类型（输入编号或名称）:")
@@ -802,7 +813,7 @@ def _wizard(output: Path) -> None:
 
     # Build config
     data: dict[str, Any] = {
-        "project": {"name": name, "workspace": f"work/{name}"},
+        "project": {"name": name, "workspace": f"work/{workspace_id}"},
         "source": {"kind": kind, "seeds": [seed]},
         "crawl": {"max_pages": max_pages, "max_depth": 3, "same_host": True, "concurrency": 4},
         "http": {
@@ -813,6 +824,9 @@ def _wizard(output: Path) -> None:
         "extract": {"mode": "auto", "fields": {"title": {"selector": "title"}, "heading": {"selector": "h1"}}},
         "outputs": {fmt: True for fmt in formats},
     }
+
+    if workspace_id != name:
+        data["project"]["task_id"] = workspace_id
 
     output_path = output.expanduser().resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
