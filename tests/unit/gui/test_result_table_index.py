@@ -77,7 +77,10 @@ def test_index_cost_is_proportional_to_pages_not_rows(tmp_path: Path) -> None:
     size_mb = path.stat().st_size / (1024 * 1024)
     _headers, rows, _size, offsets = CsvIndexWorker(path).work()
     assert rows == total
-    assert len(offsets) == (total // ROWS_PER_PAGE) + 1, len(offsets)
+    # 页索引只记真实页面的首行；整页后恰好到 EOF 时不能再记一个空页。
+    logical_pages = (total + ROWS_PER_PAGE - 1) // ROWS_PER_PAGE
+    assert len(offsets) == logical_pages, len(offsets)
+    assert offsets[-1] < _size, "最后一页偏移不能指向文件末尾"
     assert len(offsets) < total / 100, "索引条目数与行数同阶 ⇒ 可能把每行都记下来了"
     assert size_mb > 0.1, "夹具太小，这条守卫没有意义"
 

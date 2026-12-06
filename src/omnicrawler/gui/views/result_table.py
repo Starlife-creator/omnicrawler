@@ -53,6 +53,7 @@ from ...core.utils import excel_safe
 from ..core.workers import ROWS_PER_PAGE, CsvIndexWorker, JsonlSearchWorker, RecordSearchWorker
 from ..design_system import repolish_widget
 from ..i18n import _
+from .result_facets_dialog import ResultFacetsDialog
 
 #: 证据缓存上限。每条是一整条记录的证据 JSON（含字段来源与质量分），
 #: 而 `record_id` 带 run_id ⇒ 每跑一次任务就全换一批。 256 条足够覆盖
@@ -607,6 +608,11 @@ class ResultTable(QWidget):
         self._fulltext.setAccessibleName(_("全文检索全部已采集记录"))
         self._fulltext.returnPressed.connect(self._run_fulltext_search)
         info_layout.addWidget(self._fulltext)
+
+        self._quality_facets_button = QPushButton(_("整次运行质量"))
+        self._quality_facets_button.setToolTip(_("按指定运行 ID 查看工作区状态库中的质量统计与记录"))
+        self._quality_facets_button.clicked.connect(self._choose_quality_run)
+        info_layout.addWidget(self._quality_facets_button)
 
         # 刷新按钮
         refresh_btn = QPushButton(_("手动刷新"))
@@ -1324,6 +1330,21 @@ class ResultTable(QWidget):
             if candidate.is_file():
                 return candidate
         return None
+
+    def _choose_quality_run(self) -> None:
+        database = self._state_database()
+        if database is None:
+            QMessageBox.information(
+                self, _("整次运行质量"), _("未计算：未在当前结果附近找到工作区状态库 state.sqlite3。"),
+            )
+            return
+        self.open_quality_facets(database)
+
+    def open_quality_facets(self, database: Path, *, run_id: str | None = None) -> ResultFacetsDialog:
+        """Open a separately scoped dialog; callers may prefill a known run identity."""
+        dialog = ResultFacetsDialog(database, self, run_id=run_id)
+        dialog.open()
+        return dialog
 
     def _run_fulltext_search(self) -> None:
         """对整个状态库执行全文检索（不阻塞 UI）。"""
