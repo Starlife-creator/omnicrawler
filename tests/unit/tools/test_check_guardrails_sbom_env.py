@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
+
+import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _MODULE_PATH = _REPO_ROOT / "tools" / "gates" / "check_guardrails.py"
@@ -95,3 +98,42 @@ def test_installed_distributions_does_not_depend_on_pip() -> None:
     assert "importlib.metadata" in body or "from importlib import metadata" in body, (
         "枚举实现应使用标准库 importlib.metadata"
     )
+
+
+def test_producer_gate_checks_this_interpreter_only(tmp_path: Path, monkeypatch) -> None:
+    module = _module()
+    monkeypatch.setattr(sys, "argv", ["check_guardrails.py", "--producer-sbom", str(_sbom(tmp_path))])
+    monkeypatch.setattr(module, "check_docs", lambda: pytest.fail("unexpected repository check"))
+    monkeypatch.setattr(module, "_installed_distributions", lambda: {"anyio", "beautifulsoup4"})
+    assert module.main() == 0
+    monkeypatch.setattr(module, "_installed_distributions", lambda: {"anyio"})
+    assert module.main() == 1
+
+
+def test_repository_gate_never_checks_interpreter_membership(monkeypatch) -> None:
+    module = _module()
+    monkeypatch.setattr(sys, "argv", ["check_guardrails.py", "--repository-only"])
+    monkeypatch.setattr(module, "check_sbom", lambda _: pytest.fail("unexpected SBOM check"))
+    calls = []
+    for name in ("check_gitattributes", "check_docs", "check_scanner", "check_sig_bytes", "check_po"):
+        monkeypatch.setattr(module, name, lambda *_, n=name: calls.append(n) or [])
+    assert module.main() == 0
+    assert len(set(calls)) == 5
+
+
+def test_release_runs_membership_only_in_the_sbom_producer() -> None:
+    for script, interpreter in (
+        ("build_linux.sh", '"$BUILDER_PYTHON"'),
+        ("build_macos.sh", '"$BUILDER_PYTHON"'),
+        ("build_windows.ps1", "& $builderPython"),
+    ):
+        source = (_REPO_ROOT / script).read_text(encoding="utf-8")
+        producer = next(line.strip() for line in source.splitlines() if "--producer-sbom" in line)
+        assert producer.startswith(interpreter) and "SBOM.json" in producer
+        assert source.index("generate_sbom.py") < source.index(producer) < source.index("check_sbom_lock.py")
+    finalize = (_REPO_ROOT / ".github/workflows/reusable-finalize-release.yml").read_text(encoding="utf-8")
+    assert finalize.count("tools/gates/check_guardrails.py") == 1
+    assert "tools/gates/check_guardrails.py --repository-only" in finalize
+    assert "for platform in linux macos windows; do" in finalize
+    assert 'omnicrawler-sbom-${platform}.cdx.json" --lock uv.lock' in finalize
+    assert '--producer-manifest "$RUNNER_TEMP/ci-only/SHA256SUMS-${platform}.txt"' in finalize

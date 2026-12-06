@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import yaml
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW_ROOT = PROJECT_ROOT / ".github" / "workflows"
 CALLER = "release.yml"
@@ -154,20 +156,36 @@ def _pinned_uv_version() -> str:
 
 
 def test_portable_builds_install_and_verify_locked_dependencies() -> None:
-    scripts = [
-        (PROJECT_ROOT / "build_windows.ps1").read_text(encoding="utf-8"),
-        (PROJECT_ROOT / "build_linux.sh").read_text(encoding="utf-8"),
-        (PROJECT_ROOT / "build_macos.sh").read_text(encoding="utf-8"),
-    ]
-    for script in scripts:
-        assert "sync" in script and "--locked" in script
-        assert "check_sbom_lock.py" in script
-        assert "pip install -e" not in script
-
-    for filename in (*BUILD_WORKFLOWS.values(), FINALIZE):
-        workflow = _workflow(filename)
-        assert "uv sync --locked" in workflow
+    # Installation is delegated to the platform builder; the finalizer installs
+    # its own metadata tools. Check the commands at the layer that executes them.
+    builders = {
+        "windows": ("build_windows.ps1", "-File build_windows.ps1", "-Edition Standard"),
+        "linux": ("build_linux.sh", 'bash "$offline_source/build_linux.sh"', "--offline --edition Standard"),
+        "macos": ("build_macos.sh", "bash build_macos.sh", "--edition Standard"),
+    }
+    for platform, (filename, launch, mode) in builders.items():
+        workflow = _workflow(BUILD_WORKFLOWS[platform])
+        steps = yaml.safe_load(workflow)["jobs"]["build"]["steps"]
+        commands = [
+            "\n".join(line for line in step.get("run", "").splitlines() if not line.lstrip().startswith("#"))
+            for step in steps
+        ]
+        assert any(launch in command and mode in command for command in commands), platform
         assert "pip install -e" not in workflow
+        assert not any("-skipdependencyinstall" in command.lower() for command in commands), platform
+
+        script = (PROJECT_ROOT / filename).read_text(encoding="utf-8")
+        assert "check_sbom_lock.py" in script and "pip install -e" not in script
+        if platform == "windows":
+            assert "$syncArgs = @('sync', '--locked', '--no-dev'" in script
+            assert "$env:UV_PROJECT_ENVIRONMENT = $builderVenv" in script and "& uv @syncArgs" in script
+        else:
+            assert "SYNC_ARGS=(sync --locked --no-dev" in script
+            assert 'UV_PROJECT_ENVIRONMENT="$BUILDER_VENV" uv "${SYNC_ARGS[@]}"' in script
+
+    finalize = _workflow(FINALIZE)
+    assert 'UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/finalize-venv" uv sync --locked --no-dev' in finalize
+    assert "pip install -e" not in finalize
 
     constraints = (PROJECT_ROOT / "constraints" / "quality.txt").read_text(encoding="utf-8")
     assert "uv==" in constraints

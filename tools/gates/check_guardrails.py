@@ -4,7 +4,7 @@
 1. 两仓 `.gitattributes` 规则命中数 > 0          —— 字节稳定性声明真的存在
 2. DEFAULT_DOCS 每一项都存在                     —— CLI 文档门禁覆盖范围不缩水
 3. SCANNER 路径存在                              —— 发布前扫描器真的在（S41）
-4. SBOM 条目数 == pip freeze 条目数              —— SBOM 不是一张直接依赖小表（S40）
+4. SBOM 组件名属于生成它的解释器的发行包集合（工具链例外见 check_sbom）
 5. `.sig` 工作区字节 == git blob 字节             —— 签名文件没有工作区漂移
 6. `locale/*.po` 非中文 msgstr 比例 > 阈值        —— en_US 语言包不是半成品（S42）
 
@@ -13,14 +13,12 @@ OmniCrawler-market 定位是**联网市场**——运行时经 URL 访问，主�
 本地 clone。quality 流水线显式 clone 同级市场仓（检查照常全强度执行）；
 release 聚合 job 不 clone（合法状态）。因此 [1] 的市场仓部分、[3]、[5]
 在 ``MARKET_ROOT`` 不存在时**打印 NOTE 并跳过**，而非失败；市场仓在场时
-判定标准一字不降。主仓自身的 [1] 部分与 [2]/[4]/[6] 与环境无关，始终执行。
+判定标准一字不降。仓库检查不应拿汇总环境的包清单比对平台构建产物。
 
-用法：
-  python tools/gates/check_guardrails.py [--sbom <cdx.json>] [--po-threshold 0.95]
-
-`--sbom` 缺省时读仓库根 `SBOM.json`；CI 里可在生成后立即传入同一路径，
-保证比对的是同一环境产物（SBOM ⊆ pip freeze 的"同一环境"是门禁前提，
-跨平台/跨 runner 比对会因预装包差异误报）。
+默认运行全部检查（可用 --sbom 指定路径，缺省为仓库根 SBOM.json）。
+平台构建脚本用生成 SBOM 的同一解释器执行 --producer-sbom <cdx.json>，仅检查 [4]；
+发布汇总用 --repository-only 执行其余检查，另以 uv.lock 和各平台原始 SHA-256
+清单核验下载的 SBOM。
 """
 
 from __future__ import annotations
@@ -216,25 +214,32 @@ def check_po(threshold: float) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="六行断言门禁（审查报告 §8）")
-    parser.add_argument("--sbom", default=None, type=Path, help="SBOM 路径（默认仓库根 SBOM.json）")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sbom", type=Path, help="Run all guardrails with this producer SBOM")
+    mode.add_argument("--producer-sbom", type=Path, help="Only check SBOM membership in this interpreter")
+    mode.add_argument("--repository-only", action="store_true", help="Run repository checks, not a producer check")
     parser.add_argument("--po-threshold", default=PO_THRESHOLD_DEFAULT, type=float)
     args = parser.parse_args()
 
-    checks = [
-        check_gitattributes(),
-        check_docs(),
-        check_scanner(),
-        check_sbom(args.sbom),
-        check_sig_bytes(),
-        check_po(args.po_threshold),
-    ]
+    if args.producer_sbom is not None:
+        checks = [check_sbom(args.producer_sbom)]
+    else:
+        checks = [
+            check_gitattributes(),
+            check_docs(),
+            check_scanner(),
+            check_sig_bytes(),
+            check_po(args.po_threshold),
+        ]
+        if not args.repository_only:
+            checks.append(check_sbom(args.sbom))
     issues = [item for group in checks for item in group]
     for issue in issues:
         print(f"FAIL {issue}")
     if issues:
         print(f"\n{len(issues)} 项门禁未通过。")
         return 1
-    print("OK 六行断言门禁全部通过。")
+    print("OK: selected guardrails passed.")
     return 0
 
 

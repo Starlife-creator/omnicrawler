@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import tomllib
@@ -53,12 +54,35 @@ def check(sbom_path: Path, lock_path: Path) -> list[str]:
     return issues
 
 
+def check_producer_hash(sbom: Path, manifest: Path) -> list[str]:
+    """Require exactly one entry for these SBOM bytes in the builder's SHA-256 list."""
+    try:
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+        with sbom.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+    except (OSError, UnicodeError) as exc:
+        return [f"Cannot check producer hash: {exc}"]
+    entries = [
+        parts[0].lower()
+        for line in lines
+        if not line.lstrip().startswith("#")
+        and len(parts := line.split(maxsplit=1)) == 2
+        and parts[1] == sbom.name
+    ]
+    if entries != [digest]:
+        return [f"Missing, duplicate or mismatched producer SHA-256 for {sbom.name} in {manifest.name}"]
+    return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="检查 CycloneDX SBOM 是否来自 uv.lock")
     parser.add_argument("--sbom", type=Path, required=True)
     parser.add_argument("--lock", type=Path, default=Path("uv.lock"))
+    parser.add_argument("--producer-manifest", type=Path, help="Also verify the producer SHA-256 entry for this SBOM")
     args = parser.parse_args()
     issues = check(args.sbom, args.lock)
+    if args.producer_manifest is not None:
+        issues.extend(check_producer_hash(args.sbom, args.producer_manifest))
     if issues:
         print(f"SBOM 与锁文件不一致（{len(issues)} 项）：")
         for issue in issues:

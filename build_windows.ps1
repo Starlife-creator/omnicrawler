@@ -361,6 +361,8 @@ foreach ($relativeDir in @('data\input', 'data\pdfs', 'work', 'output', 'logs'))
 
 & $builderPython (Join-Path $projectRoot 'tools\releasing\generate_sbom.py') --output (Join-Path $releaseRoot 'SBOM.json')
 Assert-LastExit 'SBOM generation failed.'
+& $builderPython (Join-Path $projectRoot 'tools\gates\check_guardrails.py') --producer-sbom (Join-Path $releaseRoot 'SBOM.json')
+Assert-LastExit 'SBOM contains components absent from the builder environment.'
 & $builderPython (Join-Path $projectRoot 'tools\gates\check_sbom_lock.py') `
     --sbom (Join-Path $releaseRoot 'SBOM.json') --lock (Join-Path $projectRoot 'uv.lock')
 Assert-LastExit 'Installed dependency versions do not match uv.lock.'

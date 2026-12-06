@@ -259,6 +259,7 @@ echo "[I1] installer bundle: 3 scripts + $icon_total hicolor icons -> $INSTALL_D
 # ---- 产物级测试（SBOM + CLI 冒烟 + portable 冒烟 + 完整性清单）--------------
 # 与 Windows 构建对齐：落盘 CAPABILITIES.json / RELEASE-INFO.json 并重刷清单
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/releasing/generate_sbom.py" --output "$RELEASE_ROOT/SBOM.json"
+"$BUILDER_PYTHON" "$PROJECT_ROOT/tools/gates/check_guardrails.py" --producer-sbom "$RELEASE_ROOT/SBOM.json"
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/gates/check_sbom_lock.py" \
   --sbom "$RELEASE_ROOT/SBOM.json" --lock "$PROJECT_ROOT/uv.lock"
 "$RELEASE_ROOT/omnicrawler" --version

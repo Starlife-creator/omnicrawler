@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
-from tools.gates.check_sbom_lock import check
+from tools.gates.check_sbom_lock import check, check_producer_hash
 
 
 def _write_inputs(tmp_path: Path, components: list[dict[str, str]]) -> tuple[Path, Path]:
@@ -39,3 +40,19 @@ def test_check_rejects_unlocked_and_drifted_components(tmp_path: Path) -> None:
 def test_check_rejects_empty_sbom(tmp_path: Path) -> None:
     sbom, lock = _write_inputs(tmp_path, [])
     assert check(sbom, lock) == ["SBOM components 为空"]
+
+
+def test_producer_manifest_binds_exactly_one_hash_to_sbom(tmp_path: Path) -> None:
+    sbom, _ = _write_inputs(tmp_path, [{"name": "demo-lib", "version": "2.4.0"}])
+    manifest = tmp_path / "SHA256SUMS-windows.txt"
+    assert check_producer_hash(sbom, manifest)
+    digest = hashlib.sha256(sbom.read_bytes()).hexdigest()
+    entry = f"{digest}  {sbom.name}"
+    for text in ("# nothing", f"{digest}  other.json", f"{entry}\n{entry}"):
+        manifest.write_text(text, encoding="utf-8")
+        assert check_producer_hash(sbom, manifest)
+    manifest.write_bytes(f"# producer manifest\r\n{entry}\r\n".encode())
+    assert check_producer_hash(sbom, manifest) == []
+    # Even an edit that preserves the lock match must fail the producer hash.
+    sbom.write_bytes(sbom.read_bytes() + b"\n")
+    assert check_producer_hash(sbom, manifest)
