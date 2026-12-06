@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import math
 from typing import Any
 
 from ..core.config import AppConfig
@@ -42,6 +43,17 @@ def notifiable_drift(report: dict[str, Any]) -> list[dict[str, Any]]:
     """返回当前交付中可提示用户的漂移发现。"""
     drift = report.get("semantic_drift", {})
     return list(drift.get("findings", ())) if drift.get("status") == "compared" else []
+
+
+def _assessed_score(quality: dict[str, Any]) -> float | None:
+    score = quality.get("score")
+    if quality.get("assessment") == "unassessed" or isinstance(score, bool) or not isinstance(score, (int, float, str)):
+        return None
+    try:
+        numeric = float(score)
+    except (OverflowError, ValueError):
+        return None
+    return numeric if math.isfinite(numeric) and 0 <= numeric <= 1 else None
 
 
 def _drift_population(
@@ -232,14 +244,17 @@ def build_quality_report(
     # 走查 R1.1：参与去重比对的记录数。必须与 near_duplicates 一起看 ——
     # 「比对为 0」时 near_duplicates 的 0 是**判据没运行**，不是「没有重复」。
     dedup_compared = sum(bool(item.get("dedup_compared")) for item in qualities)
-    average_score = sum(float(item.get("score", 0)) for item in qualities) / max(1, len(qualities))
+    scores = [score for item in qualities if (score := _assessed_score(item)) is not None]
+    average_score = round(math.fsum(scores) / len(scores), 4) if scores else None
     report: dict[str, Any] = {
         "project": config.project_name,
         "run_id": run_id,
         "generated_at": utcnow(),
         "records": total,
         "skipped_malformed": skipped_malformed,
-        "average_quality_score": round(average_score, 4),
+        "average_quality_score": average_score,
+        "scored_records": len(scores),
+        "unscored_records": total - len(scores),
         "review_required": review,
         "near_duplicates": near_duplicates,
         "dedup_compared": dedup_compared,
@@ -279,9 +294,11 @@ def _render_html(report: dict[str, Any]) -> str:
         f"<td>{item.get('valid', 0)}</td><td>{item.get('anomalies', 0)}</td></tr>"
         for item in fields
     ) or '<tr><td colspan="4">暂无字段统计</td></tr>'
+    average_score = report["average_quality_score"]
     cards = (
         ("记录", report["records"]),
-        ("平均质量", f"{report['average_quality_score']:.1%}"),
+        ("平均质量", "未评估" if average_score is None else f"{average_score:.1%}"),
+        ("有评分", f"{report['scored_records']} / {report['records']}"),
         ("需复核", report["review_required"]),
         ("近似重复", report["near_duplicates"]),
         ("去重比对", report.get("dedup_compared", 0)),

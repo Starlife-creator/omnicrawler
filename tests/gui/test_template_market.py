@@ -72,3 +72,66 @@ def test_market_view_embeds_template_tab(tmp_path) -> None:
     market_pane = view._tabs.widget(0)
     assert isinstance(view._template_market, TemplateMarketView)
     assert market_pane.findChild(TemplateMarketView) is view._template_market
+
+
+
+def test_empty_search_and_cleared_selection_disable_template_actions(tmp_path, monkeypatch) -> None:
+    from omnicrawler.services import market_template_trial
+
+    view = _make_view(tmp_path)
+    monkeypatch.setattr(view, "_is_installed", lambda _template_id: True)
+    monkeypatch.setattr(market_template_trial, "sample_present", lambda _root: True)
+    view._state = "ready"
+    view._catalog = {"templates": [
+        {"id": "generic/one", "name": "Visible one", "compatible_core": ">=0.0.1"},
+        {"id": "generic/two", "name": "Visible two", "compatible_core": ">=0.0.1"},
+    ]}
+    buttons = (view._install_btn, view._uninstall_btn, view._verify_btn, view._trial_btn)
+    view._populate_list()
+    view._list.setCurrentRow(1)
+    view._search_edit.setText("visible")
+    assert view._selected_id == "generic/two" and all(button.isEnabled() for button in buttons)
+
+    view._search_edit.setText("no matching template")
+    assert view._list.count() == 0 and view._selected_id is None
+    assert not any(button.isEnabled() for button in buttons)
+    assert view._detail_meta.text() == view._detail_summary.text() == view._detail_listing.toPlainText() == ""
+
+    view._search_edit.clear()
+    assert view._selected_id == "generic/one"
+    view._list.setCurrentRow(-1)
+    assert view._selected_id is None
+    assert not any(button.isEnabled() for button in buttons)
+
+
+def test_stale_listing_is_ignored_even_when_the_same_template_returns(tmp_path, monkeypatch) -> None:
+    from omnicrawler.gui.views import template_market
+
+    class Signal:
+        def connect(self, receiver):
+            self.emit = receiver
+
+    class Worker:
+        def __init__(self, *args, **kwargs):
+            self.succeeded, self.failed, self.finished = Signal(), Signal(), Signal()
+            self.deleteLater = lambda: None
+            self.start = lambda: None
+
+    monkeypatch.setattr(template_market, "_TemplateListingWorker", Worker)
+    view = _make_view(tmp_path)
+    view._catalog = {"_source": str(tmp_path), "templates": [
+        {"id": "generic/one", "name": "Visible one", "description_file": "listing.md"},
+    ]}
+    view._on_catalog_loaded(view._catalog)
+    old_worker = view._listing_worker
+    view._search_edit.setText("no matches")
+    old_worker.succeeded.emit("stale preview before reselection")
+    assert view._detail_listing.toPlainText() == ""
+
+    view._search_edit.clear()
+    new_worker = view._listing_worker
+    assert new_worker is not old_worker
+    new_worker.succeeded.emit("current preview")
+    old_worker.failed.emit("old failure")
+    old_worker.succeeded.emit("stale preview after reselection")
+    assert view._detail_listing.toPlainText() == "current preview"

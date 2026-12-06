@@ -258,6 +258,7 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._auto_loaded = False
         self._catalog_worker: _TemplateCatalogWorker | None = None
         self._listing_worker: _TemplateListingWorker | None = None
+        self._listing_generation = 0
         self._install_worker: _TemplateInstallWorker | None = None
 
         self._setup_ui()
@@ -433,6 +434,8 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._populate_list()
 
     def _populate_list(self) -> None:
+        previous_id = self._selected_id
+        restore_row: int | None = None
         self._list.blockSignals(True)
         self._list.clear()
         templates = (self._catalog or {}).get("templates", []) if self._catalog else []
@@ -450,20 +453,24 @@ class TemplateMarketView(WorkerOwnedWidget):
             if installed:
                 item.setText(f"✓ {label}")
             item.setToolTip(tid)
+            if restore_row is None and tid == previous_id:
+                restore_row = self._list.count()
             self._list.addItem(item)
         self._list.blockSignals(False)
         sync_list_empty_state(self._list, self._empty_state)
         if self._list.count() > 0:
-            self._list.setCurrentRow(0)
+            self._list.setCurrentRow(restore_row if restore_row is not None else 0)
+        else:
+            self._show_detail(None)
 
     def _on_selection_changed(
         self, current: QListWidgetItem | None, _previous: QListWidgetItem | None
     ) -> None:
-        if current is None:
-            return
-        self._show_detail(current.data(Qt.ItemDataRole.UserRole))
+        self._show_detail(current.data(Qt.ItemDataRole.UserRole) if current is not None else None)
 
     def _show_detail(self, template_id: str | None) -> None:
+        self._listing_generation += 1
+        generation = self._listing_generation
         self._selected_id = template_id
         if not template_id:
             self._detail_name.setText(_("未选择模板"))
@@ -499,22 +506,18 @@ class TemplateMarketView(WorkerOwnedWidget):
                     source, entry["description_file"], self._egress, parent=self
                 )
                 self._listing_worker.succeeded.connect(
-                    lambda text, tid=template_id: self._on_listing_loaded(tid, text)
+                    lambda text, request=generation: self._on_listing_loaded(request, text)
                 )
-                self._listing_worker.failed.connect(lambda _e, tid=template_id: self._on_listing_error(tid))
+                self._listing_worker.failed.connect(lambda _e, request=generation: self._on_listing_error(request))
                 self._listing_worker.finished.connect(self._listing_worker.deleteLater)
                 self._listing_worker.start()
 
-    def _on_listing_loaded(self, template_id: str, text: str) -> None:
-        if self._worker_shutdown_requested:
-            return
-        if template_id == self._selected_id:
+    def _on_listing_loaded(self, generation: int, text: str) -> None:
+        if not self._worker_shutdown_requested and generation == self._listing_generation:
             self._detail_listing.setText(text)
 
-    def _on_listing_error(self, template_id: str) -> None:
-        if self._worker_shutdown_requested:
-            return
-        if template_id == self._selected_id:
+    def _on_listing_error(self, generation: int) -> None:
+        if not self._worker_shutdown_requested and generation == self._listing_generation:
             self._detail_listing.setText(_("（功能说明加载失败）"))
 
     # ── 操作 ────────────────────────────────────────────
