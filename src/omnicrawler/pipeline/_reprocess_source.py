@@ -34,6 +34,33 @@ def archived_content_type(row: dict[str, Any]) -> str:
     return f"{mime}; charset={charset}" if charset else mime
 
 
+def latest_source_archives(
+    state: SourceReviewState, run_id: str, fingerprint: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return the latest observation per source, with a matching body path or None."""
+    return state.rows(
+        """
+        WITH versions AS (
+            SELECT request_fingerprint, content_sha256, MAX(id) AS seen_id,
+                   MAX(CASE WHEN raw_path IS NOT NULL AND status_code<>304 THEN id END) AS body_id
+            FROM responses WHERE run_id=? AND (? IS NULL OR request_fingerprint=?)
+            GROUP BY request_fingerprint, content_sha256
+        ), ranked AS (
+            SELECT seen_id, body_id,
+                   ROW_NUMBER() OVER (PARTITION BY request_fingerprint ORDER BY seen_id DESC) AS position
+            FROM versions
+        )
+        SELECT seen.request_fingerprint, seen.url, seen.final_url, seen.content_sha256,
+               CASE WHEN seen.status_code=304 THEN body.status_code ELSE seen.status_code END AS status_code,
+               seen.content_type, seen.charset, seen.elapsed_seconds, body.raw_path
+        FROM ranked JOIN responses AS seen ON seen.id=ranked.seen_id
+        LEFT JOIN responses AS body ON body.id=ranked.body_id
+        WHERE ranked.position=1 ORDER BY seen.id
+        """,
+        (run_id, fingerprint, fingerprint),
+    )
+
+
 def reprocess_source(pipeline: SourceReviewPipeline, record_id: str, *, run_id: str | None,
                      choose_processor: Callable[[FetchResult], str]) -> dict[str, Any]:
     if not record_id.strip():
@@ -45,17 +72,12 @@ def reprocess_source(pipeline: SourceReviewPipeline, record_id: str, *, run_id: 
     if run_id is not None and record["run_id"] != run_id:
         raise ValueError("Record does not belong to the requested run")
     run_id, fingerprint = str(record["run_id"]), str(record["request_fingerprint"])
-    latest = pipeline.state.rows("SELECT * FROM responses WHERE run_id=? AND request_fingerprint=? ORDER BY id DESC LIMIT 1", (run_id, fingerprint))
-    if not latest:
+    sources = latest_source_archives(pipeline.state, run_id, fingerprint)
+    if not sources:
         raise ValueError("Record source has no archived response")
-    # A bodyless 304 may reuse an archive only when its recorded digest matches.
-    archives = pipeline.state.rows(
-        "SELECT * FROM responses WHERE run_id=? AND request_fingerprint=? AND content_sha256=? AND raw_path IS NOT NULL AND status_code<>304 ORDER BY id DESC LIMIT 1",
-        (run_id, fingerprint, latest[0]["content_sha256"]),
-    )
-    if not archives:
+    row = sources[0]
+    if row["raw_path"] is None:
         raise ValueError("Latest source version has no matching archive")
-    row = archives[0]
     raw_path = Path(row["raw_path"])
     path = raw_path.resolve()
     if raw_path.is_symlink() or pipeline.workspace.resolve() not in path.parents or not path.is_file():
@@ -68,7 +90,7 @@ def reprocess_source(pipeline: SourceReviewPipeline, record_id: str, *, run_id: 
     if hashlib.sha256(body).hexdigest() != row["content_sha256"]:
         raise ValueError("Archive hash mismatch")
     request = CrawlRequest(str(row["url"]), meta={"_fingerprint_override": fingerprint, "reprocessed": True, "review_candidates_only": True})
-    result = FetchResult(request, str(latest[0]["final_url"]), int(row["status_code"]),
+    result = FetchResult(request, str(row["final_url"]), int(row["status_code"]),
                          {"content-type": archived_content_type(row)}, body, float(row["elapsed_seconds"] or 0))
     if choose_processor(result) == "binary":
         raise ValueError("Record source cannot be re-extracted as structured records")

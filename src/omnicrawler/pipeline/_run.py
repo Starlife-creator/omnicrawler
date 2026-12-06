@@ -30,7 +30,7 @@ from ..security.paths import require_workspace_path
 from ..security.policy import is_private_target
 from ..services.progress import ProgressTracker, StageSpec, TaskProgressEvent
 from ._mixin_base import _PipelineBase
-from ._reprocess_source import archived_content_type
+from ._reprocess_source import archived_content_type, latest_source_archives
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -579,14 +579,7 @@ class _PipelineRun(_PipelineBase):
             run_id = str(latest["run_id"]) if latest else ""
         if not run_id:
             raise ValueError("No previous run is available for reprocessing")
-        rows = self.state.rows(
-            "SELECT request_fingerprint, url, final_url, status_code, content_type, charset, "
-            "raw_path, elapsed_seconds, content_sha256 FROM responses WHERE run_id=? AND raw_path IS NOT NULL "
-            "ORDER BY id",
-            (run_id,),
-        )
-        if not rows:
-            raise ValueError("No archived responses are available; enable incremental.archive_raw")
+        rows = [row for row in latest_source_archives(self.state, run_id) if row["raw_path"] is not None]
         archived = {str(row["request_fingerprint"]) for row in rows}
         existing = {
             str(row["request_fingerprint"])
@@ -597,8 +590,11 @@ class _PipelineRun(_PipelineBase):
         missing_archives = existing - archived
         if missing_archives:
             raise RuntimeError(
-                f"Cannot safely reset extraction: {len(missing_archives)} record sources lack raw archives"
+                f"Cannot safely reset extraction: {len(missing_archives)} record sources "
+                "lack a matching archive for the latest source version"
             )
+        if not rows:
+            raise ValueError("No archived responses are available; enable incremental.archive_raw")
         prepared: list[tuple[dict[str, Any], Path]] = []
         workspace = self.workspace.resolve()
         for row in rows:

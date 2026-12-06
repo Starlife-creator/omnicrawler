@@ -30,6 +30,56 @@ def test_corrupt_archive_is_rejected_before_existing_record_reset(tmp_path):
         assert not pipeline.state.rows("SELECT * FROM audit_events WHERE action='reprocess_records_started'")
 
 
+@pytest.mark.parametrize("conditional", [False, True], ids=["changed-200", "changed-200-then-304"])
+def test_changed_unarchived_source_cannot_roll_back_delivery(tmp_path, conditional):
+    with Pipeline(config(tmp_path)) as pipeline:
+        run = pipeline.state.start_run("safe", "task.yaml")
+        request = CrawlRequest("https://example.org/")
+        archive = pipeline.workspace / "old.html"
+        archive.write_bytes(b"<b>11</b>")
+        headers = {"content-type": "text/html"}
+        pipeline.state.save_response(run, FetchResult(request, request.url, 200, headers, archive.read_bytes(), 0), str(archive))
+        pipeline.state.save_response(run, FetchResult(request, request.url, 200, headers, b"<b>22</b>", 0), None)
+        if conditional:
+            pipeline.state.save_response(run, FetchResult(request, request.url, 304, {}, b"", 0), None)
+        pipeline.state.save_records(run, request, [ExtractedRecord(request.url, "item", {"amount": "22"})])
+        pipeline._run_exports(run, force=True)
+        csv_path = pipeline.workspace / "output" / "records.csv"
+        previous_csv = csv_path.read_bytes()
+        previous_records = pipeline.state.rows("SELECT * FROM records")
+
+        with pytest.raises(ValueError, match="Latest source version has no matching archive"):
+            pipeline.reprocess_records(run, record_id=previous_records[0]["record_id"])
+        with pytest.raises(RuntimeError, match="matching archive for the latest source version"):
+            pipeline.reprocess_records(run)
+        assert pipeline.state.rows("SELECT * FROM records") == previous_records
+        assert csv_path.read_bytes() == previous_csv
+        assert not pipeline.state.rows("SELECT 1 FROM audit_events WHERE action='reprocess_records_started'")
+
+
+@pytest.mark.parametrize("conditional", [False, True], ids=["matching-200", "matching-304"])
+def test_batch_replays_only_the_latest_confirmed_body(tmp_path, conditional):
+    with Pipeline(config(tmp_path)) as pipeline:
+        run = pipeline.state.start_run("safe", "task.yaml")
+        request = CrawlRequest("https://example.org/")
+        headers = {"content-type": "text/html"}
+        for version in (11, 22):
+            archive = pipeline.workspace / f"{version}.html"
+            body = f"<b>{version}</b>".encode()
+            archive.write_bytes(body)
+            pipeline.state.save_response(run, FetchResult(request, request.url, 200, headers, body, 0), str(archive))
+        if conditional:
+            result = FetchResult(request, request.url, 304, {}, b"", 0)
+        else:
+            result = FetchResult(request, request.url, 200, headers, b"<b>22</b>", 0)
+        pipeline.state.save_response(run, result, None)
+        summary = pipeline.reprocess_records(run)
+        assert summary["status"] == "succeeded" and summary["export_refreshed"]
+        assert summary["reprocessed_responses"] == 1
+        records = pipeline.state.rows("SELECT data_json FROM records")
+        assert [json.loads(row["data_json"])["amount"] for row in records] == ["22"]
+
+
 def test_batch_reprocess_keeps_previous_delivery_until_every_source_succeeds(tmp_path, monkeypatch):
     with Pipeline(config(tmp_path)) as pipeline:
         run = pipeline.state.start_run("safe", "task.yaml")
