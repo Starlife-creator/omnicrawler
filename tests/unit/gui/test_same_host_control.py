@@ -97,11 +97,20 @@ def test_canvas_binds_a_help_tooltip_for_same_host(monkeypatch) -> None:
 def test_canvas_checkbox_defaults_to_checked(monkeypatch) -> None:
     """默认勾选：与 `same_host: True` 一致；取消勾选才是明确的跨站动作。"""
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
     from omnicrawler.gui.main import MainWindow
 
     monkeypatch.setattr(MainWindow, "_on_first_launch", lambda self: None)
+    discard_prompts = []
+
+    def discard_on_close(*args, **kwargs):
+        discard_prompts.append((args, kwargs))
+        return QMessageBox.StandardButton.Discard
+
+    # This test deliberately edits a user setting; the real close dialog must
+    # not wait for a click in the offscreen runner.
+    monkeypatch.setattr(QMessageBox, "question", discard_on_close)
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
     try:
@@ -115,3 +124,4 @@ def test_canvas_checkbox_defaults_to_checked(monkeypatch) -> None:
         app.processEvents()
         window.close()
         app.processEvents()
+    assert len(discard_prompts) == 1
