@@ -248,11 +248,12 @@ ROWS_PER_PAGE = 1000
 class CsvIndexWorker(BackgroundWorker):
     """异步 CSV 索引。
 
-    ``finished_indexing`` 载荷为 ``(headers, total_rows, file_size)``。供
+    ``first_page_ready`` 先发布一页；``finished_indexing`` 最后发布表头、行数、文件大小与页偏移。供
     CsvStreamModel 流式加载使用。``max_rows`` 为 None 表示完整计数（B9 语义），
     >0 时提前停止扫描。
     """
 
+    first_page_ready = Signal(object, object)  # headers, display rows; never mutated after emission
     finished_indexing = Signal(list, int, float, list)
 
     def __init__(
@@ -298,6 +299,7 @@ class CsvIndexWorker(BackgroundWorker):
             rows_per_page=ROWS_PER_PAGE,
             max_rows=self._max_rows,
             cancelled=self.isInterruptionRequested,
+            on_first_page=self.first_page_ready.emit,
         )
         return headers, total_rows, float(file_size), offsets
 

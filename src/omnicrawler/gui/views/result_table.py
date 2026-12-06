@@ -78,6 +78,7 @@ class CsvStreamModel(QAbstractTableModel):
     """
 
     indexing_started = Signal()
+    first_page_ready = Signal()
     indexing_finished = Signal(int)  # total_rows
     indexing_failed = Signal(str)
     indexing_cancelled = Signal()
@@ -100,17 +101,19 @@ class CsvStreamModel(QAbstractTableModel):
         """异步加载 CSV 文件。
 
         立即返回 True 表示已派发索引任务。
-        表头和行计数通过 finished_indexing 信号通知；失败通过 failed。
+        first_page_ready 先发布可用首页；完整分页索引完成后再通知总行数。
         """
         self.clear()
         self._filepath = filepath
         self.indexing_started.emit()
 
         self._index_worker = CsvIndexWorker(filepath, parent=self)
+        self._index_worker.first_page_ready.connect(self._on_first_page)
         self._index_worker.finished_indexing.connect(self._on_indexed)
         self._index_worker.failed.connect(self._on_index_failed)
         self._index_worker.interrupted.connect(self._on_index_worker_interrupted)
         self._index_worker.finished.connect(self._on_index_worker_finished)
+        self._index_worker.finished.connect(self._index_worker.deleteLater)
         self._index_worker.start()
         return True
 
@@ -129,33 +132,49 @@ class CsvStreamModel(QAbstractTableModel):
         self.last_error = None
         self.endResetModel()
 
-    def _on_indexed(
-        self, headers: list, total_rows: int, file_size: float, offsets: list[int] | None = None
-    ) -> None:
-        """索引完成回调（主线程）。"""
-        if self.sender() is not self._index_worker:
+    def _accept_index_data(self) -> bool:
+        worker = self._index_worker
+        if worker is None or self.sender() is not worker:
+            return False
+        if worker.isInterruptionRequested():
+            self._on_index_worker_interrupted()
+            return False
+        return True
+
+    def _on_first_page(self, headers: list[str], rows: list[list[str]]) -> None:
+        if not self._accept_index_data():
             return
         self.beginResetModel()
         self._headers = headers
+        self._rows = rows
+        self.endResetModel()
+        self.first_page_ready.emit()
+
+    def _on_indexed(
+        self, _headers: list, total_rows: int, file_size: float, offsets: list[int]
+    ) -> None:
+        """Publish only the verified totals; keep the displayed page and selection."""
+        if not self._accept_index_data():
+            return
         self._total_rows = total_rows
         self._file_size = int(file_size)
         # ★ 2026-11-25：`offsets` 是**字节偏移**（由 CsvIndexWorker 在后台线程建好）。
         # 有了它 `_load_page` 可以直接 seek，不再从文件头逐行跳过。
-        self._byte_offsets = list(offsets) if offsets else [0]
+        self._byte_offsets = offsets
         self._line_offsets = list(range(0, total_rows, ROWS_PER_PAGE)) or [0]
-        self._load_page(0)
-        self.endResetModel()
         self.indexing_finished.emit(total_rows)
 
     def _on_index_failed(self, message: str) -> None:
         """索引失败回调（主线程）。"""
-        if self.sender() is self._index_worker:
+        if self._index_worker is not None and self.sender() is self._index_worker:
+            self.clear()
             self.indexing_failed.emit(message)
 
     def _on_index_worker_interrupted(self) -> None:
         """索引任务被取消（主线程）。仅当前任务有效。"""
-        if self.sender() is not self._index_worker:
+        if self._index_worker is None or self.sender() is not self._index_worker:
             return  # 旧任务迟到的取消信号，已被新任务取代
+        self.clear()
         self.indexing_cancelled.emit()
 
     def _on_index_worker_finished(self) -> None:
@@ -169,6 +188,7 @@ class CsvStreamModel(QAbstractTableModel):
 
         保留同步入口以兼容已有调用；新代码应优先使用 load_file_async。
         """
+        self.clear()  # A queued asynchronous result must not replace this synchronous load.
         self.beginResetModel()
         try:
             self._filepath = filepath
@@ -222,7 +242,9 @@ class CsvStreamModel(QAbstractTableModel):
             if offset is not None:
                 with open(self._filepath, "rb") as raw:
                     raw.seek(offset)
-                    text = io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline="")
+                    # The BOM is special only at byte zero, not in a cell at a page boundary.
+                    encoding = "utf-8-sig" if offset == 0 else "utf-8"
+                    text = io.TextIOWrapper(raw, encoding=encoding, errors="replace", newline="")
                     reader = csv.reader(text)
                     count = 0
                     for row in reader:
@@ -232,7 +254,7 @@ class CsvStreamModel(QAbstractTableModel):
                             break
             else:
                 # 兜底：偏移表不可用（旧调用方 / 同步 load_file 路径）。
-                with open(self._filepath, encoding="utf-8-sig") as f:
+                with open(self._filepath, encoding="utf-8-sig", errors="replace", newline="") as f:
                     reader = csv.reader(f)
                     next(reader, None)  # skip header
                     for _ in range(start):
@@ -280,6 +302,11 @@ class CsvStreamModel(QAbstractTableModel):
 
     def canFetchMore(self, index: QModelIndex) -> bool:  # type: ignore[override]
         return False
+
+    @property
+    def has_index(self) -> bool:
+        """Distinguish a verified empty file from a still-uncounted preview."""
+        return bool(self._byte_offsets)
 
     @property
     def total_rows(self) -> int:
@@ -564,6 +591,7 @@ class ResultTable(QWidget):
         self.setAccessibleName(_("结果查看"))
         self._model = CsvStreamModel(self)
         self._model.indexing_started.connect(self._on_indexing_started)
+        self._model.first_page_ready.connect(self._on_first_page_ready)
         self._model.indexing_finished.connect(self._on_indexing_finished)
         self._model.indexing_failed.connect(self._on_indexing_failed)
         self._model.indexing_cancelled.connect(self._on_indexing_cancelled)
@@ -738,7 +766,7 @@ class ResultTable(QWidget):
         self._page_input.valueChanged.connect(self._go_to_page)
         pagination_layout.addWidget(self._page_input)
 
-        self._total_label = QLabel("/ 1")
+        self._total_label = QLabel()
         pagination_layout.addWidget(self._total_label)
 
         self._next_btn = QPushButton(">")
@@ -763,11 +791,11 @@ class ResultTable(QWidget):
         #   同一仓其他缓存都有上限，只有这一张漏了。保留最新的：用户正在看的
         #   就是最近点开的那几条。
         self._evidence_cache: dict[str, dict] = {}
-        self._showing_data = False
         self._selected_row_dict: dict[str, str] | None = None
         self._scope_database: Path | None = None
         self._scope_run_id: str | None = None
         self.refresh_from_origin: Callable[[], None] | None = None
+        self._update_pagination()
 
     # ---- 公共 API ----
 
@@ -947,23 +975,26 @@ class ResultTable(QWidget):
         """Forget all rows, derived data and actions from the previous result."""
         self._filepath = None
         self._scope_database, self._scope_run_id = database, run_id
+        self._model.clear()
+        self._clear_page_context()
+        self._loading_bar.hide()
+        self._info_label.setText(message)
+
+    def _clear_page_context(self) -> None:
+        """Drop row-derived actions even on same-path reload, failure or cancellation."""
         self._cancel_fulltext_search()
         if self._evidence_worker is not None:
             self._evidence_worker.requestInterruption()
             self._evidence_worker = None
         self._evidence_cache.clear()
         self._selected_row_dict = self._current_evidence_record = None
-        self._model.clear()
         self._current_page = 0
         self._update_pagination()
-        self._showing_data = False
-        self._loading_bar.hide()
         self._open_evidence_btn.setEnabled(False)
         self._copy_row_json_btn.setEnabled(False)
         self._copy_cell_btn.setEnabled(False)
         self._evidence.clear()
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
-        self._info_label.setText(message)
 
     def load_csv(self, filepath: Path) -> bool:
         """异步加载 CSV 文件。
@@ -986,26 +1017,31 @@ class ResultTable(QWidget):
 
     def _on_indexing_started(self) -> None:
         """索引任务开始：显示加载指示。"""
+        self._clear_page_context()
+        self._reset_columns_fitted()
         self._loading_bar.setVisible(True)
         self._info_label.setText(_("正在索引 CSV 行…"))
-        self._showing_data = False
 
-    def _on_indexing_finished(self, total_rows: int) -> None:
+    def _on_first_page_ready(self) -> None:
+        """The first page is usable now; later pages remain locked until EOF."""
+        self._show_row_count_status()
+        self.update_completeness_summary()
+        self._fit_columns_once()
+        if self._model.rowCount():
+            self._fade_in_widget(self._table)
+
+    def _on_indexing_finished(self, _total_rows: int) -> None:
         """索引任务完成：更新信息栏与分页控件。"""
         self._loading_bar.setVisible(False)
-        total = self._model.total_rows
-        self._info_label.setText(
-            _("总行数（近似）: {:,} 行").format(total)
-        )
+        self._show_row_count_status()
         self._update_pagination()
-        # ★ 2026-11-25：这里是**新文件载入后**的唯一一次量列宽。
-        # 复位再量：第二份文件进来时重新按它的内容算宽度；
-        # 量完置位，后续翻页不再重复（见 `_fit_columns_once`）。
-        self._reset_columns_fitted()
-        self._fit_columns_once()
-        if total_rows > 0 and not self._showing_data:
-            self._fade_in_widget(self._table)
-            self._showing_data = True
+
+    def _show_row_count_status(self) -> None:
+        if self._model.has_index:
+            self._info_label.setText(_("总行数（近似）: {:,} 行").format(self._model.total_rows))
+        elif self._model.rowCount():
+            shown = _("当前页显示 {0} / {1} 行").format(self._proxy.rowCount(), self._model.rowCount())
+            self._info_label.setText(f"{shown} · " + _("正在索引 CSV 行…"))
 
     def _fade_in_widget(self, widget: QWidget) -> None:
         """对指定控件播放 200ms 淡入动画。"""
@@ -1021,11 +1057,13 @@ class ResultTable(QWidget):
 
     def _on_indexing_failed(self, message: str) -> None:
         """索引任务失败：提示错误。"""
+        self._clear_page_context()
         self._loading_bar.setVisible(False)
         self._info_label.setText(_("加载失败：{0}").format(message))
 
     def _on_indexing_cancelled(self) -> None:
         """索引任务被取消：复位加载指示。"""
+        self._clear_page_context()
         self._loading_bar.setVisible(False)
         self._info_label.setText(_("索引已取消"))
 
@@ -1229,12 +1267,13 @@ class ResultTable(QWidget):
         current = self._current_page + 1  # 1-based display
 
         self._page_input.blockSignals(True)
-        self._page_input.setMinimum(1)
-        self._page_input.setMaximum(max(1, total_pages))
+        minimum = 0 if self._model.has_index and not total_pages else 1
+        self._page_input.setRange(minimum, max(minimum, total_pages))
         self._page_input.setValue(current)
         self._page_input.blockSignals(False)
 
-        self._total_label.setText(f"/ {max(1, total_pages)}")
+        self._page_input.setEnabled(total_pages > 1)
+        self._total_label.setText(f"/ {total_pages}" if self._model.has_index else "/ …")
 
         self._first_btn.setEnabled(self._current_page > 0)
         self._prev_btn.setEnabled(self._current_page > 0)
@@ -1453,7 +1492,7 @@ class ResultTable(QWidget):
         """清空检索框后复位信息栏与面板（回到普通浏览）。"""
         self._cancel_fulltext_search()
         self._evidence.setPlainText("")
-        self._info_label.setText(_("总行数（近似）: {:,} 行").format(self._model.total_rows))
+        self._show_row_count_status()
 
     def _open_folder(self) -> None:
         """打开结果文件夹。"""
