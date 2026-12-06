@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import struct
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
 from itertools import islice
@@ -20,6 +21,9 @@ from .delivery_views import DeliveryView, field_names, load_unique_json, project
 from .result_facets import classify_record_quality
 
 _MANIFEST = "datapackage.json"
+# Our two-member format never uses ZIP64, split archives or archive comments.
+_ZIP_FOOTER = struct.Struct("<4s4H2IH")
+_MAX_DIRECTORY = 16 * 1024
 _RECORDS = "records.jsonl"
 _MAX_BYTES = 256 * 1024 * 1024
 _MAX_ROW = 4 * 1024 * 1024
@@ -195,9 +199,30 @@ def create_bundle(
         temporary.unlink(missing_ok=True)
 
 
+@contextmanager
+def _open_delivery_archive(path: Path) -> Iterator[ZipFile]:
+    """Bound the directory before ZipFile builds an index of its entries."""
+    with path.open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        if not _ZIP_FOOTER.size <= size <= _MAX_BYTES + _MAX_MANIFEST + 2 * _MAX_DIRECTORY:
+            raise ValueError("交付包文件大小无效或超过验证限额")
+        stream.seek(-_ZIP_FOOTER.size, os.SEEK_END)
+        marker, volume, central_volume, local_count, count, central_size, offset, comment = (
+            _ZIP_FOOTER.unpack(stream.read(_ZIP_FOOTER.size))
+        )
+        if (
+            marker != b"PK\x05\x06" or volume or central_volume or comment
+            or local_count != 2 or count != 2 or not 0 < central_size <= _MAX_DIRECTORY
+            or offset + central_size + _ZIP_FOOTER.size != size
+        ):
+            raise ValueError("交付包目录无效；只支持应用生成的双文件归档")
+        with ZipFile(stream) as bundle:
+            yield bundle
+
+
 def verify_bundle(path: Path) -> dict[str, Any]:
     """Verify declared members and observed rows without extracting files."""
-    with ZipFile(path) as bundle:
+    with _open_delivery_archive(path) as bundle:
         if sorted(bundle.namelist()) != sorted([_MANIFEST, _RECORDS]):
             raise ValueError("交付包包含未知、缺失或重复的成员")
         if bundle.getinfo(_MANIFEST).file_size > _MAX_MANIFEST or bundle.getinfo(_RECORDS).file_size > _MAX_BYTES:

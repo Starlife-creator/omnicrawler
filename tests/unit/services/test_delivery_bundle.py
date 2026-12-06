@@ -65,3 +65,19 @@ def test_portable_delivery_rejects_incomplete_or_changed_content(tmp_path: Path,
         archive.writestr("datapackage.json", json.dumps(manifest))
     with pytest.raises(ValueError):
         verify_bundle(changed)
+
+
+def test_non_delivery_zip_is_rejected_before_opening_full_directory(tmp_path: Path, monkeypatch):
+    from omnicrawler.services import delivery_bundle
+
+    archive = tmp_path / "ordinary.zip"
+    with ZipFile(archive, "w") as out:
+        for index in range(10):
+            out.writestr(f"notes-{index}.txt", "synthetic notes")
+
+    def forbid_open(*args, **kwargs):
+        pytest.fail("unexpectedly built the index of a non-delivery zip")
+
+    monkeypatch.setattr(delivery_bundle, "ZipFile", forbid_open)
+    with pytest.raises(ValueError, match="双文件归档"):
+        verify_bundle(archive)
