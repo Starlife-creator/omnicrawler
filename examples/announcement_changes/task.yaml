@@ -1,0 +1,29 @@
+project:
+  name: public_announcement_changes
+  workspace: work/public_announcement_changes
+source:
+  kind: feed
+  seeds: ["https://public-office.invalid/announcements.atom"]
+crawl:
+  same_host: true
+  max_pages: 20
+  max_depth: 1
+  concurrency: 1
+http:
+  respect_robots: true
+extract:
+  mode: html
+  item_selector: article.notice
+  fields:
+    url: {selector: a.permalink, attr: href, type: text}
+    title: {selector: h1, type: text}
+    body: {selector: .notice-body, type: text}
+    published_at: {selector: 'time.published', attr: datetime, type: text}
+    effective_date: {selector: 'time.effective', attr: datetime, type: text}
+download: {enabled: false}
+updates:
+  enabled: true
+  revisit_completed: true
+  identity_fields: [url]
+  ignored_fields: [feed_timestamp]
+  notifications: {enabled: false, include_removed: false}
