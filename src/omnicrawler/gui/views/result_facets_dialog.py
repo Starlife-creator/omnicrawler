@@ -28,7 +28,7 @@ _PAGE_SIZE = 100
 
 
 class _FacetSignals(QObject):
-    completed = Signal(object)
+    completed = Signal(object, object)  # request identity, snapshot
 
 
 class _FacetJob(QRunnable):
@@ -47,7 +47,7 @@ class _FacetJob(QRunnable):
         except Exception:  # noqa: BLE001 - ensure worker failure becomes a terminal UI state
             result = QualitySnapshot(self.run_id, "database_error", None)
         if not self.cancelled.is_set():
-            self.signals.completed.emit(result)
+            self.signals.completed.emit(self.cancelled, result)
 
 
 class ResultFacetsDialog(QDialog):
@@ -61,7 +61,7 @@ class ResultFacetsDialog(QDialog):
         self.setWindowTitle(_("整次运行质量"))
         self.resize(720, 550)
         self._database = database
-        self._cancelled: Event | None = None
+        self._active_request: Event | None = None
         self._snapshot: QualitySnapshot | None = None
         self._page = 0
         self._page_rows: tuple[FacetRecord, ...] = ()
@@ -82,10 +82,15 @@ class ResultFacetsDialog(QDialog):
         run_label.setBuddy(self.run_edit)
         self.load_button = QPushButton(_("读取质量快照"))
         self.load_button.clicked.connect(self._start)
+        self.cancel_button = QPushButton(_("取消读取"))
+        self.cancel_button.setAutoDefault(False)
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self._cancel_loading)
         self.run_edit.returnPressed.connect(self._start)
         form.addWidget(run_label)
         form.addWidget(self.run_edit)
         form.addWidget(self.load_button)
+        form.addWidget(self.cancel_button)
         layout.addLayout(form)
 
         self.summary = QLabel()
@@ -134,20 +139,19 @@ class ResultFacetsDialog(QDialog):
     def _reset_for_run(self) -> None:
         self._snapshot = None
         self.summary.setText(_("未计算：请输入确切的运行 ID 并读取快照。"))
-        self.load_button.setEnabled(bool(self.run_edit.text().strip()))
+        self.load_button.setEnabled(self._active_request is None and bool(self.run_edit.text().strip()))
         self._reset_page()
 
     @Slot()
     def _start(self) -> None:
         run_id = self.run_edit.text().strip()
-        if not run_id or self._cancelled is not None:
+        if not run_id or self._active_request is not None:
             return
         self._reset_for_run()
-        self.run_edit.setEnabled(False)
-        self.load_button.setEnabled(False)
-        self.summary.setText(_("正在读取运行 {0} 的质量快照…").format(run_id))
         cancelled = Event()
-        self._cancelled = cancelled
+        self._active_request = cancelled
+        self._set_loading(True)
+        self.summary.setText(_("正在读取运行 {0} 的质量快照…").format(run_id))
         # A parent can be destroyed without triggering dialog.finished. Keep cancellation
         # independent of the deleted widget and never wait for SQLite on the UI thread.
         self.destroyed.connect(cancelled.set)
@@ -155,14 +159,26 @@ class ResultFacetsDialog(QDialog):
         job.signals.completed.connect(self._show_snapshot, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
-    @Slot(object)
-    def _show_snapshot(self, snapshot: QualitySnapshot) -> None:
-        if self._cancelled is None:
+    def _set_loading(self, loading: bool) -> None:
+        self.run_edit.setEnabled(not loading)
+        self.load_button.setEnabled(not loading and bool(self.run_edit.text().strip()))
+        self.cancel_button.setEnabled(loading)
+
+    def _retire_request(self) -> Event | None:
+        request = self._active_request
+        if request is not None:
+            self._active_request = None
+            self.destroyed.disconnect(request.set)
+        return request
+
+    @Slot(object, object)
+    def _show_snapshot(self, request: Event, snapshot: QualitySnapshot) -> None:
+        # Even a queued completion for the very same run ID can belong to
+        # a cancelled request. Retire only the request that produced this one.
+        if request is not self._active_request:
             return
-        self.destroyed.disconnect(self._cancelled.set)
-        self._cancelled = None
-        self.run_edit.setEnabled(True)
-        self.load_button.setEnabled(True)
+        self._retire_request()
+        self._set_loading(False)
 
         if snapshot.run_id != self.run_edit.text().strip():
             self.summary.setText(_("未计算：返回的运行 ID 与请求不一致。"))
@@ -173,6 +189,7 @@ class ResultFacetsDialog(QDialog):
                 "no_run": _("状态库中没有此运行 ID"),
                 "row_budget": _("记录数超过统计上限"),
                 "byte_budget": _("记录内容超过统计上限"),
+                "invalid_data": _("记录缺少 ID，无法生成完整快照"),
                 "cancelled": _("已取消"),
                 "database_error": _("无法读取工作区状态库"),
             }
@@ -191,10 +208,19 @@ class ResultFacetsDialog(QDialog):
         self._reset_page()
 
     @Slot()
+    def _cancel_loading(self) -> None:
+        if self._active_request is None:
+            return
+        self._cancel_job()
+        self._set_loading(False)
+        self.summary.setText(_("未计算：已取消读取。可重新选择运行 ID。"))
+        self.run_edit.setFocus()
+
+    @Slot()
     def _cancel_job(self) -> None:
-        if self._cancelled is not None:
-            self._cancelled.set()
-            self._cancelled = None
+        request = self._retire_request()
+        if request is not None:
+            request.set()
 
     @Slot()
     def _reset_page(self) -> None:

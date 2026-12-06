@@ -29,7 +29,7 @@ def db(tmp_path: Path) -> Path:
     return path
 
 
-def _insert(con: sqlite3.Connection, run: str, name: str, raw: str, *, data: str = "{}") -> None:
+def _insert(con: sqlite3.Connection, run: str, name: str | None, raw: str, *, data: str = "{}") -> None:
     con.execute(
         "INSERT INTO records VALUES(?, ?, 'fp', 'local:fixture', 'demo', ?, ?, 'now')",
         (name, run, data, raw),
@@ -134,3 +134,14 @@ def test_absent_run_missing_db_and_invalid_requests(db: Path, tmp_path: Path) ->
     with closing(sqlite3.connect(db)) as con, con:
         con.execute("DELETE FROM runs")
     assert load_quality_snapshot(db).reason == "no_run"
+
+def test_production_schema_null_id_is_invalid_data_not_a_partial_snapshot(db: Path) -> None:
+    with closing(sqlite3.connect(db)) as con, con:
+        _insert(con, "new", "real-id", _quality())
+        # SQLite accepts NULL in this rowid table's TEXT PRIMARY KEY.
+        _insert(con, "new", None, _quality())
+    snapshot = load_quality_snapshot(db, "new")
+    assert snapshot.run_id == "new" and snapshot.reason == "invalid_data"
+    assert snapshot.counts is None
+    with pytest.raises(ValueError, match="not computed: invalid_data"):
+        snapshot.select()

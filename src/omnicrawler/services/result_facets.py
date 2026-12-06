@@ -80,6 +80,7 @@ def load_quality_snapshot(
     None selects the most recently started run (even if empty). Budget covers the
     combined bytes of the five persisted text columns, not Python's object overhead.
     Missing files, unreadable DBs and schema errors are errors, never empty results.
+    A record without an ID makes the full snapshot unavailable (``invalid_data``).
     """
     if max_records < 0 or max_bytes < 0:
         raise ValueError("budgets must be non-negative")
@@ -119,6 +120,11 @@ def load_quality_snapshot(
                 "+length(CAST(evidence_json AS BLOB)) FROM records WHERE run_id=?", (run_id,),
             )
             for (size,) in size_rows:
+                # SQLite permits NULL in the rowid table's TEXT PRIMARY KEY.
+                # The size sum propagates NULL; reject instead of skipping a row
+                # or exposing an unidentifiable record in the snapshot.
+                if size is None:
+                    return unavailable("invalid_data")
                 used += size
                 if used > max_bytes:
                     return unavailable("byte_budget")

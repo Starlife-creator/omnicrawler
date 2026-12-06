@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication
 from omnicrawler.gui.views import result_facets_dialog
 from omnicrawler.gui.views.result_facets_dialog import ResultFacetsDialog
 from omnicrawler.gui.views.result_table import ResultTable
-from omnicrawler.services.result_facets import load_quality_snapshot
+from omnicrawler.services.result_facets import QualitySnapshot, load_quality_snapshot
 from omnicrawler.state.schema import SCHEMA
 
 _APP: QApplication | None = None
@@ -202,3 +202,73 @@ def test_destroying_parent_also_cancels_running_job(db: Path, monkeypatch: pytes
         release.set()
         _wait(stopped.is_set)
     assert observed == [True]
+
+@pytest.mark.parametrize("retry_id", ["requested", "empty"])
+def test_cancel_in_place_and_ignore_late_completion_during_retry(db, monkeypatch, retry_id) -> None:
+    first_started, send_stale, stale_sent, old_cancelled = (Event() for _ in range(4))
+    retry_started, finish_retry = Event(), Event()
+
+    def controlled_run(job):
+        if not first_started.is_set():
+            first_started.set()
+            if send_stale.wait(4):
+                if job.cancelled.is_set():
+                    old_cancelled.set()
+                # Simulate completion already in flight at the time of cancel.
+                stale = QualitySnapshot(job.run_id, "row_budget", None)
+                job.signals.completed.emit(job.cancelled, stale)
+                stale_sent.set()
+        else:
+            retry_started.set()
+            if finish_retry.wait(4):
+                snapshot = load_quality_snapshot(job.database, job.run_id, cancelled=job.cancelled.is_set)
+                job.signals.completed.emit(job.cancelled, snapshot)
+
+    monkeypatch.setattr(result_facets_dialog._FacetJob, "run", controlled_run)
+    dialog = ResultFacetsDialog(db, run_id="requested")
+    try:
+        dialog.open()
+        assert not dialog.cancel_button.isEnabled()
+        dialog.load_button.click()
+        _wait(first_started.is_set)
+        assert dialog.cancel_button.isEnabled()
+        dialog.cancel_button.click()
+        assert dialog.isVisible() and dialog.run_edit.isEnabled()
+        assert dialog.load_button.isEnabled() and not dialog.cancel_button.isEnabled()
+        assert "已取消" in dialog.summary.text()
+        assert not dialog.status_filter.isEnabled()
+
+        dialog.run_edit.setText(retry_id)
+        dialog.load_button.click()
+        loading_summary = dialog.summary.text()
+        send_stale.set()
+        _wait(stale_sent.is_set)
+        _wait(retry_started.is_set)
+        QCoreApplication.sendPostedEvents(dialog, QEvent.Type.MetaCall)
+        assert old_cancelled.is_set()
+        assert dialog.summary.text() == loading_summary
+        assert not dialog.load_button.isEnabled() and dialog.cancel_button.isEnabled()
+
+        finish_retry.set()
+        _wait(dialog.status_filter.isEnabled)
+        assert retry_id in dialog.summary.text()
+        count = 103 if retry_id == "requested" else 0
+        assert f"共 {count} 条" in dialog.summary.text()
+        assert not dialog.cancel_button.isEnabled()
+    finally:
+        send_stale.set()
+        finish_retry.set()
+        dialog.close()
+
+
+def test_schema_null_id_is_unavailable_not_an_empty_run(db: Path) -> None:
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("INSERT INTO records VALUES(NULL,'empty','fp','local:fixture','demo','{}','{}','now')")
+    dialog = ResultFacetsDialog(db, run_id="empty")
+    try:
+        dialog.load_button.click()
+        _wait(dialog.load_button.isEnabled)
+        assert "未计算" in dialog.summary.text() and "记录缺少 ID" in dialog.summary.text()
+        assert dialog.table.rowCount() == 0 and not dialog.status_filter.isEnabled()
+    finally:
+        dialog.close()
