@@ -1,3 +1,8 @@
+import hashlib
+import json
+import sqlite3
+import zipfile
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
@@ -7,6 +12,79 @@ from omnicrawler.core.config import load_config
 from omnicrawler.services import workspace
 from omnicrawler.services.workspace import WorkspaceManager
 from omnicrawler.sources.local_files import declared_files, seed
+from omnicrawler.state import StateStore
+from omnicrawler.state.migrations import SCHEMA_VERSION
+
+
+def _local_workspace(tmp_path):
+    config = tmp_path / "task.yaml"
+    config.write_text(
+        "project: {name: portable, workspace: work}\nsource: {seeds: [https://example.org/]}\n",
+        encoding="utf-8",
+    )
+    manager = WorkspaceManager(load_config(config))
+    manager.initialize()
+    return manager
+
+
+@pytest.mark.parametrize("report_path", ["relocation.json", "Relocation.JSON", "relocation.json/marker"])
+def test_import_keeps_archived_metadata_and_relocation_payload(tmp_path, report_path):
+    manager = _local_workspace(tmp_path)
+    payload = manager.root / report_path
+    payload.parent.mkdir(parents=True, exist_ok=True)
+    payload.write_bytes(b"preexisting relocation contents")
+    package = tmp_path / "workspace.zip"
+    manager.package(package)
+    destination = tmp_path / "restored"
+    result = WorkspaceManager.import_package(package, destination)
+    assert (destination / "workspace" / report_path).read_bytes() == payload.read_bytes()
+    with zipfile.ZipFile(package) as archive:
+        assert (destination / "workspace" / "workspace.json").read_bytes() == archive.read(
+            "project/workspace/workspace.json"
+        )
+    saved_report = json.loads((destination / "relocation.json").read_bytes())
+    assert result["relocation_report"] == str(destination / "relocation.json")
+    assert saved_report["package_sha256"] == result["package_sha256"]
+    assert saved_report["config"] == str(destination / "config.yaml")
+
+
+@pytest.mark.parametrize("version", [1, SCHEMA_VERSION + 10], ids=["same-looking-table", "newer-own-version"])
+@pytest.mark.parametrize("database_path", ["raw/state.sqlite3", "state.sqlite3"])
+def test_import_keeps_non_omnicrawler_sqlite_bytes_and_version(tmp_path, version, database_path):
+    manager = _local_workspace(tmp_path)
+    raw = manager.root / "raw" / "payload.txt"
+    raw.write_bytes(b"synthetic reference")
+    digest = hashlib.sha256(raw.read_bytes()).hexdigest()
+    with closing(sqlite3.connect(manager.root / database_path)) as db, db:
+        db.execute(f"PRAGMA user_version={version}")
+        db.execute("CREATE TABLE artifacts (id INTEGER, local_path TEXT, sha256 TEXT)")
+        db.execute("INSERT INTO artifacts VALUES (1, ?, ?)", (str(raw), digest))
+    package = tmp_path / "workspace.zip"
+    manager.package(package)
+    destination = tmp_path / "restored"
+    result = WorkspaceManager.import_package(package, destination)
+    assert result["review_required"] == (database_path == "state.sqlite3")
+    restored = destination / "workspace" / database_path
+    with zipfile.ZipFile(package) as archive:
+        assert restored.read_bytes() == archive.read("project/workspace/" + database_path)
+    with closing(sqlite3.connect(restored)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (version,)
+        assert db.execute("SELECT local_path FROM artifacts").fetchone() == (str(raw),)
+
+
+def test_owned_state_database_still_checks_schema_version_before_publish(tmp_path):
+    manager = _local_workspace(tmp_path)
+    database = manager.root / "state.sqlite3"
+    with StateStore(database):
+        pass
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
+    package = tmp_path / "workspace.zip"
+    manager.package(package)
+    destination = tmp_path / "not-published"
+    with pytest.raises(ValueError, match="数据库版本"):
+        WorkspaceManager.import_package(package, destination)
+    assert not destination.exists()
 
 
 @pytest.mark.parametrize("explicit_seed", [False, True])

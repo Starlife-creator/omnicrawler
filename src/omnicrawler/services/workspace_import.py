@@ -82,6 +82,25 @@ def _rebind_local_files(
     return []
 
 
+def _is_owned_state_database(database: Path) -> bool:
+    with database.open("rb") as stream:
+        if stream.read(16) != b"SQLite format 3\0":
+            return False
+    # The canonical filename alone doesn't identify a StateStore. Probe the
+    # snapshot read-only and require several StateStore-specific schema markers.
+    expected = {
+        "runs": {"run_id", "project_name", "config_path", "summary_json"},
+        "records": {"record_id", "run_id", "request_fingerprint", "data_json", "evidence_json"},
+        "stage_checkpoints": {"run_id", "stage", "idempotency_key", "payload_json"},
+    }
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        return all(
+            table in tables and columns <= {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+            for table, columns in expected.items()
+        )
+
+
 def _rebind_database(database: Path, stage_root: Path, final_root: Path, origin: str) -> list[dict[str, str]]:
     unresolved: list[dict[str, str]] = []
     with closing(sqlite3.connect(database)) as connection, connection:
@@ -154,6 +173,8 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
                 raise ValueError("工作区包文件集合与清单不一致")
             if any(not name.startswith("project/workspace/") and name not in {"project/config.yaml", "project/workspace.json"} for name in hashes):
                 raise ValueError("工作区包包含未支持的文件位置")
+            workspace_entries = {name.split("/", 3)[2].casefold() for name in hashes
+                                 if name.startswith("project/workspace/")}
             needed = sum(members[name].file_size for name in hashes)
             if shutil.disk_usage(destination.parent).free < needed:
                 raise OSError("磁盘空间不足，无法导入工作区")
@@ -202,30 +223,40 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
                     unresolved.append({"config_field": label, "reason": "referenced_file_not_in_package"})
             else:
                 unresolved.append({"config_field": label, "reason": "external_or_unknown_origin"})
-        for database in workspace.rglob("*"):
-            if not database.is_file():
-                continue
-            with database.open("rb") as stream:
-                sqlite_header = stream.read(16) == b"SQLite format 3\0"
-            if sqlite_header:
+        if "state.sqlite3" in workspace_entries:
+            database = workspace / "state.sqlite3"
+            if database.is_file() and _is_owned_state_database(database):
                 unresolved.extend(_rebind_database(database, workspace, final_workspace, origin))
+            else:
+                unresolved.append({"database": "state.sqlite3", "reason": "unrecognized_state_database"})
         # Explicit root avoids config discovery changing with its destination.
         raw["project"]["root"] = "."
         raw["project"]["workspace"] = "workspace"
         original_path = project / "config.before-relocation.yaml"
         atomic_write_text(original_path, original)
         atomic_write_text(config_path, yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
+        # Reports are generated metadata, not replacements for archived payloads.
+        # The project root cannot contain an archived relocation.json.
+        report_path = Path("relocation.json")
+        if "relocation.json" not in workspace_entries:
+            report_path = Path("workspace") / report_path
         report = {"format": 1, "imported_at": utcnow(), "package_sha256": package_sha,
                   "workspace_origin": origin, "workspace": str(final_workspace), "config": str(destination / "config.yaml"),
                   "identity": "persisted" if raw["project"].get("task_id") else "legacy_unverified",
                   "unresolved_references": unresolved, "exports_included": bool(manifest.get("exports_included", False)),
+                  "relocation_report": str(destination / report_path),
                   "credentials": "original_references_preserved"}
-        (workspace / "relocation.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
+        with (project / report_path).open("x", encoding="utf8") as stream:
+            json.dump(report, stream, ensure_ascii=False, indent=2)
         old_manifest = json.loads((project / "workspace.json").read_text(encoding="utf8"))
         if not isinstance(old_manifest, dict):
             raise ValueError("工作区元数据格式无效")
-        old_manifest.update(config_path=str(destination / "config.yaml"), relocated_from=origin, updated_at=utcnow())
-        (workspace / "workspace.json").write_text(json.dumps(old_manifest, ensure_ascii=False, indent=2), encoding="utf8")
+        # Keep the original manifest byte-for-byte if the package includes it.
+        # WorkspaceManager.initialize refreshes live metadata as usual.
+        if "workspace.json" not in workspace_entries:
+            old_manifest.update(config_path=str(destination / "config.yaml"), relocated_from=origin, updated_at=utcnow())
+            with (workspace / "workspace.json").open("x", encoding="utf8") as stream:
+                json.dump(old_manifest, stream, ensure_ascii=False, indent=2)
         # rename to a fresh sibling is atomic; never use replace on user data.
         if destination.exists() or destination.is_symlink():
             raise FileExistsError("工作区导入目标已存在，请选择新目录")
