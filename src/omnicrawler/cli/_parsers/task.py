@@ -168,7 +168,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     worker.add_argument(
         "action", choices=["start", "status", "pause", "resume", "stop", "shutdown"],
         help=(
-            "worker 动作：start=启动/重新连接；status=查看状态；"
+            "worker 动作：start=启动（不覆盖已有会话）；status=重连并查看状态；"
             "pause/resume/stop=控制运行；shutdown=关闭 worker 进程"
         ),
     )

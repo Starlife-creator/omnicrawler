@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -11,12 +12,13 @@ import threading
 import time
 import uuid
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from multiprocessing.connection import Client
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from ..core.config import load_config
+from ..core.config import AppConfig, load_config
+from ..core.file_lock import file_lock
 from ..core.run_state import TERMINAL_RUN_STATES
 from ..core.utils import atomic_write, utcnow
 from ..services.application_service import ApplicationService
@@ -35,6 +37,21 @@ class WorkerSession:
     status: str
     created_at: str
     resume_from_checkpoint: bool = False
+
+
+WORKER_SESSION_FILENAME = "worker-session.json"
+_SESSION_UNCERTAIN = "无法确认工作区原 Worker 已退出，已保留会话。"
+_RECOVERY_HINT = "请先确认旧 Worker 进程已退出，再移走工作区的 worker-session.json 并重试。"
+
+
+class WorkerSessionConflictError(RuntimeError):
+    """An unchanged retry cannot resolve ambiguous ownership; expose the next action to CLI agents."""
+
+    retryable = False
+
+    def __init__(self, message: str, suggestion: str) -> None:
+        super().__init__(message + suggestion)
+        self.suggestion = suggestion
 
 
 @runtime_checkable
@@ -199,16 +216,32 @@ class LocalWorkerBackend:
                 raise RuntimeError("已有独立 Worker 任务正在运行，请先停止或等待完成")
             self.shutdown()
         config = load_config(config_path)
-        config.workspace.mkdir(parents=True, exist_ok=True)
+        session_file = config.workspace.resolve() / WORKER_SESSION_FILENAME
+        # The record is the only reconnect handle. Serialize check + publication + spawn
+        # across CLI processes, not just this backend. A cold-start handshake need not hold the lock.
+        deadline = time.monotonic() + (60 if getattr(sys, "frozen", False) else 10)
+        with file_lock(
+            session_file.with_suffix(".lock"), timeout=0, busy_message="工作区正在启动或关闭 Worker，请稍后重试"
+        ):
+            _require_workspace_available(session_file)
+            self._spawn(config, session_file, resume=resume)
+        last_error = ""
+        while time.monotonic() < deadline:
+            try:
+                return self.status()
+            except (OSError, EOFError, ConnectionError) as exc:
+                last_error = str(exc)
+                time.sleep(0.05)
+        raise RuntimeError(f"本地Worker启动超时: {last_error or 'Worker未在时限内就绪（可查看工作区 logs/local-worker.log）'}")
+
+    def _spawn(self, config: AppConfig, session_file: Path, *, resume: bool) -> None:
         session_id = uuid.uuid4().hex
         # S2.5 修正：套接字不再放工作区里（POSIX sun_path 上限会被深工作区撑爆 ⇒ worker 起不来）
-        family, address = _worker_address(config.workspace, session_id)
-        self.session_file = config.workspace / "worker-session.json"
+        family, address = _worker_address(session_file.parent, session_id)
         session = WorkerSession(
-            session_id, str(config.path), str(config.workspace), address, family,
+            session_id, str(config.path), str(session_file.parent), address, family,
             secrets.token_urlsafe(32), 0, "starting", utcnow(), resume_from_checkpoint=resume,
         )
-        _write_session(self.session_file, session)
         log_path = config.workspace / "logs" / "local-worker.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         creationflags = 0
@@ -223,12 +256,12 @@ class LocalWorkerBackend:
         with log_path.open("ab") as log:
             if self._worker_command is not None:
                 # F35：显式 worker 命令（用户手动选择的配套可执行文件）
-                command = [*self._worker_command, "--session", str(self.session_file)]
+                command = [*self._worker_command, "--session", str(session_file)]
             else:
                 worker_executable = Path(sys.executable).resolve().parent / "omnicrawler-worker.exe"
                 if getattr(sys, "frozen", False) and worker_executable.is_file():
                     # 首选：随包分发的独立 worker exe
-                    command = [str(worker_executable), "--session", str(self.session_file)]
+                    command = [str(worker_executable), "--session", str(session_file)]
                 elif getattr(sys, "frozen", False):
                     # 冻结包里没有独立 worker exe 时，**不能用 `python -m`**：
                     # sys.executable 是宿主 exe，它不认 `-m`（argparse 会报
@@ -239,7 +272,7 @@ class LocalWorkerBackend:
                         sys.executable,
                         _cli_main.INTERNAL_RUNTIME_WORKER_COMMAND,
                         "--session",
-                        str(self.session_file),
+                        str(session_file),
                     ]
                 else:
                     command = [
@@ -247,27 +280,22 @@ class LocalWorkerBackend:
                         "-m",
                         "omnicrawler.runtime.worker_main",
                         "--session",
-                        str(self.session_file),
+                        str(session_file),
                     ]
-            process = subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True,
-                creationflags=creationflags, **kwargs,
-            )
-        self._process = process
-        self.session = WorkerSession(**{**asdict(session), "pid": process.pid})
-        _write_session(self.session_file, self.session)
-        # F36：冻结模式冷启动（解压/杀软首扫）握手放宽到 60s
-        deadline = time.monotonic() + (60 if getattr(sys, "frozen", False) else 10)
-        last_error = ""
-        while time.monotonic() < deadline:
+            _write_session(session_file, session)
             try:
-                return self.status()
-            except (OSError, EOFError, ConnectionError) as exc:
-                last_error = str(exc)
-                time.sleep(0.05)
-        # S2.5.21：超时错误信息兜底非空，不再输出 "本地Worker启动超时: " 尾随空白
-        raise RuntimeError(f"本地Worker启动超时: {last_error or 'Worker未在时限内就绪（可查看工作区 logs/local-worker.log）'}")
+                process = subprocess.Popen(
+                    command,
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True,
+                    creationflags=creationflags, **kwargs,
+                )
+            except OSError:
+                _remove_matching_session(session_file, session, only_provisional=True)
+                raise
+            self._process = process
+            self.session_file = session_file
+            # Only the child publishes its real PID/readiness. It may already have done so.
+            self.session = replace(session, pid=process.pid)
 
     def attach(self, session_file: str | Path) -> dict[str, Any]:
         self.session_file = Path(session_file).expanduser().resolve()
@@ -288,6 +316,9 @@ class LocalWorkerBackend:
 
     def shutdown(self) -> dict[str, Any]:
         response = {"shutdown": True} if self._session_shutdown_requested else self._request("shutdown")
+        if response.get("shutdown") is not True:
+            raise RuntimeError("Worker 未确认关闭，已保留会话")
+        self._session_shutdown_requested = True
         if not self.reap(timeout=10.0):
             raise RuntimeError("本地 Worker 尚未退出，请稍后重试")
         self._clear_session()
@@ -326,7 +357,14 @@ class LocalWorkerBackend:
         return True
 
     def _clear_session(self) -> None:
-        """忘掉当前会话（三个字段是一组，必须一起清）。"""
+        """Retire only our authenticated session, never a successor or an exported copy."""
+        session, path = self.session, self.session_file
+        if (
+            session is not None and path is not None and isinstance(session.workspace, str)
+            and path == Path(session.workspace) / WORKER_SESSION_FILENAME and path.is_file()
+        ):
+            with file_lock(path.with_suffix(".lock")):
+                _remove_matching_session(path, session)
         self.session = None
         self.session_file = None
         self._session_shutdown_requested = False
@@ -401,3 +439,61 @@ def _read_session(path: Path) -> WorkerSession:
     if not isinstance(value, dict):
         raise ValueError("Worker会话文件无效")
     return WorkerSession(**value)
+
+
+def _require_workspace_available(path: Path) -> None:
+    """Called under the admission lock. Never connect to an endpoint just because start found a file."""
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise WorkerSessionConflictError(_SESSION_UNCERTAIN, _RECOVERY_HINT)
+        record = _read_session(path)
+    except FileNotFoundError:
+        return
+    except (OSError, TypeError, ValueError):
+        # In particular do not expose arbitrary JSON keys (or credentials) in CLI errors.
+        raise WorkerSessionConflictError(_SESSION_UNCERTAIN, _RECOVERY_HINT) from None
+    fields = (record.session_id, record.address, record.auth_token, record.workspace,
+              record.config_path, record.created_at, record.status)
+    if (
+        not all(isinstance(value, str) and value for value in fields)
+        or record.family not in ("AF_PIPE", "AF_UNIX") or Path(record.workspace) != path.parent
+        or type(record.pid) is not int or not 0 <= record.pid <= 0x7fff_ffff
+    ):
+        raise WorkerSessionConflictError(_SESSION_UNCERTAIN, _RECOVERY_HINT)
+    # Only a ready worker published its own PID. A "starting" PID may be zero or
+    # (legacy records) a launcher's PID. Neither proves the worker can no longer write.
+    if record.status == "running" and record.pid > 0 and _worker_pid_gone(record.pid):
+        return
+    raise WorkerSessionConflictError(
+        "工作区已有 Worker 会话，未启动新任务。",
+        "请用 worker status -c <配置> 查看；任务结束后可用 worker shutdown -c <配置> 关闭。"
+        "若无法连接，" + _RECOVERY_HINT,
+    )
+
+
+def _worker_pid_gone(pid: int) -> bool:
+    """Read-only evidence; an inaccessible/reused PID or missing optional psutil is not proof."""
+    try:
+        import psutil
+    except ImportError:
+        return False
+    try:
+        return bool(psutil.Process(pid).status() == psutil.STATUS_ZOMBIE)
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.Error, OSError):
+        return False
+
+
+def _remove_matching_session(path: Path, expected: WorkerSession, *, only_provisional: bool = False) -> None:
+    """Caller holds the workspace lock. A late cleanup must not erase a new owner's handle."""
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return
+        current = _read_session(path)
+    except (OSError, TypeError, ValueError):
+        return
+    if current.session_id != expected.session_id or current.auth_token != expected.auth_token:
+        return
+    if not only_provisional or current == expected:
+        path.unlink(missing_ok=True)
