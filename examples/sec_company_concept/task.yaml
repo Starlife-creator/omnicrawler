@@ -1,0 +1,13 @@
+# Import the output of normalize.py. No network seeds or plugin required.
+project: {name: SEC Company Concept (offline), workspace: work}
+source:
+  kind: file
+  local_files: [observations.json]
+crawl: {max_pages: 1, max_depth: 0, concurrency: 1}
+extract:
+  mode: json
+  item_path: "$.observations[*]"
+  enrich: false
+# The input is already normalized. Keep padded CIKs and exact decimal text unchanged.
+quality: {normalize: {enabled: false}}
+outputs: {jsonl: true, csv: true, xlsx: false}
