@@ -192,7 +192,7 @@ class ConfigManager(_BaseDelegate):
                     config = load_yaml(path)
             self.activate_document(config, path)
             mw._bind_application_controllers()
-            mw._config_label.setText(str(mw._config_path.name))
+            mw._config_label.setText(path.name)
             mw._settings.add_recent_file(filepath)
             self.refresh_recent_menu()
             mw._refresh_canvas()
@@ -206,17 +206,18 @@ class ConfigManager(_BaseDelegate):
     def save_config(self) -> bool:
         mw = self._mw
         from ..core.config_serializer import save_yaml
-        if not mw._config_path:
+        path = mw._config_path
+        if path is None:
             return self.save_config_as()
         if not self._flush_editor():
             return False
         try:
-            mw._config_history.snapshot(mw._config_path, reason="before_save")
-            save_yaml(mw._config, mw._config_path)
+            mw._config_history.snapshot(path, reason="before_save")
+            save_yaml(mw._config, path)
             self.mark_document_clean()
             self._clear_draft()
             mw._bind_application_controllers()
-            mw._settings.add_recent_file(str(mw._config_path))
+            mw._settings.add_recent_file(str(path))
             ToastManager.instance().success(_("已保存"))
             return True
         except Exception as e:
@@ -260,7 +261,7 @@ class ConfigManager(_BaseDelegate):
             self._clear_draft()
             self.activate_document(candidate, destination)
             mw._bind_application_controllers()
-            mw._config_label.setText(mw._config_path.name)
+            mw._config_label.setText(destination.name)
             mw._settings.add_recent_file(filepath)
             self.refresh_recent_menu()
             ToastManager.instance().success(_("配置已保存"))
@@ -356,10 +357,11 @@ class ConfigManager(_BaseDelegate):
     def show_config_history(self) -> None:
         mw = self._mw
         from ..core.config_serializer import load_yaml
-        if not mw._config_path:
+        path = mw._config_path
+        if path is None:
             QMessageBox.information(mw, _("配置历史"), _("请先保存当前配置。"))
             return
-        versions = mw._config_history.list(mw._config_path.stem)
+        versions = mw._config_history.list(path.stem)
         if not versions:
             QMessageBox.information(mw, _("配置历史"), _("保存第二个版本后即可在这里恢复。"))
             return
@@ -412,13 +414,13 @@ class ConfigManager(_BaseDelegate):
         # （判据在 services/config_history.py，可脱 GUI 测试）。
         if not self.confirm_unsaved_changes():
             return
-        mw._config_history.snapshot(mw._config_path, reason="before_restore")
+        mw._config_history.snapshot(path, reason="before_restore")
         try:
-            mw._config_history.restore(version_path, mw._config_path)
+            mw._config_history.restore(version_path, path)
         except ValueError as exc:
             QMessageBox.critical(mw, _("恢复失败"), str(exc))
             return
-        self.activate_document(load_yaml(mw._config_path), mw._config_path)
+        self.activate_document(load_yaml(path), path)
         mw._install_plugin_ui(notify=True)
         mw._refresh_canvas()
         ToastManager.instance().success(_("历史配置已恢复；如需撤销，可再次打开配置历史"))

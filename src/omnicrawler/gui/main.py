@@ -151,6 +151,11 @@ class MainWindow(QMainWindow):
     _omnicrawler_available: bool
     _omnicrawler_path: str
     _project_root: Path
+    _config: CrawlConfig
+    _autosave: AutosaveManager
+    _config_history: ConfigHistory
+    _settings: AppSettings
+    _template_loader: TemplateLoader
     _dnd_mode: bool
     _statusbar: QStatusBar
     _tray_icon: QSystemTrayIcon | None
@@ -626,9 +631,14 @@ class MainWindow(QMainWindow):
     # ================================================================
 
     def _setup_global_shortcuts(self) -> None:
+        save_config = self._config_delegate.save_config
+
+        def save() -> None:
+            save_config()
+
         self._shortcut_manager = GlobalShortcutManager(self)
         self._shortcut_manager.register_all({
-            "save": self._config_delegate.save_config,
+            "save": save,
             "run": self._request_run,
             "stop": self._run_delegate.stop_task,
             "toggle_editor": self._toggle_workspace_editor,
