@@ -1,369 +1,576 @@
-name: release
-
-# 云端打包构建并发布：
-#   - push v* tag（如 v0.7.0）→ 自动构建 Windows / Linux / macOS 便携包并发布正式 Release
-#   - workflow_dispatch → 手动构建验证，只保留 Actions artifacts，不创建 GitHub Release
-#
-# 产物（每个平台包都含 SHA256SUMS 校验和 + SBOM + provenance）：
-#   OmniCrawler-<version>-Windows-Portable.zip
-#   OmniCrawler-<version>-Linux-Portable.tar.xz
-#   OmniCrawler-<version>-macOS-Portable.dmg
-#   （2026-12-04 起不再带 `-Standard`：Full 已删，只剩一个 edition）
-#   SHA256SUMS.txt / omnicrawler-sbom.cdx.json / omnicrawler-provenance.json
-#
-# 结构：三个平台构建 job 各自打包并上传 Actions artifact，聚合 release job
-# 下载全部产物后统一发布到 GitHub Release（避免多 job 并发写同一 Release）。
-#
-# FINAL 发布闸门（三层漏斗）：
-#   L0 构建门禁：任一平台 job 失败 ⇒ 聚合 job 不启动，发布不存在（needs 语义）
-#   L0.5 归档级冒烟（★ W4.2）：`portable-smoke` 在**全新 runner** 上把**已上传的归档**
-#       解压后用包内入口跑固定样例 ⇒ 归档往返与"干净机器可用"都有证据；失败则 `release` 不启动
-#   L1 尺寸预分类：各平台构建后本地比对 ASSET_MAX_BYTES（默认 1.9 GiB），
-#      超限产物移出发布集并写入 SKIPPED-<platform>.txt 清单
-#   L2 逐文件挂载：聚合期按文件循环上传——意外错误硬失败（先修再发），
-#      仅"L1 已预判的超限缺席"允许降级；缺席自动写入 Release 说明
+name: recover v1.3.0 release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
-    inputs:
-      generate_delta_packages:
-        description: "同时生成旧版本更新包（默认仅验证便携产物）"
-        type: boolean
-        default: false
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: recover-v1.3.0
   cancel-in-progress: false
 
-permissions:
-  contents: read
-
-# 单一来源：交付物冻结的 Python 版本。三平台构建 job 与聚合发布 job 均引用此值；
-# verify-python-version job 会断言它与 pyproject 的 requires-python 下界一致，防止漂移。
 env:
   BUILD_PYTHON_VERSION: "3.13"
-  # FINAL 发布闸门阈值：单资产字节上限（≈1.9 GiB），低于 GitHub 硬限 2 GiB，
-  # 为签名/计量误差留余量。超限产物在平台 job 内被移出发布集。
-  ASSET_MAX_BYTES: "2039693706"
-  # ★ 同 quality.yml：Windows runner 的 stdout 默认 cp1252，而 `tools/` 脚本会打印中文 ⇒
-  # 非 ASCII 会 `UnicodeEncodeError: 'charmap'` 崩溃。只改 stdio 编码，不动 open() 默认编码。
-  PYTHONIOENCODING: "utf-8"
+  RELEASE_TAG: v1.3.0
+  RELEASE_COMMIT: c6d0e3293b0d42c45910b1cfabad11356a9d3889
+  ORIGINAL_BUILD_RUN: "47602926942"
 
 jobs:
-  verify-python-version:
+  finalize:
+    if: github.repository == 'Starlife-creator/omnicrawler' && github.ref_name == 'work/v1.3.0-recovery'
+    # S6：聚合 job 与构建 job 同锁，保持环境一致（虽然只下载+发布，不产二进制）
     runs-on: ubuntu-22.04
-    outputs:
-      build_python_version: ${{ steps.release-config.outputs.build_python_version }}
-      asset_max_bytes: ${{ steps.release-config.outputs.asset_max_bytes }}
-      delta_baselines: ${{ steps.release-config.outputs.delta_baselines }}
-      release_url_base: ${{ steps.release-config.outputs.release_url_base }}
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Verify the immutable tag and original successful platform jobs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RELEASE_COMMIT"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100"             --jq '.[].tag_name' > "$RUNNER_TEMP/published-tags.txt"
+          if grep -Fxq "$RELEASE_TAG" "$RUNNER_TEMP/published-tags.txt"; then
+            echo "::error::The release already exists. Review its assets before making any changes."
+            exit 1
+          fi
+          gh run view "$ORIGINAL_BUILD_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,event,workflowName |
+            jq -e --arg sha "$RELEASE_COMMIT" '.headSha == $sha and .event == "push" and .workflowName == "release"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_BUILD_RUN/jobs?per_page=100" > "$RUNNER_TEMP/original-jobs.json"
+          python3 - "$RUNNER_TEMP/original-jobs.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          jobs = {job["name"]: job for job in json.loads(Path(sys.argv[1]).read_bytes())["jobs"]}
+          builds = [f"build-{platform}-portable / build" for platform in ("windows", "linux", "macos")]
+          smoke = [name for name in jobs if name.startswith("portable-smoke (")]
+          assert len(smoke) == 3, smoke
+          for name in ["verify-python-version", *builds, *smoke]:
+              assert jobs[name]["conclusion"] == "success", name
+          old_finalizer = jobs["release / finalize"]
+          assert old_finalizer["conclusion"] == "failure"
+          assert any(
+              step["name"] == "供应链完整性检查（B14 强制）" and step["conclusion"] == "failure"
+              for step in old_finalizer["steps"]
+          ), old_finalizer["steps"]
+          PY
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/artifacts
+          pattern: artifacts-*
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: ${{ env.ORIGINAL_BUILD_RUN }}
+          repository: ${{ github.repository }}
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "${{ env.BUILD_PYTHON_VERSION }}"
           cache: pip
-          cache-dependency-path: constraints/quality.txt
-      - name: 导出已冻结的发布配置
-        id: release-config
-        shell: bash
-        env:
-          RELEASE_EVENT: ${{ github.event_name }}
-          DELTA_REQUESTED: ${{ inputs.generate_delta_packages }}
-        run: |
-          echo "build_python_version=${BUILD_PYTHON_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "asset_max_bytes=${ASSET_MAX_BYTES}" >> "$GITHUB_OUTPUT"
-          echo "release_url_base=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download" >> "$GITHUB_OUTPUT"
-          # 变更包基线窗口 K=3：取**当前 tag 之前**最近的 3 个版本 tag。
-          # 为什么是"窗口"而不是"上一次发全量包的版本"：发布形态已统一（每版都发全量
-          # 包）⇒ 后一个判据会退化成 K=1；而用户可能跨两三版才升级一次。
-          # 为什么不能无限大：每个基线都要在**发布时预先算好并上传**（静态托管不能
-          # 现算），而窗口外的用户走全量即可（每版都有全量 ⇒ 不会卡住）。
-          DELTA_ARGS=()
-          if [[ "$RELEASE_EVENT" == "push" || "$DELTA_REQUESTED" == "true" ]]; then
-            DELTA_ARGS=(--enabled)
-          fi
-          BASELINES=$(python tools/releasing/release_delta_baselines.py "${DELTA_ARGS[@]}")
-          echo "delta_baselines=${BASELINES}" >> "$GITHUB_OUTPUT"
-          echo "变更包基线窗口：${BASELINES:-（空）}"
-      - name: 断言 requires-python 下界 == 构建 Python 版本
-        shell: bash
-        run: |
-          PY_MIN=$(python -c "import tomllib; v=tomllib.load(open('pyproject.toml','rb'))['project']['requires-python']; print(v.split('>=')[-1].split(',')[0].split('<')[0].strip())")
-          BUILD_VER="${BUILD_PYTHON_VERSION}"
-          if [ "$PY_MIN" != "$BUILD_VER" ]; then
-            echo "::error::pyproject requires-python 下界 ($PY_MIN) 与构建 Python 版本 ($BUILD_VER) 不一致，请同步"
-            exit 1
-          fi
-          echo "OK: requires-python 下界 $PY_MIN == 构建版本 $BUILD_VER"
+          cache-dependency-path: pyproject.toml
 
-      - name: 断言发布 tag == 项目版本
-        if: github.event_name == 'push'
-        shell: bash
-        run: |
-          PROJECT_VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          EXPECTED_TAG="v${PROJECT_VERSION}"
-          if [ "${GITHUB_REF_NAME}" != "$EXPECTED_TAG" ]; then
-            echo "::error::发布 tag (${GITHUB_REF_NAME}) 与项目版本 ($EXPECTED_TAG) 不一致"
-            exit 1
-          fi
-          echo "OK: 发布 tag ${GITHUB_REF_NAME} == 项目版本 $PROJECT_VERSION"
-
-      # ★ 发布闸门：CHANGELOG 的 `## Unreleased` 必须**已折进本版本段**。
-      #   为什么必须挡在发布路径上：`bump_version` 只在 `## Unreleased` **之后插入**新版本段，
-      #   **不会**把 Unreleased 的正文并进去 ⇒ 忘了折 = **Release 说明缺整批内容**，
-      #   而这件事**没有任何别的门禁会说话**（2026-09-30 实测：0.15.0 一度就是两段并存）。
-      #   只在 push（真正的发布）上断言：开发期 Unreleased 非空是正常的。
-      - name: 断言 CHANGELOG 已折进本版
-        if: github.event_name == 'push'
-        shell: bash
-        run: python tools/gates/check_release_integrity.py --require-released-changelog "${GITHUB_REF_NAME#v}"
-
-      - name: 安装快速门禁工具
-        run: python -m pip install --constraint constraints/quality.txt ruff
-
-      - name: 发布前快速门禁
-        shell: bash
-        run: |
-          python -m compileall -q src tests examples tools
-          python -m ruff check src tests tools
-          python tools/gates/check_release_integrity.py
-          python tools/gates/check_architecture.py
-          python tools/gates/check_docs_consistency.py
-          python tools/gates/check_network_boundaries.py --source-root src/omnicrawler
-
-  build-windows-portable:
-    needs: [verify-python-version]
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/reusable-build-windows.yml
-    with:
-      build_python_version: ${{ needs.verify-python-version.outputs.build_python_version }}
-      asset_max_bytes: ${{ needs.verify-python-version.outputs.asset_max_bytes }}
-      delta_baselines: ${{ needs.verify-python-version.outputs.delta_baselines }}
-      release_url_base: ${{ needs.verify-python-version.outputs.release_url_base }}
-
-  build-linux-portable:
-    needs: [verify-python-version]
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/reusable-build-linux.yml
-    with:
-      build_python_version: ${{ needs.verify-python-version.outputs.build_python_version }}
-      asset_max_bytes: ${{ needs.verify-python-version.outputs.asset_max_bytes }}
-      delta_baselines: ${{ needs.verify-python-version.outputs.delta_baselines }}
-      release_url_base: ${{ needs.verify-python-version.outputs.release_url_base }}
-
-  build-macos-portable:
-    needs: [verify-python-version]
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/reusable-build-macos.yml
-    with:
-      build_python_version: ${{ needs.verify-python-version.outputs.build_python_version }}
-      asset_max_bytes: ${{ needs.verify-python-version.outputs.asset_max_bytes }}
-      delta_baselines: ${{ needs.verify-python-version.outputs.delta_baselines }}
-      release_url_base: ${{ needs.verify-python-version.outputs.release_url_base }}
-
-  # ★ W4.2（2026-09-16）：**在全新 runner 上把「已上传的」便携归档再跑一遍**
-  #   （下载 → 解压 → 用**包内入口**起本地 fixture 站点跑固定样例）。
-  #
-  #   为什么不能省：构建期已有的两道检查（`check_release_integrity --portable-deep`、
-  #   `portable_smoke_test.py`）都在**构建 job 内、对构建树**执行 ⇒ 两个盲区无人回答：
-  #   ① **归档往返**（pack→upload→download→unpack）—— 而用户拿到的正是**归档**；
-  #   ② **干净机器上是否可用** —— 构建 job 自带 PATH / 环境变量 / 缓存，会掩盖只在干净环境暴露的
-  #      可移植性缺陷（macOS 上 `@rpath` 解析到 cv2 自带 libcrypto 就是这一类）。
-  #
-  #   ★ **无 tag 守卫**：手工派发也要跑 —— 那正是我们验证产物可用的方式。
-  #   ★ `release` job 已把本 job 列入 `needs` ⇒ **产物不可用则不发布**（L0.5 闸门）。
-  portable-smoke:
-    permissions:
-      contents: read
-      attestations: read
-    needs: [verify-python-version, build-windows-portable, build-linux-portable, build-macos-portable]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            artifact: artifacts-linux
-            platform: linux
-          - os: windows-latest
-            artifact: artifacts-windows
-            platform: windows
-          - os: macos-latest
-            artifact: artifacts-macos
-            platform: macos
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          python-version: "${{ needs.verify-python-version.outputs.build_python_version }}"
-      # ★ W4.2：Linux 便携包的 **GUI 离屏冒烟**需要 Qt6 运行库；构建 job 里有一份同样的清单
-      #   （`reusable-build-linux.yml`）。这里**复现同一前提**，而不是把 GUI 检查关掉
-      #   （关掉就是调低口径 —— 第一次派发 Linux 红正是因为这里没装：`libEGL.so.1: cannot open
-      #   shared object file`）。
-      #   ★ 两份清单必须保持一致：守卫 `tests/unit/tools/test_release_workflow_guard.py`
-      #   会**逐包比对**两份清单，任一侧新增而另一侧忘加即判红。
-      - name: 安装 Qt6 运行库（与 Linux 构建 job 同清单）
-        if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update
-          # ★ desktop-file-utils：归档级安装冒烟用它校验生成的 .desktop 语法；缺它只会**可见跳过**。
-          #   两份清单必须逐包一致（test_release_workflow_guard.py 逐包比对）⇒ 构建 job 同步安装。
-          sudo apt-get install -y --no-install-recommends \
-            libegl1 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 \
-            libxcb-shape0 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 \
-            libxcb-cursor0 libxcb-xinerama0 libxcb-xfixes0 libxcb-randr0 libxcb-glx0 \
-            libpulse0 libva2 libva-drm2 desktop-file-utils
-      # ★ macOS：paddlepaddle 的 arm64 轮子里，`libblas.dylib` 的 install_name
-      #   指向 **Homebrew 的 libgomp 绝对路径**
-      #   （`/opt/homebrew/opt/gcc/lib/gcc/current/libgomp.1.dylib`），
-      #   而干净的 runner 上没有它 ⇒ `dyld: Library not loaded` ⇒ SIGABRT(-6)。
-      #
-      #   这是**上游轮子的打包缺陷**，不是我们的配置问题；`DYLD_LIBRARY_PATH`
-      #   也救不了（它只补搜索路径，而这里缺的是文件本身，且 SIP 对
-      #   .app 内进程的 DYLD_* 有额外限制）。
-      #
-      #   这里装的是**运行时依赖**，与 Linux 那步装 Qt6 运行库同理 ——
-      #   **不是**把 `ocr-paddle` 的判据调低。组件仍然必须真的跑通。
-      - name: 安装 libgomp（paddle macOS 轮子的运行时依赖）
-        if: matrix.platform == 'macos'
-        run: |
-          # `gcc` formula 才提供 `/opt/homebrew/opt/gcc/lib/gcc/current/libgomp.1.dylib`
-          # 这个被硬编码的路径（`libgomp` formula 装到别处）。runner 上通常
-          # 已经有 gcc（作为构建工具链），有则跳过，避免白等十几分钟。
-          if [ -f /opt/homebrew/opt/gcc/lib/gcc/current/libgomp.1.dylib ]; then
-            echo "libgomp 已存在"
-          else
-            brew list gcc >/dev/null 2>&1 || brew install gcc
-            brew link --overwrite gcc || true
-          fi
-          ls -l /opt/homebrew/opt/gcc/lib/gcc/current/libgomp.1.dylib
-      - name: 下载本平台构建产物
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ runner.temp }}/downloaded
-      - name: 验证归档来源证明
+          version: "0.13.9"
+          enable-cache: false
+
+      - name: Verify the three portable artifacts from their original build
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_DIRECTORY: ${{ runner.temp }}/downloaded
-          TARGET_PLATFORM: ${{ matrix.platform }}
-        run: |
-          python - <<'PYTHON'
-          import os
-          import subprocess
-          from pathlib import Path
-
-          suffixes = {"linux": ".tar.xz", "macos": ".dmg", "windows": ".zip"}
-          suffix = suffixes[os.environ["TARGET_PLATFORM"]]
-          directory = Path(os.environ["ARTIFACT_DIRECTORY"])
-          archives = sorted(directory.glob(f"OmniCrawler-*-Portable{suffix}"))
-          if not archives:
-              raise SystemExit(f"No portable archive to verify in {directory}")
-          for archive in archives:
-              subprocess.run(
-                  [
-                      "gh", "attestation", "verify", str(archive),
-                      "--repo", os.environ["GITHUB_REPOSITORY"],
-                      "--source-digest", os.environ["GITHUB_SHA"],
-                  ],
-                  check=True,
-              )
-          PYTHON
-      # ★ 单行命令：Windows runner 的默认 shell 是 pwsh，反斜杠续行在那里不成立。
-      # C-#15：保留解压目录，供后续文档清单复核步骤使用。
-      - name: 解压并冒烟（包内入口 + 本地 fixture 站点）
-        run: python tools/portable/portable_archive_smoke.py "${{ runner.temp }}/downloaded" --platform ${{ matrix.platform }} --edition Standard --extract-dir "${{ runner.temp }}/kept" --manifest "${{ runner.temp }}/portable-smoke-${{ matrix.platform }}.json"
-      # C-#15：归档解压后复核便携包文档清单（docs/archive、docs/releases 不得随包分发，
-      # README/LICENSE/第三方声明/EDITION.txt 必须齐备）。
-      - name: 便携包文档清单复核
-        shell: bash
-        env:
-          SMOKE_MANIFEST: ${{ runner.temp }}/portable-smoke-${{ matrix.platform }}.json
-          KEEP_DIR: ${{ runner.temp }}/kept
-        run: |
-          ROOT="$(python -c 'import json, os, pathlib; m=json.load(open(os.environ["SMOKE_MANIFEST"])); print(pathlib.Path(os.environ["KEEP_DIR"]) / m["release_root"])')"
-          python tools/gates/check_portable_doc_manifest.py --release-root "$ROOT"
-      # ★ 组件装齐与兼容性验证（2026-11-19 维护者裁定）：
-      #   不再构建 Full 大号冻结包，也不再比两份能力 JSON。
-      #   理由：Full 的价值是「打包能力」，而它每平台多跑一轮 PyInstaller
-      #   （Linux 实测多约 40 分钟）；它要证明的「重依赖能装上并跑通」
-      #   用真实市场组件覆盖更贴用户路径 —— 用户拿到的是 Standard + 按需装组件。
-      #
-      #   改成的判据是**能不能真用**：逐个 install-recipe --download，
-      #   再逐个 components run 确认在隔离子进程里跑得起来。
-      #   比数字只能证明「声明齐了」，与「装完能用」不是一回事。
-      # ★ 内置组件的声明必须由**发布流程**生成，不能由市场仓自己维护。
-      #   理由（维护者 2026-11-21 定）：内置物随主程序发布，字节在装机包内。
-      #   若让市场仓维护声明，主仓换一次 Chromium 版本（1228 → 1300），
-      #   市场仓的 builtin_path 与 files.lock.json 会静默失效，而市场仓不会知道。
-      #   由发布流程从**真实字节**生成，这条约束就是物理事实而非约定。
-      - name: 生成内置浏览器内核的组件声明
-        shell: bash
-        env:
-          KEEP_DIR: ${{ runner.temp }}/kept
         run: |
           set -euo pipefail
-          ROOT="$KEEP_DIR/Standard/OmniCrawler"
-          # 产物里必须真有 Chromium；缺了说明构建链有问题，直接失败而不是跳过。
-          if [ ! -d "$ROOT/browsers" ]; then
-            echo "::error::产物里没有 browsers/ —— 内置 Chromium 未随包发布"
+          directory="$RUNNER_TEMP/artifacts"
+          for platform in windows linux macos; do
+            python tools/releasing/generate_checksums.py "$directory" \
+              --output "SHA256SUMS-$platform.txt" --check
+          done
+          for archive in \
+            OmniCrawler-1.3.0-Windows-Portable.zip \
+            OmniCrawler-1.3.0-Linux-Portable.tar.xz \
+            OmniCrawler-1.3.0-macOS-Portable.dmg; do
+            gh attestation verify "$directory/$archive" \
+              --repo "$GITHUB_REPOSITORY" --source-digest "$RELEASE_COMMIT"
+          done
+          printf 'Release %s reuses attested artifacts from run %s at %s.\n' \
+            "$RELEASE_TAG" "$ORIGINAL_BUILD_RUN" "$RELEASE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
+
+      # ── 发布集收敛 + 合并校验清单 ─────────────────────────────────
+      # ★ 2026-11-28：此前每个平台各发一份 `SHA256SUMS-<platform>.txt`，
+      #   外加 3 份 `artifact-size-report-*.json` 与 3 份 `portable-smoke-*.json`
+      #   —— 20 个资产里有 9 个是**同一件事的分平台残片**。用户下载时看到的是
+      #   「三个校验和文件 + 六个看不懂的 json」，不知道该用哪个、也不知道
+      #   后六个对他没有意义。
+      #
+      #   现在：
+      #   ① 三份校验和合并成**一份** `SHA256SUMS.txt`，覆盖全部待发布资产；
+      #   ② size-report / smoke manifest 是 **CI 证据**，不是用户交付物 ——
+      #      移出发布集，仍保留在本次 run 的 Actions artifacts 里供维护者取用。
+      #
+      #   顺序不能变：必须在**生成 provenance 之前**收敛，否则 provenance 会把
+      #   已经不发布的文件也记进清单（那是"证明了一个没发出去的东西"）。
+      - name: 收敛发布集（移出 CI 证据与非交付文件）
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACTS="$RUNNER_TEMP/artifacts"
+          CI_ONLY="$RUNNER_TEMP/ci-only"
+          mkdir -p "$CI_ONLY"
+          shopt -s nullglob
+          moved=0
+          # ★ 刻意**不**移 `SKIPPED-*.txt`：它是「哪些包因超限没发出去」的记账，
+          #   后面「组装发布说明」与「缺席汇总告警」两步都要读它。移走会让那两步
+          #   找不到任何清单，从而在**真有缺席时**报「全部资产已挂载」——
+          #   把一条真实的坏消息变成假的好消息。
+          for f in "$ARTIFACTS"/SHA256SUMS-*.txt \
+                   "$ARTIFACTS"/artifact-size-report-*.json \
+                   "$ARTIFACTS"/portable-smoke-*.json; do
+            [ -e "$f" ] || continue
+            mv "$f" "$CI_ONLY/"
+            echo "移出发布集（保留在 Actions artifacts）: $(basename "$f")"
+            moved=$((moved + 1))
+          done
+          echo "共移出 $moved 个非交付文件"
+          # 注意：这里**只做移出，不生成清单**。清单必须等 provenance 生成之后再出，
+          # 否则它覆盖不到 provenance —— 而 provenance 是每个平台都该被校验的产物。
+      - name: 生成 provenance
+        shell: bash
+        run: |
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/finalize-venv" uv sync --locked --no-dev --python python \
+            --extra html --extra pdf --extra browser --extra async-http
+          "$RUNNER_TEMP/finalize-venv/bin/python" tools/releasing/generate_provenance.py --artifact-dir "$RUNNER_TEMP/artifacts" \
+            --output "$RUNNER_TEMP/artifacts/omnicrawler-provenance.json" \
+            --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
+            --ci-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_BUILD_RUN"
+
+      # ── 合并校验清单（必须在 provenance 之后）──────────────────────
+      # ★ 2026-11-28：三份 `SHA256SUMS-<platform>.txt` 合并成一份 `SHA256SUMS.txt`，
+      #   覆盖**全部**待发布资产（含 provenance / SBOM / 更新清单 / 三个便携包）。
+      #
+      #   位置在 provenance 之后是**判据要求**：provenance 本身也是发布资产，
+      #   提前生成清单会让它落在覆盖范围之外 —— 校验清单漏掉一个真实存在的文件，
+      #   是那种"看起来全绿、但证明链缺一环"的静默缺陷。
+      # C-#28：签名状态 fail-closed 登记。
+      #
+      # ★ 2026-11-29：这一步**必须在生成合并校验清单之前**。
+      #   SIGNING-STATUS.json 本身就是发布资产，而清单号称「覆盖全部发布资产」——
+      #   漏掉它就是自相矛盾。实测 v1.2.1：清单 10 条，发布的 13 个资产里有 3 个不在其中
+      #   （SIGNING-STATUS.json + 清单自身 + 它的 .sig）。
+      #   清单不与自身互相引用是合理的；SIGNING-STATUS.json 该被覆盖。
+      - name: 登记签名状态（fail-closed，结论写进发布清单）
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACTS="$RUNNER_TEMP/artifacts"
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then SIGNED=1; else SIGNED=0; fi
+          python3 - "$ARTIFACTS/SIGNING-STATUS.json" "$SIGNED" <<'PY'
+          import json, pathlib, sys
+          status_path, signed = pathlib.Path(sys.argv[1]), sys.argv[2] == "1"
+          payload = {
+            "schema": 1,
+            "linux_gpg": {
+              "signed": signed,
+              "method": "gpg-detached-armor" if signed else "none",
+              "note": "SHA256SUMS 已 GPG detached 签名，随附 .sig 文件" if signed
+                      else "GPG_PRIVATE_KEY secret 未配置，SHA256SUMS 未签名；请以 SHA-256 校验和核验完整性",
+            },
+            "windows_authenticode": {
+              "signed": False,
+              "method": "none",
+              "note": "未配置 Authenticode 代码签名证书，Windows 便携包未做代码签名",
+            },
+            "macos_developer_id": {
+              "signed": False,
+              "method": "ad-hoc",
+              "note": "仅 ad-hoc 签名，未做 Developer ID 签名与 Apple 公证；首次打开请右键 → 打开",
+            },
+          }
+          status_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+          PY
+
+      - name: 生成合并校验清单（覆盖全部发布资产）
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACTS="$RUNNER_TEMP/artifacts"
+          python tools/releasing/generate_checksums.py "$ARTIFACTS" \
+            --output SHA256SUMS.txt --verify
+          python tools/releasing/generate_checksums.py "$ARTIFACTS" \
+            --output SHA256SUMS.txt --check
+      # B14-💭-3：供应链完整性检查固化为 release 必跑步骤（任一失败 → 发布中止）。
+      # SBOM ⊆ pip freeze 门禁的前提是"同一环境"：本聚合 job（ubuntu-22.04 +
+      # 3.12 + .[html,pdf,browser,async-http]）与 Linux 构建 job 的 SBOM 生成
+      # 环境完全一致，故比对 Linux SBOM。Windows/macOS SBOM 生成于不同平台，
+      # 跨平台比对会因 runner 预装包差异误报（release run 32264465809 根因之一）。
+      - name: 供应链完整性检查（B14 强制）
+        shell: bash
+        run: |
+          python tools/gates/check_network_boundaries.py --source-root src/omnicrawler
+          "$RUNNER_TEMP/finalize-venv/bin/python" tools/gates/check_guardrails.py \
+            --sbom "$RUNNER_TEMP/artifacts/omnicrawler-sbom-linux.cdx.json"
+          python tools/gates/check_release_integrity.py . \
+            --portable-zip-dir "$RUNNER_TEMP/artifacts"
+          # P5：Linux tar.xz 容器级深校验（聚合期兜底；macOS 主产物是 dmg，
+          # 其回退 tar.gz 已在 build_macos.sh 内做 mac 平台深校验，此处不重复）
+          shopt -s nullglob
+          linux_archives=("$RUNNER_TEMP"/artifacts/*Linux-Portable.tar.xz "$RUNNER_TEMP"/artifacts/*Linux-Portable-*.tar.xz)
+          if [ "${#linux_archives[@]}" -eq 0 ]; then
+            echo "::error::缺少 Linux 便携包 .tar.xz"
             exit 1
           fi
-          python tools/market/gen_builtin_browser_lock.py \
-            --repo-root "$ROOT" \
-            --out "$GITHUB_WORKSPACE/market/components/browser/chromium-builtin"
-          # 生成后必须自检：清单与真实字节一致，否则声明不可信。
-          python tools/market/gen_builtin_browser_lock.py \
-            --repo-root "$ROOT" \
-            --out "$GITHUB_WORKSPACE/market/components/browser/chromium-builtin" \
-            --check
+          for archive in "${linux_archives[@]}"; do
+            python tools/gates/check_release_integrity.py . \
+              --portable-tar "$archive" --portable-platform linux --portable-deep
+          done
 
-      - name: 装齐市场组件并验证可运行
+      - name: 列出全部构建产物
         shell: bash
+        run: ls -lh "$RUNNER_TEMP/artifacts"
+
+
+      # ── 上传到 GitHub Release ──────────────────────────────────────
+      # FINAL L2：先组装说明（含 L1 缺席声明），创建 Release 元数据，
+      # 再按文件循环挂载——任何"非预判"上传错误立即硬失败（fail-fast）。
+      # 条件执行 GPG 签名：签的必须是**最终发布的那份**清单，所以排在生成清单之后。
+      - name: 条件执行 GPG 签名（C-#28）
         env:
-          KEEP_DIR: ${{ runner.temp }}/kept
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        shell: bash
         run: |
           set -euo pipefail
-          python tools/portable/verify_standard_components.py \
-            "$KEEP_DIR/Standard/OmniCrawler" "$GITHUB_WORKSPACE/market" Standard
+          ARTIFACTS="$RUNNER_TEMP/artifacts"
+          # ★ 2026-11-29：`set -euo pipefail` 下任何一步提前失败，下面那句
+          #   `rm -f gpg-import.key` 都执行不到 —— 私钥文件会留在 runner 磁盘上。
+          #   虽然 CI runner 是一次性的，但这与「私钥不进工作区」的纪律冲突，
+          #   而且失败时恰恰是最不该留痕的时候。用 trap 保证任何退出路径都清理。
+          trap 'rm -f gpg-import.key' EXIT
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
+            # 多行 secret 经环境变量传递，用 printf 落文件避免 heredoc 展开问题
+            printf '%s' "$GPG_PRIVATE_KEY" > gpg-import.key
+            if [ -n "${GPG_PASSPHRASE:-}" ]; then
+              printf '%s\n' "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+                --passphrase-fd 0 --import gpg-import.key 2>/dev/null
+            else
+              gpg --batch --yes --import gpg-import.key 2>/dev/null
+            fi
+            # ★ 2026-11-28：分平台校验和已合并为单份 `SHA256SUMS.txt`，
+            #   所以这里从 `SHA256SUMS-*.txt` 改成 `SHA256SUMS*.txt`。
+            #   用 glob 而不是写死名字，是为了「合并」与「分平台」两种形态都能签。
+            for checksum in "$ARTIFACTS"/SHA256SUMS*.txt; do
+              [ -e "$checksum" ] || continue
+              if [ -n "${GPG_PASSPHRASE:-}" ]; then
+                printf '%s\n' "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+                  --passphrase-fd 0 --detach-sign --armor -o "$checksum.sig" "$checksum" 2>/dev/null
+              else
+                gpg --batch --yes --detach-sign --armor -o "$checksum.sig" "$checksum" 2>/dev/null
+              fi
+              echo "GPG 签名: $(basename "$checksum").sig"
+            done
+            rm -f gpg-import.key
+            # ★ 2026-11-29 修正：上面那个 for 循环在 glob **零匹配**时循环体一次都不执行，
+            #   step 照样 exit 0 —— 于是「secret 配了」却「一个 .sig 都没产出」，
+            #   而状态登记只读 secret 是否存在，会写成 signed:true。实测确认：
+            #   glob 无匹配时循环体跳过、退出码 0。
+            #   这里改成**按产出断言**：配了 secret 就必须真有 .sig，否则硬失败。
+            #   宁可让发布停下来，也不要发布一份声称已签名、实际没签的清单。
+            produced=0
+            for checksum in "$ARTIFACTS"/SHA256SUMS*.txt; do
+              [ -e "$checksum" ] || continue
+              if [ ! -s "$checksum.sig" ]; then
+                echo "::error::已配置 GPG_PRIVATE_KEY，但 $checksum 没有产出 .sig"
+                exit 1
+              fi
+              gpg --batch --verify "$checksum.sig" "$checksum" > /dev/null 2>&1 || {
+                echo "::error::签名无法验证: $checksum.sig"
+                exit 1
+              }
+              produced=$((produced + 1))
+            done
+            if [ "$produced" -eq 0 ]; then
+              echo "::error::已配置 GPG_PRIVATE_KEY，但没有任何 SHA256SUMS*.txt 被签名"
+              exit 1
+            fi
+            echo "已签名并验证 $produced 份校验清单"
+          else
+            echo "未配置 GPG_PRIVATE_KEY secret：SHA256SUMS 不做 GPG 签名，状态已显式登记为未签名。"
+          fi
 
-      - name: 上传冒烟日志与清单
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: 组装发布说明（含缺席声明）
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/artifacts"
+          TAG="$RELEASE_TAG"
+          BODY="$DIR/RELEASE_BODY.md"
+          # ★ 2026-12-03：中间产物放在 artifacts 目录**之外**。
+          #   `$DIR` 是资产挂载循环的扫描面，任何多出来的东西都会被当成要上传的文件。
+          WHATS_DIR="$RUNNER_TEMP/whats-changed"
+          mkdir -p "$WHATS_DIR"
+          # ★ 2026-12-03：「本版改了什么」是发布说明的第一位内容，不是附录。
+          #   此前发布说明只有下载/安装/升级/安全 —— 用户看不到改了什么。
+          #   中英双语，真源是 CHANGELOG.md；缺英文段直接让发布失败。
+          python tools/releasing/generate_release_notes.py \
+            --version "${TAG#v}" --out "$WHATS_DIR/whats-changed.md" --require-english
+          echo "── whats-changed.md ──"
+          cat "$WHATS_DIR/whats-changed.md"
+          {
+            echo "## OmniCrawler ${TAG}"
+            echo
+            echo "> 由 CI 自动构建（GitHub Actions 三平台 runner）。"
+            echo
+            cat "$WHATS_DIR/whats-changed.md"
+            echo
+            # ★ 2026-11-28：公开 Release **只发 Standard**（Full 停发不停建，见
+            #   下方挂载阶段的排除逻辑）。此前这里写「（Standard/Full）」——
+            #   而用户实际只能看到 Standard 资产，等于发布说明在承诺一个下载不到的包。
+            # ★★ 2026-12-04（用户反馈）：表里的文件名之前是**纯文本**，
+            #   用户看到一串模伏串却点不了。GitHub 的 Release 正文支持 Markdown，
+            #   那就应该直接变成**点一下就下载** 的链接 —— 链到**本次 tag** 的资产
+            #   （不是 `latest/`：那个在下一版发布后会指向别处，本页的说明就说不通了）。
+            REL_BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+            echo "### 我该下载哪个文件"
+            echo
+            echo "| 你的系统 | 下载这个 | 大致大小 |"
+            echo "|---|---|---|"
+            echo "| Windows 10/11（64 位） | [OmniCrawler-${TAG#v}-Windows-Portable.zip](${REL_BASE}/OmniCrawler-${TAG#v}-Windows-Portable.zip) | 约 500 MB |"
+            echo "| Linux（x86_64） | [OmniCrawler-${TAG#v}-Linux-Portable.tar.xz](${REL_BASE}/OmniCrawler-${TAG#v}-Linux-Portable.tar.xz) | 约 430 MB |"
+            echo "| macOS（Apple Silicon / Intel） | [OmniCrawler-${TAG#v}-macOS-Portable.dmg](${REL_BASE}/OmniCrawler-${TAG#v}-macOS-Portable.dmg) | 约 850 MB |"
+            echo
+            echo "其余资产（\`SHA256SUMS.txt\`、\`omnicrawler-sbom-*.json\`、\`omnicrawler-provenance.json\`、"
+            echo "\`SIGNING-STATUS.json\`、\`update-*.unsigned.json\`）**不是给普通用户下载的** ——"
+            echo "它们供校验、审计与自更新客户端使用，说明见下方「安全」小节。"
+            echo
+            echo "### 怎么装（会发生什么）"
+            echo
+            echo "**Windows**"
+            echo "1. 解压 \`.zip\` 到任意**可写**目录 —— 不要放进 \`C:\\Program Files\`，那里只读会让配置存不下来。"
+            echo "2. 双击 \`OmniCrawler-Launcher.bat\`（或直接双击 \`OmniCrawler.exe\`）。"
+            echo "3. 首次启动会在解压目录下创建 \`.omnicrawler/\`（配置与缓存）和 \`work/\`（任务工作区）："
+            echo "   **不写注册表、不装系统服务、不改系统设置**。整个应用就是那个文件夹，删掉即卸载。"
+            echo "4. 想放进开始菜单：右键 \`OmniCrawler.exe\` → 发送到 → 桌面快捷方式。"
+            echo
+            echo "**Linux**"
+            echo "1. \`tar -xJf OmniCrawler-${TAG#v}-Linux-Portable.tar.xz\`（解压出 \`OmniCrawler/\`）。"
+            echo "2. 直接运行 \`./OmniCrawler/OmniCrawler\`（GUI）或 \`./OmniCrawler/omnicrawler --help\`（CLI）。"
+            echo "3. 可选、**不需要 root**：\`./OmniCrawler/installer/install-user.sh\` 会注册应用菜单、装 hicolor"
+            echo "   图标、并在 \`~/.local/bin\` 建 CLI 软链；卸载用同目录的 \`uninstall-user.sh\`。"
+            echo "   **不写 \`/usr\`、不装 systemd 服务**，只动你的用户目录。"
+            echo "4. 若提示缺 \`libGL\` 一类系统库，按发行版安装即可（\`apt install libgl1\` / \`dnf install mesa-libGL\`）。"
+            echo
+            echo "**macOS**"
+            echo "1. 打开 \`.dmg\`，把 \`OmniCrawler.app\` 拖进 \`Applications\`。"
+            echo "2. **首次打开必须右键 → 打开**：本版是 ad-hoc 签名、未做 Apple Developer ID 公证，"
+            echo "   直接双击会被 Gatekeeper 拦下；右键打开只需做一次。"
+            echo "3. 首次启动会在 \`~/Library/Application Support/OmniCrawler\` 建配置与缓存。"
+            echo "   卸载 = 把 \`.app\` 拖进废纸篓，再按需删掉上面那个目录。"
+            echo
+            echo "> 需要 Tesseract / PaddleOCR 等 OCR 能力时，用 \`omnicrawler components install\` 加装对应组件："
+            echo "> \`omnicrawler components install ocr-paddle\` / \`tesseract-chi-sim\`。"
+            echo "> （Full Edition 已于 2026-12-04 停止构建并删除，那些能力全部改为按需装组件。）"
+            echo
+            echo "### 从旧版本升级"
+            echo
+            echo "- \`omnicrawler self-update check\` 查有没有新版；\`omnicrawler self-update apply --yes\` 执行更新。"
+            echo "- 更新**优先走增量**：只下载相对你当前版本变化过的那几个文件（通常几十 MB），不是整包几百 MB。"
+            echo "  增量包按「上一版逐文件哈希」算差集；落盘前每个成员仍要核对目标版本的哈希，改一个字节即整包拒绝。"
+            echo "- 覆盖基线是**最近 3 个版本**；跨得更远（或本地文件被删改过）会自动降级为全量，"
+            echo "  并在输出里如实说明原因，不会卡住。"
+            echo "- 你的 \`work/\`、\`output/\`、\`.omnicrawler/\` 里的用户数据**不会被覆盖**。"
+            echo
+            # C-#28：签名状态从 SIGNING-STATUS.json 读，按真实状态写发布说明，不再硬编码"未签名"。
+            #
+            # ★ 2026-11-28：这段必须在**用到 SIG_SIGNED 之前**求值。此前它在
+            #   「安全」小节末尾，而下面第一个 `if [ "$SIG_SIGNED" = "yes" ]` 出现在
+            #   小节开头 —— `set -euo pipefail` 下引用未定义变量直接
+            #   `unbound variable` 退出，发布说明根本生成不出来。
+            SIG_SIGNED="$(python3 -c 'import json,sys; print("yes" if json.load(open(sys.argv[1]))["linux_gpg"]["signed"] else "no")' "$DIR/SIGNING-STATUS.json")"
+            echo "### 安全"
+            # ★ 2026-11-28：分平台校验和已合并为单份 `SHA256SUMS.txt`（另有 `.sig`）。
+            #   此前三份 `SHA256SUMS-<platform>.txt` + 三份 size-report + 三份
+            #   smoke manifest 一共 9 个资产，用户不知道该看哪个。
+            echo "- **SHA256SUMS.txt**：全部发布资产的 SHA-256 校验和（覆盖清单里每一行；`Get-FileHash` 核对）"
+            if [ "${SIG_SIGNED}" = "yes" ]; then
+              echo "- **SHA256SUMS.txt.sig**：上面那份清单的 GPG detached 签名，可用发布公钥验证来源"
+            fi
+            echo "- **omnicrawler-sbom-<platform>.cdx.json**：各平台依赖物料清单（CycloneDX）"
+            echo "- **omnicrawler-provenance.json**：构建来源证明（SLSA provenance）"
+            echo "- **SIGNING-STATUS.json**：三平台签名状态（如实标注，不做任何伪称）"
+            # ★ 2026-12-01：此前这里写「update-*.unsigned.json：自更新清单（客户端自动更新用）」
+            #   —— **是错的**：客户端 verify_feed_document 是 fail-closed，无 signature 字段
+            #   一律拒绝（"更新源文档缺少 signature 字段"）。真正能用的是签名后的那份，
+            #   由维护者在本机签完再上传。两处都写清楚，避免让人以为 unsigned 就能更新。
+            echo "- **update-<platform>-standard.json**：**已签名**的自更新清单 —— 客户端「检查更新 / 一键更新」读的就是它"
+            echo "- **update-<platform>-standard.unsigned.json**：无签名版本，仅用于发布侧算变更包基线（客户端不接受未签名文档）"
+            echo "- 可用 gh attestation verify 包名 --owner Starlife-creator 验证标准 SLSA 构建来源证明（无需导入任何密钥）"
+            if [ "$SIG_SIGNED" = "yes" ]; then
+              echo "- Windows Authenticode / macOS Developer ID 状态详见随附 SIGNING-STATUS.json"
+            else
+              echo "- **本版本 SHA256SUMS 未做 GPG 签名；Windows 未做 Authenticode 代码签名；macOS 仅 ad-hoc 签名**"
+              echo "- 各平台签名状态以随附 SIGNING-STATUS.json 为准；完整性请以 SHA-256 校验和与 SLSA 来源证明核验"
+            fi
+            shopt -s nullglob
+            manifests=("$DIR"/SKIPPED-*.txt)
+            if [ ${#manifests[@]} -gt 0 ]; then
+              echo
+              echo "### ⚠️ 本次未随发布的包（超过 GitHub 单文件上限 2 GiB）"
+              echo
+              cat "${manifests[@]}"
+              echo
+              echo "替代路径：下载对应平台便携包，用 `omnicrawler components install ocr-paddle` / `tesseract-chi-sim` 加装 OCR 能力。"
+            fi
+          } > "$BODY"
+          echo "── RELEASE_BODY.md ──"
+          cat "$BODY"
+
+      # 无签名更新清单**不在这里生成**：它由各平台的构建脚本在**打包那一刻**产出
+      # （build_windows.ps1 / build_linux.sh / build_macos.sh 末尾）。
+      # 为什么搬过去：① 归档刚写完就在本机磁盘上，逐文件 sha256 直接流式读出来即可，
+      # 不必把这个 2 GiB 的归档在聚合 job 再下载+解包一遍；② 清单与**归档本体**逐字节
+      # 一致（而不是与某个还在改的暂存目录一致）。构建脚本只产**无签名**清单——CI 不持
+      # 有任何密钥（红线），签名在维护者本机完成。
+      # 这些 update-*.unsigned.json 随构建产物一起上来，被下面的资产挂载步骤一并发布。
+
+      - name: 发布到 GitHub Release（元数据）
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
-          name: portable-smoke-${{ matrix.platform }}
-          path: |
-            ${{ runner.temp }}/portable-smoke-${{ matrix.platform }}.json
-          if-no-files-found: warn
+          tag_name: v1.3.0
+          name: OmniCrawler v1.3.0
+          body_path: ${{ runner.temp }}/artifacts/RELEASE_BODY.md
+          generate_release_notes: true
+          prerelease: false
 
-  release:
-    # ★ W4.1 / 决策 #3（2026-09-15）：**无参 `workflow_dispatch` 只留 Actions artifacts、不建 Release。**
-    # 本 job 会调 `reusable-finalize-release.yml` → `softprops/action-gh-release` 建 Release，
-    # 而那个 reusable workflow 自身**没有**任何事件守卫 ⇒ 不加这一行的话，手工派发也会建 Release。
-    # 守卫：只在 **tag 推送** 时执行；手工派发跑完三平台构建后，产物留在本次 run 的 artifacts 里。
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [verify-python-version, build-windows-portable, build-linux-portable, build-macos-portable, portable-smoke]
-    permissions:
-      contents: write
-    uses: ./.github/workflows/reusable-finalize-release.yml
-    with:
-      build_python_version: ${{ needs.verify-python-version.outputs.build_python_version }}
-    secrets:
-      gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-      gpg_passphrase: ${{ secrets.GPG_PASSPHRASE }}
+      - name: 逐文件挂载资产（意外错误硬失败；超限项已在源头剔除）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # FINAL 修复：循环会 cd 进 artifacts 目录（无 .git），gh 解析仓库
+          # 依赖 GH_REPO 显式指定，否则报 "not a git repository"（v0.11.1 实测）
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="$RELEASE_TAG"
+          cd "$RUNNER_TEMP/artifacts"
+          shopt -s nullglob
+          mounted=0
+          # ★★ 2026-12-04：Full Edition 的**构建路径已彻底删除**（不只是停发）。
+          #   三段 spec、三个 prepare_*_runtime 脚本、三个 build 脚本的 Full 分支、
+          #   profiles.toml 的 build-full-* 三档全部移除（详见当日 commit）。
+          #   重依赖（PaddleOCR / Tesseract / Selenium 等）改由市场组件提供。
+          #   下面的 Full 排除 case 保留为**双保险**：万一有人误塞进一个 Full 包，
+          #   也不会挂到公开 Release 上。
+          for f in *; do
+            # ★★ 2026-12-03（实测失败）：`whats-changed/` 是上一步为生成
+            #   `whats-changed.md` 而 `mkdir -p` 出来的**目录**，而下面的 `case` 只排除了
+            #   两个**文件名**，于是轮到它时执行 `gh release upload "$TAG" whats-changed`
+            #   并报：
+            #
+            #       Post ".../assets?...&name=whats-changed": read whats-changed: is a directory
+            #
+            #   13 个正式资产已经挂完了，却因这一行让整个 release job 失败 ——
+            #   用户看到的是「发布失败」，而实际上该发的都发了。
+            #
+            #   判据：**这个循环的边界是「文件」，不是「目录名」。**
+            #   按名字逐个排除是永远追不上的写法。
+            [ -f "$f" ] || { echo "::notice::跳过非文件条目（不上传）: $f"; continue; }
+            case "$f" in
+              SKIPPED-*.txt|RELEASE_BODY.md) continue ;;
+              # 公开 Release 只收 Standard；Full 留在 Actions artifacts
+              OmniCrawler-*-Full.*|*-Portable-Full.*)
+                echo "::notice::停发不停建：$f 不进公开 Release（保留在 Actions artifacts）"
+                continue ;;
+            esac
+            gh release upload "$TAG" "$f" --clobber
+            echo "已挂载: $f"
+            mounted=$((mounted + 1))
+          done
+          echo "共挂载 $mounted 个资产"
+
+      - name: 自更新清单签名状态（缺失则黄灯 + job summary）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/artifacts"
+          TAG="$RELEASE_TAG"
+          # ★★ 2026-12-03（实测）：CI 只产出 `update-*.unsigned.json`，
+          #   而客户端 `verify_feed_document()` 在缺 `signature` 字段时**一律拒绝**
+          #   （fail-closed，没有跳过验签的降级路径）。
+          #
+          #   签名必须在维护者本机用冷私钥完成（CI 不持有密钥，红线不变）。
+          #
+          #   ★★ 为什么是**黄灯而不是红灯**（第一版我写成了 exit 1，当场自证是错的）：
+          #
+          #       签名在**本 job 结束之后**才发生（维护者拿到 unsigned → 本机签 →
+          #       上传到同一个 Release）。如果在这里判红，**每一次发布都会红**，
+          #       包括签完之后的重跑 —— 那就是本仓库反复警告的「狼来了」。
+          #
+          #       正确判据：查 **Release 上是否已有签名资产**。有 ⇒ 绿；没有 ⇒ 黄灯并把补签命令
+          #       写进 job summary（人一眼看到下一步该干什么）。
+          shopt -s nullglob
+          unsigned=("$DIR"/update-*.unsigned.json)
+          if [ ${#unsigned[@]} -eq 0 ]; then
+            echo "::notice::本次构建未产出任何 update-*.unsigned.json，跳过签名状态检查"
+            exit 0
+          fi
+          # ★★ 2026-12-05（实测）：旧判据 test("^update-.*[^.]\\.json$") 只要求
+          #   ".json" 前一个字符不是点 —— 而 "unsigned.json" 的 "d" 满足它。
+          #   实测：只有 unsigned、0 份已签名时 signed_count 仍等于 total
+          #   ⇒ 打印「✓ 全部已签名」并 exit 0；而客户端 verify_feed_document() 缺 signature
+          #   一律 fail-closed 拒绝 ⇒ 用户永远检不到更新，维护者看到的却是绿色 job summary。
+          #
+          #   判据改成**排除 unsigned**，不再靠「名字形状」：
+          #   前缀与上面的 unsigned=("$DIR"/update-*.unsigned.json) 对齐（都只认 update- 家族），
+          #   于是 SIGNING-STATUS.json / SHA256SUMS.txt / *.zip / *.sig 都不在计数面内。
+          signed_count=$(gh release view "$TAG" --json assets --jq '[.assets[].name
+            | select(startswith("update-"))
+            | select(endswith(".json"))
+            | select(endswith(".unsigned.json") | not)] | length' 2>/dev/null || echo 0)
+          total=${#unsigned[@]}
+          echo "清单数：$total；Release 上已签名：$signed_count"
+          if [ "$signed_count" -ge "$total" ]; then
+            echo "✓ 全部 $total 份自更新清单已签名（客户端可用）"
+            exit 0
+          fi
+          {
+            echo "### ⚠ 自更新不可用（已签名 $signed_count/$total）"
+            echo
+            echo "客户端对未签名清单 **fail-closed 拒绝**，此时「检查更新」对本版会失败。"
+            echo "补签后无需重跑本工作流 —— 客户端直接从 Release 取新资产。"
+            echo
+            echo "**维护者补签（一条命令，私钥不出本机）：**"
+            echo
+            echo '```bash'
+            echo "python tools/signing/sign_update_manifest.py \\"
+            echo "  --unsigned-url-base https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG} \\"
+            echo "  --platforms windows,linux,macos --editions standard \\"
+            echo '  --key <冷私钥路径> --out-dir <临时目录>'
+            echo "gh release upload ${TAG} <临时目录>/update-*.json --clobber"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::$signed_count/$total 份自更新清单已签名 —— 尚未签名的那几份客户端会拒绝（补签命令已写入 job summary）"
+      - name: 缺席汇总告警（黄灯语义：成功但需知悉）
+        shell: bash
+        run: |
+          shopt -s nullglob
+          found=0
+          for m in "$RUNNER_TEMP/artifacts"/SKIPPED-*.txt; do
+            found=1
+            while IFS= read -r line; do
+              [ -n "$line" ] && echo "::warning::发布缺席（超限降级）: $line"
+            done < "$m"
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "无缺席产物，全部资产已挂载"
+          fi
