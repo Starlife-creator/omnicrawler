@@ -10,7 +10,7 @@ import csv
 import io
 import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -349,92 +349,154 @@ class ExportThread(QThread):
     progress = Signal(int)
     finished_signal = Signal(bool, str)
     unified_progress = Signal(object)  # P2-4：TaskProgressEvent
+    _ROWS_PER_SHEET = 500_000  # includes the repeated header
+    _ESTIMATE_BYTES = 64 * 1024
 
     def __init__(self, filepath: Path, output_path: Path) -> None:
         super().__init__()
         self._filepath = filepath
         self._output_path = output_path
 
-    def run(self) -> None:
-        try:
-            from omnicrawler.services.progress import ProgressTracker, StageSpec
+    @staticmethod
+    def _rows(lines: Iterable[str], check: Callable[[], None]) -> Iterator[list[str]]:
+        # Check between physical lines, even inside one quoted, multiline record.
+        def checked_lines() -> Iterator[str]:
+            for line in lines:
+                check()
+                yield line
 
-            if self.isInterruptionRequested():
-                return
+        return csv.reader(checked_lines())
+
+    def _estimate_rows(self, check: Callable[[], None]) -> int:
+        # Only a progress estimate: never scan a large CSV twice. The real reader
+        # below still checks the entire file with strict UTF-8 decoding.
+        with self._filepath.open("rb") as raw:
+            size = raw.seek(0, io.SEEK_END)
+            raw.seek(0)
+            sample = raw.read(self._ESTIMATE_BYTES)
+        check()
+        if not sample:
+            return 0
+        text = io.StringIO(sample.decode("utf-8-sig", errors="ignore"), newline="")
+        records = sum(1 for _ in self._rows(text, check))
+        if size <= len(sample):
+            return max(0, records - 1)
+        # Exclude the header and the possibly unfinished last record.
+        return max(0, records - 2) * size // len(sample)
+
+    @staticmethod
+    def _save_workbook(workbook: Any, path: Path, check: Callable[[], None]) -> None:
+        from datetime import UTC, datetime
+        from zipfile import ZIP_DEFLATED, ZipFile
+
+        from openpyxl.writer.excel import ExcelWriter
+
+        class CheckedOutput(io.BufferedWriter):
+            def write(self, data: Any, /) -> int:
+                check()  # zipfile copies worksheet XML in chunks
+                return super().write(data)
+
+        # Use openpyxl's own archive writer, but own the handles: Workbook.save
+        # only closes its ZipFile on success, which can keep a failed stage
+        # locked on Windows. The outer context closes it on interruption too.
+        workbook.properties.modified = datetime.now(UTC).replace(tzinfo=None)
+        with path.open("wb", buffering=0) as raw, CheckedOutput(raw) as output:
+            with ZipFile(output, "w", ZIP_DEFLATED, allowZip64=True) as archive:
+                ExcelWriter(workbook, archive).save()
+
+    @staticmethod
+    def _discard_sheets(workbook: Any) -> None:
+        # openpyxl 3.1 has no public abort for write-only mode. Closing a sheet
+        # finishes its XML, but only its writer removes the sensitive temp file.
+        # Never touch the process-wide registry or another export's sheets.
+        for sheet in workbook.worksheets:
+            writer = sheet._writer
+            if writer is None:
+                continue
+            try:
+                if not sheet.closed:
+                    sheet.close()
+            except Exception:  # noqa: BLE001 - preserve the original export error
+                _logger.warning("Could not close Excel worksheet", exc_info=True)
+            try:
+                writer.cleanup()
+            except FileNotFoundError:
+                pass  # a preceding sheet was already archived and cleaned
+            except OSError:
+                _logger.warning("Could not remove temporary Excel worksheet", exc_info=True)
+
+    def run(self) -> None:
+        from omnicrawler.services.atomic_output import ConversionCancelledError, atomic_output, check_cancel
+        from omnicrawler.services.progress import ProgressTracker, StageSpec
+
+        options = {"_should_stop": self.isInterruptionRequested}
+
+        def check() -> None:
+            check_cancel(options)
+
+        tracker = ProgressTracker(
+            stages=[
+                StageSpec("process", weight=8.0, display_name=_("写入 Excel"), has_items=True),
+                StageSpec("save_file", weight=2.0, display_name=_("保存文件")),
+            ],
+            on_event=self.unified_progress.emit,
+        )
+        tracker.start()
+        try:
+            check()
             import openpyxl
 
-            # P2-4：只做"估算总行数→三阶段进度"接入，保持流式读写，不将 CSV 全量加载进内存
-            total_rows = 0
+            expected = self._estimate_rows(check)
+            check()
+            tracker.begin_stage("process", expected_items=expected)
+            workbook = openpyxl.Workbook(write_only=True)
+            saved = False
             try:
-                with open(self._filepath, encoding="utf-8-sig") as fh:
-                    for _line in fh:
-                        total_rows += 1
-                if total_rows > 1:
-                    total_rows -= 1  # 去掉表头
-            except OSError:
-                total_rows = 0
-
-            # P2-4：旧式 progress(int) 保持原节奏（每 10000 行一次，百分 = total//1000 clamp 99）
-            # 以兼容旧消费者的精确断言；新式 unified_progress 走 ProgressTracker 阶段权重 + ETA。
-            tracker = ProgressTracker(
-                stages=[
-                    StageSpec("process", weight=8.0, display_name=_("写入 Excel"), has_items=True),
-                    StageSpec("save_file", weight=2.0, display_name=_("保存文件")),
-                ],
-                on_event=self.unified_progress.emit,
-            )
-            tracker.start()
-
-            wb = openpyxl.Workbook()
-            ws = wb.active
-            ws.title = "Sheet1"
-            sheet_row = 1
-            max_rows_per_sheet = 500000
-            total = 0
-
-            tracker.begin_stage("process", expected_items=total_rows or 1)
-            with open(self._filepath, encoding="utf-8-sig") as f:
-                reader = csv.reader(f)
-                headers = next(reader, None)
-                if headers:
-                    for col, h in enumerate(headers, 1):
-                        ws.cell(row=1, column=col, value=h)
-                    sheet_row = 2
-
-                for row in reader:
-                    if self.isInterruptionRequested():
-                        tracker.cancel()
-                        return
-                    total += 1
-                    if sheet_row > max_rows_per_sheet:
-                        sheet_name = f"Sheet{len(wb.sheetnames) + 1}"
-                        ws = wb.create_sheet(sheet_name)
-                        sheet_row = 1
-                        assert headers is not None
-                        for col, h in enumerate(headers, 1):
-                            ws.cell(row=1, column=col, value=h)
-                        sheet_row = 2
-                    for col, val in enumerate(row, 1):
-                        ws.cell(row=sheet_row, column=col, value=excel_safe(val))
-                    sheet_row += 1
-                    if total % 1000 == 0:
-                        tracker.set_item_progress(total)
-                    # P2-4：旧式 progress(int) 按 10000 行粒度发出（兼容旧消费方精确断言）
-                    if total % 10000 == 0:
-                        self.progress.emit(min(total // 1000, 99))
-            tracker.end_stage("process")
-
+                sheet = workbook.create_sheet("Sheet1")
+                total = 0
+                with self._filepath.open(encoding="utf-8-sig", newline="") as source:
+                    rows = self._rows(source, check)
+                    header = [excel_safe(value) for value in next(rows, [])]
+                    if header:
+                        sheet.append(header)
+                    used = int(bool(header))
+                    for row in rows:
+                        if used == self._ROWS_PER_SHEET:
+                            sheet.close()
+                            sheet = workbook.create_sheet(f"Sheet{len(workbook.sheetnames) + 1}")
+                            if header:
+                                sheet.append(header)
+                            used = int(bool(header))
+                        sheet.append([excel_safe(value) for value in row])
+                        used += 1
+                        total += 1
+                        if total % 1000 == 0:
+                            tracker.set_item_progress(total)
+                        if total % 10000 == 0:
+                            self.progress.emit(min(total // 1000, 99))
+                check()
+                tracker.set_item_progress(total, total)
+                tracker.end_stage("process")
+                tracker.begin_stage("save_file")
+                with atomic_output(self._output_path, options) as staged:
+                    self._save_workbook(workbook, staged, check)
+                    saved = True
+            finally:
+                if not saved:
+                    self._discard_sheets(workbook)
+                workbook.close()
+        except ConversionCancelledError:
+            tracker.cancel()
+        except Exception as exc:  # noqa: BLE001
             if self.isInterruptionRequested():
                 tracker.cancel()
-                return
-            tracker.begin_stage("save_file")
-            wb.save(str(self._output_path))
+            else:
+                tracker.fail(str(exc))
+                self.finished_signal.emit(False, str(exc))
+        else:
+            # atomic_output's last cancel check is the commit boundary.
             tracker.finish()
-            if not self.isInterruptionRequested():
-                self.finished_signal.emit(True, str(self._output_path))
-        except Exception as e:  # noqa: BLE001
-            if not self.isInterruptionRequested():
-                self.finished_signal.emit(False, str(e))
+            self.finished_signal.emit(True, str(self._output_path))
 
 
 def compute_page_completeness(

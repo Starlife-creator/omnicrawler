@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib.util
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -327,29 +326,13 @@ def test_unsaved_window_close_preserves_recovery_draft(monkeypatch):
     assert calls == ["stop"]
 
 
-def test_export_thread_reports_progress_periodically_not_for_every_row(tmp_path, monkeypatch):
+def test_export_thread_reports_progress_periodically_not_for_every_row(tmp_path):
+    pytest.importorskip("openpyxl")
     from omnicrawler.gui.views.result_table import ExportThread
 
     source = tmp_path / "records.csv"
     source.write_text("name\n" + "item\n" * 10_000, encoding="utf-8")
 
-    class FakeSheet:
-        title = ""
-
-        @staticmethod
-        def cell(*_args, **_kwargs):
-            return None
-
-    class FakeWorkbook:
-        def __init__(self) -> None:
-            self.active = FakeSheet()
-            self.sheetnames = ["Sheet1"]
-
-        @staticmethod
-        def save(_path: str) -> None:
-            return None
-
-    monkeypatch.setitem(sys.modules, "openpyxl", SimpleNamespace(Workbook=FakeWorkbook))
     progress: list[int] = []
     completed: list[tuple[bool, str]] = []
     worker = ExportThread(source, tmp_path / "export.xlsx")
@@ -392,57 +375,27 @@ def test_rebuild_project_components_keeps_new_components_alive(monkeypatch):
     app.processEvents()
 
 
-def test_export_thread_xlsx_escapes_formula_injection(tmp_path, monkeypatch):
+def test_export_thread_xlsx_escapes_formula_injection(tmp_path):
     """B10 result_table：XLSX 单元格值必须以 excel_safe 转义，防 CWE-1236。"""
+    openpyxl = pytest.importorskip("openpyxl")
     from omnicrawler.gui.views.result_table import ExportThread
 
     source = tmp_path / "records.csv"
-    source.write_text("name\n=SUM(A1:A2)\nplain\n", encoding="utf-8")
-
-    captured: list[list] = []
-    workbooks: list = []
-
-    class FakeSheet:
-        title = ""
-
-        def __init__(self) -> None:
-            self.cells: list[list] = []
-
-        def cell(self, row, column, value=None):
-            while len(self.cells) < row:
-                self.cells.append([])
-            while len(self.cells[row - 1]) < column:
-                self.cells[row - 1].append(None)
-            if value is not None:
-                self.cells[row - 1][column - 1] = value
-            return self.cells[row - 1][column - 1]
-
-    class FakeWorkbook:
-        def __init__(self) -> None:
-            self.active = FakeSheet()
-            self.sheetnames = ["Sheet1"]
-            workbooks.append(self)
-
-        def create_sheet(self, _name):
-            sheet = FakeSheet()
-            sheet.title = _name
-            self.sheetnames.append(_name)
-            return sheet
-
-        @staticmethod
-        def save(_path: str) -> None:
-            return None
-
-    monkeypatch.setitem(sys.modules, "openpyxl", SimpleNamespace(Workbook=FakeWorkbook))
-    worker = ExportThread(source, tmp_path / "export.xlsx")
+    source.write_text("=header\n=SUM(A1:A2)\nplain\n", encoding="utf-8")
+    output = tmp_path / "export.xlsx"
+    captured = []
+    worker = ExportThread(source, output)
     worker.finished_signal.connect(lambda ok, message: captured.append((ok, message)))
     worker.run()
 
-    assert captured == [(True, str(tmp_path / "export.xlsx"))]
-    assert workbooks, "ExportThread 应创建 Workbook"
-    values = [cell for row in workbooks[0].active.cells for cell in row]
-    assert "'=SUM(A1:A2)" in values
-    assert "plain" in values
+    assert captured == [(True, str(output))]
+    book = openpyxl.load_workbook(output, read_only=True)
+    try:
+        cells = [row[0] for row in book.active.rows]
+        assert [cell.value for cell in cells] == ["'=header", "'=SUM(A1:A2)", "plain"]
+        assert all(cell.data_type != "f" for cell in cells)
+    finally:
+        book.close()
 
 
 def test_editor_toolbar_works_from_monitor_home_and_results(monkeypatch):
