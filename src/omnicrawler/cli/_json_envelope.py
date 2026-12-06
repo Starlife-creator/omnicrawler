@@ -60,7 +60,6 @@ import logging
 import sys
 from typing import Any
 
-
 #: **结构化退出原因**（稳定枚举）→ (原样重试是否可能成功, 给 agent 的下一步)。
 #:
 #: ★ 2026-12-05：`error.type` 此前**恒为 `"CommandExitError"`** —— agent 拿不到

@@ -70,9 +70,14 @@ def test_all_portable_platforms_receive_attestations_and_stable_cache_keys() -> 
     assert "predicate-type:" not in combined
     assert 'predicate: "{}"' not in combined
     assert combined.count("为便携包生成 SLSA provenance") == 3
-    assert "Portable-*.zip" in combined
-    assert "Portable-*.tar.xz" in combined
-    assert "Portable-*.dmg" in combined
+    for platform, archive_pattern in {
+        "windows": "OmniCrawler-*-Windows-Portable.zip",
+        "linux": "OmniCrawler-*-Linux-Portable.tar.xz",
+        "macos": "OmniCrawler-*-macOS-Portable.dmg",
+    }.items():
+        workflow = _workflow(BUILD_WORKFLOWS[platform])
+        subject_path = workflow.partition("subject-path: |")[2].splitlines()[1].strip()
+        assert subject_path.endswith(f"/{archive_pattern}")
     playwright_keys = [
         line for line in combined.splitlines() if "key: playwright-" in line
     ]
