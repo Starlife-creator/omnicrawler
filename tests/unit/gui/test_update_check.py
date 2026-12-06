@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from omnicrawler.gui.update_check import (
@@ -342,3 +344,91 @@ def test_apply_worker_reports_exceptions_instead_of_crashing_the_thread(qapp, mo
     assert payload["status"] == "failed"
     assert "磁盘满了" in payload["detail"]
     assert code == cmd_self_update.EXIT_FAILED
+
+
+@pytest.mark.parametrize(
+    ("action", "switch_task"),
+    [("incremental", False), ("full", True), ("ignore", False), ("cancel", False)],
+)
+def test_update_dialog_uses_the_checked_config(qapp, monkeypatch, tmp_path, action, switch_task):
+    from PySide6.QtWidgets import QMainWindow, QMessageBox
+
+    from omnicrawler.commands import self_update as cmd_self_update
+    from omnicrawler.gui.delegates.chrome import WindowChromeBuilder
+    from omnicrawler.gui.update_check import _ApplyWorker, _CheckWorker
+
+    window = QMainWindow()
+    window._config_path = tmp_path / "custom.yaml" if switch_task else None
+    window._update_check_worker = None
+    window._update_apply_worker = None
+    window._close_after_background_jobs = False
+    chrome = WindowChromeBuilder(window)
+    checked = []
+    applied = []
+    ignored = []
+
+    def fake_check(*, config_path):
+        checked.append(config_path)
+        return {
+            "status": "update-available",
+            "current_version": "1.2.7",
+            "latest_version": "1.3.0",
+            "options": {
+                "auto_apply": True,
+                "incremental": {"available": action == "incremental", "size": 1024},
+                "full": {"available": True, "size": 8192},
+            },
+        }, 0
+
+    def fake_apply(*, config_path, **kwargs):
+        applied.append((config_path, kwargs))
+        return {"status": "applied", "staged_version": "1.3.0"}, 0
+
+    def fake_ignore(*, config_path):
+        ignored.append(config_path)
+        return {"status": "ignored"}, 0
+
+    def choose(box):
+        title = box.windowTitle()
+        if title == "确认更新":
+            button = QMessageBox.StandardButton.No if action == "cancel" else QMessageBox.StandardButton.Yes
+            return int(button)
+        if title == "检查更新":
+            if switch_task:
+                window._config_path = tmp_path / "different.yaml"
+            role = QMessageBox.ButtonRole.DestructiveRole if action == "ignore" else QMessageBox.ButtonRole.AcceptRole
+        elif title == "选择更新方式":
+            role = QMessageBox.ButtonRole.AcceptRole
+        else:
+            assert title == "更新完成"
+            role = QMessageBox.ButtonRole.RejectRole
+        next(button for button in box.buttons() if box.buttonRole(button) == role).click()
+        return 0
+
+    monkeypatch.setattr(cmd_self_update, "check", fake_check)
+    monkeypatch.setattr(cmd_self_update, "apply", fake_apply)
+    monkeypatch.setattr(cmd_self_update, "ignore", fake_ignore)
+    monkeypatch.setattr(_CheckWorker, "start", _CheckWorker.run)
+    monkeypatch.setattr(_ApplyWorker, "start", _ApplyWorker.run)
+    monkeypatch.setattr(QMessageBox, "exec", choose)
+
+    try:
+        chrome.check_for_updates()
+        assert len(checked) == 1
+        if switch_task:
+            assert checked == [str(tmp_path / "custom.yaml")]
+        else:
+            from omnicrawler.core.config import load_config
+
+            assert window._config_path is None
+            assert Path(checked[0]).is_file()
+            assert load_config(checked[0]).project_name == "update-check"
+        assert ignored == (checked if action == "ignore" else [])
+        expected_apply = {
+            "incremental": [(checked[0], {})],
+            "full": [(checked[0], {"full": True})],
+        }
+        assert applied == expected_apply.get(action, [])
+    finally:
+        window.deleteLater()
+        qapp.processEvents()

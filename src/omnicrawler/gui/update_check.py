@@ -3,7 +3,7 @@
 设计要点：
 - **不占 UI 线程**：检查与**执行**都走 QThread（沿用 home.py 的 BackgroundWorker 模式与
   S1.1.5 释放约定）；
-- **无配置不检查**：MainWindow 未加载任务配置时直接 Toast 提示（检查需要 config 作 Egress 判据）；
+- **首页可检查并更新**：未加载任务时使用默认配置，同一次更新流程沿用检查时选定的配置；
 - **体积对比**（照 B 站弹窗形态）：增量与全量并排 —— 每版都同时发布两者（统一发布形态）；
 - ★ **执行也在应用内**：`self-update apply` 是**破坏性动作**（覆盖应用文件），所以 GUI 侧必须
   走**同一套编排**（`commands.self_update.apply`）并显式确认，**不另写一份落地逻辑** ——
@@ -208,13 +208,14 @@ def format_apply_result(payload: dict[str, Any], code: int) -> str:
 
 
 class _CheckWorker(QThread):
-    """后台线程：调用自更新的 check（沿用 home.py 的释放约定 S1.1.5）。"""
+    """后台检查更新，并随结果回传本次检查使用的配置路径。"""
 
-    finished_with = Signal(dict, int)
+    finished_with = Signal(dict, int, str)
 
     def __init__(self, config_path: str, parent: Any = None) -> None:
         super().__init__(parent)
         self._config_path = config_path
+        self.finished.connect(self.deleteLater)
 
     def run(self) -> None:
         from ..commands import self_update as cmd_self_update
@@ -224,12 +225,8 @@ class _CheckWorker(QThread):
             payload, code = cmd_self_update.check(config_path=self._config_path)
         except Exception as exc:  # noqa: BLE001 - 异常需上抛给 UI（C12/C25）
             logger.debug("update check failed: %s", exc, exc_info=True)
-            self.finished_with.emit(
-                {"status": "failed", "detail": str(exc)}, EXIT_FAILED
-            )
-            return
-        self.finished_with.emit(payload, code)
-        self.deleteLater()
+            payload, code = {"status": "failed", "detail": str(exc)}, EXIT_FAILED
+        self.finished_with.emit(payload, code, self._config_path)
 
 
 class _ApplyWorker(QThread):
@@ -250,6 +247,7 @@ class _ApplyWorker(QThread):
         super().__init__(parent)
         self._config_path = config_path
         self._mode = mode
+        self.finished.connect(self.deleteLater)
 
     def run(self) -> None:
         from ..commands import self_update as cmd_self_update
@@ -262,10 +260,8 @@ class _ApplyWorker(QThread):
             )
         except Exception as exc:  # noqa: BLE001 - 异常需上抛给 UI（C12/C25）
             logger.debug("update apply failed: %s", exc, exc_info=True)
-            self.finished_with.emit({"status": "failed", "detail": str(exc)}, EXIT_FAILED)
-            return
+            payload, code = {"status": "failed", "detail": str(exc)}, EXIT_FAILED
         self.finished_with.emit(payload, code)
-        self.deleteLater()
 
 
 def _f(text: str) -> str:
