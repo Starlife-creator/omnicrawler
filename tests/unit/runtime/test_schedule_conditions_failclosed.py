@@ -86,3 +86,60 @@ def test_psutil_present_network_up_passes(monkeypatch: pytest.MonkeyPatch) -> No
     _install_fake_psutil(monkeypatch, battery=None, network_active=True)
     allowed, _reason = evaluate_conditions({"require_network": True})
     assert allowed is True
+
+
+@pytest.mark.parametrize("conditions", [
+    {"require_ac": False}, {"minimum_battery_percent": None}, {"minimum_battery_percent": 0},
+])
+def test_disabled_power_conditions_need_no_psutil(monkeypatch: pytest.MonkeyPatch, conditions: dict[str, object]) -> None:
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    assert evaluate_conditions(conditions) == (True, "")
+
+
+def test_require_ac_accepts_plugged_power_with_no_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_psutil(monkeypatch, battery=_FakeBattery(True, 20), network_active=False)
+    assert evaluate_conditions({"require_ac": True, "minimum_battery_percent": None}) == (True, "")
+
+
+@pytest.mark.parametrize("condition", [{"require_ac": True}, {"minimum_battery_percent": 20}])
+@pytest.mark.parametrize("sensor", ["missing", "unsupported", "no_reading"])
+def test_explicit_power_condition_defers_if_no_battery_reading(
+    monkeypatch: pytest.MonkeyPatch, condition: dict[str, object], sensor: str,
+) -> None:
+    fake = types.ModuleType("psutil")
+    if sensor == "unsupported":
+        def unavailable() -> None:
+            raise NotImplementedError
+        fake.sensors_battery = unavailable  # type: ignore[attr-defined]
+    elif sensor == "no_reading":
+        fake.sensors_battery = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+    allowed, reason = evaluate_conditions(condition)
+    assert allowed is False
+    assert "电源" in reason or "电量" in reason
+
+
+def test_network_only_condition_does_not_require_battery_sensor(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = types.ModuleType("psutil")
+    fake.net_if_stats = lambda: {"eth0": types.SimpleNamespace(isup=True)}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+    assert evaluate_conditions({"require_network": True, "minimum_battery_percent": 0}) == (True, "")
+
+
+@pytest.mark.parametrize("threshold", ["oops", -1, 101, float("nan")])
+def test_invalid_threshold_is_not_treated_as_disabled(monkeypatch: pytest.MonkeyPatch, threshold: object) -> None:
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    allowed, reason = evaluate_conditions({"minimum_battery_percent": threshold})
+    assert not allowed and "最低电量" in reason
+
+
+def test_missing_battery_percent_does_not_satisfy_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_psutil(monkeypatch, battery=types.SimpleNamespace(power_plugged=False), network_active=True)
+    allowed, reason = evaluate_conditions({"minimum_battery_percent": 20})
+    assert not allowed and "电量" in reason
+
+
+@pytest.mark.parametrize(("plugged", "percent"), [(False, 40), (True, 5)])
+def test_battery_threshold_accepts_equality_or_ac(monkeypatch: pytest.MonkeyPatch, plugged: bool, percent: int) -> None:
+    _install_fake_psutil(monkeypatch, battery=_FakeBattery(plugged, percent), network_active=False)
+    assert evaluate_conditions({"minimum_battery_percent": 40}) == (True, "")

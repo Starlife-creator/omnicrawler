@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..core.run_state import SUCCESS_RUN_STATES, TERMINAL_RUN_STATES, canonical_run_state
 from ..core.safe_data import safe_json_loads
 
 _logger = logging.getLogger(__name__)
@@ -33,6 +34,24 @@ CREATE TABLE IF NOT EXISTS schedules (
 );
 CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, next_run_at, lease_until);
 """
+
+
+def _executor_outcome(value: Any) -> tuple[str, str]:
+    """A generic executor may return a payload; an explicit run status must be terminal."""
+    if not isinstance(value, dict) or "status" not in value:
+        return "succeeded", ""
+    raw = value["status"]
+    if not isinstance(raw, str):
+        return "failed", "执行器返回的任务状态不是字符串"
+    try:
+        status = canonical_run_state(raw)
+    except ValueError as exc:
+        return "failed", str(exc)
+    if status not in TERMINAL_RUN_STATES:
+        return "failed", f"执行器返回的不是终态：{status}"
+    if status not in SUCCESS_RUN_STATES:
+        return status, str(value.get("error") or f"执行器返回 {status}")
+    return status, ""
 
 
 class ScheduleStore:
@@ -177,6 +196,14 @@ class ScheduleStore:
         self, schedule_id: str, *, ok: bool, error: str = "", now: float | None = None,
         lease_token: str | None = None,
     ) -> bool:
+        return self._finish_status(
+            schedule_id, "succeeded" if ok else "failed", error=error, now=now, lease_token=lease_token,
+        )
+
+    def _finish_status(
+        self, schedule_id: str, status: str, *, error: str, now: float | None = None,
+        lease_token: str | None,
+    ) -> bool:
         now = time.time() if now is None else now
         with self._lock, self.conn:
             cursor = self.conn.execute(
@@ -185,7 +212,7 @@ class ScheduleStore:
                     last_status=?, last_error=?, next_run_at=? + interval_seconds
                 WHERE schedule_id=? AND (? IS NULL OR lease_token=?)
                 """,
-                (now, "succeeded" if ok else "failed", error[:4000], now, schedule_id, lease_token, lease_token),
+                (now, status, error[:4000], now, schedule_id, lease_token, lease_token),
             )
             return cursor.rowcount == 1
 
@@ -264,7 +291,11 @@ class ScheduleStore:
         except Exception as exc:
             if not self.finish(schedule_id, ok=False, error=f"{type(exc).__name__}: {exc}", lease_token=token):
                 return lost
-            return {"schedule_id": schedule["schedule_id"], "ok": False, "error": str(exc)}
-        if not self.finish(schedule_id, ok=True, lease_token=token):
+            return {"schedule_id": schedule_id, "ok": False, "status": "failed", "error": str(exc)}
+        status, error = _executor_outcome(value)
+        if not self._finish_status(schedule_id, status, error=error, lease_token=token):
             return lost
-        return {"schedule_id": schedule["schedule_id"], "ok": True, "result": value}
+        result = {"schedule_id": schedule_id, "ok": status in SUCCESS_RUN_STATES, "status": status, "result": value}
+        if error:
+            result["error"] = error
+        return result

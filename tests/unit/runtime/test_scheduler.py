@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 from omnicrawler.runtime.scheduler import ScheduleStore
 
@@ -81,3 +86,70 @@ def test_final_r1_finish_persists_across_connections(tmp_path: Path) -> None:
         assert fresh.claim_due() == []
     finally:
         fresh.close()
+
+
+@pytest.mark.parametrize(("summary", "status", "expected_ok"), [
+    ({"status": "succeeded"}, "succeeded", True),
+    ({"status": "partial_success"}, "partial_success", True),
+    ({"status": "failed", "error": "no pages delivered"}, "failed", False),
+    ({"status": "cancelled"}, "cancelled", False),
+    ({"records": 2}, "succeeded", True),  # no status: generic executor's legacy success contract
+    ({"status": "completed_with_errors"}, "partial_success", True),  # canonical alias
+    ({"status": "running"}, "failed", False),  # not a final outcome
+    ({"status": "unknown"}, "failed", False),
+    ({"status": None}, "failed", False),
+])
+def test_run_due_preserves_executor_terminal_status(
+    tmp_path: Path, summary: dict[str, object], status: str, expected_ok: bool,
+) -> None:
+    database = tmp_path / "schedules.sqlite"
+    config = tmp_path / "job.yaml"
+    config.touch()
+    with ScheduleStore(database) as store:
+        job = store.add("test", config, 60, start_at=1)
+        [result] = store.run_due(lambda _: summary)
+    assert result["schedule_id"] == job
+    assert result["ok"] is expected_ok
+    assert result["status"] == status
+    assert result["result"] == summary
+    with ScheduleStore(database) as fresh:
+        [row] = fresh.list()
+        assert row["last_status"] == status
+        if not expected_ok:
+            assert row["last_error"] == result["error"]
+            assert row["last_error"]
+        if "error" in summary:
+            assert row["last_error"] == summary["error"]
+        assert row["lease_token"] is None and row["lease_until"] is None
+        assert row["next_run_at"] == row["last_finished_at"] + 60
+
+
+def test_cli_default_schedule_without_psutil_reports_pipeline_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from omnicrawler.cli import main
+
+    monkeypatch.chdir(tmp_path)  # schedule configs must be in CWD
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    pipeline = MagicMock()
+    summary = {"run_id": "example", "status": "failed", "processed": 0}
+    run = pipeline.Pipeline.return_value.__enter__.return_value.run
+    run.return_value = summary
+    monkeypatch.setitem(sys.modules, "omnicrawler.pipeline", pipeline)
+    # Exercise the real schedule commands and path check, not config discovery or a crawl.
+    monkeypatch.setattr("omnicrawler.commands.schedule.load_config", lambda path: path)
+    config, database = tmp_path / "job.yaml", tmp_path / "schedules.sqlite"
+    config.touch()
+    # Use the real parser and add handler: the CLI default can differ from the Python API.
+    command = ["schedule", "--database", str(database)]
+    main([*command, "add", "--config", str(config), "--every-seconds", "60"])
+    job = json.loads(capsys.readouterr().out)["schedule_id"]
+    main(["--json", *command, "run-due"])
+    [result] = json.loads(capsys.readouterr().out)["results"]
+    assert "result" in result, result
+    run.assert_called_once_with()
+    assert result["schedule_id"] == job and result["ok"] is False
+    assert result["status"] == "failed" and result["result"] == summary
+    main([*command, "list"])
+    [row] = json.loads(capsys.readouterr().out)["schedules"]
+    assert row["schedule_id"] == job and row["last_status"] == "failed"

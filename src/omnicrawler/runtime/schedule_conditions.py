@@ -16,8 +16,10 @@ logger = logging.getLogger(__name__)
 #: psutil 缺失且条件被配置时返回的统一拒绝原因（状态 / 日志 / 测试共用口径）
 PSUTIL_UNAVAILABLE_REASON = (
     "条件依赖 psutil 不可用：电源 / 网络检查无法执行，按安全策略拒绝本次运行"
-    "（安装 psutil 后该条件才会生效；不要在未声明条件时静默放行）"
+    "（安装 psutil 后才能检查所选条件）"
 )
+_BATTERY_UNAVAILABLE_REASON = "无法读取电源或电量信息，无法确认所选的电源条件"
+_INVALID_MINIMUM_REASON = "最低电量须为 0 到 100 之间的百分比"
 
 
 def evaluate_conditions(conditions: dict[str, Any]) -> tuple[bool, str]:
@@ -31,7 +33,16 @@ def evaluate_conditions(conditions: dict[str, Any]) -> tuple[bool, str]:
         if hour not in hours:
             return False, f"当前小时 {hour}（UTC）不在允许运行时段"
 
-    power_condition = bool(conditions.get("require_ac")) or conditions.get("minimum_battery_percent") is not None
+    raw_minimum = conditions.get("minimum_battery_percent")
+    try:
+        minimum = 0.0 if raw_minimum is None else float(raw_minimum)
+    except (TypeError, ValueError, OverflowError):
+        return False, _INVALID_MINIMUM_REASON
+    if not 0 <= minimum <= 100:
+        return False, _INVALID_MINIMUM_REASON
+    require_ac = bool(conditions.get("require_ac"))
+    # Missing, null and 0 all mean no minimum (including schedules saved by the CLI).
+    power_condition = require_ac or minimum > 0
     network_condition = bool(conditions.get("require_network"))
 
     if power_condition or network_condition:
@@ -43,14 +54,22 @@ def evaluate_conditions(conditions: dict[str, Any]) -> tuple[bool, str]:
             return False, PSUTIL_UNAVAILABLE_REASON
 
         if power_condition:
-            battery = psutil.sensors_battery()
-            if battery is not None:
-                if conditions.get("require_ac") and not battery.power_plugged:
+            try:
+                battery = psutil.sensors_battery()
+            except Exception as exc:  # Unsupported APIs and sensor/permission errors differ by platform.
+                logger.warning("无法读取电源状态：%s", type(exc).__name__)
+                return False, _BATTERY_UNAVAILABLE_REASON
+            plugged = getattr(battery, "power_plugged", None)
+            if not isinstance(plugged, bool):
+                return False, _BATTERY_UNAVAILABLE_REASON
+            if not plugged:
+                if require_ac:
                     return False, "电脑未接通电源"
-                minimum = float(conditions.get("minimum_battery_percent", 0))
-                if not battery.power_plugged and battery.percent < minimum:
-                    return False, f"电量 {battery.percent:.0f}% 低于 {minimum:.0f}%"
-            # psutil 存在但平台无电池传感器（桌面 / 服务器）：维持既有跳过语义，不阻断。
+                percent = getattr(battery, "percent", None)
+                if not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
+                    return False, _BATTERY_UNAVAILABLE_REASON
+                if percent < minimum:
+                    return False, f"电量 {percent:.0f}% 低于 {minimum:.0f}%"
         if network_condition:
             active = any(
                 name.casefold() not in {"loopback", "lo"} and stats.isup
