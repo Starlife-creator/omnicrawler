@@ -38,6 +38,7 @@ def make_qsettings(org: str = SETTINGS_ORG, app: str = SETTINGS_APP) -> QSetting
 
 
 GUI_LANGUAGE_KEY = "ui/language"
+UPDATE_FEED_URL_KEY = "self_update/feed_url"
 
 
 def apply_saved_gui_language() -> None:
@@ -113,6 +114,14 @@ class AppSettings:
 
     def set_value(self, key: str, value: object) -> None:
         self._set_value(key, value)
+
+    @property
+    def update_feed_url(self) -> str:
+        return self.value(UPDATE_FEED_URL_KEY, "", str)
+
+    @update_feed_url.setter
+    def update_feed_url(self, value: str) -> None:
+        self.set_value(UPDATE_FEED_URL_KEY, value)
 
     @classmethod
     def reset(cls) -> None:

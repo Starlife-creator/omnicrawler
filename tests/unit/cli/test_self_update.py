@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from omnicrawler import __version__
@@ -173,6 +174,49 @@ def test_feed_url_defaults_to_official_release_page(tmp_path: Path) -> None:
     explicit.write_text(text, encoding="utf-8")
     _s, _c, _k, mirror_base = cmd_self_update._resolve(str(explicit))
     assert mirror_base == "https://mirror.example.com/omnicrawler"
+
+
+@pytest.mark.parametrize(
+    ("mirror", "trusted"),
+    [("", True), ("https://mirror.example.org/updates", True), ("https://mirror.example.org/updates", False)],
+)
+def test_application_update_uses_bundled_key_and_defaults(tmp_path: Path, monkeypatch, mirror, trusted):
+    from omnicrawler.security.egress import EgressBroker
+
+    private, _ = _keypair()
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    (configs / "update_trust.pub.pem").write_bytes(private.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
+    ))
+    feed = tmp_path / "feed"
+    untrusted_key, _ = _keypair()
+    _write_feed(feed, private if trusted else untrusted_key, version="99.0.0", name="pkg.zip")
+    monkeypatch.setattr(cmd_self_update, "application_dir", lambda: tmp_path)
+    monkeypatch.setattr(cmd_self_update, "portable_data_root", lambda: tmp_path)
+    monkeypatch.setattr(cmd_self_update, "load_config", lambda _: pytest.fail("loaded a task config"))
+
+    def fetch(base, name, config):
+        assert base == (mirror or uf.DEFAULT_FEED_URL)
+        broker = EgressBroker(config)
+        assert not broker.policy.allow_private
+        assert broker.policy.resolve_dns
+        assert broker.policy.fail_closed
+        assert not broker.credential_domains
+        assert set(config.raw) == {"http", "egress", "self_update"}
+        assert config.workspace == tmp_path / ".omnicrawler" / "updates"
+        return (feed / name).read_bytes()
+
+    monkeypatch.setattr(cmd_self_update, "_fetch", fetch)
+    args = build_parser().parse_args(["self-update", "check"])
+    assert args.config is None
+    result, code = cmd_self_update.check(app_feed_url=mirror, platform="linux")
+    if trusted:
+        assert code == cmd_self_update.EXIT_UPDATE_AVAILABLE
+        assert result["latest_version"] == "99.0.0"
+    else:
+        assert code == cmd_self_update.EXIT_FAILED
+        assert "验签失败" in result["detail"]
 
 
 def test_check_reports_failure_when_feed_is_tampered(tmp_path: Path) -> None:

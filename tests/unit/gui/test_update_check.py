@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -307,19 +307,19 @@ def test_apply_worker_forwards_the_mode_switches(qapp, monkeypatch) -> None:
 
     seen: dict[str, object] = {}
 
-    def fake_apply(*, config_path: str, **kwargs: object):
-        seen["config_path"] = config_path
+    def fake_apply(*, app_feed_url: str, **kwargs: object):
+        seen["app_feed_url"] = app_feed_url
         seen["kwargs"] = kwargs
         return {"status": "applied", "staged_version": "1.2.3"}, cmd_self_update.EXIT_OK
 
     monkeypatch.setattr(cmd_self_update, "apply", fake_apply)
-    worker = _ApplyWorker("/tmp/task.yaml", MODE_VERSIONS)
+    worker = _ApplyWorker("https://mirror.example.org/updates", MODE_VERSIONS)
     captured: list[tuple[dict, int]] = []
     worker.finished_with.connect(lambda payload, code: captured.append((payload, code)))
 
     worker.run()   # 直接跑，不开事件循环（确定性）
 
-    assert seen["config_path"] == "/tmp/task.yaml"
+    assert seen["app_feed_url"] == "https://mirror.example.org/updates"
     assert seen["kwargs"] == {"full": True, "to_versions": True}, "装到 versions/ 必须带两个开关"
     assert captured == [({"status": "applied", "staged_version": "1.2.3"}, cmd_self_update.EXIT_OK)]
 
@@ -329,11 +329,11 @@ def test_apply_worker_reports_exceptions_instead_of_crashing_the_thread(qapp, mo
     from omnicrawler.commands import self_update as cmd_self_update
     from omnicrawler.gui.update_check import _ApplyWorker
 
-    def boom(*, config_path: str, **kwargs: object):
+    def boom(*, app_feed_url: str, **kwargs: object):
         raise RuntimeError("磁盘满了")
 
     monkeypatch.setattr(cmd_self_update, "apply", boom)
-    worker = _ApplyWorker("/tmp/task.yaml", MODE_INCREMENTAL)
+    worker = _ApplyWorker("", MODE_INCREMENTAL)
     captured: list[tuple[dict, int]] = []
     worker.finished_with.connect(lambda payload, code: captured.append((payload, code)))
 
@@ -350,15 +350,24 @@ def test_apply_worker_reports_exceptions_instead_of_crashing_the_thread(qapp, mo
     ("action", "switch_task"),
     [("incremental", False), ("full", True), ("ignore", False), ("cancel", False)],
 )
-def test_update_dialog_uses_the_checked_config(qapp, monkeypatch, tmp_path, action, switch_task):
+def test_update_dialog_uses_application_source(qapp, monkeypatch, tmp_path, action, switch_task):
     from PySide6.QtWidgets import QMainWindow, QMessageBox
 
     from omnicrawler.commands import self_update as cmd_self_update
     from omnicrawler.gui.delegates.chrome import WindowChromeBuilder
+    from omnicrawler.gui.i18n import _
     from omnicrawler.gui.update_check import _ApplyWorker, _CheckWorker
 
     window = QMainWindow()
-    window._config_path = tmp_path / "custom.yaml" if switch_task else None
+    task_path = tmp_path / "task.yaml"
+    task_path.write_text(
+        "self_update:\n  feed_url: https://task.example/updates\n  trusted_public_key: task-key\n"
+        "http:\n  allow_private_network: true\n",
+        encoding="utf-8",
+    )
+    window._config_path = task_path if switch_task else None
+    feed_url = "https://mirror.example.org/updates" if switch_task else ""
+    window._settings = SimpleNamespace(update_feed_url=feed_url)
     window._update_check_worker = None
     window._update_apply_worker = None
     window._close_after_background_jobs = False
@@ -366,9 +375,11 @@ def test_update_dialog_uses_the_checked_config(qapp, monkeypatch, tmp_path, acti
     checked = []
     applied = []
     ignored = []
+    dialogs = []
+    clicked = {}
 
-    def fake_check(*, config_path):
-        checked.append(config_path)
+    def fake_check(*, app_feed_url):
+        checked.append(app_feed_url)
         return {
             "status": "update-available",
             "current_version": "1.2.7",
@@ -380,29 +391,31 @@ def test_update_dialog_uses_the_checked_config(qapp, monkeypatch, tmp_path, acti
             },
         }, 0
 
-    def fake_apply(*, config_path, **kwargs):
-        applied.append((config_path, kwargs))
+    def fake_apply(*, app_feed_url, **kwargs):
+        applied.append((app_feed_url, kwargs))
         return {"status": "applied", "staged_version": "1.3.0"}, 0
 
-    def fake_ignore(*, config_path):
-        ignored.append(config_path)
+    def fake_ignore(*, app_feed_url):
+        ignored.append(app_feed_url)
         return {"status": "ignored"}, 0
 
     def choose(box):
-        title = box.windowTitle()
-        if title == "确认更新":
+        name = box.accessibleName()
+        dialogs.append(name)
+        if name == _("确认更新"):
             button = QMessageBox.StandardButton.No if action == "cancel" else QMessageBox.StandardButton.Yes
             return int(button)
-        if title == "检查更新":
+        if name == _("检查更新结果"):
             if switch_task:
                 window._config_path = tmp_path / "different.yaml"
+                window._settings.update_feed_url = "https://later.example.org/updates"
             role = QMessageBox.ButtonRole.DestructiveRole if action == "ignore" else QMessageBox.ButtonRole.AcceptRole
-        elif title == "选择更新方式":
+        elif name == _("选择更新方式"):
             role = QMessageBox.ButtonRole.AcceptRole
         else:
-            assert title == "更新完成"
+            assert name == _("更新完成")
             role = QMessageBox.ButtonRole.RejectRole
-        next(button for button in box.buttons() if box.buttonRole(button) == role).click()
+        clicked[box] = next(button for button in box.buttons() if box.buttonRole(button) == role)
         return 0
 
     monkeypatch.setattr(cmd_self_update, "check", fake_check)
@@ -411,24 +424,56 @@ def test_update_dialog_uses_the_checked_config(qapp, monkeypatch, tmp_path, acti
     monkeypatch.setattr(_CheckWorker, "start", _CheckWorker.run)
     monkeypatch.setattr(_ApplyWorker, "start", _ApplyWorker.run)
     monkeypatch.setattr(QMessageBox, "exec", choose)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: clicked[box])
 
     try:
         chrome.check_for_updates()
-        assert len(checked) == 1
-        if switch_task:
-            assert checked == [str(tmp_path / "custom.yaml")]
-        else:
-            from omnicrawler.core.config import load_config
-
+        assert checked == [feed_url]
+        if not switch_task:
             assert window._config_path is None
-            assert Path(checked[0]).is_file()
-            assert load_config(checked[0]).project_name == "update-check"
         assert ignored == (checked if action == "ignore" else [])
+        assert (_("确认更新") in dialogs) == (action != "ignore")
         expected_apply = {
             "incremental": [(checked[0], {})],
             "full": [(checked[0], {"full": True})],
         }
         assert applied == expected_apply.get(action, [])
+    finally:
+        window.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize(
+    ("text", "accepted", "expected"),
+    [
+        (" https://mirror.example.org/updates ", True, "https://mirror.example.org/updates"),
+        ("", True, ""),
+        ("http://mirror.example.org/updates", True, "https://old.example.org"),
+        ("https://ignored.example.org", False, "https://old.example.org"),
+    ],
+)
+def test_update_source_settings_persist(qapp, monkeypatch, tmp_path, text, accepted, expected):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QInputDialog, QMainWindow, QMessageBox
+
+    from omnicrawler.gui import settings
+    from omnicrawler.gui.delegates.chrome import WindowChromeBuilder
+
+    ini = tmp_path / "settings.ini"
+    monkeypatch.setattr(
+        settings, "make_qsettings", lambda *_args: QSettings(str(ini), QSettings.Format.IniFormat)
+    )
+    warnings = []
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: (text, accepted))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_args: warnings.append(True))
+    window = QMainWindow()
+    window._settings = settings.AppSettings()
+    window._settings.update_feed_url = "https://old.example.org"
+
+    try:
+        WindowChromeBuilder(window).configure_update_source()
+        assert settings.AppSettings().update_feed_url == expected
+        assert bool(warnings) == text.startswith("http://")
     finally:
         window.deleteLater()
         qapp.processEvents()

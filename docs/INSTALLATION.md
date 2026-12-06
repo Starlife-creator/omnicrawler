@@ -118,15 +118,17 @@ python -m omnicrawler.gui
    是**受保护路径**，升级包**不允许**触碰它们（`services/updater.py` 的 `PROTECTED_TOP_LEVEL`，越界即整包拒绝）。
    ★ 注意 `configs/` **不在**受保护名单里：它是随包目录（含内置信任根 `plugin_trust.pub.pem`），
    必须能被升级更新，否则信任根永远无法随升级轮换 —— 所以那里只放随包文件，别把自己的配置放进去。
-2. **应用内自更新（配置了更新源的人）**：
+2. **应用内自更新**：打开应用即可选择「设置 → 检查更新」。发现新版后，支持自动安装的平台可
+   确认并安装。应用默认使用官方更新源和随包公钥；需要 HTTPS 镜像时在「设置 → 更新源」修改。
+   命令行也可直接使用官方更新源：
 
    ```bash
-   omnicrawler self-update check -c task.yaml            # 只看：有没有新版本（只读）
-   omnicrawler self-update apply -c task.yaml --dry-run  # 立刻返回计划，不写任何文件
-   omnicrawler self-update apply -c task.yaml --yes      # 取包 → 核对 sha256 → 验签 → 覆盖（可回滚）
+   omnicrawler self-update check
+   omnicrawler self-update apply --dry-run
+   omnicrawler self-update apply --yes
    ```
 
-   需要两项配置（缺任一即视为**已禁用**，退出码 `2`）：
+   自建签名源或离线镜像可通过 `-c update.yaml` 显式传入独立的更新配置：
 
    ```yaml
    self_update:
@@ -136,9 +138,8 @@ python -m omnicrawler.gui
    ```
 
    ★ **默认更新源**＝`https://github.com/Starlife-creator/omnicrawler/releases/latest/download`
-   （GitHub「最新 release 资产」固定链接：每版把 `update.json` 当普通 Release 资产上传，
-   客户端永远拿到最新清单——免版本号、免 API、零额外托管）。显式配置可指向镜像/本地目录；
-   **清单带 sha256 ⇒ 镜像不必可信**（只承担带宽）。
+   （GitHub「最新 release 资产」固定链接）。命令行显式配置可指向镜像或本地目录。
+   更新器会校验清单签名及其声明的文件哈希。
 
    ★ **信任根随包内置**（`configs/update_trust.pub.pem`），因此通常**只需要填 `feed_url`**；
    显式填 `trusted_public_key` 会覆盖内置值（自建源/轮换时用）。**内置文件缺失即视为禁用**——

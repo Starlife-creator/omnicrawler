@@ -27,14 +27,14 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     su_check = self_update_sub.add_parser(
         "check", help="检查更新源是否有新版本（未配置信任根或更新源即报「已禁用」）"
     )
-    su_check.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
+    su_check.add_argument("--config", "-c", help="独立更新配置（YAML，省略时使用官方更新源）")
     su_check.add_argument("--platform", default="", help="覆盖平台键（windows/linux/macos）")
     su_check.add_argument("--edition", default="", help="覆盖版本后缀（Standard/Full）")
     su_check.add_argument("--json", dest="json_output", action="store_true", help="以 JSON 输出")
     su_apply = self_update_sub.add_parser(
         "apply", help="下载并应用签名升级包（覆盖应用文件，破坏性：需 --yes）"
     )
-    su_apply.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
+    su_apply.add_argument("--config", "-c", help="独立更新配置（YAML，省略时使用官方更新源）")
     su_apply.add_argument("--platform", default="", help="覆盖平台键（windows/linux/macos）")
     su_apply.add_argument("--edition", default="", help="覆盖版本后缀（Standard/Full）")
     su_apply.add_argument("--package", default="", help="离线路径：直接指定本地已签名升级包")
@@ -55,7 +55,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     su_ignore = self_update_sub.add_parser(
         "ignore", help="忽略当前更新源给出的版本（之后出现更新的版本会自动恢复提示）"
     )
-    su_ignore.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
+    su_ignore.add_argument("--config", "-c", help="独立更新配置（YAML，省略时使用官方更新源）")
     su_ignore.add_argument("--clear", action="store_true", help="清除已忽略的版本，恢复提示")
     su_ignore.add_argument("--json", dest="json_output", action="store_true", help="以 JSON 输出")
     su_cleanup = self_update_sub.add_parser(

@@ -2,7 +2,8 @@
 
 设计要点（与 ``services/update_feed.py`` 的两条红线一致）：
 
-* **信任根与更新源都来自配置**；缺任一 ⇒ 明确报"已禁用"（fail-closed），
+* **应用内更新默认使用官方源和随包公钥**；显式 CLI 配置仍可用于独立部署。
+  缺少可信公钥 ⇒ 明确报"已禁用"（fail-closed），
   不降级为"不校验"、不提供跳过开关。
 * **取回复用市场同一条受控出站读**（``market_client.fetch_resource``：egress 未注入即拒网、
   认 ``http.proxy``、DNS 逐地址尝试可回退 IPv4、重定向仍过策略与审计）。
@@ -20,10 +21,13 @@ import zipfile
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from .._version import __version__
 from ..core.config import AppConfig, load_config
-from ..core.runtime_paths import VERSIONS_DIRNAME, application_dir, install_root
+from ..core.config_defaults import DEFAULTS
+from ..core.runtime_paths import VERSIONS_DIRNAME, application_dir, install_root, portable_data_root
+from ..core.utils import deep_merge, user_agent
 from ..plugins.market_client import fetch_resource
 from ..services.update_feed import (
     DEFAULT_EDITION,
@@ -53,14 +57,51 @@ def _self_update_section(config: AppConfig) -> dict[str, Any]:
     return section if isinstance(section, dict) else {}
 
 
-def _resolve(config_path: str) -> tuple[dict[str, Any], AppConfig, bytes | None, str]:
+def normalize_application_feed_url(value: str) -> str:
+    """Accept an HTTPS mirror base URL or an empty value for the official source."""
+    url = value.strip()
+    if not url:
+        return ""
+    error = "更新源必须是无用户名、密码、查询参数或片段的 HTTPS 地址。"
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError as exc:
+        raise UpdateFeedError(error) from exc
+    if (
+        not url.startswith("https://")
+        or not parsed.hostname
+        or parsed.username is not None
+        or "?" in url
+        or "#" in url
+        or port == 0
+        or any(char.isspace() or char == "\\" for char in url)
+    ):
+        raise UpdateFeedError(error)
+    return url
+
+
+def _resolve(
+    config_path: str | None, *, app_feed_url: str = ""
+) -> tuple[dict[str, Any], AppConfig, bytes | None, str]:
     """读配置并解出（段, config, 信任根, 更新源基址）。信任根非法即抛错。
 
     信任根来源：``self_update.trusted_public_key`` 优先；**为空时回退内置信任根**
     ``configs/update_trust.pub.pem``（`AppConfig.update_trust_public_key`）——
     内置文件缺失则回退空串 ⇒ 调用方判"禁用"（fail-closed，不降级为不校验）。
     """
-    config = load_config(config_path)
+    if config_path is None:
+        feed_url = normalize_application_feed_url(app_feed_url)
+        root = application_dir()
+        workspace = portable_data_root() / ".omnicrawler" / "updates"
+        defaults = {section: DEFAULTS[section] for section in ("http", "egress", "self_update")}
+        raw = deep_merge(defaults, {
+            "http": {"user_agent": user_agent()},
+            "self_update": {"feed_url": feed_url},
+        })
+        config = AppConfig(root, root, raw, workspace)
+    else:
+        config = load_config(config_path)
     section = _self_update_section(config)
     configured = str(section.get("trusted_public_key") or "").strip()
     key = decode_public_key(configured or config.update_trust_public_key)
@@ -111,9 +152,9 @@ def _network_guidance(exc: Exception) -> str:
     if not looks_networky:
         return ""
     hints = [
-        "在配置的 `self_update` 段设置 `proxy`（例如 http://127.0.0.1:7890）",
-        "在 `egress.allowed_domains` 里允许该主机（默认策略是询问/拦截）",
-        "把 `self_update.feed_url` 指向镜像或**本地目录**（清单自带 sha256 ⇒ 镜像不必可信）",
+        "图形界面可在「设置 → 更新源」选择 HTTPS 镜像",
+        "命令行可用独立更新配置指定 `self_update.feed_url` 或 `http.proxy`",
+        "若命令行的更新配置已限定出网域名，请检查 `egress.allowed_domains`",
         "或手动下载本平台完整包替换（发布页：见 feed 基址）",
     ]
     lines = [str(suggestion)] if suggestion else []
@@ -201,7 +242,12 @@ def _disabled_payload(reason: str) -> dict[str, Any]:
 
 
 def check(
-    *, config_path: str, platform: str = "", edition: str = "", payload_root: Path | None = None
+    *,
+    config_path: str | None = None,
+    app_feed_url: str = "",
+    platform: str = "",
+    edition: str = "",
+    payload_root: Path | None = None,
 ) -> tuple[dict[str, Any], int]:
     """``self-update check``：读更新源 → 验签 → 与已装版本比较（+ 本机载荷比对）。
 
@@ -209,7 +255,7 @@ def check(
     只读清单里出现的路径，不遍历用户的 ``work``/``data`` 等目录。
     """
     try:
-        section, config, key, base = _resolve(config_path)
+        section, config, key, base = _resolve(config_path, app_feed_url=app_feed_url)
     except UpdateFeedError as exc:
         return {"status": "failed", "detail": str(exc), "current_version": __version__}, EXIT_FAILED
 
@@ -487,7 +533,11 @@ def clear_ignored_version(root: Path) -> bool:
 
 
 def ignore(
-    *, config_path: str, clear: bool = False, app_root: Path | None = None
+    *,
+    config_path: str | None = None,
+    app_feed_url: str = "",
+    clear: bool = False,
+    app_root: Path | None = None,
 ) -> tuple[dict[str, Any], int]:
     """``self-update ignore``：记录 / 清除"忽略此版本的更新"。
 
@@ -503,7 +553,7 @@ def ignore(
             "current_version": __version__,
         }, EXIT_OK
     try:
-        _section, config, key, base = _resolve(config_path)
+        _section, config, key, base = _resolve(config_path, app_feed_url=app_feed_url)
     except UpdateFeedError as exc:
         return {"status": "failed", "detail": str(exc), "current_version": __version__}, EXIT_FAILED
     if key is None:
@@ -590,7 +640,8 @@ def cleanup(
 
 def apply(
     *,
-    config_path: str,
+    config_path: str | None = None,
+    app_feed_url: str = "",
     platform: str = "",
     edition: str = "",
     package: str = "",
@@ -615,7 +666,7 @@ def apply(
     ``--dry-run`` 既不清理也不写盘。
     """
     try:
-        section, config, key, base = _resolve(config_path)
+        section, config, key, base = _resolve(config_path, app_feed_url=app_feed_url)
     except UpdateFeedError as exc:
         return {"status": "failed", "detail": str(exc), "current_version": __version__}, EXIT_FAILED
 

@@ -142,6 +142,10 @@ class MenuBuilder(_BaseDelegate):
         settings_update_action.triggered.connect(mw._check_for_updates)
         settings_menu.addAction(settings_update_action)
 
+        update_source_action = QAction(_("更新源..."), mw)
+        update_source_action.triggered.connect(mw._chrome.configure_update_source)
+        settings_menu.addAction(update_source_action)
+
         switch_project_action = QAction(_("切换项目目录..."), mw)
         switch_project_action.triggered.connect(mw._env_checker.switch_project)
         settings_menu.addAction(switch_project_action)

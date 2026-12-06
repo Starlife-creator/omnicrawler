@@ -426,30 +426,13 @@ def test_settings_menu_has_update_entry() -> None:
     )
 
 
-def test_gui_update_check_does_not_require_loaded_config() -> None:
-    """★★ 检查更新不应要求先加载任务配置。
-
-    ★ 必须钉**方法体里的分支**，不是只钉方法名存在。
-    实测：把 `if mw._config_path is not None:` 改成 `if False:`，旧守卫仍然是绿的。
-    """
+def test_gui_update_does_not_read_current_task_config() -> None:
+    """检查、安装和忽略版本都使用应用级设置。"""
     path = PROJECT_ROOT / "src" / "omnicrawler" / "gui" / "delegates" / "chrome.py"
     code = _strip_py_comments(path.read_text(encoding="utf-8"))
-    assert 'def _update_check_config_path' in code, "没有“未加载配置时的兜底路径”"
-    body_start = code.index("def _update_check_config_path")
-    next_def = code.index("def check_for_updates", body_start)
-    body = code[body_start:next_def]
-    # 必须真的先看真实配置（而不是无条件走兜底）
-    assert 'mw._config_path is not None' in body, (
-        "兜底方法里没有「真实配置优先」的分支"
-    )
-    # 必须真的回返真实路径
-    assert "return str(mw._config_path)" in body, "不返回真实配置路径"
-    # ★ 反向：不得再因「未加载配置」直接拒绝
-    check_start = code.index("def check_for_updates")
-    check_body = code[check_start:check_start + 2000]
-    assert "无法检查更新" not in check_body, (
-        "仍在因「未加载配置」直接拒绝检查更新"
-    )
+    update_flow = code[code.index("def configure_update_source"):]
+    assert "mw._settings.update_feed_url" in update_flow
+    assert "mw._config_path" not in update_flow
 
 
 def test_release_workflow_never_fabricates_a_signature() -> None:

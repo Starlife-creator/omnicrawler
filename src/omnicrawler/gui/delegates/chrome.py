@@ -16,8 +16,6 @@
 from __future__ import annotations
 
 import logging as _chrome_logging
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -28,6 +26,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QInputDialog,
     QLabel,
     QMenu,
     QMessageBox,
@@ -45,8 +44,6 @@ from ._base import _BaseDelegate
 
 class WindowChromeBuilder(_BaseDelegate):
     """Builds the window chrome that is not part of the central area."""
-
-    _fallback_update_dir: TemporaryDirectory[str] | None = None
 
     def setup_status_bar(self) -> None:
         """状态栏：项目路径 / 配置路径 / 状态指示 / 状态文本 / DND / 完成提示。"""
@@ -206,25 +203,24 @@ class WindowChromeBuilder(_BaseDelegate):
         buttons.rejected.connect(dialog.reject)
         dialog.exec()
 
-    def _update_check_config_path(self) -> str:
-        """为本次更新选定配置，保留已打开配置中的更新源等设置。"""
+    def configure_update_source(self) -> None:
+        from ...commands.self_update import UpdateFeedError, normalize_application_feed_url
+
         mw = self._mw
-        if mw._config_path is not None:
-            return str(mw._config_path)
-
-        if self._fallback_update_dir is None:
-            from ...core.utils import user_agent
-
-            directory = TemporaryDirectory(prefix="omnicrawler-update-")
-            (Path(directory.name) / "project.yaml").write_text(
-                "project: {name: update-check, workspace: .omnicrawler/update-check}\n"
-                "source: {kind: static_html, seeds: [\"https://example.invalid/\"]}\n"
-                f"http: {{user_agent: \"{user_agent()}\"}}\n",
-                encoding="utf-8",
-            )
-            mw.destroyed.connect(directory.cleanup)
-            self._fallback_update_dir = directory
-        return str(Path(self._fallback_update_dir.name) / "project.yaml")
+        value, accepted = QInputDialog.getText(
+            mw,
+            _("更新源"),
+            _("HTTPS 更新镜像地址（留空使用官方更新源）"),
+            text=mw._settings.update_feed_url,
+        )
+        if not accepted:
+            return
+        try:
+            feed_url = normalize_application_feed_url(value)
+        except UpdateFeedError:
+            QMessageBox.warning(mw, _("更新源"), _("请输入有效的 HTTPS 更新镜像地址，或留空。"))
+            return
+        mw._settings.update_feed_url = feed_url
 
     def check_for_updates(self) -> None:
         from ..update_check import _CheckWorker
@@ -233,18 +229,13 @@ class WindowChromeBuilder(_BaseDelegate):
         if mw._update_check_worker is not None:
             ToastManager.instance().info(_("更新检查正在进行中"))
             return
-        try:
-            config_path = self._update_check_config_path()
-        except OSError as exc:
-            ToastManager.instance().warning(_("检查更新失败：{0}").format(exc))
-            return
         ToastManager.instance().info(_("正在检查更新……"))
-        worker = _CheckWorker(config_path, mw)
+        worker = _CheckWorker(mw._settings.update_feed_url, mw)
         worker.finished_with.connect(self.on_update_checked)
         mw._update_check_worker = worker
         worker.start()
 
-    def on_update_checked(self, payload: dict[str, Any], _code: int, config_path: str) -> None:
+    def on_update_checked(self, payload: dict[str, Any], _code: int, feed_url: str) -> None:
         mw = self._mw
         mw._update_check_worker = None
         if mw._close_after_background_jobs:
@@ -292,12 +283,12 @@ class WindowChromeBuilder(_BaseDelegate):
         box.exec()
         clicked = box.clickedButton()
         if clicked is ignore_button:
-            self.ignore_current_update_version(config_path)
+            self.ignore_current_update_version(feed_url)
             return
         if clicked is not apply_button:
             return
         if len(modes) == 1:
-            self.start_update_apply(modes[0], describe_apply_mode(modes[0], options), config_path)
+            self.start_update_apply(modes[0], describe_apply_mode(modes[0], options), feed_url)
             return
         chooser = QMessageBox(mw)
         chooser.setWindowTitle(_("选择更新方式"))
@@ -311,20 +302,20 @@ class WindowChromeBuilder(_BaseDelegate):
         chooser.exec()
         chosen = buttons.get(chooser.clickedButton())
         if chosen is not None:
-            self.start_update_apply(chosen, describe_apply_mode(chosen, options), config_path)
+            self.start_update_apply(chosen, describe_apply_mode(chosen, options), feed_url)
 
-    def ignore_current_update_version(self, config_path: str) -> None:
+    def ignore_current_update_version(self, feed_url: str) -> None:
         from ...commands import self_update as cmd_self_update
 
         try:
-            payload, _code = cmd_self_update.ignore(config_path=config_path)
+            payload, _code = cmd_self_update.ignore(app_feed_url=feed_url)
         except Exception as exc:  # noqa: BLE001
             _chrome_logging.getLogger(__name__).debug("update ignore failed: %s", exc, exc_info=True)
             ToastManager.instance().warning(_("忽略该版本失败：{0}").format(exc))
             return
         ToastManager.instance().info(str(payload.get("detail") or _("已忽略该版本")))
 
-    def start_update_apply(self, mode: str, description: str, config_path: str) -> None:
+    def start_update_apply(self, mode: str, description: str, feed_url: str) -> None:
         from ..update_check import _ApplyWorker
 
         mw = self._mw
@@ -343,7 +334,7 @@ class WindowChromeBuilder(_BaseDelegate):
             ToastManager.instance().info(_("更新正在进行中"))
             return
         ToastManager.instance().info(_("正在下载并应用更新……"))
-        worker = _ApplyWorker(config_path, mode, mw)
+        worker = _ApplyWorker(feed_url, mode, mw)
         worker.finished_with.connect(self.on_update_applied)
         mw._update_apply_worker = worker
         worker.start()

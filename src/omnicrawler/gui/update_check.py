@@ -3,7 +3,7 @@
 设计要点：
 - **不占 UI 线程**：检查与**执行**都走 QThread（沿用 home.py 的 BackgroundWorker 模式与
   S1.1.5 释放约定）；
-- **首页可检查并更新**：未加载任务时使用默认配置，同一次更新流程沿用检查时选定的配置；
+- **应用级更新源**：检查、安装与忽略沿用本次检查读取的应用设置；
 - **体积对比**（照 B 站弹窗形态）：增量与全量并排 —— 每版都同时发布两者（统一发布形态）；
 - ★ **执行也在应用内**：`self-update apply` 是**破坏性动作**（覆盖应用文件），所以 GUI 侧必须
   走**同一套编排**（`commands.self_update.apply`）并显式确认，**不另写一份落地逻辑** ——
@@ -208,13 +208,13 @@ def format_apply_result(payload: dict[str, Any], code: int) -> str:
 
 
 class _CheckWorker(QThread):
-    """后台检查更新，并随结果回传本次检查使用的配置路径。"""
+    """后台检查更新，并随结果回传本次检查使用的更新源。"""
 
     finished_with = Signal(dict, int, str)
 
-    def __init__(self, config_path: str, parent: Any = None) -> None:
+    def __init__(self, feed_url: str, parent: Any = None) -> None:
         super().__init__(parent)
-        self._config_path = config_path
+        self._feed_url = feed_url
         self.finished.connect(self.deleteLater)
 
     def run(self) -> None:
@@ -222,11 +222,11 @@ class _CheckWorker(QThread):
         from ..commands.self_update import EXIT_FAILED
 
         try:
-            payload, code = cmd_self_update.check(config_path=self._config_path)
+            payload, code = cmd_self_update.check(app_feed_url=self._feed_url)
         except Exception as exc:  # noqa: BLE001 - 异常需上抛给 UI（C12/C25）
             logger.debug("update check failed: %s", exc, exc_info=True)
             payload, code = {"status": "failed", "detail": str(exc)}, EXIT_FAILED
-        self.finished_with.emit(payload, code, self._config_path)
+        self.finished_with.emit(payload, code, self._feed_url)
 
 
 class _ApplyWorker(QThread):
@@ -243,9 +243,9 @@ class _ApplyWorker(QThread):
 
     finished_with = Signal(dict, int)
 
-    def __init__(self, config_path: str, mode: str, parent: Any = None) -> None:
+    def __init__(self, feed_url: str, mode: str, parent: Any = None) -> None:
         super().__init__(parent)
-        self._config_path = config_path
+        self._feed_url = feed_url
         self._mode = mode
         self.finished.connect(self.deleteLater)
 
@@ -255,7 +255,7 @@ class _ApplyWorker(QThread):
 
         try:
             payload, code = cmd_self_update.apply(
-                config_path=self._config_path,
+                app_feed_url=self._feed_url,
                 **apply_kwargs_for_mode(self._mode),
             )
         except Exception as exc:  # noqa: BLE001 - 异常需上抛给 UI（C12/C25）
