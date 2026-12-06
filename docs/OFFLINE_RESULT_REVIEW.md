@@ -1,5 +1,7 @@
 # 离线检查结果与通知规则
 
+> 适用版本：1.3.0 · 配置协议：v5 · 维护状态：现行
+
 ## 全量结果质量分面
 
     omnicrawler result-facets -c job.yaml --run-id RUN_ID --status unassessed --limit 20

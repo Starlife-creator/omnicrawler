@@ -34,6 +34,8 @@
 - [安装、运行与平台矩阵](INSTALLATION.md)
 - [生产部署指南](PRODUCTION_GUIDE.md)
 - [生产运行、恢复与质量验收](OPERATIONS.md)
+- [可验证的数据交付](DATA_DELIVERY.md)：选择字段、预览和离线验收交付包。
+- [离线检查结果与通知规则](OFFLINE_RESULT_REVIEW.md)：整次运行质量分面和通知预演。
 - [困难 OCR 的有界重试](ADAPTIVE_OCR.md)：低质触发、预算、备选文本保留与强制复核。
 - [发现清单与选择性补采](DISCOVERY_COVERAGE.md)：未跟随链接、拒绝原因、历史线索与安全重访。
 - [低门槛使用指南](UX_GUIDE.md)
@@ -56,6 +58,7 @@
 - [插件契约](PLUGIN_CONTRACT.md)：插件 API v1。
 - [插件作者指南](AUTHOR_GUIDE.md)：契约 2 插件从创建、私下分享到可选市场投稿的完整流程。
 - [SDK 使用指南](SDK_USAGE.md)
+- [模板市场固定样本试用](TEMPLATE_MARKET_TRIAL.md)：离线预演、样本验收与独立草稿。
 - [2.0 SDK 与插件兼容政策](SDK_PLUGIN_2.0.md)
 - [市场生态与分发协议](MARKET_ECOSYSTEM.md)：三栏（插件/模板/组件）多源聚合、四类下载通道、官方站与镜像站差异、换源提示边界
 - [插件市场人工审核清单](PLUGIN_REVIEW_CHECKLIST.md)：`reviewed` 质量档的人工审核流程。

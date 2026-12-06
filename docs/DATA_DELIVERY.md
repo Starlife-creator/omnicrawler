@@ -1,5 +1,7 @@
 # 可验证的数据交付
 
+> 适用版本：1.3.0 · 配置协议：v5 · 维护状态：现行
+
 从已结束的指定运行中选择要交付的字段：
 
     omnicrawler delivery create -c job.yaml --run-id RUN_ID --field id --field price -o results.zip
