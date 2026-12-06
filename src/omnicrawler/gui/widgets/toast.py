@@ -233,7 +233,6 @@ class ToastOverlay(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 16, 16)
         layout.setSpacing(8)
-        layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
         self._layout = layout
         self._toasts: list[Toast] = []
         self._max_toasts = 5
@@ -259,8 +258,10 @@ class ToastOverlay(QWidget):
         margin_top = 48
         margin_right = 8
         w = min(360, parent.width() // 2)
-        # S3.1.4：高度只覆盖实际 toast 内容（不再全高）——右侧 360px 不再全高死区
-        desired = self._layout.sizeHint().height() + 32
+        # 按实际宽度计算换行后的高度，避免长消息被压成一行。
+        desired = self._layout.heightForWidth(w)
+        if desired < 0:
+            desired = self._layout.sizeHint().height()
         height = max(0, min(desired, parent.height() - margin_top - 16))
         self.setGeometry(
             parent.width() - w - margin_right,
@@ -296,6 +297,7 @@ class ToastOverlay(QWidget):
         while len(self._toasts) >= self._max_toasts:
             oldest = self._toasts.pop(0)
             self._layout.removeWidget(oldest)
+            oldest.hide()
             oldest.deleteLater()
 
         toast = Toast(
@@ -311,13 +313,19 @@ class ToastOverlay(QWidget):
         self._toasts.append(toast)
         toast.animate_in()
         self.show()
+        self._reposition()
         return toast
 
     def _remove(self, toast: Toast) -> None:
-        if toast in self._toasts:
-            self._toasts.remove(toast)
+        if toast not in self._toasts:
+            return
+        self._toasts.remove(toast)
+        self._layout.removeWidget(toast)
+        toast.hide()
         if not self._toasts:
             self.hide()
+        else:
+            self._reposition()
 
 
 class ToastManager:

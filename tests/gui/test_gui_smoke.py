@@ -154,6 +154,51 @@ def test_toast_automatically_removes_itself_after_its_duration(monkeypatch):
     app.processEvents()
 
 
+def test_toast_stack_fits_wrapped_warning_and_shrinks_after_dismissal(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QMainWindow
+
+    from omnicrawler.gui.widgets.toast import ToastOverlay
+
+    app = QApplication.instance() or QApplication([])
+    window = QMainWindow()
+    window.setStyleSheet("QLabel#toastMessage { font-size: 17px; }")
+    window.resize(1000, 600)
+    window.show()
+    overlay = ToastOverlay(window)
+    first = overlay.show_toast("未加载任务配置，使用默认更新源检查", duration=0)
+    second = overlay.show_toast("正在检查更新……", duration=0)
+    warning = overlay.show_toast(
+        "检查更新失败：读取或校验更新源失败：域名解析到内网或保留地址：127.0.0.1\n"
+        "请检查网络设置以及更新源域名的解析结果，然后重新检查更新。",
+        kind="warning",
+        duration=0,
+    )
+    assert first is not None and second is not None and warning is not None
+
+    try:
+        for width in (1000, 600):
+            window.resize(width, 600)
+            app.processEvents()
+            for toast in (first, second, warning):
+                assert overlay.rect().contains(toast.geometry())
+                label = toast._msg_label
+                assert label.height() >= label.heightForWidth(label.width())
+            assert warning.geometry().bottom() < second.geometry().top()
+            assert second.geometry().bottom() < first.geometry().top()
+
+        stacked_height = overlay.height()
+        warning._close_btn.click()
+        warning._finish_close_after_timeout()
+        app.processEvents()
+        assert overlay.height() < stacked_height
+        assert overlay.rect().contains(first.geometry())
+        assert overlay.rect().contains(second.geometry())
+    finally:
+        window.deleteLater()
+        app.processEvents()
+
+
 def test_window_defers_close_until_auxiliary_thread_stops(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QThread
