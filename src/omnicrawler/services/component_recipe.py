@@ -1343,12 +1343,18 @@ def _hash_tree(root: Path) -> dict[str, str]:
     return hashes
 
 
+def recipe_directory_name(install_id: str, version: str) -> str:
+    return install_id if install_id.endswith(f"-{version}") else f"{install_id}-{version}"
+
+
 def install_from_recipe(
     recipe: dict[str, Any],
     component_root: Path,
     *,
     downloader: Any = None,
     work_dir: Path | None = None,
+    catalog_id: str | None = None,
+    publish: Any = None,
 ) -> dict[str, Any]:
     """按 recipe 下载并装配组件（**本地组装**，字节来自上游）。
 
@@ -1383,14 +1389,11 @@ def install_from_recipe(
     # 安装目录用 **id**，不用 name —— name 是给人看的描述
     # （`内置 Chromium（随包）` 这种），含中文与括号，做目录名既难用
     # 也容易在不同文件系统上出问题。id 缺省回落到 name 保持向后兼容。
-    install_id = str(recipe.get("id") or "").strip() or name
+    install_id = catalog_id or str(recipe.get("id") or "").strip() or name
     # **避免版本号重复**：有些组件 id 本身已含版本（`webkit-2395` 且
     # version 也是 `2395`），再拼一次会得到 `webkit-2395-2395` —— 难看且
     # 让用户困惑。id 已以 `-<version>` 结尾时直接用 id。
-    if install_id.endswith(f"-{version}"):
-        destination = component_root / install_id
-    else:
-        destination = component_root / f"{install_id}-{version}"
+    destination = component_root / recipe_directory_name(install_id, version)
     # 按**当前平台 + 当前架构**筛构件：一份 recipe 可以给不同平台配不同轮子
     # （paddle 的 win_amd64 / manylinux1_x86_64 / macosx_11_0_arm64）。
     #
@@ -1641,10 +1644,13 @@ def install_from_recipe(
                 (assembled / entry_relative).is_file(),
                 f"装配完成但入口不存在：{entry_relative}",
             )
-        if destination.exists():
-
-            shutil.rmtree(destination)
-        assembled.replace(destination)
+        if publish is not None:
+            # A catalog install must never replace a CLI/externally managed directory.
+            publish(assembled, destination)
+        else:
+            if destination.exists():
+                shutil.rmtree(destination)
+            assembled.replace(destination)
 
     # 内置 native 组件的字节留在安装根，`destination` 里只有声明文件 ——
     # 它的入口有效性已由 `builtin_entry_ok` 分支确认，这里不再重复要求。

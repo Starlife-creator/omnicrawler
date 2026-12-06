@@ -102,8 +102,35 @@ class _ComponentWorker(BackgroundWorker):
 
             return install_catalog_recipe(**self._arguments)
 
+        if self._operation == "market_uninstall":
+            from ...services.component_install import uninstall_catalog_recipe
+
+            return uninstall_catalog_recipe(**self._arguments)
+
+        if self._operation == "verify":
+            from ...commands.components import execute as offline_command
+
+            return offline_command("verify", name=self._arguments["name"])
+
         from ...services.component_tools import execute
 
+        if self._operation == "list":
+            from ...services.component_install import RecipeInstallError, list_catalog_installs
+
+            notes = []
+            try:
+                result = execute("list", {})
+            except (OSError, ValueError) as exc:
+                result = {"components": [], "registry_sha256": ""}
+                notes.append(str(exc))
+            root = self._arguments.get("component_root")
+            if root is not None:
+                try:
+                    result["market_components"] = list_catalog_installs(root)
+                except (OSError, RecipeInstallError, ValueError) as exc:
+                    notes.append(str(exc))
+            result["inventory_notes"] = notes
+            return result
         return execute(self._operation, self._arguments)
 
 
@@ -130,6 +157,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         super().__init__(parent)
         self.setAccessibleName(_("组件管理"))
         self._worker: _ComponentWorker | None = None
+        self._pending_catalog = False
+        self._pending_inventory = False
         self._preview: dict[str, Any] = {}
         self._registry_sha = ""
         self._uninstalled = ""
@@ -144,6 +173,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         self._entries: list[Any] = []
         #: 已安装组件：name -> info（供列表打 ✓ 与卸载判据）。
         self._installed: dict[str, dict[str, Any]] = {}
+        self._market_installed: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._inventory_notice = ""
         self._build_ui()
         self._loaded_once = False
         # **不在构造时启动线程**：面板可能被创建后就一直不可见（例如市场页
@@ -371,7 +402,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         """
         if self._market_list is None or not self._catalog_url:
             return
-        if self._worker is not None and self._worker.isRunning():
+        if self._worker is not None:
+            self._pending_catalog = True
             return
         self._market_status.setText(_("正在拉取市场目录…"))
         fallback = None
@@ -393,6 +425,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         )
         worker.succeeded.connect(self._render_catalog)
         worker.failed.connect(self._on_catalog_failed)
+        worker.finished.connect(self._reset_buttons)
         worker.finished.connect(worker.deleteLater)
         self._worker = worker
         worker.start()
@@ -405,16 +438,13 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         也不能把「验签失败」说成「换个源试试」（那等于诱导绕过校验）。
         结构化的归因留在 `market_aggregation` 侧，由需要它的调用方自己用。
         """
-        self._worker = None
+        self._entries = []
+        self._reload_catalog_filtered()  # Keep offline inventory on a catalog failure.
         if self._market_status is not None:
             self._market_status.setText(_("无法拉取市场目录：") + message)
-        if self._market_list is not None:
-            self._market_list.clear()
-        self._entries = []
 
     def _render_catalog(self, aggregated: dict[str, Any]) -> None:
         """把聚合结果画进列表（在 GUI 线程执行）。"""
-        self._worker = None
         from .component_market_logic import components_from_catalog
         from .market_aggregation import failed_sources, freshness_summary, source_summary
 
@@ -462,28 +492,36 @@ class ComponentManagerPanel(WorkerOwnedWidget):
 
         self._market_list.blockSignals(True)
         self._market_list.clear()
-        listed_names: set[str] = set()
+        listed_receipts = set()
         for entry in visible:
-            installed = entry.id in self._installed or entry.name in self._installed
+            installed = self._market_installed.get((entry.id, entry.version, entry.recipe_digest))
             mark = "✓ " if installed else "— "
             state = _("[已安装]") if installed else _("[未安装]")
             item = QListWidgetItem(f"{mark}{state} {entry.name} {entry.version}")
             item.setData(Qt.ItemDataRole.UserRole, entry.id)
+            if installed:
+                item.setData(Qt.ItemDataRole.UserRole + 1, installed)
+                listed_receipts.add(installed["receipt_id"])
             item.setToolTip(_("上游：{0}").format(", ".join(entry.hosts) or _("无上游")))
             self._market_list.addItem(item)
-            listed_names.add(entry.id)
-            listed_names.add(entry.name)
-
-        # 本地已装、但不在市场目录里的（离线 .ocp 导入的）——必须仍可卸载。
-        for name, info in sorted(self._installed.items()):
-            if name in listed_names:
+        # A signed .ocp and a market recipe may have the same name and version.
+        # Never use a display name to choose an operation or suppress a row.
+        for info in [*self._market_installed.values(), *self._installed.values()]:
+            token = info.get("receipt_id", "")
+            if token in listed_receipts:
                 continue
-            label = f"✓ {_('[已安装]')} {name} {info.get('version', '')}".strip()
+            name = str(info["name"])
+            if query.strip().casefold() not in f"{name} {info.get('id', '')} {info.get('version', '')}".casefold():
+                continue
+            channel = _("市场配方") if token else _("离线 .ocp")
+            label = f"✓ {_('[已安装]')} {name} {info.get('version', '')} ({channel})".strip()
             item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, name)
-            item.setToolTip(_("本地导入，不在市场目录中"))
+            item.setData(Qt.ItemDataRole.UserRole, f"receipt:{token}" if token else f"ocp:{name}")
+            item.setData(Qt.ItemDataRole.UserRole + 1, info)
+            item.setToolTip(channel)
             self._market_list.addItem(item)
         self._market_list.blockSignals(False)
+        self._on_component_selected(self._market_list.currentItem())
 
         if self._market_status is not None:
             total = len(self._entries)
@@ -503,12 +541,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         item = self._market_list.currentItem()
         if item is None:
             return None
-        key = str(item.data(Qt.ItemDataRole.UserRole) or "")
-        info = self._installed.get(key)
-        if info is not None:
-            return info
-        entry = next((e for e in self._entries if e.id == key), None)
-        return self._installed.get(entry.name) if entry is not None else None
+        return item.data(Qt.ItemDataRole.UserRole + 1) or None
 
 
     def _selected_entry(self) -> Any:
@@ -540,9 +573,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             return
         key = str(current.data(Qt.ItemDataRole.UserRole) or "")
         entry = next((e for e in self._entries if e.id == key), None)
-        installed_info = self._installed.get(key)
-        if installed_info is None and entry is not None:
-            installed_info = self._installed.get(entry.name)
+        installed_info = self._selected_installed_info()
 
         if entry is not None:
             from .component_market_logic import human_bytes, pre_install_checks
@@ -566,9 +597,10 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             )
             blocked = bool(blockers)
         elif installed_info is not None:
-            self._market_detail.setText(_("本地导入的组件，不在市场目录中。"))
+            self._market_detail.setText(_("已安装的市场配方。") if installed_info.get("receipt_id")
+                                        else _("本地导入的离线 .ocp 组件。"))
             self._detail_title.setText(
-                f"{key} {installed_info.get('version', '')}".strip()
+                f"{installed_info.get('name', '')} {installed_info.get('version', '')}".strip()
             )
             self._details.setPlainText(_describe(installed_info))
             blocked = False
@@ -581,7 +613,9 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         # 按钮启用：已装 ⇒ 可卸载；未装且无阻断 ⇒ 可安装
         if self._market_install is not None:
             self._market_install.setEnabled(installed_info is None and not blocked)
-        self._uninstall_btn.setEnabled(installed_info is not None)
+        if installed_info and installed_info.get("receipt_id"):
+            self._details.setPlainText(_("安装通道：市场配方\n位置：{0}\n配方摘要：{1}").format(
+                installed_info["path"], installed_info["recipe_digest"]))
         self._set_write_enabled()
 
     def _install_from_market(self) -> None:
@@ -621,6 +655,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             "source": entry.source,
             "recipe_file": recipe_rel,
             "expected_digest": entry.recipe_digest,
+            "expected_id": entry.id,
+            "expected_version": entry.version,
             "component_root": self._base / "components",
             "egress": _market_egress(self._base),
         })
@@ -635,7 +671,12 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         self._import_btn.setEnabled(bool(self._preview.get("compatible")
                                         and self._preview.get("package_sha256")))
         # 卸载的前置条件：注册表已加载 **且** 当前选中项是「已装」的那一个。
-        self._uninstall_btn.setEnabled(bool(self._registry_sha) and bool(self._selected_installed_info()))
+        selected = self._selected_installed_info()
+        market = bool(selected and selected.get("receipt_id"))
+        self._uninstall_btn.setEnabled(bool(selected and (market or self._registry_sha)))
+        self._verify_btn.setEnabled(bool(selected and self._registry_sha and not market))
+        if self._market_install is not None and self._selected_entry() is None:
+            self._market_install.setEnabled(False)
         self._rollback_btn.setEnabled(bool(self._uninstalled and self._recovery_sha))
 
     def _pick_package(self) -> None:
@@ -653,10 +694,18 @@ class ComponentManagerPanel(WorkerOwnedWidget):
     # ── 数据 ──────────────────────────────────────────────────────────────
     def refresh(self) -> None:
         """只读刷新：列出已安装组件。**不触发任何写操作。**"""
-        self._run_worker("list", {})
+        if self._worker is not None:
+            self._pending_inventory = True
+            return
+        self._run_worker("list", {"component_root": self._base / "components" if self._base else None})
 
     def _run(self, operation: str) -> None:
         """写操作：先校验前置条件 + 二次确认，再执行。"""
+        if operation == "verify":
+            info = self._selected_installed_info()
+            if info and not info.get("receipt_id"):
+                self._run_worker("verify", {"name": info["name"]})
+            return
         if operation == "inspect":
             path = getattr(self, "_path", None)
             if path is None:
@@ -678,17 +727,21 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             }
             detail = _describe(preview.get("component") or {})
         elif operation == "uninstall":
-            item = self._market_list.currentItem() if self._market_list is not None else None
-            if item is None or not self._registry_sha:
+            info = self._selected_installed_info()
+            if info is None or (not info.get("receipt_id") and not self._registry_sha):
                 self._status.setText(_("请先刷新并选择需要卸载的组件。"))
                 return
-            info = item.data(Qt.ItemDataRole.UserRole) or {}
-            arguments = {
-                "name": info.get("name", ""),
-                "registry_sha256": self._registry_sha,
-                "confirmed": True,
-            }
-            detail = _describe(info)
+            if info.get("receipt_id"):
+                if self._base is None:
+                    return
+                operation = "market_uninstall"
+                arguments = {"component_root": self._base / "components", "receipt_id": info["receipt_id"],
+                             "expected_digest": info["recipe_digest"], "confirmed": True}
+                detail = _("移除市场组件 {0} {1}？此版本将停用，文件会保留，不释放磁盘空间。").format(
+                    info["name"], info["version"])
+            else:
+                arguments = {"name": info["name"], "registry_sha256": self._registry_sha, "confirmed": True}
+                detail = _describe(info)
         else:  # rollback
             if not self._uninstalled or not self._recovery_sha:
                 self._status.setText(_("本会话没有可恢复的卸载。"))
@@ -709,7 +762,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         self._run_worker(operation, arguments)
 
     def _run_worker(self, operation: str, arguments: dict[str, Any]) -> None:
-        if self._worker is not None and self._worker.isRunning():
+        if self._worker is not None:
             self._status.setText(_("上一个组件操作还未完成，请稍候。"))
             return
         self._status.setText(_("正在执行组件操作：{0}…").format(operation))
@@ -732,6 +785,15 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             button.setEnabled(True)
         self._set_write_enabled(True)
 
+        if self._worker_shutdown_requested:
+            return
+        if self._pending_inventory:
+            self._pending_inventory = False
+            self.refresh()
+        elif self._pending_catalog:
+            self._pending_catalog = False
+            self._reload_catalog()
+
     def _on_failed(self, message: str) -> None:
         self._status.setText(_("组件操作失败：{0}").format(message))
 
@@ -749,6 +811,13 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self._set_write_enabled(True)
         elif operation == "market_install":
             self._market_status.setText(_("已安装：{path}").format(path=result.get("path", "?")))
+            self.refresh()
+        elif operation == "market_uninstall":
+            self._inventory_notice = _("市场组件已卸载；文件保留在 {0}。").format(result["recoverable_from"])
+            self.refresh()
+        elif operation == "verify":
+            self._status.setText(_("校验通过。") if result.get("ok") else _("校验未通过，请查看详情。"))
+            self._details.setPlainText(dumps(result))
         elif operation == "import":
             self._status.setText(_("已安装组件：{0}").format(
                 (result.get("component") or {}).get("name", "")))
@@ -756,7 +825,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self.refresh()
         elif operation == "uninstall":
             info = result.get("component") or {}
-            self._uninstalled = str(info.get("name", ""))
+            self._uninstalled = str(info.get("uninstalled") or info.get("name") or "")
             self._recovery_sha = str(result.get("registry_sha256", ""))
             self._status.setText(_("已卸载；本会话内可点「恢复本次卸载」回滚。"))
             self.refresh()
@@ -770,13 +839,24 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         """记录已装组件（供列表打 ✓），并重画**唯一那份**列表。"""
         self._registry_sha = str(result.get("registry_sha256", ""))
         self._installed = {
-            str(info.get("name", "")): info for info in (result.get("components") or [])
+            str(info["name"]): {k: v for k, v in info.items() if k != "receipt_id"}
+            for info in (result.get("components") or [])
+        }
+        self._market_installed = {
+            (info["id"], info["version"], info["recipe_digest"]): info
+            for info in (result.get("market_components") or [])
         }
         self._reload_catalog_filtered()
-        if self._installed:
-            self._status.setText(_("已安装 {0} 个组件。").format(len(self._installed)))
+        count = len(self._installed) + len(self._market_installed)
+        if count:
+            self._status.setText(_("已安装 {0} 个组件。").format(count))
         else:
             self._status.setText(_("尚未安装任何可选组件。"))
+        if notes := result.get("inventory_notes"):
+            self._status.setText(_("部分组件清单不可读：") + "；".join(notes))
+        if self._inventory_notice:
+            self._status.setText(self._status.text() + " " + self._inventory_notice)
+            self._inventory_notice = ""
         self._set_write_enabled()
 
     def shutdown(self) -> None:

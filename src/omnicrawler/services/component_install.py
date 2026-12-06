@@ -42,9 +42,14 @@ import math
 import re
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ..core.errors import PolicyBlockedError
-from .component_recipe import RecipeError, install_from_recipe, load_recipe, recipe_digest, validate_recipe
+from ..core.utils import atomic_write
+from .component_recipe import (
+    RecipeError, install_from_recipe, load_recipe, recipe_digest, recipe_directory_name, validate_recipe,
+)
+from .component_registry import read_document, registry_lock, safe_identifier
 
 
 class RecipeInstallError(RuntimeError):
@@ -113,6 +118,8 @@ def install_catalog_recipe(
     *,
     egress: Any = None,
     downloader: Any = None,
+    expected_id: str | None = None,
+    expected_version: str | None = None,
 ) -> dict[str, Any]:
     """装配来自已验证市场条目的 recipe，下载构件前先核对配方摘要。"""
     from ..plugins.market_client import fetch_resource
@@ -136,9 +143,115 @@ def install_catalog_recipe(
     except (OSError, UnicodeError, json.JSONDecodeError, RecipeError) as exc:
         raise RecipeInstallError(f"无法读取市场 recipe：{exc}") from exc
 
-    result = _install_recipe(recipe, component_root, egress=egress, downloader=downloader)
+    component_id = safe_identifier(recipe_file.split("/")[-2])
+    version = safe_identifier(recipe["version"])
+    if ((recipe.get("id") is not None and recipe["id"] != component_id)
+            or (expected_id is not None and expected_id != component_id)
+            or (expected_version is not None and expected_version != version)):
+        raise RecipeInstallError("所选市场条目的 ID 或版本与配方不一致")
+    root, store = _market_paths(component_root)
+    target = root / recipe_directory_name(component_id, version)
+    _require_absent(target)
+    token = uuid4().hex
+    receipt = {"schema": 1, "receipt_id": token, "id": component_id, "name": recipe["name"],
+               "version": version, "recipe_digest": expected_digest}
+
+    def publish(assembled: Path, destination: Path) -> None:
+        if destination != target or _linked(assembled / _OWNER):
+            raise RecipeInstallError("组件装配目录无效")
+        _require_absent(assembled / _OWNER)
+        _market_paths(root)  # Recheck after a potentially long download.
+        store.mkdir(exist_ok=True)
+        with registry_lock(store):
+            _require_absent(target)
+            # Exclusive mkdir does not overwrite even an empty user directory.
+            # The host receipt and owner marker are both required to list/remove.
+            # An interrupted publication is never adopted on the next refresh.
+            atomic_write(store / f"{token}.json", json.dumps(receipt, ensure_ascii=False).encode())
+            destination.mkdir()
+            for item in assembled.iterdir():
+                item.rename(destination / item.name)
+            with (destination / _OWNER).open("x", encoding="ascii") as marker:
+                marker.write(token)
+
+    result = _install_recipe(recipe, root, egress=egress, downloader=downloader,
+                             catalog_id=component_id, publish=publish)
+    result["receipt_id"] = token
     result["recipe_file"] = recipe_file
     return result
+
+
+_OWNER = ".omnicrawler-market-owner"
+
+
+def _linked(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _market_paths(component_root: str | Path) -> tuple[Path, Path]:
+    root = Path(component_root).absolute()
+    store = root / ".market-installs"
+    if _linked(root) or _linked(store) or _linked(store / ".registry.lock"):
+        raise RecipeInstallError("组件管理目录不能是符号链接或目录联接")
+    root = root.resolve()
+    return root, root / store.name
+
+
+def _require_absent(path: Path) -> None:
+    if _linked(path) or path.exists():
+        raise RecipeInstallError(f"目录或文件已存在，不会覆盖或接管：{path}")
+
+
+def _installed_receipt(root: Path, store: Path, token: str) -> dict[str, Any] | None:
+    if not re.fullmatch(r"[0-9a-f]{32}", token):
+        return None
+    record = store / f"{token}.json"
+    if _linked(record) or not record.is_file() or record.stat().st_size > 64 * 1024:
+        return None
+    info = read_document(record)
+    if (info.get("schema") != 1 or info.get("receipt_id") != token
+            or not re.fullmatch(r"[0-9a-f]{64}", str(info.get("recipe_digest", "")))):
+        return None
+    component_id = safe_identifier(str(info.get("id", "")))
+    version = safe_identifier(str(info.get("version", "")))
+    target = root / recipe_directory_name(component_id, version)
+    marker = target / _OWNER
+    if (_linked(target) or not target.is_dir() or _linked(marker) or not marker.is_file()
+            or marker.stat().st_size != len(token) or marker.read_bytes() != token.encode("ascii")):
+        return None
+    return {**info, "path": str(target)}
+
+
+def list_catalog_installs(component_root: str | Path) -> list[dict[str, Any]]:
+    """Only enumerate host receipts, never infer ownership from a directory/manifest."""
+    root, store = _market_paths(component_root)
+    if not store.is_dir():
+        return []
+    result = []
+    for record in sorted(store.glob("*.json")):
+        try:
+            info = _installed_receipt(root, store, record.stem)
+        except (OSError, ValueError):
+            continue  # A stale or corrupt receipt cannot authorize a mutation.
+        if info is not None:
+            result.append(info)
+    return result
+
+
+def uninstall_catalog_recipe(component_root: str | Path, receipt_id: str,
+                             expected_digest: str, *, confirmed: bool = False) -> dict[str, Any]:
+    """Deactivate exactly the reviewed market install. Never recursively delete user data."""
+    root, store = _market_paths(component_root)
+    if not confirmed or not store.is_dir():
+        raise RecipeInstallError("请先读取并确认要卸载的市场组件")
+    with registry_lock(store):
+        info = _installed_receipt(root, store, receipt_id)
+        if not info or info["recipe_digest"] != expected_digest:
+            raise RecipeInstallError("组件安装凭据已变化，未卸载；请刷新列表")
+        retained = store / f"{receipt_id}.removed"
+        _require_absent(retained)
+        Path(info["path"]).rename(retained)
+        return {"name": info["name"], "version": info["version"], "recoverable_from": str(retained)}
 
 
 def _install_recipe(
@@ -148,6 +261,8 @@ def _install_recipe(
     egress: Any = None,
     downloader: Any = None,
     work_dir: str | Path | None = None,
+    catalog_id: str | None = None,
+    publish: Any = None,
 ) -> dict[str, Any]:
     digest = recipe_digest(recipe)
 
@@ -169,6 +284,7 @@ def _install_recipe(
             root,
             downloader=engine,
             work_dir=Path(work_dir) if work_dir else None,
+            catalog_id=catalog_id, publish=publish,
         )
     except RecipeError as exc:
         raise RecipeInstallError(f"组件装配失败：{exc}") from exc
