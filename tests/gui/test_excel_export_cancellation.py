@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import tempfile
 import zipfile
+from importlib import import_module
 
 import pytest
 
-pytest.importorskip("PySide6")
+Qt = pytest.importorskip("PySide6.QtCore").Qt
 openpyxl = pytest.importorskip("openpyxl")
-from PySide6.QtCore import Qt
-
-from omnicrawler.gui.views.result_table import ExportThread
+ExportThread = import_module("omnicrawler.gui.views.result_table").ExportThread
 
 
 @pytest.fixture
