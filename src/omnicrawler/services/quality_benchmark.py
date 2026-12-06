@@ -36,7 +36,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from ..core.config import load_config
 from ..core.utils import atomic_write_text
@@ -122,6 +122,8 @@ class BenchmarkTask:
     #: **原样透传**给 `source.pagination`（如 `(("type","page"),("parameter","page"),("start","1"),("end","2"))`）
     #: —— 不在这里重新编码键名，避免出现第二份分页词典。
     pagination: tuple[tuple[str, str], ...] = ()
+    # Opt in to page identity for each record; None means the seed has no page parameter.
+    expected_page_values: tuple[str | None, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,6 +246,7 @@ TASKS: tuple[BenchmarkTask, ...] = (
         item_path="$.items[*]",
         content_type="application/json",
         pagination=(("next_path", "$.next"), ("parameter", "cursor")),
+        expected_page_values=(None, "p2"),
     ),
     # ③ 卡片内字段分散（价格在 `<a>` 之外）+ `static_html`：覆盖"单页、不跟随链接"的形态，
     #    以及 woocommerce 那种"链接只包标题、价格在旁边"的卡片结构。
@@ -290,6 +293,9 @@ def score_records(
         raise ValueError(f"{task.name}: identity_fields 不能为空")
     if task.expected_source_paths and len(task.expected_source_paths) != len(task.expected):
         raise ValueError(f"{task.name}: expected_source_paths 必须与 expected 等长")
+    page_parameter = dict(task.pagination).get("parameter")
+    if task.expected_page_values and (not page_parameter or len(task.expected_page_values) != len(task.expected)):
+        raise ValueError(f"{task.name}: expected_page_values requires a pagination parameter and one value per record")
 
     def identity(data: Mapping[str, Any]) -> tuple[str, ...]:
         return tuple(str(data.get(name, "")) for name in task.identity_fields)
@@ -332,9 +338,15 @@ def score_records(
             parsed_source.scheme == expected_origin.scheme
             and parsed_source.netloc == expected_origin.netloc
         )
+        source_matches_page = True
+        if task.expected_page_values and page_parameter:
+            expected_page = task.expected_page_values[index]
+            actual_pages = parse_qs(parsed_source.query, keep_blank_values=True).get(page_parameter, [])
+            source_matches_page = actual_pages == ([] if expected_page is None else [expected_page])
         if (
             source_url
             and source_matches_origin
+            and source_matches_page
             and (not expected_source or parsed_source.path == expected_source)
         ):
             evidenced += 1

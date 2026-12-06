@@ -6,12 +6,15 @@ import subprocess
 import sys
 import time
 import zipfile
+from contextlib import closing
 
 import pytest
 
 from omnicrawler.core.config import load_config
+from omnicrawler.core.database_lease import pending_restore_path
 from omnicrawler.services.workspace import WorkspaceManager
 from omnicrawler.state import StateStore
+from omnicrawler.state.migrations import SCHEMA_VERSION
 
 
 def manager(tmp_path):
@@ -50,6 +53,68 @@ def test_invalid_database_cannot_be_published(tmp_path):
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
+def _set_user_version(database, version):
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(f"PRAGMA user_version={version}")
+
+
+def test_future_schema_with_valid_snapshot_hashes_is_refused_before_writes(tmp_path):
+    value = manager(tmp_path)
+    database = value.root / "state.sqlite3"
+    with StateStore(database):
+        pass
+    _set_user_version(database, SCHEMA_VERSION + 1)
+    future = value.snapshot("created by a newer app")
+    _set_user_version(database, SCHEMA_VERSION)
+    live_config = value.config.path.read_bytes().replace(b"original", b"current")
+    value.config.path.write_bytes(live_config)
+    with StateStore(database) as state:
+        live_run = state.start_run("current", "current.yaml")
+
+    with pytest.raises(ValueError, match="版本.*高于"):
+        value.rollback(future)
+
+    assert value.config.path.read_bytes() == live_config
+    assert set(future.parent.iterdir()) == {future}
+    assert not pending_restore_path(database).exists()
+    with StateStore(database) as state:
+        assert [row["run_id"] for row in state.rows("SELECT run_id FROM runs")] == [live_run]
+
+
+@pytest.mark.parametrize("interrupted", [False, True], ids=["compensation", "restart"])
+def test_failed_rollback_recovers_even_a_newer_original_database(tmp_path, monkeypatch, interrupted):
+    value = manager(tmp_path)
+    database = value.root / "state.sqlite3"
+    with StateStore(database):
+        pass
+    supported = value.snapshot("supported target")
+    live_config = value.config.path.read_bytes().replace(b"original", b"current")
+    value.config.path.write_bytes(live_config)
+    with StateStore(database) as state:
+        live_run = state.start_run("current", "current.yaml")
+    _set_user_version(database, SCHEMA_VERSION + 1)
+    apply_pair = value._apply_staged
+
+    def interrupt(config, staged_database):
+        if config == live_config and interrupted:
+            raise OSError("interrupted compensation")
+        apply_pair(config, staged_database)
+        if config != live_config:
+            raise OSError("interrupted rollback")
+
+    monkeypatch.setattr(value, "_apply_staged", interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        value.rollback(supported)
+    if interrupted:
+        assert pending_restore_path(database).is_file()
+        WorkspaceManager(value.config).initialize()
+    assert not pending_restore_path(database).exists()
+    assert value.config.path.read_bytes() == live_config
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION + 1
+        assert connection.execute("SELECT run_id FROM runs").fetchall() == [(live_run,)]
+
+
 def test_active_state_store_blocks_rollback_before_mutation(tmp_path):
     value = manager(tmp_path)
     database = value.root / "state.sqlite3"
@@ -81,8 +146,6 @@ def test_full_package_contains_committed_database_without_live_wal(tmp_path):
 
 
 def test_interrupted_rollback_restores_original_pair_before_store_open(tmp_path):
-    from omnicrawler.core.database_lease import pending_restore_path
-
     value = manager(tmp_path)
     database = value.root / "state.sqlite3"
     with StateStore(database) as state:

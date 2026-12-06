@@ -307,10 +307,11 @@ class TemplateMarketView(WorkerOwnedWidget):
         # V2：空态统一 —— 列表为空时显示统一空态（两者互斥，不并排出现）
         self._empty_state = EmptyState(
             icon="🧩",
-            title=_("暂无市场模板"),
-            description=_("检查市场源是否可达，或点「刷新」重新拉取。"),
+            title=_("尚未加载模板目录"),
+            description=_("点「刷新」获取市场模板。"),
         )
         list_layout.addWidget(self._empty_state, 1)
+        sync_list_empty_state(self._list, self._empty_state)
         splitter.addWidget(list_panel)
 
         detail_panel = QFrame()
@@ -397,6 +398,8 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._status_indicator.state = "running"
         self._status_label.setText(_("正在拉取..."))
         self._refresh_btn.setEnabled(False)
+        if not self._list.count():
+            self._empty_state.set_message("🧩", _("正在加载模板目录"))
         self._catalog_worker = _TemplateCatalogWorker(
             catalog_url,
             self._local_fallback,
@@ -457,10 +460,17 @@ class TemplateMarketView(WorkerOwnedWidget):
                 restore_row = self._list.count()
             self._list.addItem(item)
         self._list.blockSignals(False)
-        sync_list_empty_state(self._list, self._empty_state)
-        if self._list.count() > 0:
+        if sync_list_empty_state(self._list, self._empty_state):
             self._list.setCurrentRow(restore_row if restore_row is not None else 0)
         else:
+            if templates and query:
+                self._empty_state.set_message("🔎", _("没有匹配的模板"), _("换个关键词，或清空搜索查看全部模板。"))
+            elif self._state == "offline":
+                self._empty_state.set_message("🧩", _("模板目录不可用"), _("检查市场源是否可达，或点「刷新」重新拉取。"))
+            elif self._state == "loading":
+                self._empty_state.set_message("🧩", _("正在加载模板目录"))
+            else:
+                self._empty_state.set_message("🧩", _("暂无市场模板"), _("当前目录尚未提供模板。"))
             self._show_detail(None)
 
     def _on_selection_changed(

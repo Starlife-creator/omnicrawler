@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from omnicrawler.services.quality_benchmark import (
@@ -134,6 +135,30 @@ def test_wrong_source_origin_is_not_accepted_as_evidence() -> None:
     )
     assert score.evidence_ratio == 0.5
     assert score.ok is False
+
+
+def test_cursor_evidence_identifies_the_actual_page_without_matching_unrelated_query_keys() -> None:
+    task = next(task for task in TASKS if task.name == "api-cursor-two-pages")
+    origin = "https://fixture.example"
+    records = [
+        {"data": task.expected[0], "source_url": origin + "/?lang=en", "evidence": {"_quality": {"completeness": 1.0}}},
+        {"data": task.expected[1], "source_url": origin + "/?lang=en&cursor=p2", "evidence": {"_quality": {"completeness": 1.0}}},
+    ]
+    assert score_records(task, records, source_origin=origin).ok
+    for wrong_page in ("/", "/?cursor=p1", "/?cursor=p2&cursor=p1"):
+        records[1]["source_url"] = origin + wrong_page
+        score = score_records(task, records, source_origin=origin)
+        assert score.evidence_ratio == 0.5 and not score.ok
+        assert score.accuracy == score.completeness == 1.0
+
+    renamed = replace(task, pagination=(("next_path", "$.next"), ("parameter", "after")))
+    records[1]["source_url"] = origin + "/?after=p2"
+    assert score_records(renamed, records, source_origin=origin).ok
+
+
+def test_path_only_fixture_still_ignores_query_values() -> None:
+    score = score_records(_TASK, [_record("A", "1", url="https://example.org/x?cursor=unused"), _record("B", "2")])
+    assert score.ok
 
 
 def test_missing_field_cannot_be_hidden_by_reported_full_completeness() -> None:

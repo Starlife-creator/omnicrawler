@@ -250,8 +250,37 @@ def test_apply_dry_run_writes_nothing(tmp_path: Path) -> None:
     )
     assert code == cmd_self_update.EXIT_OK
     assert payload["status"] == "dry-run"
+    assert payload["mode"] == "offline-package"
+    assert payload["package_validation"] == "presence_only"
+    assert payload["sha256"] is None and payload["files_to_replace"] is None
+    assert "未验证签名或内容哈希" in payload["detail"]
     assert not (app_root / ".updates").exists()
     assert not (app_root / "bin").exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_offline_package_cannot_silently_fall_back_from_versions(tmp_path, monkeypatch, dry_run):
+    monkeypatch.setattr(cmd_self_update, "_resolve", lambda *_a, **_kw: pytest.fail("too late"))
+    app = tmp_path / "app"
+    payload, code = cmd_self_update.apply(
+        package=str(tmp_path / "offline.zip"), to_versions=True, dry_run=dry_run, app_root=app,
+    )
+    assert code == cmd_self_update.EXIT_FAILED
+    assert payload["status"] == "failed"
+    assert "--package" in payload["detail"] and "--to-versions" in payload["detail"]
+    assert not app.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_missing_offline_package_fails_before_cleanup(tmp_path, monkeypatch, dry_run):
+    # No feed, signing or installation is needed to discover a missing file.
+    monkeypatch.setattr(cmd_self_update, "_resolve", lambda *_a, **_kw: ({}, None, object(), ""))
+    app = tmp_path / "app"
+    missing = tmp_path / "absent.zip"
+    payload, code = cmd_self_update.apply(package=str(missing), dry_run=dry_run, app_root=app)
+    assert code == cmd_self_update.EXIT_FAILED and payload["status"] == "failed"
+    assert str(missing) in payload["detail"]
+    assert not app.exists()
 
 
 def test_apply_offline_package_replaces_files_and_preserves_workspace(tmp_path: Path) -> None:

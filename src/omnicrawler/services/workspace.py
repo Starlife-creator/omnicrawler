@@ -27,6 +27,7 @@ from ..core.utils import atomic_write, utcnow
 from ..quality.artifact_integrity import verify_artifacts
 from ..security.security_audit import scan_config_text
 from ..state import StateStore
+from ..state.migrations import SCHEMA_VERSION
 from .research_package import create_research_package
 
 WORKSPACE_FORMAT = 1
@@ -264,7 +265,9 @@ class WorkspaceManager:
         return {"snapshot": str(snapshot), "result": result}
 
     @contextmanager
-    def _staged_snapshot(self, snapshot: Path) -> Iterator[tuple[bytes, Path | None]]:
+    def _staged_snapshot(
+        self, snapshot: Path, *, restoring_original: bool = False
+    ) -> Iterator[tuple[bytes, Path | None]]:
         with tempfile.TemporaryDirectory(prefix="omnicrawler-restore-") as temporary:
             stage = Path(temporary)
             with zipfile.ZipFile(snapshot) as archive:
@@ -281,6 +284,12 @@ class WorkspaceManager:
                     with closing(sqlite3.connect(database)) as connection:
                         if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                             raise ValueError("快照数据库完整性校验失败")
+                        # A journal preimage only restores the exact state that existed before
+                        # the attempted rollback. Rejecting it could strand a mixed config/DB.
+                        if not restoring_original:
+                            version = connection.execute("PRAGMA user_version").fetchone()[0]
+                            if version > SCHEMA_VERSION:
+                                raise ValueError(f"快照数据库版本 {version} 高于当前支持的 {SCHEMA_VERSION}；请升级程序")
                 if "snapshot.json" in members:
                     metadata = json.loads(read_zip_member(archive, members["snapshot.json"],
                                                           maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes))
@@ -311,7 +320,7 @@ class WorkspaceManager:
                 raise ValueError("回滚恢复快照缺失或路径无效")
             if _sha256(preserved) != record.get("sha256"):
                 raise ValueError("回滚恢复快照已改变")
-            with self._staged_snapshot(preserved) as (config, database):
+            with self._staged_snapshot(preserved, restoring_original=True) as (config, database):
                 self._apply_staged(config, database)
             pending.unlink()
         return True
@@ -332,7 +341,7 @@ class WorkspaceManager:
                 except BaseException:
                     # The journal remains if compensation also fails, blocking stores
                     # until health/rollback can restore the original pair on restart.
-                    with self._staged_snapshot(preserved) as (old_config, old_database):
+                    with self._staged_snapshot(preserved, restoring_original=True) as (old_config, old_database):
                         self._apply_staged(old_config, old_database)
                     pending.unlink()
                     raise

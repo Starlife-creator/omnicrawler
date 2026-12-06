@@ -21,7 +21,7 @@ import pytest
 
 pytest.importorskip("PySide6.QtWidgets", reason="需要 PySide6（gui extra）")
 
-from PySide6.QtWidgets import QLineEdit, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QMessageBox  # noqa: E402
 
 from omnicrawler.gui.views import template_parameters as tp  # noqa: E402
 
@@ -109,5 +109,33 @@ def test_required_parameter_is_marked_accessible(qapp) -> None:
     dialog = _make({"must": {"type": "string", "required": True}}, qapp=qapp)
     try:
         assert "必填" in dialog.inputs["must"].accessibleName()
+    finally:
+        dialog.deleteLater()
+
+
+def test_labels_are_display_only_and_fall_back_to_parameter_keys(qapp) -> None:
+    dialog = _make({
+        "limit": {"label": "最大条数", "type": "integer", "required": True, "default": 5, "minimum": 1},
+        "limit_copy": {"label": "最大条数", "type": "integer", "default": 9},
+        "legacy": {"label": "  ", "default": "value"},
+        "flag": {"type": "boolean", "default": False},
+    }, {"limit": 3}, qapp=qapp)
+    try:
+        form = dialog.findChild(QFormLayout)
+        assert form is not None
+        for key, caption, accessible in (
+            ("limit", "最大条数 *", "最大条数" + tp._("（必填）")),
+            ("limit_copy", "最大条数", "最大条数"),
+            ("legacy", "legacy", "legacy"),
+            ("flag", "flag", "flag"),
+        ):
+            control = dialog.inputs[key]
+            label = form.labelForField(control)
+            assert isinstance(label, QLabel) and label.text() == caption and label.buddy() is control
+            assert control.accessibleName() == accessible
+        assert dialog.values() == {"limit": 3, "limit_copy": 9, "legacy": "value", "flag": False}
+        dialog.inputs["limit"].setText("0")
+        with pytest.raises(ValueError, match="limit"):
+            dialog.values()
     finally:
         dialog.deleteLater()

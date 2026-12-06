@@ -76,6 +76,7 @@ def test_market_view_embeds_template_tab(tmp_path) -> None:
 
 
 def test_empty_search_and_cleared_selection_disable_template_actions(tmp_path, monkeypatch) -> None:
+    from omnicrawler.gui.i18n import _
     from omnicrawler.services import market_template_trial
 
     view = _make_view(tmp_path)
@@ -94,14 +95,29 @@ def test_empty_search_and_cleared_selection_disable_template_actions(tmp_path, m
 
     view._search_edit.setText("no matching template")
     assert view._list.count() == 0 and view._selected_id is None
+    assert view._empty_state.accessibleName() == _("没有匹配的模板")
+    assert view._list.isHidden() and not view._empty_state.isHidden()
     assert not any(button.isEnabled() for button in buttons)
     assert view._detail_meta.text() == view._detail_summary.text() == view._detail_listing.toPlainText() == ""
 
     view._search_edit.clear()
     assert view._selected_id == "generic/one"
+    assert not view._list.isHidden() and view._empty_state.isHidden()
     view._list.setCurrentRow(-1)
     assert view._selected_id is None
     assert not any(button.isEnabled() for button in buttons)
+
+
+def test_offline_and_empty_catalogue_do_not_blame_the_search(tmp_path) -> None:
+    from omnicrawler.gui.i18n import _
+
+    view = _make_view(tmp_path)
+    view._search_edit.setText("anything")
+    view._on_catalog_error("offline fixture")
+    assert view._empty_state.accessibleName() == _("模板目录不可用")
+    view._on_catalog_loaded({"templates": []})
+    assert view._empty_state.accessibleName() == _("暂无市场模板")
+    assert view._selected_id is None
 
 
 def test_stale_listing_is_ignored_even_when_the_same_template_returns(tmp_path, monkeypatch) -> None:

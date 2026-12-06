@@ -701,6 +701,13 @@ def apply(
     ★ 每次真正落地前都会先执行**上次挂账的待清理**（"下次启动清理"的落点）；
     ``--dry-run`` 既不清理也不写盘。
     """
+    if package and to_versions:
+        return {
+            "status": "failed", "detail": "离线 --package 仅支持就地更新，不能与 --to-versions 同用。",
+        }, EXIT_FAILED
+    if package and expected_update is not None:
+        return {"status": "failed", "detail": "在线更新确认不能用于离线包"}, EXIT_FAILED
+
     try:
         section, config, key, base = _resolve(config_path, app_feed_url=app_feed_url)
     except UpdateFeedError as exc:
@@ -709,13 +716,14 @@ def apply(
     if key is None:
         return _disabled_payload("未配置 self_update.trusted_public_key"), EXIT_DISABLED
 
+    local_package = Path(package).expanduser() if package else None
+    if local_package is not None and not local_package.is_file():
+        return {"status": "failed", "detail": f"本地升级包不存在或不是文件：{local_package}"}, EXIT_FAILED
+
     root = Path(app_root) if app_root is not None else application_dir()
     manager = UpgradeManager(
         root, trusted_public_key=key, install_root=_layout_root(app_root=app_root, root=root)
     )
-    local_package = Path(package).expanduser() if package else None
-    if local_package is not None and expected_update is not None:
-        return {"status": "failed", "detail": "在线更新确认不能用于离线包"}, EXIT_FAILED
 
     feed: Any = None
     asset: Any = None
@@ -886,6 +894,12 @@ def apply(
     if dry_run:
         plan["status"] = "dry-run"
         plan["detail"] = "计划已生成，未写入任何文件（去掉 --dry-run 并加 --yes 才执行）"
+        if local_package is not None:
+            plan.update(
+                package_validation="presence_only", sha256=None, files_to_replace=None,
+                detail="仅确认本地升级包文件存在，未写入文件，也未验证签名或内容哈希；"
+                       "去掉 --dry-run 并加 --yes 后才会校验并就地更新。",
+            )
         return plan, EXIT_OK
 
     # ★ "下次启动清理"的落点：先把上次挂账的残留收掉（幂等、尽力而为、不阻塞本次更新）
@@ -931,8 +945,6 @@ def apply(
         elif local_package is None:
             staged_version, applied = _apply_full_archive()
         else:
-            if not local_package.is_file():
-                raise _ApplyHardFailError(f"本地升级包不存在：{local_package}")
             staged = manager.stage(local_package)
             staged_version = str(staged.get("version") or "")
             applied = manager.apply(Path(str(staged["stage"])))

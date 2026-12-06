@@ -66,7 +66,8 @@ class FileList(QWidget):
         )
         self._list = QListWidget()
         self._list.setAlternatingRowColors(True)
-        self._list.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self._list.setAccessibleName(_("下载文件"))
+        self._list.itemActivated.connect(self._on_item_activated)
         layout.addWidget(self._empty_state)
         layout.addWidget(self._list)
 
@@ -99,7 +100,7 @@ class FileList(QWidget):
         self._list.setVisible(file_count > 0)
         self._empty_state.setVisible(file_count == 0)
 
-    def _on_item_double_clicked(self, item: QListWidgetItem) -> None:
+    def _on_item_activated(self, item: QListWidgetItem) -> None:
         """双击打开文件。"""
         filepath = item.data(Qt.ItemDataRole.UserRole)
         if filepath:

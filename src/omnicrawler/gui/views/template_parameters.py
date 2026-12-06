@@ -5,6 +5,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -40,6 +41,8 @@ class TemplateParametersDialog(QDialog):
         outer.addWidget(scroll)
         for name, declaration in declarations.items():
             spec = declaration if isinstance(declaration, Mapping) else {"default": declaration}
+            label = spec.get("label")
+            display_name = label.strip() if isinstance(label, str) and label.strip() else name
             default = initial.get(name, spec.get("default"))
             control: QLineEdit | QComboBox
             if "enum" in spec or spec.get("type") == "boolean":
@@ -57,10 +60,14 @@ class TemplateParametersDialog(QDialog):
                 if spec.get("sensitive"):
                     control.setEchoMode(QLineEdit.EchoMode.Password)
                 control.setPlaceholderText(str(spec.get("description", spec.get("type", ""))))
-            control.setAccessibleName(name + (_("（必填）") if spec.get("required") else ""))
+            control.setAccessibleName(display_name + (_("（必填）") if spec.get("required") else ""))
             control.setToolTip(str(spec.get("description", "")))
             self.inputs[name] = control
-            form.addRow(name + (" *" if spec.get("required") else ""), control)
+            caption = QLabel()
+            caption.setTextFormat(Qt.TextFormat.PlainText)
+            caption.setText(display_name + (" *" if spec.get("required") else ""))
+            caption.setBuddy(control)
+            form.addRow(caption, control)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._validate)
         buttons.rejected.connect(self.reject)
