@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 import zipfile
+from collections.abc import Collection
 from contextlib import closing
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -20,7 +21,8 @@ from ..core.archive_security import (
     read_zip_member,
     validate_zip_archive,
 )
-from ..core.utils import atomic_write_text, utcnow
+from ..core.models import CrawlRequest
+from ..core.utils import atomic_write_text, json_text, utcnow
 from ..core.workspace_paths import declared_paths
 from ..security.security_audit import scan_config_text
 from ..state.migrations import SCHEMA_VERSION
@@ -32,26 +34,42 @@ def _relative(value: str, origin: str) -> tuple[str, ...] | None:
         result = path_type(value).relative_to(path_type(origin))
     except ValueError:
         return None
-    return result.parts if result.parts and ".." not in result.parts else None
+    # Each component must stay a single *relative* component on the destination
+    # OS, including POSIX packages imported on Windows.
+    if not result.parts or any(part == ".." or "\\" in part or ":" in part for part in result.parts):
+        return None
+    return result.parts
 
 
 def _rebind_local_files(
-    raw: dict[str, Any], stage_workspace: Path, final_workspace: Path, *, origin: str, config_origin: str,
-) -> list[dict[str, str]]:
+    raw: dict[str, Any], final_workspace: Path, *, origin: str, config_origin: str, package_files: Collection[str],
+) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """Return an executable URI map only for a fully rebound, explicit local source."""
     source = raw.get("source")
     if not isinstance(source, dict) or not source.get("local_files"):
-        return []
+        return [], {}
     entries = source["local_files"]
     if not isinstance(entries, list) or not config_origin or not origin:
-        return [{"config_field": "source.local_files", "reason": "external_or_unknown_origin"}]
+        return [{"config_field": "source.local_files", "reason": "external_or_unknown_origin"}], {}
+    if len(entries) > 1000:
+        return [{"config_field": "source.local_files", "reason": "invalid_local_files"}], {}
     path_type = PureWindowsPath if PureWindowsPath(origin).drive else PurePosixPath
     original_config = path_type(config_origin)
     if not original_config.is_absolute():
-        return [{"config_field": "source.local_files", "reason": "external_or_unknown_origin"}]
+        return [{"config_field": "source.local_files", "reason": "external_or_unknown_origin"}], {}
     base = original_config.parent
     local_root = source.get("local_root")
-    if isinstance(local_root, str) and local_root:
+    if local_root is not None:
+        if not isinstance(local_root, str) or not local_root.strip():
+            return [{"config_field": "source.local_root", "reason": "invalid_local_root"}], {}
         base = base / local_root
+    if not base.is_absolute() or str(base).startswith(("\\\\", "//")) or ".." in base.parts:
+        return [{"config_field": "source.local_root", "reason": "external_or_unknown_origin"}], {}
+    # Match by source-platform rules, but retain the *archived* spelling when
+    # the destination is case-sensitive. ZIP validation already forbids aliases.
+    prefix = "project/workspace/"
+    packaged = {path_type(name[len(prefix):]): PurePosixPath(name[len(prefix):])
+                for name in package_files if name.startswith(prefix)}
     files: list[str] = []
     uri_map: dict[str, str] = {}
     unresolved: list[dict[str, str]] = []
@@ -62,24 +80,36 @@ def _rebind_local_files(
             continue
         original = base / value
         relative = _relative(str(original), origin)
-        if relative is None:
+        if relative is None or _relative(str(original), str(base)) is None:
             unresolved.append({"config_field": field, "reason": "external_or_unknown_origin"})
             continue
-        if not stage_workspace.joinpath(*relative).is_file():
+        # Authorize from the verified ZIP payload, never by probing the old
+        # machine or accepting a coincidentally existing file at the new path.
+        member = packaged.get(path_type(*relative))
+        if member is None:
             unresolved.append({"config_field": field, "reason": "referenced_file_not_in_package"})
             continue
-        files.append(str(Path(*relative)))
-        uri_map[original.as_uri()] = final_workspace.joinpath(*relative).as_uri()
+        files.append(str(Path(*member.parts)))
+        target = final_workspace.joinpath(*member.parts).as_uri()
+        uri_map[original.as_uri()] = target
+        # Local seeds are made from resolved paths, not necessarily the case the
+        # user happened to type in a Windows configuration.
+        uri_map[path_type(origin).joinpath(*member.parts).as_uri()] = target
     seeds = source.get("seeds")
     if seeds and (not isinstance(seeds, list) or any(not isinstance(x, str) or x not in uri_map for x in seeds)):
         unresolved.append({"config_field": "source.seeds", "reason": "unresolved_local_seed"})
     if unresolved:
-        return unresolved
+        return unresolved, {}
     source["local_root"] = "workspace"
     source["local_files"] = files
     if seeds:
         source["seeds"] = [uri_map[uri] for uri in seeds]
-    return []
+    if str(source.get("kind", "")).lower() != "file":
+        return [], {}
+    if seeds:
+        allowed = set(source["seeds"])
+        uri_map = {old: new for old, new in uri_map.items() if new in allowed}
+    return [], uri_map
 
 
 def _is_owned_state_database(database: Path) -> bool:
@@ -101,7 +131,44 @@ def _is_owned_state_database(database: Path) -> bool:
         )
 
 
-def _rebind_database(database: Path, stage_root: Path, final_root: Path, origin: str) -> list[dict[str, str]]:
+def _rebind_local_frontier(connection: sqlite3.Connection, uri_map: dict[str, str]) -> None:
+    """Rekey only native local seeds. No run evidence, statuses or retry budgets change."""
+    # Even 'done' can be revisited on a later full cycle. Don't publish live
+    # scheduling state with unverified old paths. An ambiguous package stays intact.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(frontier)")}
+    required = {"id", "url", "fingerprint", "method", "kind", "render", "headers_json", "body", "depth", "parent_url", "meta_json"}
+    if not required.issubset(columns):
+        if "url" in columns and not connection.execute("SELECT 1 FROM frontier WHERE url LIKE 'file:%' LIMIT 1").fetchone():
+            return
+        raise ValueError("无法安全迁移本地请求：旧版队列缺少验证字段，请先在原工作区升级后重新打包")
+    rows = connection.execute(
+        "SELECT id,url,fingerprint,meta_json,"
+        "(method='GET' AND kind='page' AND render=0 AND headers_json='{}' AND body IS NULL AND depth=0 AND parent_url IS NULL) "
+        "FROM frontier WHERE url LIKE 'file:%' ORDER BY id"
+    )
+    for identity, url, fingerprint, metadata, native_shape in rows:
+        new_url = uri_map.get(url)
+        expected_meta = {"root_url": url, "source_kind": "file", "local_import": True}
+        try:
+            meta = json.loads(metadata)
+        except (ValueError, TypeError):
+            meta = None
+        if (not new_url or not native_shape or fingerprint != CrawlRequest(url).fingerprint
+                or meta != expected_meta or meta["local_import"] is not True):
+            raise ValueError(f"无法安全迁移本地请求（frontier #{identity}）：请核对原工作区的本地输入与队列后重新打包")
+        new_fingerprint = CrawlRequest(new_url).fingerprint
+        if connection.execute("SELECT 1 FROM frontier WHERE fingerprint=? AND id<>?", (new_fingerprint, identity)).fetchone():
+            raise ValueError(f"无法安全迁移本地请求（frontier #{identity}）：目标请求身份冲突")
+        expected_meta["root_url"] = new_url
+        connection.execute(
+            "UPDATE frontier SET url=?, fingerprint=?, meta_json=? WHERE id=?",
+            (new_url, new_fingerprint, json_text(expected_meta), identity),
+        )
+
+
+def _rebind_database(
+    database: Path, stage_root: Path, final_root: Path, origin: str, local_uris: dict[str, str],
+) -> list[dict[str, str]]:
     unresolved: list[dict[str, str]] = []
     with closing(sqlite3.connect(database)) as connection, connection:
         if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
@@ -109,6 +176,8 @@ def _rebind_database(database: Path, stage_root: Path, final_root: Path, origin:
         if connection.execute("PRAGMA user_version").fetchone()[0] > SCHEMA_VERSION:
             raise ValueError("工作区数据库版本高于当前程序")
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "frontier" in tables:
+            _rebind_local_frontier(connection, local_uris)
         for table, column, hash_column in (("responses", "raw_path", "content_sha256"), ("artifacts", "local_path", "sha256")):
             if table not in tables:
                 continue
@@ -199,9 +268,10 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
         unresolved: list[dict[str, str]] = []
         final_workspace = destination / "workspace"
         references = declared_paths(raw)
-        unresolved.extend(_rebind_local_files(
-            raw, workspace, final_workspace, origin=origin, config_origin=str(manifest.get("config_origin") or ""),
-        ))
+        local_issues, local_uris = _rebind_local_files(
+            raw, final_workspace, origin=origin, config_origin=str(manifest.get("config_origin") or ""), package_files=hashes,
+        )
+        unresolved.extend(local_issues)
         for section_name, field in (("source", "query_file"), ("source", "spider_file"), ("download", "output_dir")):
             section = raw.get(section_name, {})
             value = section.get(field) if isinstance(section, dict) else None
@@ -226,7 +296,7 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
         if "state.sqlite3" in workspace_entries:
             database = workspace / "state.sqlite3"
             if database.is_file() and _is_owned_state_database(database):
-                unresolved.extend(_rebind_database(database, workspace, final_workspace, origin))
+                unresolved.extend(_rebind_database(database, workspace, final_workspace, origin, local_uris))
             else:
                 unresolved.append({"database": "state.sqlite3", "reason": "unrecognized_state_database"})
         # Explicit root avoids config discovery changing with its destination.
