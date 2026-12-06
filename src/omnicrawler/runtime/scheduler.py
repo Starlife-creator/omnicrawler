@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core.safe_data import safe_json_loads
+
+_logger = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schedules (
@@ -135,13 +138,40 @@ class ScheduleStore:
     def renew_claim(
         self, schedule_id: str, token: str, *, lease_seconds: int = 300, now: float | None = None,
     ) -> bool:
-        now = time.time() if now is None else now
-        with self._lock, self.conn:
-            cursor = self.conn.execute(
-                "UPDATE schedules SET lease_until=? WHERE schedule_id=? AND lease_token=? AND lease_until>?",
-                (now + lease_seconds, schedule_id, token, now),
-            )
-            return cursor.rowcount == 1
+        with self._lock:
+            with self.conn:
+                # A contended write may wait past expiry. Check the time only
+                # after securing the SQLite writer reservation.
+                self.conn.execute("BEGIN IMMEDIATE")
+                checked_at = time.time() if now is None else now
+                deadline = checked_at + lease_seconds
+                cursor = self.conn.execute(
+                    "UPDATE schedules SET lease_until=? WHERE schedule_id=? AND lease_token=? AND lease_until>?",
+                    (deadline, schedule_id, token, checked_at),
+                )
+                renewed = cursor.rowcount == 1
+            # Committing may also wait for readers in rollback-journal mode.
+            return renewed and (now is not None or time.time() < deadline)
+
+    def _lease_renewal(self, schedule_id: str, token: str, lease_seconds: int) -> Callable[[], bool]:
+        """Serialize checks for one claim and never retry a claim known to have failed."""
+        guard = threading.Lock()
+        lost = False
+
+        def renew() -> bool:
+            nonlocal lost
+            with guard:
+                if not lost:
+                    try:
+                        lost = not self.renew_claim(schedule_id, token, lease_seconds=lease_seconds)
+                    except sqlite3.Error:
+                        # Ownership could not be proven; don't launch it or kill
+                        # the heartbeat for other claimed schedules.
+                        lost = True
+                        _logger.warning("Could not renew lease for schedule %s", schedule_id, exc_info=True)
+                return not lost
+
+        return renew
 
     def finish(
         self, schedule_id: str, *, ok: bool, error: str = "", now: float | None = None,
@@ -178,20 +208,26 @@ class ScheduleStore:
         schedules = self.claim_due(limit=limit, lease_seconds=lease_seconds)
         if not schedules:
             return []
+        renewals = [
+            self._lease_renewal(schedule["schedule_id"], schedule["lease_token"], lease_seconds)
+            for schedule in schedules
+        ]
         heartbeat_stop = threading.Event()
 
         def heartbeat() -> None:
             while not heartbeat_stop.wait(lease_seconds / 3):
-                for schedule in schedules:
-                    self.renew_claim(schedule["schedule_id"], schedule["lease_token"], lease_seconds=lease_seconds)
+                for renew in renewals:
+                    if heartbeat_stop.is_set():
+                        return
+                    renew()
 
         ticker = threading.Thread(target=heartbeat, name="schedule-lease-heartbeat", daemon=True)
         ticker.start()
         try:
             with ThreadPoolExecutor(max_workers=min(len(schedules), 8)) as pool:
                 futures = [
-                    pool.submit(self._run_one, schedule, executor, lease_seconds=lease_seconds)
-                    for schedule in schedules
+                    pool.submit(self._run_one, schedule, executor, renew=renew)
+                    for schedule, renew in zip(schedules, renewals, strict=True)
                 ]
                 return [future.result() for future in futures]
         finally:
@@ -199,17 +235,22 @@ class ScheduleStore:
             ticker.join()
 
     def _run_one(
-        self, schedule: dict[str, Any], executor: Callable[[Path], Any], *, lease_seconds: int,
+        self, schedule: dict[str, Any], executor: Callable[[Path], Any], *, renew: Callable[[], bool],
     ) -> dict[str, Any]:
         from .schedule_conditions import evaluate_conditions
 
         token = schedule["lease_token"]
         schedule_id = schedule["schedule_id"]
         lost = {"schedule_id": schedule_id, "ok": False, "error": "Schedule lease no longer owned"}
-        if not self.renew_claim(schedule_id, token, lease_seconds=lease_seconds):
+        if not renew():
             return lost
+        config_path = Path(schedule["config_path"])
         conditions = safe_json_loads(schedule.get("conditions_json") or "{}", default={})
         allowed, reason = evaluate_conditions(conditions if isinstance(conditions, dict) else {})
+        # The condition checks can block. Revalidate immediately before any
+        # deferred update or executor launch; finish alone is too late.
+        if not renew():
+            return lost
         if not allowed:
             if not self.defer(schedule_id, reason, lease_token=token):
                 return lost
@@ -217,7 +258,9 @@ class ScheduleStore:
                 "schedule_id": schedule["schedule_id"], "ok": True, "deferred": True, "reason": reason,
             }
         try:
-            value = executor(Path(schedule["config_path"]))
+            # This is a prelaunch check, not cancellation or fencing of an
+            # already-running injected executor.
+            value = executor(config_path)
         except Exception as exc:
             if not self.finish(schedule_id, ok=False, error=f"{type(exc).__name__}: {exc}", lease_token=token):
                 return lost
