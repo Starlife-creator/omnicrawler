@@ -6,6 +6,19 @@ from __future__ import annotations
 import argparse
 
 
+def _schedule_limit(text: str) -> int:
+    from ...runtime.scheduler import validate_claim_limit
+
+    try:
+        limit = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("请填写整数，例如 0 或 10") from None
+    try:
+        return validate_claim_limit(limit)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     notices = sub.add_parser("notifications", help="查看记录变化通知及补发所选事件")
     notices.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
@@ -91,7 +104,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     schedule_sub.add_parser("list", help="列出定时任务")
     schedule_run = schedule_sub.add_parser("run-due", help="领取并运行当前到期任务")
     schedule_run.add_argument(
-        "--limit", type=int, default=10, help="本次最多领取几个到期任务（默认 10）",
+        "--limit", type=_schedule_limit, default=10, metavar="N",
+        help="本次最多领取的到期任务数（默认 10；0 不领取，不接受负数）",
     )
     queue_cmd = sub.add_parser("queue", help="远程任务调度队列（Redis 可用时共享，否则本地降级）")
     queue_sub = queue_cmd.add_subparsers(dest="action", required=True)

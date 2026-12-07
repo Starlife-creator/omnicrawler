@@ -19,6 +19,7 @@ _logger = logging.getLogger(__name__)
 _ClaimDecision = Literal["owned", "disabled", "deferred", "lost"]
 _LeaseCheck = Callable[[tuple[bool, str] | None], _ClaimDecision]
 _DEFER_SECONDS = 300
+_MAX_CLAIM_LIMIT = 2**63 - 1  # Largest integer the SQLite binding can represent.
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schedules (
@@ -38,6 +39,15 @@ CREATE TABLE IF NOT EXISTS schedules (
 );
 CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, next_run_at, lease_until);
 """
+
+
+def validate_claim_limit(value: object) -> int:
+    """Never pass a negative LIMIT to SQLite: it means unlimited, not an empty batch."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("领取上限 limit 必须是非负整数；0 表示不领取")
+    if value > _MAX_CLAIM_LIMIT:
+        raise ValueError(f"领取上限 limit 不能超过 {_MAX_CLAIM_LIMIT}")
+    return value
 
 
 def _executor_outcome(value: Any) -> tuple[str, str]:
@@ -132,6 +142,8 @@ class ScheduleStore:
     def claim_due(self, *, now: float | None = None, lease_seconds: int = 300, limit: int = 10) -> builtins.list[dict[str, Any]]:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
+        if validate_claim_limit(limit) == 0:
+            return []
         now = time.time() if now is None else now
         claimed: builtins.list[dict[str, Any]] = []
         with self._lock:

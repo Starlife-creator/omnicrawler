@@ -131,6 +131,8 @@ omnicrawler schedule run-due --limit 10
 
 GUI 专业模式可添加、启用和停用相同任务。SQLite 调度库用租约防止多个触发进程重复领取；Windows 任务计划程序或 cron 只需周期执行 `run-due`。
 
+`run-due --limit N` 最多领取 N 个到期任务，默认 10 个。`--limit 0` 返回空结果，不领取任务，也不改变任务状态和到期时间。负数不是“不限量”，会在领取前作为参数错误拒绝（退出码 2）。
+
 `schedule list` 中的 `claimed` 表示已领取、尚未准许运行；`running` 表示已经准许运行。
 在启动前的最后一次检查中，若任务已停用，`run-due` 返回 `skipped_disabled`：不启动、不推迟到期时间，重新启用后可由下次触发领取。停用已准许运行的任务不会中断当前这一轮。
 

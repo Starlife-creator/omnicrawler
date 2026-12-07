@@ -153,3 +153,64 @@ def test_cli_default_schedule_without_psutil_reports_pipeline_failure(
     main([*command, "list"])
     [row] = json.loads(capsys.readouterr().out)["schedules"]
     assert row["schedule_id"] == job and row["last_status"] == "failed"
+
+
+def test_cli_claim_limit_cannot_run_the_entire_queue_by_accident(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from types import SimpleNamespace
+
+    from omnicrawler.cli import main
+    from omnicrawler.runtime import scheduler
+
+    monkeypatch.chdir(tmp_path)
+    # Keep subsequent polls at the same instant; completed jobs never become due again.
+    monkeypatch.setattr(scheduler, "time", SimpleNamespace(time=lambda: 1000.0))
+    fake = MagicMock()
+    fake.Pipeline.return_value.__enter__.return_value.run.return_value = {"status": "succeeded"}
+    monkeypatch.setitem(sys.modules, "omnicrawler.pipeline", fake)
+    monkeypatch.setattr("omnicrawler.commands.schedule.load_config", lambda path: path)
+    config, db = tmp_path / "job.yaml", tmp_path / "schedules.sqlite"
+    config.touch()
+    with ScheduleStore(db) as store:
+        jobs = [store.add(f"job{i:02}", config, 60, start_at=10 + i) for i in range(13)]
+        before = store.list()
+    command = ["schedule", "--database", str(db), "run-due", "--json"]
+
+    for value in ("-1", str(2**63), "1.5"):
+        with pytest.raises(SystemExit) as stopped:
+            main([*command, "--limit", value])
+        error = json.loads(capsys.readouterr().out)
+        assert stopped.value.code == error["exit_code"] == 2
+        assert "--limit" in error["error"]["message"] and error["error"]["is_retryable"] is False
+
+    main([*command, "--limit", "0"])
+    assert json.loads(capsys.readouterr().out) == {"results": []}
+    fake.Pipeline.assert_not_called()
+    with ScheduleStore(db) as reopened:
+        assert reopened.list() == before  # No lease, status, timestamp or due-date changes.
+
+    # A normal small budget and the unchanged default drain only their respective slots.
+    for options, expected in [(["--limit", "2"], jobs[:2]), ([], jobs[2:12])]:
+        main([*command, *options])
+        results = json.loads(capsys.readouterr().out)["results"]
+        assert [r["schedule_id"] for r in results] == expected
+        assert all(r["status"] == "succeeded" for r in results)
+    assert fake.Pipeline.call_count == 12
+    with ScheduleStore(db) as reopened:
+        assert reopened.list()[-1] == before[-1]
+
+
+def test_direct_claim_rejects_invalid_limit_before_reserving(tmp_path: Path) -> None:
+    config = tmp_path / "job.yaml"
+    config.touch()
+    with ScheduleStore(tmp_path / "schedules.sqlite") as store:
+        job = store.add("due", config, 60, start_at=1)
+        before = store.list()
+        for invalid in (-1, 2**63):
+            with pytest.raises(ValueError, match="limit"):
+                store.claim_due(now=2, limit=invalid)
+        assert store.claim_due(now=2, limit=0) == []
+        assert store.list() == before
+        [claimed] = store.claim_due(now=2, limit=2**63 - 1)
+        assert claimed["schedule_id"] == job
