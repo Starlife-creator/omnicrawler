@@ -6,6 +6,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -68,6 +70,8 @@ class ReprocessReviewDialog(QDialog):
         self.reject_candidate = QPushButton(_("拒绝，保留当前记录"))
         cancel = QPushButton(_("取消"))
         for button in (self.accept_candidate, self.reject_candidate, cancel):
+            # Enter in the reason editor must neither commit a decision nor close the draft.
+            button.setAutoDefault(False)
             buttons.addWidget(button)
         layout.addLayout(buttons)
         self.candidates.currentIndexChanged.connect(self._render)
@@ -76,6 +80,18 @@ class ReprocessReviewDialog(QDialog):
         self.reject_candidate.clicked.connect(lambda: self._resolve(True))
         cancel.clicked.connect(self.reject)
         self._render()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        # Keep keyboard activation on the focused button without a dialog-wide default.
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() in (
+            Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier,
+        ):
+            focused = self.focusWidget()
+            if isinstance(focused, QPushButton) and not event.isAutoRepeat():
+                focused.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _enable_actions(self) -> None:
         has_reason = bool(self.reason.text().strip())
