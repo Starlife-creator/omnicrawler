@@ -327,6 +327,11 @@ class CsvStreamModel(QAbstractTableModel):
         """当前已加载分页的数据行快照（供字段完整度统计使用）。"""
         return [list(row) for row in self._rows]
 
+    def projected_row(self, row: int, columns: Sequence[int]) -> list[str]:
+        """Snapshot the displayed values, including blank cells in ragged records."""
+        values = self._rows[row]
+        return [values[col] if col < len(values) else "" for col in columns]
+
     def go_to_page(self, page: int) -> None:
         """跳转到指定页码。"""
         self.last_error = None
@@ -726,13 +731,14 @@ class ResultTable(QWidget):
         export_md_btn.clicked.connect(self._export_markdown)
         info_layout.addWidget(export_md_btn)
 
-        export_filtered_btn = QPushButton(_("导出筛选结果"))
+        export_filtered_btn = QPushButton(_("导出本页筛选结果"))
+        export_filtered_btn.setToolTip(_("按表格当前顺序导出可见列，仅限本页符合筛选的行。"))
         export_filtered_btn.clicked.connect(self._export_filtered_csv)
         info_layout.addWidget(export_filtered_btn)
 
         self._export_selected_btn = QPushButton(_("导出选中行"))
         self._export_selected_btn.setAccessibleName(_("导出当前选中的表格行"))
-        self._export_selected_btn.setToolTip(_("将选中行导出为 CSV（快捷键 Ctrl+Shift+E）"))
+        self._export_selected_btn.setToolTip(_("按表格当前顺序导出选中行的可见列（快捷键 Ctrl+Shift+E）。"))
         self._export_selected_btn.clicked.connect(lambda: self.export_selected_rows_csv())
         info_layout.addWidget(self._export_selected_btn)
 
@@ -995,46 +1001,51 @@ class ResultTable(QWidget):
         proxy_rows: list[int] = []
         if sel_model is not None:
             proxy_rows = sorted({idx.row() for idx in sel_model.selectedIndexes()})
-        if not proxy_rows and self._table.currentIndex().isValid():
-            proxy_rows = [self._table.currentIndex().row()]
         if not proxy_rows:
             if output_path is None:
                 QMessageBox.information(self, _("提示"), _("请先在结果表中选中至少一行记录"))
             return 0
+        default_stem = (self._filepath.stem if self._filepath else "records") + "_selected.csv"
+        return self._export_page_rows(
+            proxy_rows, title=_("导出选中行"), default_name=default_stem, output_path=output_path,
+        )
+
+    def _export_page_rows(
+        self, proxy_rows: Sequence[int], *, title: str, default_name: str, output_path: Path | None = None,
+    ) -> int:
+        header = self._table.horizontalHeader()
+        assert header is not None
+        ordered = (header.logicalIndex(visual) for visual in range(header.count()))
+        columns = [col for col in ordered if not header.isSectionHidden(col)]
+        if not columns or not proxy_rows:
+            return 0
+
+        # A modal picker can deliver queued model changes. Snapshot only the
+        # visible projection of this page before opening it, not live proxy indices.
+        headers = self._model.headers
+        snapshot = [[headers[col] for col in columns]]
+        for row in proxy_rows:
+            source = self._proxy.mapToSource(self._proxy.index(row, columns[0]))
+            snapshot.append(self._model.projected_row(source.row(), columns))
 
         if output_path is None:
-            default_stem = (self._filepath.stem if self._filepath else "records") + "_selected.csv"
-            chosen, _flt = QFileDialog.getSaveFileName(
-                self, _("导出选中行"), default_stem, _("CSV 文件 (*.csv)")
-            )
+            chosen, _flt = QFileDialog.getSaveFileName(self, title, default_name, _("CSV 文件 (*.csv)"))
             if not chosen:
                 return 0
             target = Path(chosen)
         else:
             target = Path(output_path)
-
-        visible_cols = [
-            idx for idx in range(len(headers)) if not self._table.isColumnHidden(idx)
-        ] or list(range(len(headers)))
-
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.writer(handle)
-            writer.writerow([excel_safe(headers[c]) for c in visible_cols])
-            for p_row in proxy_rows:
-                writer.writerow(
-                    [
-                        excel_safe(str(self._proxy.data(self._proxy.index(p_row, c)) or ""))
-                        for c in visible_cols
-                    ]
-                )
+            for values in snapshot:
+                # CSV has no Excel cell-length limit; preserve full text while
+                # applying the same spreadsheet-safe quoting to headers and data.
+                writer.writerow([excel_safe(value, max_length=len(value)) for value in values])
+        count = len(snapshot) - 1
         if output_path is None:
-            QMessageBox.information(
-                self,
-                _("导出成功"),
-                _("已导出 {0} 行选中记录到：{1}").format(len(proxy_rows), target),
-            )
-        return len(proxy_rows)
+            QMessageBox.information(self, _("导出成功"), _("已导出 {0} 行到：{1}").format(count, target))
+        return count
 
     def clear(self, message: str, *, database: Path | None = None, run_id: str | None = None) -> None:
         """Forget all rows, derived data and actions from the previous result."""
@@ -1269,19 +1280,9 @@ class ResultTable(QWidget):
         if self._proxy.rowCount() == 0:
             QMessageBox.information(self, _("导出筛选结果"), _("当前没有可导出的筛选结果。"))
             return
-        output_path, _selected_filter = QFileDialog.getSaveFileName(
-            self, _("导出筛选结果"), "filtered_records.csv", _("CSV 文件 (*.csv)")
+        self._export_page_rows(
+            range(self._proxy.rowCount()), title=_("导出本页筛选结果"), default_name="filtered_records.csv",
         )
-        if not output_path:
-            return
-        with Path(output_path).open("w", encoding="utf-8-sig", newline="") as handle:
-            writer = csv.writer(handle)
-            writer.writerow(self._model.headers)
-            for row in range(self._proxy.rowCount()):
-                writer.writerow(
-                    [self._proxy.data(self._proxy.index(row, column)) for column in range(self._proxy.columnCount())]
-                )
-        QMessageBox.information(self, _("导出完成"), _(f"已导出 {self._proxy.rowCount()} 行到：\n{output_path}"))
 
     def _export_markdown(self) -> None:
         """导出完整结果为 Markdown 文件。"""
