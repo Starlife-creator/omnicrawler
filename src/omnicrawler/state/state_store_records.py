@@ -33,6 +33,20 @@ if TYPE_CHECKING:
     import sqlite3
 
 
+def _record_event_id(conn: sqlite3.Connection, parts: list[str], *, source_url: str | None, target_id: str) -> str:
+    legacy_id = uuid.uuid5(uuid.NAMESPACE_URL, json_text(parts)).hex
+    if source_url is None:  # An explicit business key follows the entity between pages.
+        return legacy_id
+    # A historical replay must not resubmit a receipt that predates page-scoped
+    # IDs. Keep its original key only for the page and target it actually covered.
+    if conn.execute(
+        "SELECT 1 FROM target_deliveries WHERE event_id=? AND target_id=? AND json_extract(body_json,'$.url')=?",
+        (legacy_id, target_id, source_url),
+    ).fetchone():
+        return legacy_id
+    return uuid.uuid5(uuid.NAMESPACE_URL, json_text([*parts, source_url])).hex
+
+
 class RecordsMixin:
     """响应 / 记录域。"""
 
@@ -401,8 +415,10 @@ class RecordsMixin:
                     )
                 if (notification and observed is None and not change.baseline
                         and (not suppression or change.change_type in {"added", "modified"})):
-                    event_id = uuid.uuid5(uuid.NAMESPACE_URL, json_text(
-                        [run_id, task_key, scope, record.record_type, identity, digest])).hex
+                    event_id = _record_event_id(
+                        self.conn, [run_id, task_key, scope, record.record_type, identity, digest],
+                        source_url=None if identity_fields else record.source_url, target_id=notification["target_id"],
+                    )
                     event = {
                         "envelope_version": 1, "source_kind": "record_fields", "event_id": event_id,
                         "rule_id": notification["rule_id"], "rule_name": notification.get("name", "记录变化"),
