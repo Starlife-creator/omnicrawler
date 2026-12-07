@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
@@ -81,6 +81,7 @@ class ReprocessReviewDialog(QDialog):
         cancel.clicked.connect(self.reject)
         self._render()
 
+    @override
     def keyPressEvent(self, event: QKeyEvent) -> None:
         # Keep keyboard activation on the focused button without a dialog-wide default.
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() in (

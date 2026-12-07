@@ -68,7 +68,7 @@ def test_prechecks_target_workspace_not_the_writable_config_directory(tmp_path, 
 
 def test_unknown_free_space_is_a_warning_not_successful_measurement(tmp_path, monkeypatch):
     config = load_config(create_starter(tmp_path))
-    config.workspace.mkdir()
+    config.workspace.mkdir(exist_ok=True)
     disk_usage = shutil.disk_usage
 
     def unavailable_only_at_workspace(path):
