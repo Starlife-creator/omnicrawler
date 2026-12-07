@@ -10,7 +10,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     init.add_argument("name", help="项目名（用作配置文件名与默认输出目录）")
     init.add_argument(
         "--template", default="generic/single_page",
-        help="使用的模板 id（见 templates list；缺省 generic/single_page）",
+        help="复制 templates list 中的模板 ID；不填则使用内置通用单页模板",
     )
     init.add_argument("--output", default="configs", help="配置输出目录（默认 configs）")
     wizard = sub.add_parser("wizard", help="交互生成基础配置")

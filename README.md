@@ -262,7 +262,8 @@ docker compose up
 ## 模板库（52 套）
 
 ```powershell
-omnicrawler templates list              # 按类别列出
+omnicrawler templates list              # 按类别列出当前可用的模板 ID
+omnicrawler init offline --template generic/local-files  # 按 ID 复制可编辑草稿，不会启动采集
 omnicrawler templates recommend <url>   # 智能推荐
 omnicrawler templates validate          # 校验完整性
 ```

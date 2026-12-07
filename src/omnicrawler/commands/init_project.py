@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 import shutil
@@ -11,6 +12,7 @@ from typing import Any
 import yaml
 
 from ..core.utils import atomic_write_text
+from ..templates.template_catalog import bundled_template_catalog, user_template_dirs
 
 # B09-002：name 参与文件路径构造，必须为纯文件名（拒绝路径分隔符与穿越段）。
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -20,7 +22,7 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 # 的 --template static_html 不至于 FileNotFoundError）。别名值按**文件相对路径**
 # 书写（init 按 _find_template 的文件名解析，不是元数据 id）。
 # 无等价新模板的旧名（url_list / httpx_async / incremental / focused）不别名，
-# 继续走 examples/configs 的第二级查找；打包环境缺失时报错并列出可用模板。
+# 继续走 examples/configs 的第二级查找。
 _TEMPLATE_ALIASES: dict[str, str] = {
     "static_html": "generic/single_page",
     "rest_api": "protocols/rest_offset",
@@ -51,23 +53,8 @@ def localized_project_id(name: str) -> str:
 
 
 def execute(template: str, output: str, name: str) -> dict[str, Any]:
-    requested = template
-    template = _TEMPLATE_ALIASES.get(template, template)
-    # E4：parents[2] 指向 src/，导致 examples 目录找不到；仓库根才是 parents[3]。
-    # 打包环境无 examples 时自动回退内置模板（_find_template 返回 None 后走 bundled）。
-    root = Path(__file__).resolve().parents[3]
     bundled = Path(__file__).resolve().parent.parent / "templates"
-    # 支持子目录模板，如 generic/single-page、industries/news_articles
-    source = _find_template(bundled, template)
-    examples_dir = root / "examples" / "configs"
-    if not source:
-        source = _find_template(examples_dir, template)
-    if not source:
-        available = _list_templates(bundled)
-        raise FileNotFoundError(
-            f"模板不存在: {template}\n"
-            f"可用模板（内置 {available['count']} 套）:\n{_format_template_list(available)}"
-        )
+    data = _draft_config(template, bundled)
     target_dir = Path(output).expanduser().resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
     # B09-002：name 必须为纯文件名（拒绝 / \ .. 与路径穿越）；写盘前断言落点仍在 target_dir 内。
@@ -81,7 +68,6 @@ def execute(template: str, output: str, name: str) -> dict[str, Any]:
         raise ValueError(f"目标路径越出输出目录: {target}")
     if target.exists():
         raise FileExistsError(f"目标已存在，不会覆盖: {target}")
-    data = yaml.safe_load(source.read_text(encoding="utf-8"))
     data.setdefault("project", {})["name"] = name
     data["project"]["workspace"] = f"work/{project_id}"
     if project_id != name:
@@ -89,7 +75,7 @@ def execute(template: str, output: str, name: str) -> dict[str, Any]:
     atomic_write_text(target, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
     # pdf_end_to_end 特判按**用户原始请求名**判定（别名改向后仍要带上 bundled/pdf 资产，
     # documents/pdf_collection 的 processors 引用 builtin:pdf/generic_template.yaml）。
-    if requested == "pdf_end_to_end" or requested.endswith("pdf_end_to_end"):
+    if template == "pdf_end_to_end":
         bundled_pdf = bundled / "pdf"
         target_pdf = target_dir / "pdf"
         target_pdf.mkdir(parents=True, exist_ok=True)
@@ -100,34 +86,38 @@ def execute(template: str, output: str, name: str) -> dict[str, Any]:
     return {"created": str(target), "next": f"omnicrawler validate -c {target}"}
 
 
+def _draft_config(requested: str, bundled: Path) -> dict[str, Any]:
+    # Preserve the built-in default and legacy aliases even if a local catalog
+    # publishes one of these historical spellings. Explicit stable IDs follow
+    # the same offline catalog and override order as `templates list`.
+    if requested not in _TEMPLATE_ALIASES and requested != "generic/single_page":
+        catalog = bundled_template_catalog(user_template_dirs(Path.cwd()))
+        # Use only an advertised ID, not a fuzzy file stem/display name. Copy
+        # the parsed document so the selected version is also the one written.
+        for record in catalog.discover():
+            if record.metadata.template_id == requested:
+                return copy.deepcopy(dict(record.config))
+
+    # Keep older package-relative filenames and source-tree examples working;
+    # local/installed templates are never guessed by basename.
+    legacy = _TEMPLATE_ALIASES.get(requested, requested)
+    examples = Path(__file__).resolve().parents[3] / "examples" / "configs"
+    source = _find_template(bundled, legacy) or _find_template(examples, legacy)
+    if source:
+        document = yaml.safe_load(source.read_text(encoding="utf-8"))
+        if isinstance(document, dict) and "project" in document and "source" in document:
+            return document
+    raise FileNotFoundError(f"模板不存在: {requested}；请在当前工作目录运行 omnicrawler templates list 查看可用 ID")
+
+
 def _find_template(base_dir: Path, template: str) -> Path | None:
-    """在 base_dir 中查找模板文件，支持子目录路径。"""
-    # 先尝试精确路径
+    """Resolve legacy relative file names only inside their original root."""
+    relative = Path(template)
+    if not relative.parts or relative.anchor or ".." in relative.parts:
+        return None
+    base_dir = base_dir.resolve()
     for ext in (".yaml", ".yml"):
-        candidate = base_dir / f"{template}{ext}"
-        if candidate.is_file():
+        candidate = (base_dir / f"{template}{ext}").resolve()
+        if candidate.is_relative_to(base_dir) and candidate.is_file():
             return candidate
     return None
-
-
-def _list_templates(base_dir: Path) -> dict[str, Any]:
-    """递归列出 base_dir 下所有模板，按类别分组。"""
-    categories: dict[str, list[str]] = {}
-    count = 0
-    for yaml_file in sorted(base_dir.rglob("*.yaml")):
-        rel = yaml_file.relative_to(base_dir)
-        # 只取一级子目录作为类别
-        parts = rel.parts
-        cat = parts[0] if len(parts) > 1 else "根目录"
-        name = rel.stem
-        categories.setdefault(cat, []).append(name)
-        count += 1
-    return {"categories": categories, "count": count}
-
-
-def _format_template_list(available: dict[str, Any]) -> str:
-    """将模板清单格式化为可读文本。"""
-    lines: list[str] = []
-    for cat, names in available.get("categories", {}).items():
-        lines.append(f"  [{cat}] {', '.join(names)}")
-    return "\n".join(lines)
