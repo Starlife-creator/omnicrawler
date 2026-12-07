@@ -34,6 +34,18 @@ def test_infer_integer_column() -> None:
     assert profile.confidence == 1.0
 
 
+def test_infer_padded_codes_beyond_the_numeric_sample() -> None:
+    records = _records({"sku": "7"}, {"sku": "00007"}, {"sku": "００８"})
+    normalize_records(records)
+    assert [record.data["sku"] for record in records] == ["7", "00007", "008"]
+    assert infer_column_type(["7"] * 500 + ["00007"]).kind == "text"
+
+
+def test_infer_regular_decimal_and_month_first_date() -> None:
+    assert infer_column_type(["0.50", "0.75"]).kind == "float"
+    assert infer_column_type(["01/13/2026", "02/14/2026"]).kind == "date"
+
+
 def test_infer_money_column() -> None:
     profile = infer_column_type(["¥1,299.00", "¥20.50", "¥3,000"])
     assert profile.kind == "money"

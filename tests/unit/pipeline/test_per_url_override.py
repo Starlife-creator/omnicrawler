@@ -61,15 +61,15 @@ def test_override_hit_merges_template_extract(tmp_path: Path) -> None:
         merged, temp_config = pipeline._per_url_extract_override(_result(seed))
         assert merged is not None
         assert temp_config is not None
-        # 模板 item_selector=table 覆盖基础 article
-        assert merged["item_selector"] == "table"
+        # 命中模板时按表格模式提取指定表格
+        assert (merged["mode"], merged["table_selector"]) == ("table", "table")
         # 模板字段为空，基础 fields 保留（deep_merge 语义）
         assert merged["fields"] == {"cell": {"selector": "td"}}
         # 模板引入的 review_low_confidence 生效
         assert merged["review_low_confidence"] is True
         # 临时配置仅本条文档生效，共享 self.config 未被修改（线程安全）
-        assert temp_config.section("extract")["item_selector"] == "table"
-        assert pipeline.config.section("extract")["item_selector"] == "article"
+        assert temp_config.section("extract")["mode"] == "table"
+        assert pipeline.config.section("extract")["mode"] == "html"
 
 
 def test_no_override_returns_none(tmp_path: Path) -> None:
@@ -111,7 +111,7 @@ def test_final_url_fallback_match(tmp_path: Path) -> None:
     with Pipeline(config) as pipeline:
         merged, _ = pipeline._per_url_extract_override(_result(seed, final_url=final))
         assert merged is not None
-        assert merged["item_selector"] == "table"
+        assert (merged["mode"], merged["table_selector"]) == ("table", "table")
 
 
 def test_strip_placeholders_recursive() -> None:
@@ -152,8 +152,8 @@ def test_end_to_end_override_changes_extraction(tmp_path: Path) -> None:
     try:
         with_override = _run_once(tmp_path, server, with_override=True)
         without = _run_once(tmp_path, server, with_override=False)
-        # 覆盖命中：item_selector=table → 表格内 td 可提取到 cell 字段
-        assert any("cell" in record.get("data", record) for record in with_override)
+        # 覆盖命中：表格模式把本行匹配的 td 文本合并为 cell 字段
+        assert [record.get("data", record)["cell"] for record in with_override] == ["Cell A Cell B"]
         # 未覆盖：item_selector=article → article 内无 td，cell 字段缺失
         assert not any("cell" in record.get("data", record) for record in without)
     finally:

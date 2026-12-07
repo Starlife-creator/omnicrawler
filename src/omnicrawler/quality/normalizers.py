@@ -38,6 +38,7 @@ _TYPE_KINDS: tuple[TypeKind, ...] = ("integer", "float", "percent", "money", "da
 
 _INT_RE = re.compile(r"^[+-]?\d+$")
 _FLOAT_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
+_PADDED_NUMBER_RE = re.compile(r"^[+-]?0\d")
 _PCT_RE = re.compile(r"^([+-]?\d+(?:\.\d+)?)\s*([%％])$")
 _DATE_YMD_RE = re.compile(r"^(\d{4})[年/\-.](\d{1,2})[月/\-.](\d{1,2})日?$")
 _DATE_DMY_RE = re.compile(r"^(\d{1,2})[年/\-.](\d{1,2})[月/\-.](\d{2,4})$")
@@ -146,6 +147,10 @@ class NormalizeReport:
 def _normalize_ws(value: str) -> str:
     """全角数字归位 + 去首尾空白；L1 文本层只做这两件无损操作。"""
     return value.translate(_FULLWIDTH_TRANS).strip()
+
+
+def _has_numeric_padding(value: str) -> bool:
+    return _PADDED_NUMBER_RE.match(value.lstrip()[:3].translate(_FULLWIDTH_TRANS)) is not None
 
 
 def _canonical_decimal(number: Decimal) -> str:
@@ -369,6 +374,15 @@ def infer_column_type(values: list[Any], *, name: str = "") -> ColumnProfile:
     规则：统计各类型可解析比例，取最高者；整数严格优先于浮点
     （整数可解析必然浮点可解析，需按语义优先 int）。比例 ≥ 阈值视为 uniform。
     """
+    # 编号可能出现在采样范围之外。只保护完整的数字串，日期等格式仍按原规则推断。
+    if any(
+        isinstance(value, str)
+        and len(value) <= _MAX_CELL_LENGTH
+        and _has_numeric_padding(value)
+        and _FLOAT_RE.fullmatch(_normalize_ws(value))
+        for value in values
+    ):
+        return ColumnProfile(name=name, kind="text", confidence=1.0, uniform=True, rule="保留前导零")
     candidates = [
         value for value in values
         if isinstance(value, str) and value.strip() and len(value) <= _MAX_CELL_LENGTH
@@ -591,7 +605,7 @@ def parse_number(value: Any) -> Any:
     """数值解析：整数优先、其次浮点；前导零/无法无损解析返回原值。"""
     if not isinstance(value, str):
         return value
-    if re.match(r"^[+-]?0\d", _normalize_ws(value)):
+    if _has_numeric_padding(value):
         return value  # 前导零（0 后紧跟数字）：可能有编码语义，不猜
     canonical = _try_integer(value)
     if canonical is None:

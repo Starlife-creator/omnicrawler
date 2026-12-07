@@ -10,7 +10,7 @@ template:
 
   description: 从栏目或搜索列表自动发现详情页并抽取正文
 
-  version: 1.0.0
+  version: 1.0.1
 
   tags: [通用, 列表页, 详情页]
 
@@ -40,7 +40,7 @@ crawl:
 
   concurrency: 4
 
-  deny_patterns: ['*/login*', '*/logout*', '*/cart*']
+  deny_patterns: ['(?i)^https?://[^/?#]+(?:/[^/?#]*)*/(?:login|logout|cart)(?:[/?#]|$)']
 
 http: {respect_robots: true, delay_seconds: 1.0, auto_browser_fallback: true}
 

@@ -4,6 +4,8 @@ from pathlib import Path
 
 import yaml
 
+from omnicrawler.core.config import load_config
+from omnicrawler.security.policy import ScopePolicy
 from omnicrawler.templates.template_catalog import TemplateCatalog, TemplateProbe, bundled_template_catalog
 
 
@@ -90,6 +92,20 @@ def test_render_is_deep_typed_and_strict() -> None:
     assert "template" not in rendered
     assert rendered["source"]["seeds"] == ["https://example.org/list"]
     assert rendered["source"]["pagination"]["end"] == 7
+
+
+def test_list_detail_template_loads_and_denies_account_and_cart_paths(tmp_path: Path) -> None:
+    root = "https://example.org"
+    rendered = bundled_template_catalog().render("generic/list-detail", {"seed_url": root + "/list"})
+    rendered["project"].update(root=".", workspace="work")
+    rendered["http"]["resolve_dns"] = False
+    config = load_config(tmp_path / "task.yaml", yaml_text=yaml.safe_dump(rendered))
+    scope = ScopePolicy(config)
+
+    for path in ("/account/login?next=%2F", "/auth/LOGOUT/", "/cart"):
+        assert scope.allowed(root + path, root) == (False, "命中deny_patterns")
+    for path in ("/cartography", "/products/details", "/details?next=/login"):
+        assert scope.allowed(root + path, root) == (True, "")
 
 
 def test_user_template_overrides_builtin_by_stable_id(tmp_path: Path) -> None:
