@@ -1216,8 +1216,10 @@ def _run_run_or_resume(args: argparse.Namespace) -> None:
 
 @_register("status")
 def _run_status(args: argparse.Namespace) -> None:
-    load_config(args.config)
-    _json(cmd_status.execute(args.config, output_format=getattr(args, "format", "json")))
+    output_format = "json" if getattr(args, "json", False) else args.format
+    result = cmd_status.execute(args.config, output_format=output_format)
+    if output_format == "json":
+        _json(result)
 
 
 @_register("export")

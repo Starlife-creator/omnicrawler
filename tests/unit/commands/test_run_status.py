@@ -31,7 +31,7 @@ def test_text_render_covers_status_totals_and_pdf(capsys) -> None:
     run_status._print_text({
         "crawl": {
             "latest_run": {"status": "succeeded", "started_at": "t0", "finished_at": "t1", "project_name": "p"},
-            "totals": {"pending": 1, "done": 4, "failed": 1, "in_progress": 0, "records": 4, "artifacts": 2},
+            "totals": {"frontier": {"pending": 1, "done": 4, "failed": 1}, "records": 4, "artifacts": 2},
         },
         "pdf": {"status": "not_configured"},
         "config_path": "/tmp/project.yaml",
@@ -39,5 +39,19 @@ def test_text_render_covers_status_totals_and_pdf(capsys) -> None:
     out = capsys.readouterr().out
     assert "采集状态" in out and "succeeded" in out
     assert "统计" in out and "已完成" in out and "失败" in out
+    assert "5/6 (83%)" in out
     assert "提取记录" in out and "附件" in out
     assert "PDF 子项目" in out
+
+
+def test_finished_queue_is_not_a_success_claim(capsys) -> None:
+    run_status._print_text({"crawl": {"totals": {"frontier": {"failed": 1, "blocked": 2}}}})
+    out = capsys.readouterr().out
+    assert "含失败和拦截" in out and "3/3 (100%)" in out
+    assert "已完成:    0" in out and "失败:    1" in out and "已拦截:    2" in out
+
+
+def test_empty_queue_has_no_fabricated_percentage(capsys) -> None:
+    run_status._print_text({"crawl": {"totals": {"frontier": {}}}})
+    out = capsys.readouterr().out
+    assert "已完成:    0" in out and "%" not in out

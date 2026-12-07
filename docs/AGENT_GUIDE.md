@@ -71,6 +71,10 @@ omnicrawler convert --from in.csv --to out.jsonl --quiet
 omnicrawler plugins audit --report --format json
 ```
 
+`omnicrawler status -c task.yaml --format text` 显示最近一次运行状态及整个工作区的队列。
+队列的“已处理”包括已完成、失败和已拦截的请求，不等于全部采集成功。脚本使用默认 JSON
+或显式 `--json`（优先于 `--format text`），从 `crawl.totals.frontier` 读取各状态计数。
+
 ## 格式转换（convertx）
 
 `convert` 的 stdout 仍是纯 JSON；新增 `status`（`completed` / `completed_with_warnings` /

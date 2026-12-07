@@ -125,6 +125,8 @@ def _print_text(result: dict[str, Any]) -> None:
     status = latest.get("status") or crawl.get("status") or "unknown"
     icons = {"succeeded": "✅", "running": "🔄", "failed": "❌", "cancelled": "⏹", "not_started": "⏳"}
     print(f"  状态:      {icons.get(status, '·')} {status}")
+    if latest.get("run_id"):
+        print(f"  运行 ID:   {latest['run_id']}")
     if latest.get("started_at"):
         print(f"  开始时间:  {latest['started_at']}")
     if latest.get("finished_at"):
@@ -133,29 +135,16 @@ def _print_text(result: dict[str, Any]) -> None:
         print(f"  项目名称:  {latest['project_name']}")
 
     if totals:
-        print()
-        print("═══ 统计 ═══")
-        pending = totals.get("pending", 0)
-        done = totals.get("done", 0)
-        failed = totals.get("failed", 0)
-        in_progress = totals.get("in_progress", 0)
-        total = pending + done + failed + in_progress
-        if total:
-            pct = done * 100 // total if total else 0
-            bar_width = 20
-            filled = int(bar_width * done / total)
-            bar = "█" * filled + "░" * (bar_width - filled)
-            print(f"  进度:      [{bar}] {done}/{total} ({pct}%)")
-        print(f"  已完成:    {done}")
-        print(f"  进行中:    {in_progress}")
-        print(f"  待处理:    {pending}")
-        print(f"  失败:      {failed}")
-        records = totals.get("records", 0)
-        if records:
-            print(f"  提取记录:  {records}")
-        artifacts = totals.get("artifacts", 0)
-        if artifacts:
-            print(f"  附件:      {artifacts}")
+        _print_workspace_totals(totals)
+
+    diagnostics = result.get("diagnostics") or []
+    if diagnostics:
+        print("\n═══ 最近运行的诊断 ═══")
+        for category, cause in dict.fromkeys((d["category"], d["cause"]) for d in diagnostics):
+            print(f"  {category}: {cause}")
+        print("  用 --json 查看处理建议和数据影响。")
+    for warning in result.get("warnings", ()):
+        print(f"  ⚠ {warning}")
 
     pdf = result.get("pdf", {})
     if pdf:
@@ -165,6 +154,10 @@ def _print_text(result: dict[str, Any]) -> None:
         print(f"  状态:      {pdf_status}")
         if pdf.get("project_config"):
             print(f"  配置:      {pdf['project_config']}")
+        if pdf.get("hint"):
+            print(f"  提示:      {pdf['hint']}")
+        if pdf.get("error"):
+            print("  使用 --json 查看文档工作台的错误详情。")
 
     db_path = crawl.get("database", "")
     if db_path:
@@ -176,3 +169,23 @@ def _print_text(result: dict[str, Any]) -> None:
     config_path = str(result.get("config_path") or "")
     if config_path:
         print(f"   配置:    {config_path}")
+
+
+def _print_workspace_totals(totals: dict[str, Any]) -> None:
+    # StateStore.stats() groups the persisted workspace queue by status, not by run.
+    frontier = totals.get("frontier", {})
+    total = sum(frontier.values())
+    processed = sum(frontier.get(key, 0) for key in ("done", "failed", "blocked"))
+    print("\n═══ 工作区统计 ═══")
+    if total:
+        bar_width = 20
+        filled = bar_width * processed // total
+        bar = "█" * filled + "░" * (bar_width - filled)
+        print(f"  已处理（含失败和拦截）: [{bar}] {processed}/{total} ({processed * 100 // total}%)")
+    for key, label in (("done", "已完成"), ("in_progress", "进行中"), ("pending", "待处理"),
+                       ("failed", "失败"), ("blocked", "已拦截")):
+        print(f"  {label}:    {frontier.get(key, 0)}")
+    if totals.get("records"):
+        print(f"  提取记录:  {totals['records']}")
+    if totals.get("artifacts"):
+        print(f"  附件:      {totals['artifacts']}")
