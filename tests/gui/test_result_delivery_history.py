@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
 
@@ -15,9 +16,11 @@ from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 from omnicrawler.gui import settings
+from omnicrawler.gui.core.workers import JsonlSearchWorker
 from omnicrawler.gui.main import MainWindow
 from omnicrawler.gui.navigation import NavKey
 from omnicrawler.gui.views.result_facets_dialog import ResultFacetsDialog
+from omnicrawler.gui.views.result_table import ROWS_PER_PAGE
 from omnicrawler.state.schema import SCHEMA
 
 
@@ -33,15 +36,17 @@ def window(tmp_path, monkeypatch):
     win = MainWindow()
     yield win
     # Only this test's scratch draft may be discarded. Keep the real close guard.
-    def discard(_parent, title, *_):
-        assert title == "未保存的任务修改"
-        return QMessageBox.StandardButton.Discard
-    monkeypatch.setattr(QMessageBox, "question", discard)
+    monkeypatch.setattr(QMessageBox, "question", _discard_test_draft)
     _wait(lambda: not any(thread.isRunning() for thread in win._background_threads()))
     assert win.close()
     win.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
+
+
+def _discard_test_draft(_parent, title, *_):
+    assert title == "未保存的任务修改"
+    return QMessageBox.StandardButton.Discard
 
 
 def _wait(condition):
@@ -185,3 +190,99 @@ def test_conflicting_or_unreadable_receipts_never_resurrect_shared_csv(window, t
         window._auto_load_results(ws, ws / "downloads")
         assert window._result_table.current_path is None
         assert "无法核实" in window._result_table._info_label.text()
+
+
+def _open_evidence_csv(window, tmp_path):
+    csv = tmp_path / "records.csv"
+    padding = "".join(f"p{i},padding\n" for i in range(ROWS_PER_PAGE - 3))
+    csv.write_text("record_id,title\nA,first row\nB,second row\n,no id\n"
+                   + padding + "C,next page\n", encoding="utf-8")
+    with csv.with_suffix(".jsonl").open("w", encoding="utf-8") as handle:
+        for key in ("A", "B", "C"):
+            handle.write(json.dumps({"record_id": key, "data": {"note": "proof-" + key}}) + "\n")
+    window._result_delivery.open_file(csv)
+    table = window._result_table
+    _wait(lambda: table._model.has_index and window._chart_view._worker is None)
+    assert window._nav.currentRow() == window._nav_row_by_key[NavKey.RESULTS]
+    return table
+
+
+@pytest.mark.parametrize("row", [0, 2], ids=["cached-record", "missing-id"])
+def test_late_evidence_never_opens_the_wrong_record(window, tmp_path, row):
+    table = _open_evidence_csv(window, tmp_path)
+    table._table.setCurrentIndex(table._proxy.index(0, 0))
+    _wait(lambda: table._open_evidence_btn.isEnabled() and table._evidence_worker is None)
+    assert "proof-A" in table._evidence.toPlainText()
+
+    # Finish the real JSONL lookup for B without delivering its queued result.
+    table._table.setCurrentIndex(table._proxy.index(1, 0))
+    assert table._evidence_worker.wait(5000)
+    table._table.setCurrentIndex(table._proxy.index(row, 0))
+    QApplication.processEvents()
+    assert "proof-B" not in table._evidence.toPlainText()
+    assert table._open_evidence_btn.isEnabled() == (row == 0)
+    table._open_evidence_btn.click()
+    if row == 0:
+        assert window._nav.currentRow() == window._nav_row_by_key[NavKey.EVIDENCE]
+        assert window._evidence_view._raw_record["record_id"] == "A"
+    else:
+        assert table.selected_row_dict() == {"record_id": "", "title": "no id"}
+        assert window._nav.currentRow() == window._nav_row_by_key[NavKey.RESULTS]
+
+
+@pytest.mark.parametrize("action", ["filter", "page"])
+def test_removing_the_current_result_retires_all_its_review_actions(window, tmp_path, action):
+    table = _open_evidence_csv(window, tmp_path)
+    table._table.setCurrentIndex(table._proxy.index(0, 0))
+    _wait(lambda: table._open_evidence_btn.isEnabled())
+    if action == "filter":
+        table._search.setText("matches nothing")
+        assert table._proxy.rowCount() == 0
+    else:
+        table._next_btn.click()
+        assert table._model.page_rows == [["C", "next page"]]
+    assert not table._table.currentIndex().isValid()
+    assert not table._evidence.toPlainText()
+    assert not table._open_evidence_btn.isEnabled()
+    assert not table._copy_cell_btn.isEnabled() and not table._copy_row_json_btn.isEnabled()
+    assert table.copy_selected_row_json() == ""
+    table._open_evidence_btn.click()
+    assert window._nav.currentRow() == window._nav_row_by_key[NavKey.RESULTS]
+
+
+@pytest.mark.parametrize("close", [False, True], ids=["latest-row", "close-window"])
+def test_rapid_review_selection_coalesces_lookups_and_closing_discards_pending_work(
+    window, tmp_path, monkeypatch, close,
+):
+    table = _open_evidence_csv(window, tmp_path)
+    started, release = Event(), Event()
+    lookups = []
+    work = JsonlSearchWorker.work
+
+    def hold_first(worker):
+        lookups.append(worker._record_id)
+        if worker._record_id == "A":
+            started.set()
+            assert release.wait(10)
+        return work(worker)
+
+    monkeypatch.setattr(JsonlSearchWorker, "work", hold_first)
+    table._table.setCurrentIndex(table._proxy.index(0, 0))
+    try:
+        assert started.wait(5)
+        table._table.setCurrentIndex(table._proxy.index(1, 0))  # B
+        table._next_btn.click()
+        table._table.setCurrentIndex(table._proxy.index(0, 0))  # C
+        # No GUI wait for A, no thread for superseded B.
+        assert len(table.findChildren(JsonlSearchWorker)) == 1
+        if close:
+            monkeypatch.setattr(QMessageBox, "question", _discard_test_draft)
+            assert not window.close()  # Real close guard defers until A exits.
+    finally:
+        release.set()
+    _wait(lambda: not table._reading_evidence)
+    if close:
+        _wait(lambda: not window._close_after_background_jobs)
+        assert lookups == ["A"]
+    else:
+        assert lookups == ["A", "C"] and "proof-C" in table._evidence.toPlainText()

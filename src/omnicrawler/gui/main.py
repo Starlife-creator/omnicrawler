@@ -1467,6 +1467,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self._task_runner.stop()
+        self._result_table.cancel_queued_evidence()
         if any(thread.isRunning() for thread in self._background_threads()):
             self._close_after_background_jobs = True
             self._request_background_shutdown()

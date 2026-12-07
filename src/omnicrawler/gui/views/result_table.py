@@ -667,6 +667,9 @@ class ResultTable(QWidget):
         self._columns_fitted = False
         self._export_thread: ExportThread | None = None
         self._evidence_worker: JsonlSearchWorker | None = None
+        # A retired worker may still be reading; only the newest requested row should follow it.
+        self._reading_evidence = False
+        self._queued_evidence: tuple[Path, str] | None = None
         self._current_evidence_record: dict | None = None  # 当前选中的 JSONL 记录
         #: 全文检索 worker（每次检索一个；旧任务未结束时先中断它）。
         self._search_worker: RecordSearchWorker | None = None
@@ -810,6 +813,8 @@ class ResultTable(QWidget):
         assert selection_model is not None
         selection_model.currentRowChanged.connect(self._show_evidence)
         selection_model.currentChanged.connect(self._on_current_cell_changed)
+        # Qt invalidates the current index silently on a model reset (e.g. paging).
+        self._proxy.modelAboutToBeReset.connect(self._clear_row_inspector)
 
         # 分页控件
         pagination_layout = QHBoxLayout()
@@ -882,8 +887,6 @@ class ResultTable(QWidget):
         if proxy_index.isValid():
             source_index = self._proxy.mapToSource(proxy_index)
             return self._row_dict_for_source_row(source_index.row())
-        if self._selected_row_dict is not None:
-            return dict(self._selected_row_dict)
         return None
 
     def _row_dict_for_source_row(self, source_row: int) -> dict[str, str] | None:
@@ -1045,13 +1048,18 @@ class ResultTable(QWidget):
     def _clear_page_context(self) -> None:
         """Drop row-derived actions even on same-path reload, failure or cancellation."""
         self._cancel_fulltext_search()
+        self._evidence_cache.clear()
+        self._clear_row_inspector()
+        self._current_page = 0
+        self._update_pagination()
+
+    def _clear_row_inspector(self) -> None:
+        """Retire the previous row before any queued evidence can update the inspector."""
+        self._queued_evidence = None
         if self._evidence_worker is not None:
             self._evidence_worker.requestInterruption()
             self._evidence_worker = None
-        self._evidence_cache.clear()
         self._selected_row_dict = self._current_evidence_record = None
-        self._current_page = 0
-        self._update_pagination()
         self._open_evidence_btn.setEnabled(False)
         self._copy_row_json_btn.setEnabled(False)
         self._copy_cell_btn.setEnabled(False)
@@ -1144,10 +1152,8 @@ class ResultTable(QWidget):
             self._evidence.setPlainText(evidence_text)
 
     def _show_evidence(self, proxy_index: QModelIndex, _previous: QModelIndex) -> None:
+        self._clear_row_inspector()  # Includes cache hits, rows without an ID, and empty filters.
         if not proxy_index.isValid():
-            self._selected_row_dict = None
-            self._copy_row_json_btn.setEnabled(False)
-            self._copy_cell_btn.setEnabled(False)
             return
         source_index = self._proxy.mapToSource(proxy_index)
         self._selected_row_dict = self._row_dict_for_source_row(source_index.row())
@@ -1155,21 +1161,15 @@ class ResultTable(QWidget):
         self._copy_cell_btn.setEnabled(True)
         if not self._filepath:
             self._render_inspector()
-            self._open_evidence_btn.setEnabled(False)
-            self._current_evidence_record = None
             return
         try:
             record_column = self._model.headers.index("record_id")
         except ValueError:
             self._render_inspector(_("当前 CSV 不包含 record_id，无法关联字段证据。"))
-            self._open_evidence_btn.setEnabled(False)
-            self._current_evidence_record = None
             return
         record_id = str(self._model.data(self._model.index(source_index.row(), record_column)) or "")
         if not record_id:
             self._render_inspector()
-            self._open_evidence_btn.setEnabled(False)
-            self._current_evidence_record = None
             return
 
         # 命中缓存则立即展示
@@ -1180,10 +1180,6 @@ class ResultTable(QWidget):
             self._open_evidence_btn.setEnabled(True)
             return
 
-        # 异步查找时暂时禁用按钮，但立即显示当前行结构化预览
-        self._open_evidence_btn.setEnabled(False)
-        self._current_evidence_record = None
-
         jsonl = self._filepath.with_name("records.jsonl")
         if not jsonl.is_file():
             self._render_inspector(_(f"记录 {record_id}\n未找到配套 records.jsonl 证据文件。"))
@@ -1192,18 +1188,29 @@ class ResultTable(QWidget):
         # 异步查找证据，避免大 JSONL 阻塞 UI
         self._render_inspector(_(f"正在查找记录 {record_id} 的证据…"))
         self._evidence.setPlaceholderText(_(f"正在查找记录 {record_id} 的证据…"))
-        if self._evidence_worker is not None and self._evidence_worker.isRunning():
-            self._evidence_worker.requestInterruption()
-            self._evidence_worker.quit()
-            self._evidence_worker.wait(1000)
+        self._queued_evidence = (jsonl, record_id)
+        self._start_next_evidence_lookup()
 
+    def _start_next_evidence_lookup(self) -> None:
+        if self._reading_evidence or self._queued_evidence is None:
+            return
+        jsonl, record_id = self._queued_evidence
+        self._queued_evidence = None
+        self._reading_evidence = True
         self._evidence_worker = JsonlSearchWorker(jsonl, record_id, parent=self)
         self._evidence_worker.found.connect(self._on_evidence_found)
         self._evidence_worker.not_found.connect(self._on_evidence_not_found)
         self._evidence_worker.failed.connect(self._on_evidence_failed)
         self._evidence_worker.interrupted.connect(self._on_evidence_interrupted)
         self._evidence_worker.finished.connect(self._on_evidence_worker_finished)
+        self._evidence_worker.finished.connect(self._evidence_worker.deleteLater)
         self._evidence_worker.start()
+
+    def cancel_queued_evidence(self) -> None:
+        """Do not start another lookup after the window has begun closing."""
+        if self._queued_evidence is not None:
+            self._queued_evidence = None
+            self._render_inspector(_("证据查找已取消"))
 
     def _on_evidence_found(self, record_id: str, record: dict) -> None:
         """证据查找成功回调（主线程）。"""
@@ -1250,6 +1257,8 @@ class ResultTable(QWidget):
         sender = self.sender()
         if sender is self._evidence_worker:
             self._evidence_worker = None
+        self._reading_evidence = False
+        self._start_next_evidence_lookup()
 
     def _open_in_evidence_view(self) -> None:
         """触发信号：在证据查看器中打开当前记录。"""
