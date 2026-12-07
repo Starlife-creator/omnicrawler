@@ -46,7 +46,7 @@ from tools.market.component_capability_domains import (  # noqa: E402
 def test_single_source_has_expected_engines() -> None:
     """集合内容本身是对的（防止有人把它清空后「全部通过」）。"""
     assert OCR_COMPONENT_IDS == frozenset(
-        {"ocr-paddle", "ocr-rapidocr", "ocr-easyocr", "ocr-doctr", "tesseract-chi-sim"}
+        {"ocr-paddle", "ocr-rapidocr", "ocr-easyocr", "ocr-doctr"}
     )
 
 
@@ -63,10 +63,11 @@ def test_violation_matrix() -> None:
     assert violation("convert-markdown", "convert.markdown") is None
     problem = violation("convert-markdown", "ocr.convert-markdown")
     assert problem and "保留前缀" in problem
-    problem = violation("tesseract-chi-sim", "text.foo")
-    assert problem is None  # 真引擎声明非 ocr 域也是合法的
+    assert violation("tesseract-chi-sim", "text.ocr-language-chi-sim") is None
+    assert violation("tesseract-chi-sim", "ocr.tesseract")
 
     assert is_ocr_engine("ocr-doctr")
+    assert not is_ocr_engine("tesseract-chi-sim")
     assert not is_ocr_engine("format-table")
 
 

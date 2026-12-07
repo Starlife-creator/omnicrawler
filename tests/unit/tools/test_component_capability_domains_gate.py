@@ -51,7 +51,7 @@ def test_non_ocr_domain_passes_for_non_ocr_component(tmp_path: Path) -> None:
 
 def test_all_real_ocr_ids_are_recognised(tmp_path: Path) -> None:
     """`_OCR_COMPONENT_IDS` 里的每个 id 都该被放行（防常量写错一半）。"""
-    assert len(_OCR_COMPONENT_IDS) == 5
+    assert len(_OCR_COMPONENT_IDS) == 4
     for index, name in enumerate(sorted(_OCR_COMPONENT_IDS)):
         directory = tmp_path / f"c{index}"
         assert violations([_recipe(directory, name, ["ocr.anything"])]) == [], name

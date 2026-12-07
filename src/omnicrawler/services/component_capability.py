@@ -72,7 +72,7 @@ from typing import Any
 #: （非引擎 `ocr.*` → `ocr_aux`）作为**防御**：市场数据被回滚时不至于让
 #: 一个不做 OCR 的组件抢走 OCR 槽位。
 COMPONENT_CAPABILITY_DOMAINS: tuple[str, ...] = (
-    "ocr.",        # 光学字符识别引擎（当前 5 个组件：paddle/rapidocr/easyocr/doctr/tesseract）
+    "ocr.",        # 光学字符识别引擎
     "convert.",    # 格式转换（Markdown / 表格）
     "text.",       # 文本修复
     "doc.",        # 文档导出（docx / xlsx）

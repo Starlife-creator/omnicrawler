@@ -32,14 +32,13 @@ from __future__ import annotations
 #: 真 OCR 引擎的组件 id。
 #:
 #: 判定依据：这些组件的 `entry.engine` 是真正的 OCR 推理后端
-#: （paddle / rapidocr / easyocr / doctr / tesseract），其余组件
+#: （paddle / rapidocr / easyocr / doctr），其余组件
 #: 即使做图像相关处理（缩略图、裁剪）也不得占用 `ocr.` 域名。
 OCR_COMPONENT_IDS = frozenset({
     "ocr-paddle",
     "ocr-rapidocr",
     "ocr-easyocr",
     "ocr-doctr",
-    "tesseract-chi-sim",
 })
 
 #: 保留的能力名前缀。命中它就必须是上面那个集合里的组件。
