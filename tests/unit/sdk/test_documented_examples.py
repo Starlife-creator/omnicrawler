@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 _GUIDE = Path(__file__).resolve().parents[3] / "docs" / "SDK_USAGE.md"
 
 
-def _run_example(guide: str, heading: str, namespace: dict) -> None:
+def _run_example(guide: str, heading: str, namespace: dict[str, Any]) -> None:
     section = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", guide, re.MULTILINE | re.DOTALL)
     assert section is not None, heading
     python = re.search(r"^```python\n(.*?)^```$", section[1], re.MULTILINE | re.DOTALL)
@@ -30,7 +31,7 @@ def test_sdk_guide_before_and_after_offline_run(tmp_path: Path, capsys) -> None:
         encoding="utf-8",
     )
     guide = _GUIDE.read_text(encoding="utf-8")
-    namespace = {"config_path": config_path, "workspace": workspace}
+    namespace: dict[str, Any] = {"config_path": config_path, "workspace": workspace}
 
     _run_example(guide, "查询运行状态与数据统计", namespace)
     assert "任务尚未运行" in capsys.readouterr().out
@@ -50,3 +51,25 @@ def test_sdk_guide_before_and_after_offline_run(tmp_path: Path, capsys) -> None:
 
     _run_example(guide, "从 TaskSpec 直接构建", namespace)
     assert "资源估计:" in capsys.readouterr().out
+
+
+def test_sdk_guide_handles_unavailable_capability_as_plan_conflict(tmp_path: Path, capsys) -> None:
+    config_path = tmp_path / "browser-task.yaml"
+    workspace = tmp_path / "work"
+    config_path.write_text(
+        "config_version: 5\n"
+        f"project: {{name: SDK plan example, workspace: {json.dumps(str(workspace))}}}\n"
+        'source: {kind: browser, seeds: ["https://example.invalid/"]}\n'
+        "crawl: {max_pages: 1}\n",
+        encoding="utf-8",
+    )
+    namespace: dict[str, Any] = {"config_path": config_path}
+
+    _run_example(_GUIDE.read_text(encoding="utf-8"), "SDK 公共 API", namespace)
+
+    assert "browser" in namespace["plan"]["capabilities"]
+    assert any("browser" in conflict for conflict in namespace["plan"]["conflicts"])
+    assert "计划不能运行" in capsys.readouterr().out
+    sdk = namespace["sdk"]
+    assert sdk.compile(config_path)["conflicts"] == []
+    assert sdk.compile(config_path, capabilities=["browser"])["conflicts"] == []

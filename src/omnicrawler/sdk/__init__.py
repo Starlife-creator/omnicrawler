@@ -43,20 +43,23 @@ def validate(config_path: str | Path) -> dict[str, Any]:
 
 
 def compile(config_path: str | Path, *, capabilities: list[str] | None = None) -> dict[str, Any]:
-    """Compile a configuration into a :class:`TaskPlan` without running it.
+    """Return a serialized :class:`TaskPlan` without running the task.
 
     Args:
         config_path: Path to the YAML configuration file.
-        capabilities: Optional list of available capability strings
-            (e.g. ``["browser", "pdf"]``).  When *None*, all capabilities
-            declared in the config are assumed available.
+        capabilities: Capabilities available in the target environment,
+            e.g. ``["browser", "pdf"]``. Pass ``[]`` for no capabilities or
+            ``None`` to skip the availability comparison. This does not
+            detect which capabilities are installed.
 
     Returns:
-        Serialized task plan with ``ir``, ``estimates``, ``conflicts``, and ``plan_hash``.
+        A plan mapping with ``ir``, ``estimates``, ``conflicts``, and ``plan_hash``.
+        Missing capabilities are reported in ``conflicts``, not raised as
+        exceptions. Inspect that list before treating the plan as runnable.
 
     Raises:
-        ValueError: If the configuration references unknown source types
-            or required capabilities are not satisfied.
+        FileNotFoundError: If the configuration file does not exist.
+        ValueError: If the configuration cannot be parsed or fails validation.
 
     Stability: stable
     """

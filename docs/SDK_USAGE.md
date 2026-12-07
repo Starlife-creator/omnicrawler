@@ -94,9 +94,22 @@ def handle(operation, payload):
 | 函数 | 稳定性 | 说明 |
 |---|---|---|
 | `validate(path)` | stable | 返回 `ok`、`errors`、`warnings` 和 `plan_hash` |
-| `compile(path)` | stable | 返回计划映射，含 `ir`、`estimates`、`conflicts` 和 `plan_hash` |
+| `compile(path, capabilities=None)` | stable | 返回计划映射，含 `ir`、`estimates`、`conflicts` 和 `plan_hash` |
 | `run(path, resume=False)` | preview | 运行或恢复采集 |
 | `query(path)` | preview | 查询运行状态与统计 |
+
+`compile` 不会启动任务或检测组件是否已安装。默认 `capabilities=None` 不比对目标环境的能力；传入列表才比对，`[]` 表示没有可用能力。缺少必需能力时会返回计划并在 `conflicts` 中列出原因，而不是抛异常。配置文件本身读不出或不合法则另行报错。
+
+```python
+from omnicrawler import sdk
+
+# 假设目标环境没有额外能力；实际使用时传入已有能力，例如 ["browser"]。
+plan = sdk.compile(config_path, capabilities=[])
+if plan["conflicts"]:
+    print("计划不能运行：", "；".join(plan["conflicts"]))
+else:
+    print("计划未发现冲突：", plan["plan_hash"])
+```
 
 ## 数据契约
 
