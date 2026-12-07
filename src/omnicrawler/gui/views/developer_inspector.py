@@ -40,6 +40,12 @@ _PLUGIN_INSPECTOR_WARNED = False
 def _config_snapshot(config: CrawlConfig) -> dict[str, Any]:
     """把 GUI 的 CrawlConfig 归一为检视用的分节字典（含 passthrough 中的高级配置）。"""
     pt = config.passthrough
+    source = pt.get("source")
+    source = source if isinstance(source, dict) else {}
+    local_files = source.get("local_files")
+    entries = config.seed_urls
+    if not entries and config.source_kind == "file" and isinstance(local_files, list):
+        entries = local_files
     crawl = pt.get("crawl")
     crawl = crawl if isinstance(crawl, dict) else {}
     http = pt.get("http")
@@ -54,7 +60,7 @@ def _config_snapshot(config: CrawlConfig) -> dict[str, Any]:
     egress = egress if isinstance(egress, dict) else {}
     return {
         "project_name": config.project_name,
-        "source": {"kind": config.source_kind, "seeds": config.seed_urls},
+        "source": {"kind": config.source_kind, "entry_count": len(entries)},
         "crawl": {
             "strategy": crawl.get("strategy", ""),
             "max_pages": config.max_pages,
@@ -211,8 +217,7 @@ class DeveloperInspector(QWidget):
         rows.append([_("项目名"), c.project_name])
         source = self._section("source")
         rows.append([_("数据源类型"), str(source.get("kind", ""))])
-        seeds = source.get("seeds", []) or []
-        rows.append([_("入口数量"), str(len(seeds))])
+        rows.append([_("入口数量"), str(source.get("entry_count", 0))])
         crawl = self._section("crawl")
         rows.append([_("爬取策略"), str(crawl.get("strategy", ""))])
         rows.append([_("最大页数"), str(crawl.get("max_pages", ""))])
@@ -229,7 +234,7 @@ class DeveloperInspector(QWidget):
         extract = self._section("extract")
         rows.append([_("抽取模式"), str(extract.get("mode", ""))])
         outputs = self._section("outputs")
-        enabled = [k for k in ("jsonl", "csv", "xlsx") if bool(outputs.get(k, False))]
+        enabled = [name for name, selected in outputs.items() if selected]
         rows.append([_("导出格式"), self._truthy(enabled)])
         resources = self._section("resources")
         rows.append([_("资源档位"), str(resources.get("profile", ""))])

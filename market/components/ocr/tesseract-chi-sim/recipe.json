@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "name": "tesseract-chi-sim",
-  "version": "1.0.0",
-  "description": "Tesseract 中文简体语言包——字节从上游拉取，本仓只托管声明",
+  "version": "1.0.1",
+  "description": "Tesseract 简体中文语言数据，需要另有可运行的 OCR 引擎",
   "platforms": [
     "windows",
     "linux",
@@ -29,7 +29,7 @@
     "engine": "tesseract"
   },
   "provides": [
-    "ocr.tesseract"
+    "text.ocr-language-chi-sim"
   ],
   "kind": "data",
   "smoke": {

@@ -19,6 +19,7 @@ from omnicrawler.scheduling.change_detector import (
     ChangeDetector,
     ChangeEvent,
     MonitorRule,
+    compare_monitor_lines,
 )
 
 # ── MonitorRule ────────────────────────────────────────────────────────
@@ -287,6 +288,19 @@ class TestBuildDiffSummary:
         cd = ChangeDetector()
         summary = cd._build_diff_summary("line1\nline2\nold", "line1\nline2")
         assert "移除 1 行" in summary
+
+    def test_repeated_line_is_counted_when_one_occurrence_is_removed(self) -> None:
+        before = "heading\nitem\nitem\nfooter"
+        after = "heading\nitem\nfooter"
+        assert compare_monitor_lines(before, after) == ([("-", "item")], False)
+        assert "移除 1 行" in ChangeDetector()._build_diff_summary(before, after)
+
+    def test_original_line_order_is_preserved_and_large_inputs_are_marked(self) -> None:
+        assert compare_monitor_lines("header\nz\na", "header\ny\nb") == (
+            [("-", "z"), ("-", "a"), ("+", "y"), ("+", "b")], False,
+        )
+        baseline = "common\n" * 450
+        assert compare_monitor_lines(baseline + "previous", baseline + "new") == ([], True)
 
     def test_length_diff_increase(self) -> None:
         cd = ChangeDetector()
