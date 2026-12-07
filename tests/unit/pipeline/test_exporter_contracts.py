@@ -15,14 +15,13 @@ from omnicrawler.services.result_facets import load_quality_snapshot
 from omnicrawler.state import StateStore
 
 
-def _config(tmp_path: Path, **outputs: object) -> Path:
+def _config(tmp_path: Path, *, csv_enabled: bool = True) -> Path:
     path = tmp_path / "task.yaml"
-    flags = " ".join(f"{key}: {value}" for key, value in outputs.items())
     path.write_text(
         f"project: {{name: exp, workspace: {str(tmp_path / 'work').replace(chr(92), '/')}}}\n"
         "source: {kind: static_html, seeds: [https://example.org/]}\n"
         f"extract:\n  mode: html\n  fields:\n    title: {{selector: title}}\n    amount: {{selector: .amount}}\n"
-        f"outputs:\n  jsonl: true\n  csv: true\n  xlsx: false\n  {flags}\n",
+        f"outputs:\n  jsonl: true\n  csv: {str(csv_enabled).lower()}\n  xlsx: false\n",
         encoding="utf-8",
     )
     return path
@@ -60,7 +59,7 @@ def test_csv_columns_follow_field_order(tmp_path: Path) -> None:
 
 
 def test_responses_csv_respects_csv_switch(tmp_path: Path) -> None:
-    config_path = _config(tmp_path, csv=False)
+    config_path = _config(tmp_path, csv_enabled=False)
     config = load_config(config_path)
     config.workspace.mkdir(parents=True, exist_ok=True)
     with StateStore(config.workspace / "state.sqlite3") as state:
@@ -74,7 +73,7 @@ def test_responses_csv_respects_csv_switch(tmp_path: Path) -> None:
 
 def test_responses_csv_escapes_formula_injection(tmp_path: Path) -> None:
     """B06-001：responses.csv 的 content_type（远程可控）必须以 excel_safe 转义。"""
-    config_path = _config(tmp_path, csv=True)
+    config_path = _config(tmp_path)
     config = load_config(config_path)
     config.workspace.mkdir(parents=True, exist_ok=True)
     with StateStore(config.workspace / "state.sqlite3") as state:

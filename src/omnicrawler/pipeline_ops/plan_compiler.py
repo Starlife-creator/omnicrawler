@@ -153,6 +153,13 @@ def _diff(path: str, before: Any, after: Any, changes: list[dict[str, Any]]) -> 
         for key in sorted(set(before) | set(after)):
             _diff(f"{path}.{key}".lstrip("."), before.get(key), after.get(key), changes)
     elif before != after:
+        # A diff row stores the original key in its path, outside the value
+        # mapping where normal plan redaction would see it.
+        if _sensitive_plan_key(path):
+            before = "<redacted>" if before is not None else None
+            after = "<redacted>" if after is not None else None
+        else:
+            before, after = redact_plan_output((before, after))
         changes.append({"path": path, "before": before, "after": after})
 
 
@@ -169,6 +176,11 @@ _REDACT_TOKENS = (
     "api-key", "apikey-", "access_key", "access-key", "client_secret",
     "密码", "口令", "密钥", "令牌", "凭据", "授权",
 )
+
+
+def _sensitive_plan_key(key: object) -> bool:
+    name = str(key).casefold()
+    return any(token in name for token in _REDACT_TOKENS)
 
 
 def redact_plan_output(value: Any) -> Any:
@@ -206,7 +218,7 @@ def _redact_plan_value(value: Any) -> Any:
     """
     if isinstance(value, Mapping):
         return {
-            key: ("<redacted>" if any(token in str(key).casefold() for token in _REDACT_TOKENS) else _redact_plan_value(item))
+            key: ("<redacted>" if _sensitive_plan_key(key) else _redact_plan_value(item))
             for key, item in value.items()
         }
     if isinstance(value, list):
@@ -221,7 +233,7 @@ def _redact_plan_value(value: Any) -> Any:
 def _redact_for_hash(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {
-            key: ("<redacted>" if any(token in str(key).casefold() for token in _REDACT_TOKENS) else _redact_for_hash(item))
+            key: ("<redacted>" if _sensitive_plan_key(key) else _redact_for_hash(item))
             for key, item in value.items()
         }
     if isinstance(value, list):

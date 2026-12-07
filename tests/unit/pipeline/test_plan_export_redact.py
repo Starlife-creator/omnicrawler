@@ -54,7 +54,7 @@ def test_s224_plan_export_has_no_plaintext(tmp_path: Path) -> None:
 
 
 def test_s224_plan_export_diff_is_redacted(tmp_path: Path) -> None:
-    first = _task(tmp_path, "http: {headers: {Cookie: 'session=abc'}}\n")
+    first = _task(tmp_path)
     second = tmp_path / "task2.yaml"
     second.write_text(
         f"project: {{name: plan-test, workspace: '{tmp_path / 'ws2'}'}}\n"
@@ -63,7 +63,10 @@ def test_s224_plan_export_diff_is_redacted(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     output = tmp_path / "diff.json"
-    execute(str(second), compare=str(first), output=str(output))
+    result = execute(str(second), compare=str(first), output=str(output))
+    cookie_changes = [change for change in result["changes"] if change["path"].endswith(".Cookie")]
+    assert cookie_changes
+    assert all({change["before"], change["after"]} == {"<redacted>", None} for change in cookie_changes)
     raw = output.read_text(encoding="utf-8")
     assert "session=abc" not in raw
 
