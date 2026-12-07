@@ -28,6 +28,7 @@ class _EditorWindow(QWidget):
     _sync_workspace_to_editor = MainWindow._sync_workspace_to_editor
     _on_editor_sync_to_form = MainWindow._on_editor_sync_to_form
     _on_draft_found = MainWindow._on_draft_found
+    _refresh_canvas = MainWindow._refresh_canvas
 
     def __init__(self, project_root):
         super().__init__()
@@ -36,7 +37,8 @@ class _EditorWindow(QWidget):
         self._config_path = None
         self._config_label = QLabel(self)
         self._config_history = SimpleNamespace(snapshot=lambda *args, **kwargs: None)
-        self._settings = SimpleNamespace(add_recent_file=lambda *args: None)
+        self._settings = SimpleNamespace(add_recent_file=lambda *args: None, ui_mode="simple")
+        self._theme_manager = SimpleNamespace(apply_ui_mode=lambda *args: None)
         self._autosave = AutosaveManager(project_root, self)
         self._autosave._timer.setInterval(20)
         # The fixture borrows editor slots without constructing the Results page.
@@ -62,9 +64,6 @@ class _EditorWindow(QWidget):
 
     def _install_plugin_ui(self, **kwargs):
         pass
-
-    def _refresh_canvas(self):
-        self._task_canvas.load_config(self._config)
 
 
 @pytest.fixture
@@ -233,3 +232,143 @@ def test_reopening_current_file_keeps_edits_saved_during_confirmation(
     saved = config_serializer.load_yaml(task_file)
     assert saved.project_name == edited.project_name
     assert saved.task_description == "A separate follow-up edit"
+
+
+@pytest.fixture
+def library_task(window, tmp_path, monkeypatch):
+    """Real local YAML discovery, parameter form and editor, with scripted modal choices."""
+    from omnicrawler.gui.core.template_loader import TemplateLoader
+    from omnicrawler.gui.template_library_dialog import TemplateLibraryDialog
+    from omnicrawler.gui.views.template_parameters import TemplateParametersDialog
+
+    user_dir = tmp_path / "templates"
+    user_dir.mkdir()
+    (user_dir / "library.yaml").write_text(
+        "template:\n  id: local/library\n  name: Library lookup\n  placeholders:\n"
+        "    limit: {label: Row limit, type: integer, default: 10}\n"
+        "project: {name: Author task}\nsource: {kind: rest, seeds: ['https://example.invalid/books']}\n"
+        "crawl: {max_pages: '{{limit}}'}\n",
+        encoding="utf-8",
+    )
+    window._template_loader = TemplateLoader(tmp_path / "builtin", user_dir)
+
+    def select(dialog):
+        dialog._accept_selected()
+        return dialog.result()
+
+    def enter_limit(dialog):
+        dialog.inputs["limit"].setText("7")
+        dialog._validate()
+        return dialog.result()
+
+    monkeypatch.setattr(TemplateLibraryDialog, "exec", select)
+    monkeypatch.setattr(TemplateParametersDialog, "exec", enter_limit)
+
+    current = tmp_path / "my-task.yaml"
+    original = CrawlConfig(project_name="Original", workspace="work/books",
+                           seed_urls=["https://example.invalid/my-books"], max_pages=3)
+    config_serializer.save_yaml(original, current)
+    window._config_delegate.activate_document(original, current)
+    window._config_label.setText(current.name)
+    window._refresh_canvas()
+    return current
+
+
+def _type_yaml(window, text):
+    window._yaml_editor._editor.selectAll()
+    window._yaml_editor._editor.insertPlainText(text)
+    assert window._yaml_editor.has_pending_edit()
+
+
+def test_template_apply_uses_latest_yaml_and_saves_the_same_document(window, library_task, monkeypatch):
+    before = library_task.read_bytes()
+    window._config.task_description = "Existing crash draft"
+    window._config_delegate.schedule_draft()
+    active_draft = _wait_for_draft(window, description="Existing crash draft")
+    edit = deepcopy(window._config)
+    edit.project_name = "Edited before preview"
+    _type_yaml(window, config_serializer.to_yaml(edit))
+    previews = []
+
+    def apply(box):
+        previews.append(box.detailedText())
+        return QMessageBox.StandardButton.Apply
+
+    monkeypatch.setattr(QMessageBox, "exec", apply)
+    window._config_delegate.show_template_library()
+
+    assert len(previews) == 1 and "crawl.max_pages" in previews[0]
+    for model in (window._config, window._yaml_editor.get_config(), window._task_canvas.get_config()):
+        assert model.project_name == edit.project_name
+        assert model.max_pages == 7 and model.source_kind == "rest"
+        assert (model.task_id, model.workspace, model.seed_urls) == (edit.task_id, edit.workspace, edit.seed_urls)
+    assert not window._yaml_editor.has_pending_edit()
+    assert window._config_path == library_task and window._config_label.text() == library_task.name
+    assert window._config_delegate.has_unsaved_changes()
+    assert library_task.read_bytes() == before
+    assert _wait_for_draft(window, project_name=edit.project_name) == active_draft
+    assert config_serializer.load_yaml(active_draft).max_pages == 7
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: pytest.fail("unexpected Save As"))
+    assert window._config_delegate.save_config()
+    saved = config_serializer.load_yaml(library_task)
+    assert (saved.project_name, saved.max_pages, saved.task_id) == (edit.project_name, 7, edit.task_id)
+    assert not active_draft.exists() and not window._config_delegate.has_unsaved_changes()
+
+
+@pytest.mark.parametrize("action", ["invalid", "cancel", "new-yaml", "new-canvas", "switched-file"])
+def test_template_preview_does_not_replace_unapproved_edits(window, library_task, monkeypatch, action):
+    before = library_task.read_bytes()
+    edit = deepcopy(window._config)
+    edit.project_name = "Keep my edits"
+    raw = "project: [unfinished" if action == "invalid" else config_serializer.to_yaml(edit)
+    if action in {"invalid", "cancel"}:
+        _type_yaml(window, raw)
+    other = library_task.with_name("other.yaml")
+    warnings, previews = [], []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, message: warnings.append(message))
+
+    def decide(box):
+        previews.append(box.detailedText())
+        if action == "cancel":
+            return QMessageBox.StandardButton.Cancel
+        if action == "new-yaml":
+            _type_yaml(window, raw)
+        elif action == "new-canvas":
+            window._task_canvas._desc_edit.setText("Newer canvas edit")
+        elif action == "switched-file":
+            window._config_delegate.activate_document(deepcopy(window._config), other)
+        return QMessageBox.StandardButton.Apply
+
+    monkeypatch.setattr(QMessageBox, "exec", decide)
+    window._config_delegate.show_template_library()
+
+    assert len(previews) == (0 if action == "invalid" else 1)
+    assert bool(warnings) is (action != "cancel")
+    assert window._config_path == (other if action == "switched-file" else library_task)
+    assert library_task.read_bytes() == before and not other.exists()
+    assert window._config.max_pages == 3 and window._config.source_kind != "rest"
+    if action == "new-canvas":
+        assert window._config.task_description == "Newer canvas edit"
+    if action in {"invalid", "new-yaml"}:
+        assert window._yaml_editor.has_pending_edit()
+        assert window._yaml_editor._editor.toPlainText() == raw
+    if action == "cancel":
+        assert window._yaml_editor.flush_pending_edit()
+        assert window._config.project_name == edit.project_name
+
+
+def test_reapplying_unchanged_template_keeps_existing_trial(window, library_task, monkeypatch):
+    from omnicrawler.gui.i18n import _
+
+    messages = []
+    monkeypatch.setattr(ToastManager, "instance", lambda: SimpleNamespace(success=messages.append, info=messages.append))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.Apply)
+    window._config_delegate.show_template_library()
+    window._task_canvas.set_trial_result(True, "offline fixture")
+    assert window._task_canvas.trial_matches_fields()
+
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: pytest.fail("nothing new to apply"))
+    window._config_delegate.show_template_library()
+    assert window._config_path == library_task and window._task_canvas.trial_matches_fields()
+    assert messages[-1] == _("没有需要修改的配置")

@@ -75,11 +75,11 @@ class ConfigManager(_BaseDelegate):
             or self._model_has_unsaved_changes()
         )
 
-    def _flush_editor(self) -> bool:
+    def _flush_editor(self, *, title: str | None = None) -> bool:
         mw = self._mw
         editor = getattr(mw, "_yaml_editor", None)
         if editor is not None and not editor.flush_pending_edit():
-            QMessageBox.warning(mw, _("无法保存"), _("请先修正 YAML 编辑器中的错误。"))
+            QMessageBox.warning(mw, title or _("无法保存"), _("请先修正 YAML 编辑器中的错误。"))
             return False
         return True
 
@@ -440,12 +440,18 @@ class ConfigManager(_BaseDelegate):
             from ...templates.template_catalog import TemplateCatalog
             from ..views.template_parameters import TemplateParametersDialog
 
-            recipe = yaml.safe_load(template.filepath.read_text(encoding="utf-8")) or {}
-            current = yaml.safe_load(to_yaml(mw._config)) or {}
+            if not self._flush_editor(title=_("未应用模板")):
+                return
+            # Parameter and preview dialogs run nested event loops. Bind the edit to
+            # the reviewed document and revision, not whichever model is open later.
+            base_path = mw._config_path
+            revision = self._document_snapshot(mw._config)
+            current = yaml.safe_load(revision[1]) or {}
             catalog = TemplateCatalog(template.filepath.parent)
             record = next((item for item in catalog.discover() if item.path == template.filepath.resolve()), None)
             if record is None:
                 raise ValueError(_("所选模板记录不可用"))
+            recipe = dict(record.config)
             if record.metadata.placeholders:
                 initial: dict[str, Any] = {}
                 seeds = current.get("source", {}).get("seeds", [])
@@ -458,6 +464,10 @@ class ConfigManager(_BaseDelegate):
                     return
                 recipe = catalog.render(record, parameters.values(), strict=True)
             application = apply_template(current, recipe, preserve_choices=True)
+            if not application.changes:
+                ToastManager.instance().info(_("没有需要修改的配置"))
+                return
+            candidate = from_yaml(yaml.safe_dump(application.after, allow_unicode=True, sort_keys=False))
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(mw, _("模板不可用"), str(exc))
             return
@@ -471,13 +481,26 @@ class ConfigManager(_BaseDelegate):
         box.setAccessibleName(_("组合模板确认"))
         box.setText(_("将模板能力组合到当前任务，不覆盖名称、入口网址、主题、已有字段和输出选择。"))
         box.setInformativeText(template.why or template.description)
-        box.setDetailedText(preview or _("没有需要修改的配置"))
+        box.setDetailedText(preview)
         box.setStandardButtons(QMessageBox.StandardButton.Apply | QMessageBox.StandardButton.Cancel)
         if box.exec() != QMessageBox.StandardButton.Apply:
             return
-        mw._config = from_yaml(yaml.safe_dump(application.after, allow_unicode=True, sort_keys=False))
-        mw._config_path = None
-        mw._config_label.setText(_("组合模板: ") + template.display_name)
+        try:
+            still_current = (
+                mw._config_path == base_path and not mw._yaml_editor.has_pending_edit()
+                and self._document_snapshot(mw._config) == revision
+            )
+        except (TypeError, ValueError):
+            still_current = False
+        if not still_current:
+            QMessageBox.warning(mw, _("未应用模板"), _("任务已更改，请重新打开模板库查看最新预览。"))
+            return
+        # Composition is an edit to this document, not Save As or a new task.
+        # Keep the current file, clean baseline and recovery session until Save.
+        mw._config = candidate
+        mw._yaml_editor.set_config(candidate)
+        if base_path is None:
+            mw._config_label.setText(_("组合模板: ") + template.display_name)
         mw._refresh_canvas()
         if mw._config.has_placeholders():
             QMessageBox.warning(
