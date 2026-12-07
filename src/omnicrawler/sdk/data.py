@@ -7,6 +7,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
+from stat import S_ISREG
 from typing import Any
 
 
@@ -113,19 +114,21 @@ class DatasetReader:
                 yield from csv.DictReader(handle)
 
     def iter_artifacts(self) -> Iterator[ArtifactInfo]:
-        """Lazily yield artifacts, sorted by (kind, path).
+        """Yield a live inventory sorted by (kind, path), one kind at a time.
 
-        A-P3-11：先惰性收集路径（元数据），再逐文件 ``stat`` 产出；不一次性把全量
-        工件元组堆进内存。需要 tuple 契约的旧调用方继续用 :meth:`artifacts`。
+        Paths for the current kind are collected for sorting. Files that
+        disappear or cease to be regular files before their turn are skipped.
         """
-        collected: list[tuple[str, Path, str]] = []
         for directory, kind in (("artifacts", "attachment"), ("raw", "evidence"), ("output", "output")):
             root = self.workspace / directory
-            if root.is_dir():
-                collected.extend((kind, path, directory) for path in root.rglob("*") if path.is_file())
-        collected.sort(key=lambda entry: (entry[0], str(entry[1])))
-        for kind, path, _directory in collected:
-            yield ArtifactInfo(path.name, str(path), path.stat().st_size, kind)
+            paths = (path for path in root.rglob("*") if path.is_file())
+            for path in sorted(paths, key=str):
+                try:
+                    info = path.stat()
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                if S_ISREG(info.st_mode):
+                    yield ArtifactInfo(path.name, str(path), info.st_size, kind)
 
     def artifacts(self) -> tuple[ArtifactInfo, ...]:
         """Return all downloaded artifacts, sorted by (kind, path).

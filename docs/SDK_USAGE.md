@@ -123,7 +123,7 @@ for rec in records:
     print(rec)
 
 # 查询附件清单
-attachments = (artifact for artifact in reader.artifacts() if artifact.kind == "attachment")
+attachments = (artifact for artifact in reader.iter_artifacts() if artifact.kind == "attachment")
 for att in attachments:
     print(f"  附件: {att.path} ({att.size_bytes} bytes)")
 ```
@@ -131,6 +131,8 @@ for att in attachments:
 `records()` 读取最近一次已完成导出的记录：以 `output/summary.json` 的 `files` 为准，本次同时交付 JSONL 和 CSV 时优先 JSONL。切换为只导出 CSV 后，即使目录还留着上次的 JSONL，也只读本次 CSV。JSONL 保留嵌套的 `data`；CSV 返回展平的字符串列。
 
 两种格式都未交付时返回空迭代器，不代表其他格式里没有记录。没有摘要的旧目录仍按文件名识别；摘要损坏或已声明的记录文件全都缺失则报错，不拿旧文件顶替。请等导出结束再读，读取过程不是并发导出的快照。
+
+`iter_artifacts()` 列出工作区里现有的文件，而不是某次运行的交付清单。它按附件（`artifacts/`）、证据（`raw/`）、输出（`output/`）依次扫描，每类按路径排序。只取前几个附件时，不必先扫描证据和输出目录。文件在轮到它前消失或变成目录会被跳过，其余文件照常返回。这不是文件系统快照；需要一次取得元组时仍可用 `artifacts()`。
 
 ## 稳定性保证
 
