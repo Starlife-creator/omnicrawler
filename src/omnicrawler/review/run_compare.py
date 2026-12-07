@@ -23,13 +23,14 @@ def compare_runs(
         raise ValueError("不能比较不同任务的运行")
     before_settings = (state.checkpoint(before_run, "setup", "setup") or {}).get("payload", {}).get("semantic_settings", {})
     after_settings = (state.checkpoint(after_run, "setup", "setup") or {}).get("payload", {}).get("semantic_settings", {})
-    before = _records(state, before_run, tuple(before_settings.get("identity_fields", [])))
-    after = _records(state, after_run, tuple(after_settings.get("identity_fields", [])))
+    before = _records(state, before_run, before_settings, _has_unobserved_responses(state, before_run))
+    after_missing = _has_unobserved_responses(state, after_run)
+    after = _records(state, after_run, after_settings, after_missing)
     ignored = set(after_settings["ignored_fields"]) if "ignored_fields" in after_settings else None
     keys = sorted(set(before) | set(after))
     run_rows = state.rows("SELECT run_id, status, summary_json FROM runs WHERE run_id IN (?,?)", (before_run, after_run))
     statuses = {row["run_id"]: row["status"] for row in run_rows}
-    reasons = _deletion_reasons(state, before_run, after_run, run_rows, provisional_collection_status)
+    reasons = _deletion_reasons(state, before_run, after_run, run_rows, provisional_collection_status, after_missing)
     identity_changed = before_settings.get("identity_fields", []) != after_settings.get("identity_fields", [])
     if identity_changed:
         reasons.append("identity_contract_changed")
@@ -71,8 +72,21 @@ def compare_runs(
     }
 
 
-def _records(state: StateStore, run_id: str, identity_fields: tuple[str, ...] = ()) -> dict[str, dict[str, Any]]:
+def _has_unobserved_responses(state: StateStore, run_id: str) -> bool:
+    return bool(state.rows(
+        "SELECT 1 FROM responses r WHERE r.run_id=? AND NOT EXISTS "
+        "(SELECT 1 FROM stage_checkpoints c WHERE c.run_id=r.run_id "
+        "AND c.stage='record_observation' AND c.status='succeeded' AND c.idempotency_key=r.request_fingerprint) LIMIT 1",
+        (run_id,),
+    ))
+
+
+def _records(
+    state: StateStore, run_id: str, settings: dict[str, Any], missing_observations: bool,
+) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
+    identity_fields = tuple(settings.get("identity_fields", ()))
+    ignored = set(settings["ignored_fields"]) if "ignored_fields" in settings else None
 
     def collect(record: dict[str, Any]) -> None:
         data = record["data"]
@@ -80,25 +94,38 @@ def _records(state: StateStore, run_id: str, identity_fields: tuple[str, ...] = 
         identity = record_identity(data, source, identity_fields=identity_fields)
         key = json.dumps(["" if identity_fields else source, record["record_type"], identity], ensure_ascii=False)
         previous = result.get(key)
-        if previous is not None and semantic_hash(previous) != semantic_hash(data):
+        if previous is not None and (
+            semantic_hash(previous, ignored_fields=ignored) != semantic_hash(data, ignored_fields=ignored)
+        ):
             raise ValueError("同轮业务身份存在冲突值；请复核，不能静默覆盖")
         result[key] = data
 
-    observations = state.rows(
-        "SELECT source_url, record_type, data_json FROM entity_observations WHERE run_id=? ORDER BY id", (run_id,),
-    )
-    if observations:
-        for row in observations:
-            collect({**row, "data": json.loads(row["data_json"])})
-        return result
+    # Reused pages keep their request snapshot, but do not create entity rows
+    # when notifications are off. Even one changed page would otherwise mask
+    # every unchanged page in the same run.
     snapshots = state.rows(
         "SELECT payload_json FROM stage_checkpoints "
-        "WHERE run_id=? AND stage='record_observation' ORDER BY updated_at, rowid", (run_id,),
+        "WHERE run_id=? AND stage='record_observation' AND status='succeeded' ORDER BY updated_at, rowid", (run_id,),
     )
     if snapshots:
         for snapshot in snapshots:
-            for record in json.loads(snapshot["payload_json"])["records"]:
+            payload = json.loads(snapshot["payload_json"])
+            records = payload.get("records") if isinstance(payload, dict) else None
+            if not isinstance(records, list):
+                raise ValueError("运行观测快照缺少有效的记录列表，不能可靠比较")
+            for record in records:
                 collect(record)
+        if not missing_observations:
+            return result  # An explicitly observed empty page is authoritative too.
+
+    # Keep positive entity evidence in legacy or partially checkpointed runs.
+    # Missing request coverage still prevents a confirmed removal below.
+    observations = state.rows(
+        "SELECT source_url, record_type, data_json FROM entity_observations WHERE run_id=? ORDER BY id", (run_id,),
+    )
+    for row in observations:
+        collect({**row, "data": json.loads(row["data_json"])})
+    if observations or snapshots:
         return result
     rows = state.rows(
         "SELECT source_url, record_type, data_json FROM records WHERE run_id=? ORDER BY record_id", (run_id,),
@@ -110,7 +137,7 @@ def _records(state: StateStore, run_id: str, identity_fields: tuple[str, ...] = 
 
 def _deletion_reasons(
     state: StateStore, before_run: str, after_run: str, runs: list[dict[str, Any]],
-    provisional_collection_status: str | None,
+    provisional_collection_status: str | None, missing_observations: bool,
 ) -> list[str]:
     after = next((row for row in runs if row["run_id"] == after_run), {})
     reasons: list[str] = []
@@ -140,25 +167,20 @@ def _deletion_reasons(
     if after_setup.get("resume"):
         reasons.append("partial_resume")
     if after_setup and not after_setup.get("revisit_completed") and state.rows(
-        "SELECT 1 FROM stage_checkpoints b WHERE b.run_id=? AND b.stage='record_observation' "
+        "SELECT 1 FROM stage_checkpoints b WHERE b.run_id=? AND b.stage='record_observation' AND b.status='succeeded' "
         "AND NOT EXISTS (SELECT 1 FROM stage_checkpoints a WHERE a.run_id=? "
-        "AND a.stage=b.stage AND a.idempotency_key=b.idempotency_key) LIMIT 1",
+        "AND a.stage=b.stage AND a.status='succeeded' AND a.idempotency_key=b.idempotency_key) LIMIT 1",
         (before_run, after_run),
     ):
         reasons.append("previous_pages_not_revisited")
-    missing = state.rows(
-        "SELECT 1 FROM responses r WHERE r.run_id=? AND NOT EXISTS "
-        "(SELECT 1 FROM stage_checkpoints c WHERE c.run_id=r.run_id "
-        "AND c.stage='record_observation' AND c.idempotency_key=r.request_fingerprint) LIMIT 1",
-        (after_run,),
-    )
-    if missing:
+    if missing_observations:
         reasons.append("observations_unverified")
     if state.rows("SELECT 1 FROM responses WHERE run_id=? AND status_code=304 LIMIT 1", (after_run,)):
         # No response body means discovery coverage cannot be inferred from success alone.
         reasons.append("conditional_response_coverage_unverified")
     if after_setup and not state.rows(
-        "SELECT 1 FROM stage_checkpoints WHERE run_id=? AND stage='record_observation' LIMIT 1", (after_run,),
+        "SELECT 1 FROM stage_checkpoints WHERE run_id=? AND stage='record_observation' AND status='succeeded' LIMIT 1",
+        (after_run,),
     ):
         reasons.append("no_observations")
     return reasons

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from omnicrawler.core.models import CrawlRequest, ExtractedRecord
+from omnicrawler.core.models import CrawlRequest, ExtractedRecord, FetchResult
 from omnicrawler.review.run_compare import compare_runs
 from omnicrawler.state import StateStore
 
@@ -86,3 +86,77 @@ def test_runs_of_different_tasks_rejected(tmp_path: Path) -> None:
         state.finish_run(second, "succeeded", {})
         with pytest.raises(ValueError, match="不同任务"):
             compare_runs(state, first, second)
+
+
+def test_partial_snapshots_keep_positive_entity_evidence_without_confirming_loss(tmp_path: Path) -> None:
+    other = CrawlRequest("https://example.org/other")
+    second_record = ExtractedRecord(other.url, "item", {"id": 2, "title": "two"})
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        before = _run(state, [_record(1, "one"), _record(3, "missing")])
+        state.save_records(before, other, [second_record])
+        state.finish_run(before, "succeeded", {})
+        after = state.start_run("compare", "config.yaml")
+        # One fully observed request has no fresh entity rows. A second request
+        # has a known entity, but no completed request checkpoint.
+        first = FetchResult(_REQUEST, _URL, 200, {}, b"first", 0)
+        second = FetchResult(other, other.url, 200, {}, b"second", 0)
+        state.save_response(after, first, None)
+        state.save_response(after, second, None)
+        state.save_record_observation(after, first, [_record(1, "one")])
+        state.track_semantic_changes(after, [second_record])
+        state.finish_run(after, "succeeded", {})
+
+        report = compare_runs(state, before, after)
+
+    assert "observations_unverified" in report["deletion_confirmation_reasons"]
+    assert [(change["change_type"], change["before"]["id"]) for change in report["changes"]] == [
+        ("possibly_removed", 3),
+    ]
+
+
+def test_snapshot_identity_uses_declared_noise_but_rejects_conflicting_values(tmp_path: Path) -> None:
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run = state.start_run("compare", "config.yaml")
+        state.save_checkpoint(run, "setup", "setup", {
+            "semantic_settings": {"identity_fields": ["id"], "ignored_fields": ["page_label"]},
+        })
+        response = FetchResult(_REQUEST, _URL, 200, {}, b"duplicate listing", 0)
+        state.save_response(run, response, None)
+        records = [ExtractedRecord(_URL, "item", {"id": 1, "price": 10, "page_label": label}) for label in ("A", "B")]
+        state.track_semantic_changes(run, records, identity_fields=("id",), ignored_fields={"page_label"})
+        state.save_record_observation(run, response, records)
+        state.finish_run(run, "succeeded", {})
+        assert not compare_runs(state, run, run)["changes"]
+
+        records[1].data["price"] = 12
+        state.save_record_observation(run, response, records)
+        with pytest.raises(ValueError, match="冲突"):
+            compare_runs(state, run, run)
+
+
+def test_malformed_record_list_is_not_treated_as_an_observed_empty_page(tmp_path: Path) -> None:
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        before = _run(state, [_record(1, "A")])
+        state.finish_run(before, "succeeded", {})
+        after = state.start_run("compare", "config.yaml")
+        state.save_response(after, FetchResult(_REQUEST, _URL, 200, {}, b"revisit", 0), None)
+        state.save_checkpoint(after, "record_observation", _REQUEST.fingerprint, {"records": {}})
+        state.finish_run(after, "succeeded", {})
+
+        with pytest.raises(ValueError, match="观测快照"):
+            compare_runs(state, before, after)
+
+
+@pytest.mark.parametrize("status", ["running", "failed"])
+def test_unfinished_snapshot_is_not_evidence_of_an_empty_page(tmp_path: Path, status: str) -> None:
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        before = _run(state, [_record(1, "A")])
+        state.finish_run(before, "succeeded", {})
+        after = state.start_run("compare", "config.yaml")
+        state.save_response(after, FetchResult(_REQUEST, _URL, 200, {}, b"revisit", 0), None)
+        state.save_checkpoint(after, "record_observation", _REQUEST.fingerprint, {"records": []}, status=status)
+        state.finish_run(after, "succeeded", {})
+        report = compare_runs(state, before, after)
+
+    assert report["removed"] == 0 and report["possibly_removed"] == 1
+    assert "observations_unverified" in report["deletion_confirmation_reasons"]
