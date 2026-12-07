@@ -99,6 +99,12 @@ omnicrawler serve -c configs/project.yaml --host 127.0.0.1 --port 8765
 
 取消本身是**正常终态**，不表示任务白做：恢复中心会把仍待处理的任务识别为「可继续」
 （`recovery` 的 `continue` 动作），而不是把用户引向别的操作。
+
+`recovery continue` 只准备已空闲工作区的断点，不解除暂停、撤销停止或启动采集。
+若任务或登录窗口仍占用工作区，命令会拒绝且不改队列。要继续**尚未退出的暂停任务**，
+使用 `omnicrawler control resume -c <配置>`；要从中断或取消后继续，等待原任务退出，
+再运行 `omnicrawler resume -c <配置>`。
+
 ### 定位一次失败
 
 1. `runs.status` 与 `output/pipeline_summary.json`：本轮终态与错误计数；

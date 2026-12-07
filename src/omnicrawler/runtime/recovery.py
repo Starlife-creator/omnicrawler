@@ -20,7 +20,6 @@ from ..fetching.session_bridge import select_bridgeable_cookies
 from ..fetching.session_lease import session_lease
 from ..fetching.session_state import context_key_for_request, require_session_state_path
 from ..state import StateStore
-from .run_control import RunControl
 
 
 class RecoveryCenter:
@@ -118,7 +117,7 @@ class RecoveryCenter:
                     "run_ids": [str(row["run_id"]) for row in incomplete_runs[:20]],
                 },
                 "effect": (
-                    "将中断中的运行标记为可恢复、把处理中请求安全退回待处理；"
+                    "仅限工作区空闲时：将中断中的运行标记为可恢复、把处理中请求安全退回待处理；"
                     "若仍有待处理请求，可用 resume 继续。"
                     "已完成记录、原始档案和导出不会被删除。"
                 ),
@@ -158,11 +157,13 @@ class RecoveryCenter:
         return "inspect_logs"
 
     def continue_incomplete(self) -> dict[str, Any]:
-        self.config.workspace.mkdir(parents=True, exist_ok=True)
-        RunControl(self.config.workspace).resume()
         if not self.database.is_file():
             return {"recovered_runs": [], "message": "没有可恢复的运行；可直接启动新任务。"}
-        with StateStore(self.database) as state:
+        # A persisted running/paused row is not evidence of a crash. Take the
+        # pipeline's own process lease before opening the DB or requeuing work.
+        # Actual resume starts a new run and resets its controls; preparing a
+        # queue must never clear a user's pause/stop request.
+        with session_lease(self.config.workspace), StateStore(self.database) as state:
             recovered = state.recover_incomplete_runs()
         return {"recovered_runs": recovered, "next_command": f"omnicrawler resume -c {self.config.path}"}
 

@@ -10,6 +10,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+class FileLockBusyError(TimeoutError):
+    """A local ownership conflict, not an upstream network timeout."""
+
+    reason = "resource_busy"
+
+
 def _diagnose_open_failure(path: Path, exc: OSError) -> OSError:
     """把「打不开锁文件」升级成**能照着做**的提示。
 
@@ -82,7 +88,7 @@ def file_lock(path: Path, *, timeout: float = 10.0, busy_message: str = "资源�
                 break
             except OSError as exc:
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(busy_message) from exc
+                    raise FileLockBusyError(busy_message) from exc
                 time.sleep(0.05)
         try:
             yield
