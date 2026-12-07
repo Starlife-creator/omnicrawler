@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -20,18 +19,55 @@ PSUTIL_UNAVAILABLE_REASON = (
 )
 _BATTERY_UNAVAILABLE_REASON = "无法读取电源或电量信息，无法确认所选的电源条件"
 _INVALID_MINIMUM_REASON = "最低电量须为 0 到 100 之间的百分比"
+_CONDITION_KEYS = frozenset({"allowed_hours", "minimum_battery_percent", "require_ac", "require_network"})
+_INVALID_HOURS_REASON = "允许运行时段（allowed_hours）须是 0 到 23 的 UTC 整点列表"
 
 
-def evaluate_conditions(conditions: dict[str, Any]) -> tuple[bool, str]:
-    if not conditions:
-        return True, ""
-    # S2.5.44：allowed_hours 与 next_run_at 统一 UTC 基准（调度时间戳为 UTC epoch）
-    hour = datetime.now(UTC).hour
-    allowed_hours = conditions.get("allowed_hours")
-    if isinstance(allowed_hours, list) and allowed_hours:
-        hours = {int(value) % 24 for value in allowed_hours}
+def _evaluate_hours(raw: object) -> tuple[bool, str]:
+    if not isinstance(raw, list):
+        return False, _INVALID_HOURS_REASON
+    hours: set[int] = set()
+    for value in raw:
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            return False, _INVALID_HOURS_REASON
+        try:
+            hour = int(value)  # Keep decimal string hours from older schedules.
+        except ValueError:
+            return False, _INVALID_HOURS_REASON
+        if not 0 <= hour < 24:
+            return False, _INVALID_HOURS_REASON
+        hours.add(hour)
+    if hours:
+        hour = datetime.now(UTC).hour
         if hour not in hours:
             return False, f"当前小时 {hour}（UTC）不在允许运行时段"
+    return True, ""
+
+
+def _loopback(name: str, flags: str) -> bool:
+    # psutil reports comma-separated flags on Unix but none on Windows.
+    label = name.casefold()
+    return (
+        "loopback" in flags.split(",")
+        or label in {"lo", "lo0", "loopback"}
+        or (label.startswith("loopback pseudo-interface ") and label.rsplit(" ", 1)[-1].isdecimal())
+    )
+
+
+def evaluate_conditions(conditions: object) -> tuple[bool, str]:
+    if not isinstance(conditions, dict):
+        return False, "运行条件无法读取：需要 JSON 对象，请检查定时计划"
+    if not conditions:
+        return True, ""
+    if conditions.keys() - _CONDITION_KEYS:
+        return False, "当前版本无法识别全部运行条件，请检查定时计划"
+    for key in ("require_ac", "require_network"):
+        flag = conditions.get(key, False)
+        if not isinstance(flag, int) or flag not in (0, 1):
+            return False, f"运行条件 {key} 须为布尔值"
+    allowed, reason = _evaluate_hours(conditions.get("allowed_hours", []))
+    if not allowed:
+        return False, reason
 
     raw_minimum = conditions.get("minimum_battery_percent")
     try:
@@ -71,10 +107,14 @@ def evaluate_conditions(conditions: dict[str, Any]) -> tuple[bool, str]:
                 if percent < minimum:
                     return False, f"电量 {percent:.0f}% 低于 {minimum:.0f}%"
         if network_condition:
-            active = any(
-                name.casefold() not in {"loopback", "lo"} and stats.isup
-                for name, stats in psutil.net_if_stats().items()
-            )
+            try:
+                active = any(
+                    stats.isup and not _loopback(name, getattr(stats, "flags", ""))
+                    for name, stats in psutil.net_if_stats().items()
+                )
+            except Exception as exc:  # Interface inspection can be unavailable or denied by the OS.
+                logger.warning("无法读取网络接口状态：%s", type(exc).__name__)
+                return False, "无法读取网络接口状态，无法确认所选的网络条件"
             if not active:
                 return False, "没有检测到可用网络接口"
     return True, ""

@@ -272,8 +272,16 @@ class ScheduleStore:
         if not renew():
             return lost
         config_path = Path(schedule["config_path"])
-        conditions = safe_json_loads(schedule.get("conditions_json") or "{}", default={})
-        allowed, reason = evaluate_conditions(conditions if isinstance(conditions, dict) else {})
+        try:
+            # The schema already supplies {} for a genuinely unconstrained job.
+            # An unreadable value must not grant the same permission to launch.
+            conditions = safe_json_loads(schedule.get("conditions_json"))
+            allowed, reason = evaluate_conditions(conditions)
+        except Exception as exc:
+            # Keep an unexpected decoder / OS probe failure local to this job;
+            # storage or lease failures outside this boundary still propagate.
+            _logger.warning("调度 %s 无法检查运行条件：%s", schedule_id, type(exc).__name__)
+            allowed, reason = False, "无法检查运行条件，本次任务未启动"
         # The condition checks can block. Revalidate immediately before any
         # deferred update or executor launch; finish alone is too late.
         if not renew():
