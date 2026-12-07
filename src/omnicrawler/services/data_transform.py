@@ -222,6 +222,19 @@ def _merge_unique(left: tuple[Any, ...], right: tuple[Any, ...]) -> tuple[Any, .
     return tuple(merged)
 
 
+def _require_new_output_columns(records: list[dict[str, Any]], columns: tuple[str, ...]) -> None:
+    # 稀疏表可能在末行才出现同名列。写入任何行（包括就地修改）前检查全部输入记录。
+    if not columns:
+        return
+    for ordinal, record in enumerate(records, 1):
+        for name in columns:
+            if name in record:
+                raise ValueError(
+                    f"transform: 第 {ordinal} 条已读记录已有列 {name!r}，不能覆盖原列。"
+                    "请在 --map 等号左侧指定不同的目标列名。"
+                )
+
+
 def transform_records(
     records: list[dict[str, Any]],
     specs: list[MapSpec],
@@ -241,7 +254,8 @@ def transform_records(
     （既有测试就用 ``_ , stats = transform_records(records, ...)`` 之后直接读
     ``records[0]``）与它是一致的，但**文档必须说清**。
 
-    若需要保留原始记录，调用方自己先 ``copy.deepcopy``。
+    若输入本身已有任一目标列，则在修改任何记录前报错（不受单值 on_error 策略影响）。
+    若需要在成功时也保留原始记录，调用方自己先 ``copy.deepcopy``。
 
     Returns:
         (与入参同一列表, 统计)。默认求值失败单元格写 None 并计入 eval_failures；
@@ -254,6 +268,7 @@ def transform_records(
     if batch_size <= 0:
         raise ValueError("transform: --batch-size 必须大于 0")
     columns_added = tuple(spec.output_column for spec in specs)
+    _require_new_output_columns(records, columns_added)
     source_columns = {spec.output_column: _referenced_columns(spec.expression) for spec in specs}
     effective_by_column: dict[str, int] = {spec.output_column: 0 for spec in specs}
     failures = 0

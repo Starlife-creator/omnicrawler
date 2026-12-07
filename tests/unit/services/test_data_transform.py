@@ -114,6 +114,13 @@ def test_transform_records_keeps_original_column_untouched() -> None:
     assert new[0]["price_parsed"] == "¥20_x"
 
 
+def test_late_collision_with_null_source_column_precedes_any_in_place_mutation() -> None:
+    records = [{"price": 2}, {"price": 3, "price_parsed": None}]
+    with pytest.raises(ValueError, match="price_parsed"):
+        transform_records(records, [MapSpec("price", "price * 10")], batch_size=1)
+    assert records == [{"price": 2}, {"price": 3, "price_parsed": None}]
+
+
 def test_transform_records_failure_writes_none_and_counts() -> None:
     records = [{"x": "1"}]
     specs = [MapSpec("x", "missing_fn(x)")]  # 未允许函数 → safe_eval 拒绝

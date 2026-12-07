@@ -150,6 +150,32 @@ def test_zero_batch_size_cannot_bypass_mapping_all_rows(tmp_path, capsys):
     assert "--batch-size" in result["error"]["message"] and not target.exists()
 
 
+@pytest.mark.parametrize("in_place", [False, True])
+@pytest.mark.parametrize("policy", ["skip", "abort"])
+def test_map_never_overwrites_an_existing_source_column(tmp_path, capsys, policy, in_place):
+    source = tmp_path / "in.jsonl"
+    source.write_bytes(b'{"qty":2}\n{"qty":3,"qty_parsed":"reviewed"}\n')
+    target = source if in_place else tmp_path / "out.jsonl"
+    if not in_place:
+        target.write_bytes(b"previous delivery\n")
+    original = target.read_bytes()
+    result = _transform(
+        source, target, "--map", "qty = qty * 10", "--on-error", policy, "--batch-size", "1",
+        capsys=capsys, fails=True,
+    )
+    message = result["error"]["message"]
+    assert "第 2 条" in message and "qty_parsed" in message and "--map" in message
+    assert target.read_bytes() == original
+
+
+def test_renamed_mapping_keeps_the_existing_column_and_writes_the_new_one(tmp_path, capsys):
+    source, target = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    source.write_text('{"qty":3,"qty_parsed":"reviewed"}\n', encoding="utf-8")
+    result = _transform(source, target, "--map", "revised = qty * 10", capsys=capsys)
+    assert result["columns_added"] == ["revised_parsed"]
+    assert _records(target) == [{"qty": 3, "qty_parsed": "reviewed", "revised_parsed": 30}]
+
+
 @pytest.mark.parametrize(("source_name", "target_name", "flags"), [
     ("input", "output", ("--from", "csv", "--to", "jsonl")),
     ("input.jsonl", "output.csv", ("--from", " .CsV ", "--to", "NdJsOn")),
