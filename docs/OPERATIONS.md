@@ -125,6 +125,9 @@ omnicrawler schedule run-due --limit 10
 
 GUI 专业模式可添加、启用和停用相同任务。SQLite 调度库用租约防止多个触发进程重复领取；Windows 任务计划程序或 cron 只需周期执行 `run-due`。
 
+`schedule list` 中的 `claimed` 表示已领取、尚未准许运行；`running` 表示已经准许运行。
+在启动前的最后一次检查中，若任务已停用，`run-due` 返回 `skipped_disabled`：不启动、不推迟到期时间，重新启用后可由下次触发领取。停用已准许运行的任务不会中断当前这一轮。
+
 ## 外部存储
 
 - 对象后端 `s3`/`mirror` 同步保留本地副本，确保桌面预览和 PDF 能继续工作。

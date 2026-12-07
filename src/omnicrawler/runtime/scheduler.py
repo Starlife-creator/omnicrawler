@@ -9,12 +9,16 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ..core.run_state import SUCCESS_RUN_STATES, TERMINAL_RUN_STATES, canonical_run_state
 from ..core.safe_data import safe_json_loads
 
 _logger = logging.getLogger(__name__)
+
+_ClaimDecision = Literal["owned", "disabled", "deferred", "lost"]
+_LeaseCheck = Callable[[tuple[bool, str] | None], _ClaimDecision]
+_DEFER_SECONDS = 300
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schedules (
@@ -98,7 +102,7 @@ class ScheduleStore:
         if not config_path.is_file():
             raise FileNotFoundError(config_path)
         schedule_id = uuid.uuid4().hex
-        with self.conn:
+        with self._lock, self.conn:
             self.conn.execute(
                 "INSERT INTO schedules(schedule_id, name, config_path, interval_seconds, next_run_at, conditions_json) VALUES(?,?,?,?,?,?)",
                 (
@@ -113,10 +117,11 @@ class ScheduleStore:
         return schedule_id
 
     def list(self) -> builtins.list[dict[str, Any]]:
-        return [dict(row) for row in self.conn.execute("SELECT * FROM schedules ORDER BY name, schedule_id")]
+        with self._lock:
+            return [dict(row) for row in self.conn.execute("SELECT * FROM schedules ORDER BY name, schedule_id")]
 
     def set_enabled(self, schedule_id: str, enabled: bool) -> None:
-        with self.conn:
+        with self._lock, self.conn:
             cursor = self.conn.execute(
                 "UPDATE schedules SET enabled=? WHERE schedule_id=?",
                 (int(enabled), schedule_id),
@@ -143,9 +148,9 @@ class ScheduleStore:
                 for row in rows:
                     token = uuid.uuid4().hex
                     self.conn.execute(
-                        "UPDATE schedules SET lease_until=?, lease_token=?, last_started_at=?, "
-                        "last_status='running' WHERE schedule_id=?",
-                        (now + lease_seconds, token, now, row["schedule_id"]),
+                        "UPDATE schedules SET lease_until=?, lease_token=?, last_status='claimed' "
+                        "WHERE schedule_id=?",
+                        (now + lease_seconds, token, row["schedule_id"]),
                     )
                     claimed.append(dict(row, lease_token=token))
                 self.conn.commit()
@@ -172,25 +177,56 @@ class ScheduleStore:
             # Committing may also wait for readers in rollback-journal mode.
             return renewed and (now is not None or time.time() < deadline)
 
-    def _lease_renewal(self, schedule_id: str, token: str, lease_seconds: int) -> Callable[[], bool]:
-        """Serialize checks for one claim and never retry a claim known to have failed."""
-        guard = threading.Lock()
-        lost = False
+    def _admit_claim(
+        self, schedule_id: str, token: str, lease_seconds: int, condition: tuple[bool, str],
+    ) -> _ClaimDecision:
+        """Decide under the same SQLite writer lock as an operator's on/off switch."""
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            row = self.conn.execute(
+                "SELECT enabled FROM schedules WHERE schedule_id=? AND lease_token=? AND lease_until>?",
+                (schedule_id, token, now),
+            ).fetchone()
+            if row is None:
+                return "lost"
+            allowed, reason = condition
+            if row["enabled"] != 1:
+                self._release_unstarted(schedule_id, token, "skipped_disabled", "", retry_at=None)
+                return "disabled"
+            if not allowed:
+                self._release_unstarted(schedule_id, token, "waiting_condition", reason, retry_at=now + _DEFER_SECONDS)
+                return "deferred"
+            deadline = now + lease_seconds
+            self.conn.execute(
+                "UPDATE schedules SET lease_until=?, last_started_at=?, last_status='running', last_error='' "
+                "WHERE schedule_id=? AND lease_token=?",
+                (deadline, now, schedule_id, token),
+            )
+        return "owned" if time.time() < deadline else "lost"
 
-        def renew() -> bool:
-            nonlocal lost
+    def _lease_check(self, schedule_id: str, token: str, lease_seconds: int) -> _LeaseCheck:
+        """Serialize heartbeat and admission; don't retry a lost or skipped claim."""
+        guard = threading.Lock()
+        decision: _ClaimDecision = "owned"
+
+        def check(condition: tuple[bool, str] | None) -> _ClaimDecision:
+            nonlocal decision
             with guard:
-                if not lost:
+                if decision == "owned":
                     try:
-                        lost = not self.renew_claim(schedule_id, token, lease_seconds=lease_seconds)
+                        if condition is not None:
+                            decision = self._admit_claim(schedule_id, token, lease_seconds, condition)
+                        elif not self.renew_claim(schedule_id, token, lease_seconds=lease_seconds):
+                            decision = "lost"
                     except sqlite3.Error:
                         # Ownership could not be proven; don't launch it or kill
                         # the heartbeat for other claimed schedules.
-                        lost = True
-                        _logger.warning("Could not renew lease for schedule %s", schedule_id, exc_info=True)
-                return not lost
+                        decision = "lost"
+                        _logger.warning("Could not verify lease for schedule %s", schedule_id, exc_info=True)
+                return decision
 
-        return renew
+        return check
 
     def finish(
         self, schedule_id: str, *, ok: bool, error: str = "", now: float | None = None,
@@ -216,16 +252,26 @@ class ScheduleStore:
             )
             return cursor.rowcount == 1
 
+    def _release_unstarted(
+        self, schedule_id: str, token: str | None, status: str, reason: str, *, retry_at: float | None,
+    ) -> bool:
+        # Caller holds the writer transaction. No retry_at means leave the
+        # existing due time alone so re-enabling does not discard this slot.
+        cursor = self.conn.execute(
+            "UPDATE schedules SET lease_until=NULL, lease_token=NULL, last_status=?, "
+            "last_error=?, next_run_at=COALESCE(?, next_run_at) "
+            "WHERE schedule_id=? AND (? IS NULL OR lease_token=?)",
+            (status, reason[:4000], retry_at, schedule_id, token, token),
+        )
+        return cursor.rowcount == 1
+
     def defer(
-        self, schedule_id: str, reason: str, *, seconds: int = 300, lease_token: str | None = None,
+        self, schedule_id: str, reason: str, *, seconds: int = _DEFER_SECONDS, lease_token: str | None = None,
     ) -> bool:
         with self._lock, self.conn:
-            cursor = self.conn.execute(
-                "UPDATE schedules SET lease_until=NULL, lease_token=NULL, last_status='waiting_condition', "
-                "last_error=?, next_run_at=? WHERE schedule_id=? AND (? IS NULL OR lease_token=?)",
-                (reason[:4000], time.time() + max(60, seconds), schedule_id, lease_token, lease_token),
+            return self._release_unstarted(
+                schedule_id, lease_token, "waiting_condition", reason, retry_at=time.time() + max(60, seconds),
             )
-            return cursor.rowcount == 1
 
     def run_due(
         self, executor: Callable[[Path], Any], *, limit: int = 10, lease_seconds: int = 300,
@@ -235,26 +281,26 @@ class ScheduleStore:
         schedules = self.claim_due(limit=limit, lease_seconds=lease_seconds)
         if not schedules:
             return []
-        renewals = [
-            self._lease_renewal(schedule["schedule_id"], schedule["lease_token"], lease_seconds)
+        checks = [
+            self._lease_check(schedule["schedule_id"], schedule["lease_token"], lease_seconds)
             for schedule in schedules
         ]
         heartbeat_stop = threading.Event()
 
         def heartbeat() -> None:
             while not heartbeat_stop.wait(lease_seconds / 3):
-                for renew in renewals:
+                for check in checks:
                     if heartbeat_stop.is_set():
                         return
-                    renew()
+                    check(None)
 
         ticker = threading.Thread(target=heartbeat, name="schedule-lease-heartbeat", daemon=True)
         ticker.start()
         try:
             with ThreadPoolExecutor(max_workers=min(len(schedules), 8)) as pool:
                 futures = [
-                    pool.submit(self._run_one, schedule, executor, renew=renew)
-                    for schedule, renew in zip(schedules, renewals, strict=True)
+                    pool.submit(self._run_one, schedule, executor, check=check)
+                    for schedule, check in zip(schedules, checks, strict=True)
                 ]
                 return [future.result() for future in futures]
         finally:
@@ -262,14 +308,14 @@ class ScheduleStore:
             ticker.join()
 
     def _run_one(
-        self, schedule: dict[str, Any], executor: Callable[[Path], Any], *, renew: Callable[[], bool],
+        self, schedule: dict[str, Any], executor: Callable[[Path], Any], *, check: _LeaseCheck,
     ) -> dict[str, Any]:
         from .schedule_conditions import evaluate_conditions
 
         token = schedule["lease_token"]
         schedule_id = schedule["schedule_id"]
         lost = {"schedule_id": schedule_id, "ok": False, "error": "Schedule lease no longer owned"}
-        if not renew():
+        if check(None) == "lost":
             return lost
         config_path = Path(schedule["config_path"])
         try:
@@ -284,11 +330,12 @@ class ScheduleStore:
             allowed, reason = False, "无法检查运行条件，本次任务未启动"
         # The condition checks can block. Revalidate immediately before any
         # deferred update or executor launch; finish alone is too late.
-        if not renew():
+        decision = check((allowed, reason))
+        if decision == "disabled":
+            return {"schedule_id": schedule_id, "ok": True, "skipped": True, "status": "skipped_disabled"}
+        if decision == "lost":
             return lost
-        if not allowed:
-            if not self.defer(schedule_id, reason, lease_token=token):
-                return lost
+        if decision == "deferred":
             return {
                 "schedule_id": schedule["schedule_id"], "ok": True, "deferred": True, "reason": reason,
             }
