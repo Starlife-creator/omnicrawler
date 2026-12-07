@@ -91,6 +91,14 @@ class ConfigParseError(ValueError, OmniCrawlError):
     exit_code = 2
 
 
+class MigrationTargetError(FileExistsError, OmniCrawlError):
+    """The migration output names the input file, which must remain available for rollback."""
+
+    code = "migration_target_is_source"
+    exit_code = 2
+    suggestion = "请为 --output 选择另一个文件；--force 只允许覆盖独立的输出文件。"
+
+
 class SearchQueryError(ValueError, OmniCrawlError):
     """记录全文检索的输入不合法（检索词过短 / 分页参数越界）。
 

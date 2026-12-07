@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, TypeVar, overload
 
 from .._version import __version__
-from ..core.errors import SearchQueryError
+from ..core.errors import MigrationTargetError, SearchQueryError
 from ..core.logging_utils import configure_logging
 from ..core.runtime_paths import configure_runtime_environment
 from ..core.utils import atomic_write_text, parse_key_values, user_agent
@@ -623,6 +623,8 @@ def _print_error_hint(exc: Exception) -> None:
             hints.append("请确认目标网站允许自动访问，或检查网络代理设置")
     elif isinstance(exc, (ConnectionError, TimeoutError)):
         hints.append("网络连接失败；请检查目标网址是否可访问，或尝试降低并发数")
+    elif isinstance(exc, MigrationTargetError):
+        hints.append(exc.suggestion)
     else:
         hints.append("请运行 omnicrawler doctor 检查环境，或查看 OmniCrawler-用户指南.md")
     if hints:

@@ -6,6 +6,7 @@ from typing import Any
 
 import yaml
 
+from .errors import MigrationTargetError
 from .utils import atomic_write_text, deep_merge
 
 CURRENT_CONFIG_VERSION = 5
@@ -97,8 +98,11 @@ def migrate_file(source: Path, target: Path, *, overwrite: bool = False) -> tupl
     target = target.expanduser().resolve()
     if not source.is_file():
         raise FileNotFoundError(source)
-    if target.exists() and not overwrite:
-        raise FileExistsError(target)
+    if target.exists():
+        if target.samefile(source):
+            raise MigrationTargetError("迁移输出与原配置指向同一文件；原配置未改动。")
+        if not overwrite:
+            raise FileExistsError(target)
     value = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
     if not isinstance(value, dict):
         raise ValueError("Configuration root must be a YAML mapping")

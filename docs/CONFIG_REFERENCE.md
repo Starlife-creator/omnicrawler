@@ -499,7 +499,7 @@ mirrors:
 
 - `${NAME}` 与 `${NAME:-default}` 在加载配置时展开。
 - `secret://name` 只解析完整字符串，不支持拼接。
-- 2.x/3.x 配置会在内存中迁移并产生迁移说明；用 `omnicrawler migrate` 输出新文件，原文件不会覆盖。
+- 2.x/3.x 配置会在内存中迁移并产生迁移说明；用 `omnicrawler migrate -c old.yaml -o migrated.yaml` 输出新文件，原配置保持不变。`--force` 只允许替换已有的独立输出文件；输出与原配置是同一文件（含指向它的链接）时会拒绝迁移。
 
 
 ### 自动分析的下一页范围与实体去重

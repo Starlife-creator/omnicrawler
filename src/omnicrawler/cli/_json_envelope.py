@@ -186,6 +186,7 @@ EXCEPTION_NAME_REASONS: dict[str, str] = {
     "LoginFailedError": "credential_missing",
     "SessionExpiredError": "credential_missing",
     "ConfigParseError": "config_invalid",
+    "MigrationTargetError": "config_invalid",
     "SelectorSyntaxError": "config_invalid",
     "ResponseTooLargeError": "config_invalid",
     "TemplateValidationError": "config_invalid",
