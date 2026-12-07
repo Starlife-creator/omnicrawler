@@ -10,7 +10,7 @@ from typing import Any
 from ..core.models import ExtractedRecord
 from ..core.safe_data import safe_regex_search
 from .numeric_literal import numeric_value
-from .schema_registry import validate_target_fields
+from .schema_registry import inspect_target_fields
 from .table_fidelity import assess_table_fidelity
 
 # ── B-P3-1：质量评分权重（模块顶部命名常量，取值依据见注释）────────────────────────────
@@ -149,6 +149,7 @@ def assess_record(
         confidence_thresholds = _compile_confidence_thresholds(fields)
     required = _required_fields(record, fields)
     missing = [name for name in required if _field_missing(record.data, name, fields.get(name))]
+    nested_missing: list[str] = []
     errors: list[str] = []
     present = 0
     for name, raw_rule in fields.items():
@@ -160,14 +161,19 @@ def assess_record(
             continue
         if raw_rule.get("strict_json"):
             try:
-                strict_missing = validate_target_fields(
+                outcome = inspect_target_fields(
                     {field_name: value} if field_name in record.data else {}, {field_name: raw_rule},
                 )
             except ValueError as exc:
                 errors.append(f"{field_name}: {exc}")
             else:
-                if field_name not in strict_missing and field_name in missing:
-                    missing.remove(field_name)
+                # Top-level presence (including required_if) belongs to the whole
+                # row. A present object may still violate its nested contract.
+                errors.extend(f"{field_name}: {message}" for message in outcome.violations)
+                children = [path for path in outcome.missing if path != field_name]
+                if children:
+                    nested_missing.extend(children)
+                    errors.append(f"{field_name}: missing required fields: {', '.join(children)}")
             if not _missing(value) or raw_rule.get("allow_empty") or raw_rule.get("nullable") is True:
                 _compare_fields(record, field_name, value, raw_rule, errors)
             continue
@@ -287,7 +293,7 @@ def assess_record(
         "score_semantics": "contract_compliance_v1",
         "score": round(score, 4),
         "completeness": round(completeness, 4),
-        "missing_required": missing,
+        "missing_required": [*missing, *nested_missing],
         "validation_errors": errors,
         "evidence_status": evidence_status,
         "evidence_issues": evidence_issues,

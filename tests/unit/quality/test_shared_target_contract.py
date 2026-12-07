@@ -54,6 +54,37 @@ def test_empty_valid_values_are_complete_in_quality_and_merge():
     assert not quality["review_required"]
 
 
+def test_required_children_and_hard_violations_remain_visible_together():
+    fields = {"reading": {"type": "object", "strict_json": True, "properties": {
+        "value": {"type": "number", "required": True},
+        "unit": {"type": "text"},
+        "sensor": {"type": "object", "properties": {"name": {"type": "text", "required": True}}},
+    }}}
+    record = ExtractedRecord("local:sample", "item", {"reading": {"unit": 47, "sensor": {}}})
+    quality = assess_record(record, fields)
+    assert set(quality["missing_required"]) == {"reading.value", "reading.sensor.name"}
+    errors = quality["field_checks"]["reading"]["validation_errors"]
+    assert any("unit" in message for message in errors)
+    assert quality["dimensions"]["contract"] == "failed" and quality["review_required"]
+    assert 0 <= quality["score"] < 1
+    # The optional parent is absent, so its children are not obligations.
+    absent = assess_record(ExtractedRecord("local:sample", "item", {}), fields, review_low_confidence=False)
+    assert absent["missing_required"] == [] and not absent["review_required"]
+
+
+@pytest.mark.parametrize(("status", "expected"), [("closed", ["closed_at"]), ("open", [])])
+def test_strict_field_respects_row_dependent_required_condition(status, expected):
+    fields = {
+        "status": {"type": "text"},
+        "closed_at": {"type": "date", "strict_json": True, "required_if": {"field": "status", "equals": "closed"}},
+    }
+    quality = assess_record(
+        ExtractedRecord("local:sample", "item", {"status": status}), fields, review_low_confidence=False,
+    )
+    assert quality["missing_required"] == expected
+    assert quality["review_required"] == bool(expected)
+
+
 def test_boolean_and_zero_in_nested_candidates_are_conflicting():
     result = AIGraphExtractor()._merge_results([
         {"fields": {"items": [0]}}, {"fields": {"items": [False]}},
