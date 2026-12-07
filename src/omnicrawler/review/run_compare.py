@@ -154,8 +154,10 @@ def _deletion_reasons(
     )
     delivery = (summary.get("export") or {}).get("delivery") or {}
     frontier = summary.get("frontier") or {}
+    # Only a done request was covered. In-progress, blocked and unknown
+    # queue states cannot prove that a missing record was actually removed.
     if delivery.get("budget_exhausted") or delivery.get("frontier_pending") or any(
-        frontier.get(key) for key in ("pending", "running", "failed")
+        count for status, count in frontier.items() if status != "done"
     ):
         reasons.append("collection_incomplete")
     if summary.get("errors") or state.rows("SELECT 1 FROM errors WHERE run_id=? LIMIT 1", (after_run,)):

@@ -24,10 +24,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+from omnicrawler.cli import main
 from omnicrawler.core.models import CrawlRequest, ExtractedRecord, FetchResult
 from omnicrawler.review.run_compare import compare_runs
 from omnicrawler.state import StateStore
@@ -106,7 +108,7 @@ def _observed_run(state: StateStore, records: list[ExtractedRecord], body: bytes
     state.save_response(run_id, response, None)
     state.save_records(run_id, _REQUEST, records)
     state.save_record_observation(run_id, response, records)
-    state.finish_run(run_id, "succeeded", {})
+    state.finish_run(run_id, "succeeded", state.stats(run_id))
     return run_id
 
 
@@ -139,6 +141,8 @@ def test_observed_empty_page_confirms_real_deletion(tmp_path: Path) -> None:
 @pytest.mark.parametrize("summary", [
     {"export": {"delivery": {"budget_exhausted": True, "frontier_pending": 1}}},
     {"frontier": {"failed": 1}},
+    {"frontier": {"running": 1}},  # Previously recognized spelling must stay conservative.
+    {"frontier": {"future_queue_state": 1}},  # An unknown state is not proof of coverage.
     {"errors": 1},
 ])
 def test_successful_but_incomplete_collection_cannot_confirm_deletion(tmp_path: Path, summary: dict) -> None:
@@ -150,6 +154,37 @@ def test_successful_but_incomplete_collection_cannot_confirm_deletion(tmp_path: 
         assert report["removed"] == 0
         assert report["possibly_removed"] == 1
         assert report["deletion_confirmation_reasons"]
+
+
+@pytest.mark.parametrize("queue_state", ["in_progress", "blocked", "done"])
+def test_cli_compares_saved_queue_coverage_not_the_later_drained_queue(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], queue_state: str,
+) -> None:
+    config = tmp_path / "job.yaml"
+    config.write_text(json.dumps({"project": {"workspace": str(tmp_path / "work")},
+                                 "source": {"seeds": [_URL]}}), encoding="utf-8")
+    with StateStore(tmp_path / "work" / "state.sqlite3") as state:
+        first = _observed_run(state, [_record(1, "A"), _record(2, "B")], b"before")
+        # Real queue transitions; the extra page is metadata, never fetched.
+        extra = CrawlRequest("https://example.invalid/other")
+        assert state.enqueue(extra)
+        assert [r.fingerprint for r in state.claim(1)] == [extra.fingerprint]
+        if queue_state != "in_progress":
+            state.mark_done(extra.fingerprint, status=queue_state)
+        second = _observed_run(state, [_record(1, "A"), _record(3, "C")], b"after")
+        state.mark_done(extra.fingerprint)
+        assert state.stats()["frontier"] == {"done": 1}
+
+    main(["--json", "compare-runs", "-c", str(config), first, second])
+    report = json.loads(capsys.readouterr().out)
+    complete = queue_state == "done"
+    assert report["after_run_status"] == "succeeded"
+    assert report["deletion_confirmation_reasons"] == ([] if complete else ["collection_incomplete"])
+    assert (report["removed"], report["possibly_removed"]) == ((1, 0) if complete else (0, 1))
+    assert {(item["identity"], item["change_type"], item["confirmed"]) for item in report["changes"]} == {
+        ("item|id:2", "removed" if complete else "possibly_removed", complete), ("item|id:3", "added", True),
+    }
+    assert report["notification_summary"]["requires_review"] is (not complete)
 
 
 def test_scope_change_forces_extraction_and_prevents_confirming_deletion(tmp_path: Path) -> None:

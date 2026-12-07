@@ -52,6 +52,26 @@ def test_incomplete_or_changed_scope_cannot_emit_removal(tmp_path, condition, re
         assert state.rows("SELECT * FROM stage_checkpoints WHERE stage='record_deletion'") == []
 
 
+@pytest.mark.parametrize("queue_state", ["in_progress", "blocked"])
+def test_provisional_removal_does_not_enqueue_events_for_uncovered_requests(tmp_path, queue_state):
+    config = setup(tmp_path)
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        cycle(state)
+        after = cycle(state, empty=True, status="running")
+        outstanding = CrawlRequest("https://example.invalid/other")
+        assert state.enqueue(outstanding)
+        assert [r.fingerprint for r in state.claim(1)] == [outstanding.fingerprint]
+        if queue_state == "blocked":
+            state.mark_done(outstanding.fingerprint, status="blocked")
+
+        result = finalize_removed(config, state, after, provisional_collection_status="succeeded")
+        assert result["removed"] == 0 and result["reasons"] == ["collection_incomplete"]
+        assert "collection_complete" not in result
+        assert state.rows("SELECT 1 FROM target_deliveries") == []
+        assert state.rows("SELECT 1 FROM semantic_changes WHERE change_type='removed'") == []
+        assert state.rows("SELECT 1 FROM stage_checkpoints WHERE stage='record_deletion'") == []
+
+
 def test_confirmed_removal_is_idempotent_and_transactional(tmp_path, monkeypatch):
     config = setup(tmp_path)
     with StateStore(tmp_path / "state.sqlite3") as state:

@@ -8,6 +8,12 @@
 
 计数和记录 ID 来自同一个只读运行快照，而不是当前 CSV 页。质量分类包括 valid（已检查且无需复核）、review（需要复核）和 unassessed（未评价或无法读取评价）。未指定运行则取最近启动的一次。预算超限时 counts 为 null，reason 解释原因，不把未统计写成零。默认至多处理 10,000 条、读取 16 MiB 持久化文本。
 
+## 比较两次运行的删除记录
+
+    omnicrawler compare-runs -c job.yaml BEFORE_RUN AFTER_RUN --json
+
+后一次运行的 `after_run_status: "succeeded"` 不等于所有请求都已完成。若当时的队列仍有处理中、被拦截或其他未完成的请求，`deletion_confirmation_reasons` 会含 `collection_incomplete`。消失的记录计入 `possibly_removed`（`confirmed: false`），而非 `removed`；已实际观察到的新增记录仍会列出。稍后清空或跑完工作区队列不会改变这份历史报告。不要仅凭进程退出码判断某条记录已删除。
+
 ## 对照通知规则
 
     omnicrawler preview-notifications history.json
