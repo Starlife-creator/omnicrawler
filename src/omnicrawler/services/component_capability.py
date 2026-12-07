@@ -153,6 +153,9 @@ def component_provisions(components: list[dict[str, Any]]) -> dict[str, list[str
             key = _normalize(capability)
             if not key:
                 continue
+            if key == "ocr.tesseract" and component.get("kind") == "data":
+                # Older signed language packs advertised the engine itself.
+                continue
             provided.setdefault(key, [])
             if cid and cid not in provided[key]:
                 provided[key].append(cid)

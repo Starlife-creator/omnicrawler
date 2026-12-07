@@ -528,6 +528,9 @@ class CapabilitySlotRegistry:
                 else:
                     continue
 
+                if source == "component" and raw.get("kind") == "data" and slot_name == "ocr":
+                    slot_name = "ocr_aux"
+
                 metadata: dict[str, Any] = {"manifest_id": base_id}
                 if capability_name != slot_name:
                     # 只有点分名才有"完整能力名 ≠ 槽位名"，记下来供消费方分辨。

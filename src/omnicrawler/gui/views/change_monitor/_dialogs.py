@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from omnicrawler.gui.design_system import FONT_FAMILY_MONO, SPACING, ThemeManager, scaled_font_px
 from omnicrawler.gui.i18n import _
+from omnicrawler.scheduling.change_detector import compare_monitor_lines
 
 from ._workers import CONDITION_OPTIONS, INTERVAL_OPTIONS, _ProbeWorker
 
@@ -395,26 +396,19 @@ class ChangeEventDialog(QDialog):
     @staticmethod
     def _build_diff_html(previous: str, current: str) -> str:
         """生成简单的删除/新增 diff HTML。"""
-        prev_lines = previous.splitlines()
-        curr_lines = current.splitlines()
-
-        # 简单的行级差异
-        prev_set = set(prev_lines)
-        curr_set = set(curr_lines)
-
+        changes, partial = compare_monitor_lines(previous, current)
         result_parts: list[str] = ["<pre>"]
         # 语义色取自设计令牌（弹窗为瞬态，构建时取当前主题即可）
         tokens = ThemeManager.instance().tokens
-        for line in prev_lines:
-            if line not in curr_set and line.strip():
-                result_parts.append(
-                    f'<span style="background-color: {tokens.danger_bg}; color: {tokens.danger};">- {_escape_html(line)}</span>'
-                )
-        for line in curr_lines:
-            if line not in prev_set and line.strip():
-                result_parts.append(
-                    f'<span style="background-color: {tokens.success_bg}; color: {tokens.success};">+ {_escape_html(line)}</span>'
-                )
+        for sign, line in changes:
+            background, foreground = (
+                (tokens.danger_bg, tokens.danger) if sign == "-" else (tokens.success_bg, tokens.success)
+            )
+            result_parts.append(
+                f'<span style="background-color: {background}; color: {foreground};">{sign} {_escape_html(line)}</span>'
+            )
+        if partial:
+            result_parts.append(_("差异已截取，部分内容未比较。"))
         result_parts.append("</pre>")
         return "\n".join(result_parts)
 

@@ -118,6 +118,40 @@ def test_preview_matches_filtered_bundle_and_facet_classification(
     assert verify_bundle(package)["ok"]
 
 
+def test_nested_delivery_preserves_only_selected_paths(tmp_path: Path, stored_run: tuple[Path, str]) -> None:
+    db, run_id = stored_run
+    with StateStore(db) as state, state.conn:
+        for record_id, payload in (
+            ("r1", {"id": "0007", "metrics.amount": "literal",
+                    "metrics": {"amount": 0, "fee": None, "internal_note": "private note"}}),
+            ("r2", {"id": 7, "metrics": {"internal_note": "private note"}}),
+            ("r3", {"id": 8, "metrics": None}),
+        ):
+            state.conn.execute("UPDATE records SET data_json=? WHERE record_id=?", (json.dumps(payload), record_id))
+    definition = {"version": 2, "name": "metrics", "fields": ["id", "metrics.amount"],
+                  "field_paths": [["metrics", "amount"], ["metrics", "fee"]]}
+    view = save_view(tmp_path / "views", definition, field_ids=["id", "metrics", "metrics.amount"])
+    assert load_view(tmp_path / "views", view.name).to_dict() == {**definition, "quality": []}
+    target = tmp_path / "metrics.zip"
+    manifest = create_bundle(db, target, run_id, view=view)
+    with ZipFile(target) as archive:
+        rows = [json.loads(line) for line in archive.read("records.jsonl").splitlines()]
+        assert all(b"internal_note" not in archive.read(member) for member in archive.namelist())
+    assert rows[1:] == [
+        {"id": "0007", "metrics.amount": "literal", "metrics": {"amount": 0, "fee": None}},
+        {"id": 7},
+        {"id": 8},
+    ]
+    assert preview_bundle(db, run_id, view)["rows"] == rows
+    assert manifest["resources"][0]["schema"]["fields"][2:] == [
+        {"path": ["metrics", "amount"], "observed_types": ["integer"], "missing": 3},
+        {"path": ["metrics", "fee"], "observed_types": ["null"], "missing": 3},
+    ]
+    assert verify_bundle(target)["ok"]
+    with pytest.raises(ValueError, match="同时选择"):
+        parse_view({**definition, "fields": ["metrics"]})
+
+
 @pytest.mark.parametrize("limit_kind", ["rows", "bytes"])
 def test_preview_does_not_silently_report_complete_after_scan_limit(
     stored_run: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, limit_kind: str,

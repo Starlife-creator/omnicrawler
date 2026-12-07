@@ -91,7 +91,7 @@ def test_all_market_components_land_in_one_slot() -> None:
     entries = []
     for recipe in iter_component_recipes(market.parent):
         data = json.loads(recipe.read_text(encoding="utf-8"))
-        entries.append({"id": data["id"], "provides": data.get("provides") or []})
+        entries.append({"id": data["id"], "kind": data.get("kind"), "provides": data.get("provides") or []})
     assert len(entries) >= 16, f"市场组件数偏少：{len(entries)}"
 
     registry = CapabilitySlotRegistry()
@@ -101,14 +101,12 @@ def test_all_market_components_land_in_one_slot() -> None:
     assert ocr_slot is not None, "OCR 组件没能落到 ocr 槽位"
     ocr_ids = {item.provider_id for item in ocr_slot.providers()}
     assert ocr_ids == {
-        "ocr-paddle", "ocr-rapidocr", "ocr-easyocr", "ocr-doctr", "tesseract-chi-sim",
+        "ocr-paddle", "ocr-rapidocr", "ocr-easyocr", "ocr-doctr",
     }, f"ocr 槽位的成员不对：{sorted(ocr_ids)}"
 
-    # ★ 2026-11-27 后：市场数据已改到各自的域，`ocr_aux` **应该不存在**。
-    #   它只是「市场数据还没修好时」的消费侧兜底；数据修好后不该有组件落进去。
-    assert registry.slot("ocr_aux") is None, (
-        "还有组件声明着非引擎的 ocr.*（市场数据被回滚了？）"
-    )
+    auxiliary = registry.slot("ocr_aux")
+    if auxiliary is not None:
+        assert {item.provider_id for item in auxiliary.providers()} == {"tesseract-chi-sim"}
 
     # 每个组件都必须能被**某个**槽位查到，不许有幽灵槽位。
     total = sum(len(slot.providers()) for slot in registry._slots.values())
@@ -116,6 +114,18 @@ def test_all_market_components_land_in_one_slot() -> None:
     assert not any("." in name for name in registry._slots), (
         f"又建出了幽灵槽位：{sorted(n for n in registry._slots if chr(46) in n)}"
     )
+
+
+def test_legacy_language_pack_does_not_supply_the_tesseract_engine() -> None:
+    from omnicrawler.services.component_capability import component_provisions
+
+    language = {"id": "tesseract-chi-sim", "kind": "data", "provides": ["ocr.tesseract"]}
+    engine = {"id": "tesseract-engine", "kind": "native", "provides": ["ocr.tesseract"]}
+    registry = CapabilitySlotRegistry()
+    registry.register_manifest_entries([language, engine], source="component")
+    assert registry.slot("ocr").get("tesseract-chi-sim") is None
+    assert registry.slot("ocr_aux").get("tesseract-chi-sim") is not None
+    assert component_provisions([language, engine])["ocr.tesseract"] == ["tesseract-engine"]
 
 
 def test_non_ocr_component_does_not_enter_the_ocr_slot() -> None:

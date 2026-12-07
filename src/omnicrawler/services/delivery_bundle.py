@@ -17,7 +17,15 @@ from zipfile import ZIP_STORED, ZipFile
 
 from ..core.run_state import TERMINAL_RUN_STATES
 from ..core.utils import json_text
-from .delivery_views import DeliveryView, field_names, load_unique_json, project_fields
+from .delivery_views import (
+    _MISSING,
+    DeliveryView,
+    field_names,
+    field_value,
+    load_unique_json,
+    project_fields,
+    validate_field_paths,
+)
 from .result_facets import classify_record_quality
 
 _MANIFEST = "datapackage.json"
@@ -46,8 +54,8 @@ def _row(raw: str | bytes) -> dict[str, Any]:
     return value
 
 
-def _profile(rows: Iterable[bytes], fields: list[str]) -> dict[str, Any]:
-    types: dict[str, set[str]] = {field: set() for field in fields}
+def _profile(rows: Iterable[bytes], fields: tuple[tuple[str, ...], ...]) -> dict[str, Any]:
+    types: dict[tuple[str, ...], set[str]] = {field: set() for field in fields}
     present = dict.fromkeys(fields, 0)
     digest = hashlib.sha256()
     count = size = 0
@@ -56,16 +64,21 @@ def _profile(rows: Iterable[bytes], fields: list[str]) -> dict[str, Any]:
         if len(line) > _MAX_ROW or size > _MAX_BYTES or not line.endswith(b"\n"):
             raise ValueError("交付内容超过限额或不是逐行 JSON")
         row = _row(line)
-        if set(row) - types.keys():
+        if row != project_fields(row, fields):
             raise ValueError("结果存在未声明字段")
-        for key, value in row.items():
-            types[key].add(_TYPES[type(value)])
-            present[key] += 1
+        for path in fields:
+            value = field_value(row, path)
+            if value is not _MISSING:
+                types[path].add(_TYPES[type(value)])
+                present[path] += 1
         digest.update(line)
         count += 1
     return {"path": _RECORDS, "format": "jsonl", "bytes": size, "sha256": digest.hexdigest(), "rows": count,
-            "schema": {"fields": [{"name": name, "observed_types": sorted(types[name]), "missing": count - present[name]}
-                                  for name in fields]}}
+            "schema": {"fields": [
+                {**({"name": path[0]} if len(path) == 1 else {"path": list(path)}),
+                 "observed_types": sorted(types[path]), "missing": count - present[path]}
+                for path in fields
+            ]}}
 
 
 def _run_receipt(status: str, run_id: str, summary_json: str | None) -> dict[str, str]:
@@ -102,7 +115,7 @@ class _PreviewScanLimitError(Exception):
 
 
 def _projected_rows(
-    conn: sqlite3.Connection, run_id: str, names: Iterable[str], quality: tuple[str, ...], *,
+    conn: sqlite3.Connection, run_id: str, selection: tuple[tuple[str, ...], ...], quality: tuple[str, ...], *,
     preview: bool = False,
 ) -> Generator[tuple[dict[str, Any], bytes], None, None]:
     row_budget = min(_MAX_SOURCE_ROW_BYTES, _MAX_PREVIEW_SCAN_BYTES) if preview else _MAX_SOURCE_ROW_BYTES
@@ -134,7 +147,7 @@ def _projected_rows(
                 raise ValueError("原始交付记录或质量证据超过读取限额")
             if statuses and classify_record_quality(evidence) not in statuses:
                 continue
-            selected = project_fields(_row(data), names)
+            selected = project_fields(_row(data), selection)
             line = (json.dumps(selected, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
             if len(line) > _MAX_ROW:
                 if preview:
@@ -152,7 +165,7 @@ def preview_bundle(
     rows: list[dict[str, Any]] = []
     reason: str | None = None
     with _delivery_run(database, run_id) as (conn, receipt):
-        projected = _projected_rows(conn, run_id, view.fields, view.quality, preview=True)
+        projected = _projected_rows(conn, run_id, view.selection, view.quality, preview=True)
         with closing(projected):
             try:
                 for row, _ in islice(projected, min(offset, _MAX_PREVIEW_SCAN_ROWS), None):
@@ -173,7 +186,8 @@ def create_bundle(
     """Read a consistent SQLite snapshot and publish without replacing user files."""
     if (fields is None) == (view is None):
         raise ValueError("请在交付字段与已保存的交付视图中选择一种")
-    names = list(view.fields) if view is not None else field_names(fields or ())
+    selection = view.selection if view is not None else tuple((field,) for field in field_names(fields or ()))
+    profile = "omnicrawler-delivery-v2" if view is not None and view.field_paths else "omnicrawler-delivery-v1"
     quality = view.quality if view is not None else ()
     if target.exists():
         raise FileExistsError(target)
@@ -183,14 +197,17 @@ def create_bundle(
         with _delivery_run(database, run_id) as (conn, receipt), ZipFile(temporary, "w", ZIP_STORED) as bundle:
             with bundle.open(_RECORDS, "w") as destination:
                 def records() -> Iterator[bytes]:
-                    with closing(_projected_rows(conn, run_id, names, quality)) as projected:
+                    with closing(_projected_rows(conn, run_id, selection, quality)) as projected:
                         for _, line in projected:
                             yield line
                             destination.write(line)
 
-                resource = _profile(records(), names)
-            manifest = {"profile": "omnicrawler-delivery-v1", "run": receipt, "resources": [resource]}
-            bundle.writestr(_MANIFEST, json_text(manifest).encode("utf-8"))
+                resource = _profile(records(), selection)
+            manifest = {"profile": profile, "run": receipt, "resources": [resource]}
+            manifest_bytes = json_text(manifest).encode("utf-8")
+            if len(manifest_bytes) > _MAX_MANIFEST:
+                raise ValueError("交付清单超过大小限制")
+            bundle.writestr(_MANIFEST, manifest_bytes)
         if os.name == "nt":
             temporary.rename(target)
         else:
@@ -229,7 +246,8 @@ def verify_bundle(path: Path) -> dict[str, Any]:
         if bundle.getinfo(_MANIFEST).file_size > _MAX_MANIFEST or bundle.getinfo(_RECORDS).file_size > _MAX_BYTES:
             raise ValueError("交付包超过验证限额")
         manifest = _row(bundle.read(_MANIFEST))
-        if set(manifest) != {"profile", "run", "resources"} or manifest["profile"] != "omnicrawler-delivery-v1":
+        if (set(manifest) != {"profile", "run", "resources"}
+                or manifest["profile"] not in ("omnicrawler-delivery-v1", "omnicrawler-delivery-v2")):
             raise ValueError("无法识别交付清单版本")
         run = manifest["run"]
         if not isinstance(run, dict) or set(run) != {"id", "status", "coverage"} or not all(
@@ -244,8 +262,17 @@ def verify_bundle(path: Path) -> dict[str, Any]:
             raise ValueError("交付清单缺少结果资源")
         stored = resources[0]
         try:
-            fields = field_names(field["name"] for field in stored["schema"]["fields"])
-        except (KeyError, TypeError) as exc:
+            definitions = stored["schema"]["fields"]
+            if manifest["profile"] == "omnicrawler-delivery-v2":
+                fields = validate_field_paths(
+                    tuple(field["path"]) if isinstance(field.get("path"), list) else (field["name"],)
+                    for field in definitions
+                )
+                if all(len(path) == 1 for path in fields):
+                    raise ValueError("交付清单缺少子字段路径")
+            else:
+                fields = tuple((name,) for name in field_names(field["name"] for field in definitions))
+        except (AttributeError, KeyError, TypeError) as exc:
             raise ValueError("交付清单缺少字段契约") from exc
         with bundle.open(_RECORDS) as source:
             actual = _profile(iter(lambda: source.readline(_MAX_ROW + 1), b""), fields)

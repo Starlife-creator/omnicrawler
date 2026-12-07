@@ -25,8 +25,27 @@ from __future__ import annotations
 
 import pytest
 
-from omnicrawler.services.component_recipe import check_compatibility, current_architecture
+from omnicrawler.services.component_recipe import RecipeError, check_compatibility, current_architecture
 from tools.market.component_discovery import iter_component_recipes
+
+
+def test_wheel_pack_requires_all_distributions_on_target() -> None:
+    recipe = {
+        "kind": "wheel-pack",
+        "platforms": ["windows"],
+        "architectures": ["x86_64", "aarch64"],
+        "python_abi": ["cp313"],
+        "artifacts": [
+            {"filename": "feature-1.0-py3-none-any.whl"},
+            {"filename": "native_dep-1.0-cp313-cp313-win_amd64.whl"},
+            {"filename": "native_dep-1.0-cp312-cp312-win_arm64.whl"},
+        ],
+    }
+    check_compatibility(recipe, platform="windows", architecture="x86_64", abi="cp313")
+    with pytest.raises(RecipeError, match="native-dep"):
+        check_compatibility(recipe, platform="windows", architecture="aarch64", abi="cp313")
+    recipe["artifacts"].append({"filename": "native_dep-1.0-cp312-abi3-win_arm64.whl"})
+    check_compatibility(recipe, platform="windows", architecture="aarch64", abi="cp313")
 
 
 def _scratch_dir(name: str):

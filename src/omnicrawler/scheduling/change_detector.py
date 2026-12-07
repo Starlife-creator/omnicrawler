@@ -36,6 +36,7 @@ import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -46,6 +47,23 @@ from ..core.utils import atomic_write, parse_iso_utc
 from .monitor_store import BaselineConflictError, default_monitor_dir
 
 LOGGER = logging.getLogger(__name__)
+
+
+def compare_monitor_lines(previous: str, current: str) -> tuple[list[tuple[str, str]], bool]:
+    """Return bounded, ordered additions and removals for an existing event."""
+    max_chars = 32_768
+    max_lines = 400
+    before = previous[:max_chars].splitlines()
+    after = current[:max_chars].splitlines()
+    partial = any(len(text) > max_chars for text in (previous, current)) or max(len(before), len(after)) > max_lines
+    before = before[:max_lines]
+    after = after[:max_lines]
+    changes: list[tuple[str, str]] = []
+    for operation, start, end, new_start, new_end in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if operation != "equal":
+            changes.extend(("-", line) for line in before[start:end])
+            changes.extend(("+", line) for line in after[new_start:new_end])
+    return changes, partial
 
 # A-P3-1：抓取错误表与检查结果表容量上限（FIFO 淘汰最旧条目），避免规则 / 域名
 # 长尾场景下状态字典无界增长；淘汰只影响排障缓存，不改变监控判定语义。
@@ -507,17 +525,17 @@ class ChangeDetector:
         if previous == current:
             return "内容未变化"
 
-        # 行级差异统计
-        prev_lines = previous.splitlines()
-        curr_lines = current.splitlines()
-        added = len([line for line in curr_lines if line and line not in prev_lines])
-        removed = len([line for line in prev_lines if line and line not in curr_lines])
+        changes, partial = compare_monitor_lines(previous, current)
+        added = sum(sign == "+" for sign, _line in changes)
+        removed = sum(sign == "-" for sign, _line in changes)
 
         parts: list[str] = []
         if added > 0:
             parts.append(f"新增 {added} 行")
         if removed > 0:
             parts.append(f"移除 {removed} 行")
+        if partial:
+            parts.append("仅统计截取范围")
 
         len_diff = len(current) - len(previous)
         if len_diff > 0:

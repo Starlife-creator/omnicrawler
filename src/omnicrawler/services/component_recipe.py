@@ -560,6 +560,14 @@ def _validate_platform_matrix(recipe: dict[str, Any]) -> None:
                 f"platform_matrix[{platform}][{arch}] 含不允许的键："
                 f"{sorted(unknown_keys)}（只允许 {sorted(_PLATFORM_MATRIX_DETAIL_KEYS)}）",
             )
+            supported_abis = detail.get("abi")
+            _require(
+                supported_abis is None or (
+                    isinstance(supported_abis, list)
+                    and all(isinstance(abi, str) and abi for abi in supported_abis)
+                ),
+                f"platform_matrix[{platform}][{arch}].abi 必须是字符串列表",
+            )
             indexes = detail.get("artifacts")
             if indexes is not None:
                 ok_idx = (
@@ -739,6 +747,89 @@ def artifacts_for_platform(
             if found and found != wanted and found != "universal2":
                 continue
         selected.append(artifact)
+    return selected
+
+
+def _wheel_filename(artifact: dict[str, Any]) -> str:
+    location = str(artifact.get("url") or artifact.get("builtin_path") or "")
+    return str(artifact.get("filename") or urlsplit(location).path.rsplit("/", 1)[-1])
+
+
+def _supports_wheel_abi(filename: str, target_abi: str) -> bool:
+    if not filename.endswith(".whl") or not re.fullmatch(r"cp\d{2,}", target_abi):
+        return True
+    parts = filename[:-4].rsplit("-", 3)
+    if len(parts) != 4:
+        return True
+    # The existing OCR recipe bundles the upstream pure-Python langdetect wheel.
+    # Its py2 filename predates support verification on the bundled Python 3 runtime.
+    if filename == "langdetect-1.0.9-py2-none-any.whl":
+        return True
+    _, python_tags, wheel_abis, _ = parts
+    for tag in python_tags.split("."):
+        if tag in {target_abi, f"py{target_abi[2]}", f"py{target_abi[2:]}"}:
+            if set(wheel_abis.split(".")) & {target_abi, "abi3", "none"}:
+                return True
+        if wheel_abis == "abi3" and re.fullmatch(r"cp\d{2,}", tag):
+            if tag[2] == target_abi[2] and int(tag[3:]) <= int(target_abi[3:]):
+                return True
+    return False
+
+
+def _wheel_platform(filename: str) -> str | None:
+    if not filename.endswith(".whl"):
+        return None
+    tag = filename[:-4].rsplit("-", 1)[-1]
+    if tag.startswith("win"):
+        return "windows"
+    if tag.startswith("macosx_"):
+        return "macos"
+    if tag.startswith(("linux_", "manylinux", "musllinux")):
+        return "linux"
+    return None
+
+
+def compatible_artifacts(
+    recipe: dict[str, Any], platform: str, architecture: str, abi: str,
+) -> list[dict[str, Any]]:
+    wanted_arch = normalize_architecture(architecture)
+    matrix = recipe.get("platform_matrix")
+    legacy_matrix = recipe.get("platform_architectures")
+    if matrix:
+        details = matrix.get(platform, {})
+        detail = next((value for key, value in details.items() if normalize_architecture(key) == wanted_arch), None)
+        _require(detail is not None, f"此组件不支持 {platform}/{architecture}")
+        assert detail is not None
+        target_abis = detail.get("abi") or []
+        _require(not target_abis or abi in target_abis, f"此组件不支持 {platform}/{architecture}/{abi}")
+        indexes = detail.get("artifacts")
+        target_recipe = {**recipe, "artifacts": [recipe["artifacts"][index] for index in indexes]} if indexes else recipe
+    else:
+        allowed_arches = (legacy_matrix or {}).get(platform)
+        _require(
+            allowed_arches is None or wanted_arch in {normalize_architecture(arch) for arch in allowed_arches},
+            f"此组件不支持 {platform}/{architecture}",
+        )
+        target_recipe = recipe
+    candidates = artifacts_for_platform(target_recipe, platform)
+    selected = [artifact for artifact in artifacts_for_platform(target_recipe, platform, architecture=architecture)
+                if _wheel_platform(_wheel_filename(artifact)) in {None, platform}
+                and _supports_wheel_abi(_wheel_filename(artifact), abi)]
+    if component_kind(recipe) == "wheel-pack":
+        def packages(artifacts: list[dict[str, Any]]) -> set[str]:
+            filenames = (_wheel_filename(artifact) for artifact in artifacts)
+            # Python 3 provides these modules itself. Legacy recipes contain
+            # Python 2 backports that must not be installed or required on 3.x.
+            obsolete = {"enum34", "typing"} if abi.startswith("cp3") else set()
+            return {name.split("-", 1)[0].replace("_", "-").lower() for name in filenames
+                    if name.endswith(".whl")} - obsolete
+
+        missing = packages(candidates) - packages(selected)
+        _require(
+            not missing,
+            f"此平台 {platform}/{architecture}/{abi} 缺少组件构件：{', '.join(sorted(missing))}",
+        )
+    _require(bool(selected), f"recipe 没有任何适用于 {platform}/{architecture}/{abi} 的构件")
     return selected
 
 
@@ -974,8 +1065,8 @@ def check_compatibility(
     platform: str | None = None,
     architecture: str | None = None,
     abi: str | None = None,
-) -> None:
-    """在**装配前**确认本机与 recipe 匹配；不匹配则拒绝。"""
+) -> list[dict[str, Any]]:
+    """确认平台、架构和 ABI 兼容，返回该环境应安装的构件。"""
     target_platform = platform or current_platform()
     target_arch = architecture or current_architecture()
     target_abi = abi or current_abi()
@@ -1018,6 +1109,9 @@ def check_compatibility(
             f"组件要求的 Python ABI 与当前不符：需要 {accepted}，当前 {target_abi}。"
             "跨 ABI 的二进制扩展无法加载，装上也用不了。",
         )
+    if recipe.get("artifacts"):
+        return compatible_artifacts(recipe, normalized_target, target_arch, target_abi)
+    return []
 
 
 def _strip_relative_components(relative: PurePosixPath, count: int) -> PurePosixPath | None:
@@ -1366,7 +1460,7 @@ def install_from_recipe(
     返回装配摘要（供 GUI/CLI 展示）。
     """
     validate_recipe(recipe)
-    check_compatibility(recipe)
+    artifacts = check_compatibility(recipe)
 
     # **只有含 remote 构件的配方才需要下载器**。
     # 全 `source: builtin` 的配方（如内置浏览器内核）字节已在安装根里，
@@ -1402,13 +1496,6 @@ def install_from_recipe(
     # 同一个 `site-packages/` 会后者覆盖前者 ⇒ x86_64 runner 上留下 aarch64
     # 的 `.so`，报 `cannot open shared object file`。2026-11-23 真实 CI 踩到
     # （补 aarch64 轮子后连 ubuntu 都红了）。
-    artifacts = artifacts_for_platform(
-        recipe, current_platform(), architecture=current_architecture()
-    )
-    _require(
-        bool(artifacts),
-        f"recipe 没有任何适用于 {current_platform()} 的构件",
-    )
 
     # 整个装配过程在**暂存目录**里完成，成功后原子替换到 destination。
     # 不能边下边解压到 destination：多构件时若第二个构件坏了，

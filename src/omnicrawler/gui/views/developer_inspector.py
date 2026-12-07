@@ -48,8 +48,6 @@ def _config_snapshot(config: CrawlConfig) -> dict[str, Any]:
     ai = ai if isinstance(ai, dict) else {}
     ai_privacy = ai.get("privacy")
     ai_privacy = ai_privacy if isinstance(ai_privacy, dict) else {}
-    extract = crawl.get("extract")
-    extract_mode = extract.get("mode", "") if isinstance(extract, dict) else ""
     plugins = pt.get("plugins")
     plugins = plugins if isinstance(plugins, dict) else {}
     egress = pt.get("egress")
@@ -62,7 +60,7 @@ def _config_snapshot(config: CrawlConfig) -> dict[str, Any]:
             "max_pages": config.max_pages,
             "max_depth": crawl.get("max_depth", ""),
             "concurrency": config.concurrency,
-            "same_host": crawl.get("same_host", ""),
+            "same_host": config.same_host,
         },
         "http": {
             "engine": http.get("engine", ""),
@@ -72,8 +70,11 @@ def _config_snapshot(config: CrawlConfig) -> dict[str, Any]:
             "delay_seconds": config.delay,
             "retries": http.get("retries", ""),
         },
-        "extract": {"mode": extract_mode},
-        "outputs": {k: (k in config.output_formats) for k in ("jsonl", "csv", "xlsx")},
+        "extract": {"mode": config.extract_mode()},
+        "outputs": {
+            name: name in config.output_formats
+            for name in dict.fromkeys(("jsonl", "csv", "xlsx", *config.output_formats))
+        },
         "resources": {"profile": config.resource_profile},
         "plugins": plugins,
         "egress": egress,
