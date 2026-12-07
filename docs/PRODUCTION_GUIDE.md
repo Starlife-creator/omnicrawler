@@ -1,19 +1,19 @@
-# OmniCrawler 1.2.7 生产部署指南
+# OmniCrawler 生产部署指南
 
 > 适用版本：1.3.0 · 配置协议：v5 · 维护状态：现行
 
 ## 推荐拓扑
 
-单机优先使用 Python 3.12、独立虚拟环境、SQLite WAL 和本地 raw 副本。只有数据量或吞吐确实超出单机时，再启用 Redis frontier、Scrapy worker、S3、PostgreSQL 或 OpenSearch；外部组件不替代本地恢复状态。
+单机优先使用 Python 3.13、独立虚拟环境、SQLite WAL 和本地 raw 副本。数据量或吞吐超出单机能力时，可启用 Redis frontier、Scrapy worker、S3、PostgreSQL 或 OpenSearch。仍需保留本地恢复状态。
 
 ```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -U pip
-.venv\Scripts\python -m pip install -e ".[html,pdf,async,browser,gui,security,storage]"
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -U pip
+.\.venv\Scripts\python.exe -m pip install -e ".[html,pdf,async-http,browser,gui,security,storage]"
 $env:PLAYWRIGHT_BROWSERS_PATH=(Join-Path (Get-Location) '.playwright-browsers')
-.venv\Scripts\python -m playwright install chromium
-omnicrawler doctor -c configs/project.yaml
-omnicrawler --log-format json run -c configs/project.yaml --max-pages 20
+.\.venv\Scripts\python.exe -m playwright install chromium
+.\.venv\Scripts\python.exe -m omnicrawler doctor -c configs/project.yaml
+.\.venv\Scripts\python.exe -m omnicrawler --log-format json run -c configs/project.yaml --max-pages 20
 ```
 
 ## 凭据

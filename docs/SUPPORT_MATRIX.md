@@ -1,4 +1,4 @@
-# OmniCrawler 1.2.7 支持矩阵
+# OmniCrawler 支持矩阵
 
 > 适用版本：1.3.0 · 配置协议：v5 · 维护状态：现行
 
@@ -8,7 +8,7 @@
 
 - 源码安装支持 Python 3.13+。
 - 持续集成覆盖 Windows、Linux 与 macOS（3.13 为构建与主测版本）。
-- 便携版构建支持 Windows（ZIP）、Linux（tar.gz）与 macOS（dmg）；macOS 产物为 ad-hoc 签名（无 Developer ID，首次打开需右键 → 打开）。
+- 便携版构建支持 Windows（ZIP）、Linux（tar.xz）与 macOS Apple Silicon（DMG）。macOS 产物采用 ad-hoc 签名，首次启动按 [安装指南](INSTALLATION.md) 操作。
 
 ## 能力分级
 
@@ -36,7 +36,7 @@
 
 ## 质量与性能
 
-- 全源码覆盖率门禁为 >= 73%；下一阶段目标为 >= 80%，安全、状态、管线、PDF/OCR、桌面核心另有分组门禁。
+- 全源码覆盖率门禁为 ≥75%，安全、状态、管线、PDF/OCR 和桌面核心另有分组门禁。具体配置见 [CI 门禁](../tools/gates/check_coverage_gates.py)。
 - 性能优化必须保留或提高基准任务的吞吐、延迟、内存和恢复效率；无法证明的回归不应合入。
 - `omnicrawler capabilities --mode quick` 只检查核心运行条件；`--mode task --require browser` 等只导入当前任务所需组件；`--mode deep` 或兼容选项 `--verify-imports` 才导入全部已安装模块。三者均不把未安装的可选能力误报为可用。
 

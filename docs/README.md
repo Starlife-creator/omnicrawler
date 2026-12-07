@@ -90,14 +90,14 @@
 
 ### 质量报告
 
-- [代表性任务验收账本](TASK_ACCEPTANCE_LEDGER.md)：六条核心工作流的当前证据、未知项与下一验收动作。
+- [代表性任务验收账本](TASK_ACCEPTANCE_LEDGER.md)：代表性工作流的逐项历史证据及复验入口。
 - [首个任务旅程 · 人工走查清单](MANUAL_WALKTHROUGH.md)：第四阶段「人工走查」部分的可执行步骤，
   与自动回归 `tests/integration/test_first_task_journey.py` 构成双证据。
 - [统一实机验收清单](RELEASE_ACCEPTANCE_CHECKLIST.md)：全部优化闭环后**一次**收拢的「真人上手」验收入口
   （先决条件 + A–F 六组条目），与上两篇构成「账本 → 走查 → 总验收」链条。
 
-- [测试报告](TEST_REPORT.md)：全项目回归基线。
-- [E2E 测试结果](E2E_TEST_REPORT.md)：本地 E2E 结论。
+- [测试报告](TEST_REPORT.md)：近期源码验收、CI 与历史回归基线。
+- [E2E 测试结果](E2E_TEST_REPORT.md)：历史本地 E2E 记录。
 - [性能基准：可复现与公平对比](BENCHMARKING.md)：档位语义、复现方式、`ok`/`usable` 判据与已知限制。
 
 ### 架构决策记录（ADR）
@@ -132,6 +132,8 @@
   根目录 `THIRD_PARTY_NOTICES.md` 依赖这些文件完成许可声明。清理归档时**不得删除该目录**。
 
 ### 归档入口（顶层桩页）
+
+- [2026-12-07 文档更新快照](archive/2026-12-07-document-refresh/INDEX.md)
 
 以下四篇正文已冻结进 `archive/`，顶层只保留**入口桩页**
 （抬头标注「维护状态：归档入口」），供历史链接与工具链（版本刷新、一致性门禁、用例）继续解析：

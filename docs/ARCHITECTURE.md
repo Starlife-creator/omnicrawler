@@ -1,4 +1,4 @@
-# OmniCrawler 1.2.7 架构
+# OmniCrawler 架构
 
 > 适用版本：1.3.0 · 配置协议：v5 · 维护状态：现行
 

@@ -4,6 +4,14 @@
 
 > 这里保留历史测试记录。1.3.0 的验收结果见 [1.3.0 发布报告](releases/RELEASE_REPORT_1.3.0.md) 和对应 GitHub Actions 记录。
 
+## 2026-12-07 十轮源码验收
+
+- 主仓于 `08342ac3` 导入原始提交；Ruff、架构、豁免预算、工作区和 SDK 门禁通过，Windows 完成本轮受影响用例的定向复验。
+- 首轮 macOS 和 Ubuntu 的全量检查暴露出旧夹具用重复 YAML 键表达覆盖。后续提交 `53fd251c` 修正夹具，并对计划对比中的敏感值脱敏。回归覆盖 YAML 重复键定位、CSV 导出开关和计划对比结构。 [主仓三平台 CI](https://github.com/Starlife-creator/omnicrawler/actions/runs/47787011803)
+- 市场仓 `f673f99` 的工具链、目录验签、发现页、配方和投稿检查通过。市场的 19 条既有宿主操作静态提示保留。 [市场验签与工具链 CI](https://github.com/Starlife-creator/OmniCrawler-market/actions/runs/47784523805)
+
+本次记录对应源码和 CI。公开便携包的验收继续以各自发布报告为准。
+
 ## 2026-12-06 测试与发布工具链维护
 
 `constraints/quality.txt` 将 coverage.py 固定到 7.18.0（[PR #193](https://github.com/Starlife-creator/omnicrawler/pull/193)），
