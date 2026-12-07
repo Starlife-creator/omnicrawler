@@ -532,11 +532,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         否则「先试跑再全量运行」用的会是过期配置。
         """
         cfg = self._config
-        url = self._url_edit.text().strip()
-        if url:
-            cfg.seed_urls = [url]
-        elif cfg.seed_urls:
-            cfg.seed_urls = []
+        # The URL control edits its single entry in _on_primary_seed_changed.
         cfg.task_description = self._desc_edit.text().strip()
         # 数据来源与 JSON 记录路径：与其它表单值一样「表单→配置」单向同步；
         # `extract.mode` 刻意**不在这里**写 —— 它只在用户切换来源时改，
@@ -679,7 +675,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         locked = self._locked
         self._save_btn.setEnabled(not locked)
         self._save_btn.setToolTip(_("工作台锁定中，请先完成当前操作") if locked else _("随时可保存，无需先试跑；不改变编辑状态"))
-        self._start_btn.setEnabled(bool(self._url_edit.text().strip()) and not locked)
+        self._update_url_feedback(self._url_edit.text().strip())
         self._update_analyze_button()
         for widget in (self._url_edit, self._desc_edit, self._fields_table,
                        self._source_kind_combo, self._item_path_edit,
@@ -716,9 +712,9 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         """应用任务草稿（QuickTaskDraft/NaturalLanguageDraft 等）。"""
         if draft is None:
             return
-        url = getattr(draft, "url", None) or ""
+        url = getattr(draft, "url", None) or self._url_edit.text().strip()
         intent = getattr(draft, "intent", "") or ""
-        self._config.seed_urls = [url] if url else []
+        self._set_primary_seed(url)
         self._config.task_intent = intent
         if not self._source_kind_overridden:
             # 草稿只在用户没显式选过来源时生效（否则「开始」会把 API 选择改回网页）
@@ -731,10 +727,6 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         formats = getattr(draft, "output_formats", ())
         if formats:
             self._config.output_formats = list(formats)
-        if url:
-            self._url_edit.blockSignals(True)
-            self._url_edit.setText(url)
-            self._url_edit.blockSignals(False)
         self._rebuild_from_config()
         self._set_source_badge(draft)
         self._clear_dirty()
@@ -833,12 +825,6 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._trial_history.clear()
         self._history_btn.setVisible(False)
         self._history_box.setVisible(False)
-        self._url_edit.blockSignals(True)
-        self._url_edit.clear()
-        self._desc_edit.blockSignals(True)
-        self._desc_edit.clear()
-        self._url_edit.blockSignals(False)
-        self._desc_edit.blockSignals(False)
         self._rebuild_from_config()
         for section in (self._draft_section, self._fields_section, self._trial_section, self._delivery_section):
             self._collapse_section(section, True)
@@ -902,14 +888,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._updating = True
         try:
             cfg = self._config
-            if cfg.seed_urls:
-                self._url_edit.blockSignals(True)
-                self._url_edit.setText(cfg.seed_urls[0])
-                self._url_edit.blockSignals(False)
-            if cfg.task_description:
-                self._desc_edit.blockSignals(True)
-                self._desc_edit.setText(cfg.task_description)
-                self._desc_edit.blockSignals(False)
+            self._load_intent_inputs(cfg)
             self._set_source_kind(cfg.source_kind)
             self._item_path_edit.blockSignals(True)
             self._item_path_edit.setText(cfg.item_path())
@@ -1028,7 +1007,10 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
     def _is_valid_url(url: str) -> bool:
         from urllib.parse import urlparse
 
-        parsed = urlparse(url)
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return False
         if parsed.scheme in ("http", "https"):
             return bool(parsed.netloc)
         if parsed.scheme == "file":

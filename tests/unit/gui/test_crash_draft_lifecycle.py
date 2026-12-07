@@ -56,6 +56,7 @@ class _EditorWindow(QWidget):
         self._workspace_sync_timer.setInterval(1)
         self._workspace_sync_timer.timeout.connect(self._sync_workspace_to_editor)
         self._task_canvas.config_changed.connect(self._on_workspace_changed)
+        self._task_canvas.save_requested.connect(self._config_delegate.save_config)
         self._yaml_editor.sync_to_form.connect(self._on_editor_sync_to_form)
         self._config_delegate.mark_document_clean()
 
@@ -372,3 +373,75 @@ def test_reapplying_unchanged_template_keeps_existing_trial(window, library_task
     window._config_delegate.show_template_library()
     assert window._config_path == library_task and window._task_canvas.trial_matches_fields()
     assert messages[-1] == _("没有需要修改的配置")
+
+
+def test_form_saves_only_the_edited_primary_seed(window, tmp_path) -> None:
+    """The single URL box owns the first entry, not the whole ordered task scope."""
+    import yaml
+    from PySide6.QtTest import QSignalSpy
+
+    seeds = [f"https://offline.invalid/{section}" for section in ("news", "books", "events")]
+    overrides = {seeds[-1]: "events-template"}
+    cfg_path = tmp_path / "sections.yaml"
+    cfg_path.write_text(yaml.safe_dump({
+        "project": {"name": "sections", "workspace": "ws"},
+        "source": {"kind": "static_html", "seeds": seeds, "seed_template_overrides": overrides},
+    }), encoding="utf-8")
+    assert window._config_delegate._open_recent(str(cfg_path))
+    canvas = window._task_canvas
+    canvas._desc_edit.setText("Edited description")
+    canvas._save_btn.click()
+    saved = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert saved["project"]["description"] == "Edited description"
+    assert saved["source"]["seeds"] == seeds
+    assert saved["source"]["seed_template_overrides"] == overrides
+
+    yaml_requested = QSignalSpy(canvas.yaml_view_requested)
+    assert not canvas._more_seeds_btn.isHidden() and "2" in canvas._more_seeds_btn.text()
+    canvas._more_seeds_btn.click()
+    assert yaml_requested.count() == 1
+
+    # Clearing and retyping is a sequence of textChanged signals. Neither the
+    # interim blank nor another form edit may consume the next entry as primary.
+    canvas._url_edit.clear()
+    canvas._max_pages.setValue(7)
+    canvas._save_btn.click()
+    assert yaml.safe_load(cfg_path.read_text(encoding="utf-8"))["source"]["seeds"] == seeds[1:]
+    replacement = "https://offline.invalid/arts"
+    canvas._url_edit.setText(replacement)
+    canvas._save_btn.click()
+    saved = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert saved["source"]["seeds"] == [replacement, *seeds[1:]]
+    assert saved["source"]["seed_template_overrides"] == overrides
+
+    canvas._ai_plan_enabled = False
+    canvas._start_btn.click()
+    canvas._save_btn.click()
+    assert yaml.safe_load(cfg_path.read_text(encoding="utf-8"))["source"]["seeds"] == [replacement, *seeds[1:]]
+
+
+def test_opening_a_seedless_local_task_clears_previous_intent(window, tmp_path) -> None:
+    """Opening a local-file task must not inherit the previous site's URL or description."""
+    import yaml
+
+    previous = tmp_path / "previous.yaml"
+    previous.write_text(
+        "project: {name: previous, workspace: previous-ws, description: Previous task}\n"
+        "source: {kind: static_html, seeds: [https://previous.invalid/a, https://previous.invalid/b]}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "input.html").write_text("<p>local only</p>", encoding="utf-8")
+    local = tmp_path / "local.yaml"
+    local.write_text("project: {name: local, workspace: local-ws}\n"
+                     "source: {kind: file, local_files: [input.html]}\n", encoding="utf-8")
+    assert window._config_delegate._open_recent(str(previous))
+    assert window._config_delegate._open_recent(str(local))
+    canvas = window._task_canvas
+    canvas._max_pages.setValue(7)
+    canvas._save_btn.click()
+    saved = yaml.safe_load(local.read_text(encoding="utf-8"))
+    assert saved["source"]["seeds"] == []
+    assert saved["source"]["local_files"] == ["input.html"]
+    assert not saved["project"].get("description")
+    assert canvas._url_edit.text() == canvas._desc_edit.text() == ""
+    assert not canvas._start_btn.isEnabled() and canvas._more_seeds_btn.isHidden()

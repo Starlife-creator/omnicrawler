@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -49,6 +50,7 @@ class IntentAreaMixin:
     _DOMAIN_SCOPE: str
     _intent_section: _Section
     _url_edit: QLineEdit
+    _primary_seed_present: bool
     _url_badge: QLabel
     _desc_edit: QLineEdit
     _start_btn: QPushButton
@@ -61,6 +63,7 @@ class IntentAreaMixin:
     _welcome_timer: QTimer
     _onboarding_card: QFrame
     _onboarding_text: QLabel
+    yaml_view_requested: Any
     probe_requested: Any  # Qt Signal（定义在宿主 TaskCanvas 上）
 
     # ---- 宿主契约：TaskCanvas 类级常量 ----
@@ -108,8 +111,12 @@ class IntentAreaMixin:
         url_row.addWidget(HelpTooltip("source.seed"))
         self._url_edit = QLineEdit()
         self._url_edit.setPlaceholderText(_("试试粘贴一个网址开始，例如 https://example.org/news"))
-        self._url_edit.textChanged.connect(self._on_intent_changed)
-        url_row.addWidget(self._url_edit)
+        self._url_edit.textChanged.connect(self._on_primary_seed_changed)
+        url_row.addWidget(self._url_edit, 1)
+        self._more_seeds_btn = QPushButton()
+        self._more_seeds_btn.setFlat(True)
+        self._more_seeds_btn.clicked.connect(self.yaml_view_requested)
+        url_row.addWidget(self._more_seeds_btn)
         body.addLayout(url_row)
 
         desc_row = QHBoxLayout()
@@ -177,6 +184,34 @@ class IntentAreaMixin:
         self._start_btn.clicked.connect(self._on_start)
         row.addWidget(self._start_btn)
         body.addLayout(row)
+        self._load_intent_inputs(self._config)
+
+    def _load_intent_inputs(self, config: CrawlConfig) -> None:
+        self._primary_seed_present = bool(config.seed_urls)
+        extra = max(0, len(config.seed_urls) - 1)
+        self._more_seeds_btn.setText(_("另有 {0} 个入口，查看 YAML").format(extra))
+        self._more_seeds_btn.setVisible(bool(extra))
+        url = config.seed_urls[0] if config.seed_urls else ""
+        if self._url_edit.text() != url:
+            self._probe_timer.stop()
+            self._set_probe_badge("")
+        with QSignalBlocker(self._url_edit), QSignalBlocker(self._desc_edit):
+            self._url_edit.setText(url)
+            self._desc_edit.setText(config.task_description)
+        self._update_url_feedback(url)
+
+    def _set_primary_seed(self, url: str) -> None:
+        # Clearing the primary box removes only that entry. Retyping into the
+        # empty slot must insert before the remaining URLs, not consume the next.
+        end = 1 if self._primary_seed_present else 0
+        self._config.seed_urls[:end] = [url] if url else []
+        self._primary_seed_present = bool(url)
+
+    def _on_primary_seed_changed(self, text: str) -> None:
+        if self._updating or self._locked:
+            return
+        self._set_primary_seed(text.strip())
+        self._on_intent_changed()
 
     def _on_source_kind_changed(self, *_args: Any) -> None:
         """切换数据来源：写 `source.kind`，并把抽取模式与 JSON 路径入口一并调整。
@@ -201,18 +236,22 @@ class IntentAreaMixin:
         kind = str(self._source_kind_combo.currentData() or "")
         self._item_path_row.setVisible(kind == "rest")
 
-    def _on_intent_changed(self) -> None:
-        url = self._url_edit.text().strip()
+    def _update_url_feedback(self, url: str) -> bool:
         valid = bool(url) and self._is_valid_url(url)
-        # P3：用户开始输入即提前关闭首启气泡（不打扰）
-        if url:
-            self._dismiss_welcome_tip()
         self._start_btn.setEnabled(valid and not self._locked)
         self._start_btn.setToolTip(_("需要有效网址") if not valid else _("根据网址生成任务草稿"))
         self._url_badge.setText("")
         if url:
             self._url_badge.setText(_("✓ 已识别网址") if valid else _("⚠ 网址格式不完整"))
             repolish_widget(self._url_badge)
+        return valid
+
+    def _on_intent_changed(self) -> None:
+        url = self._url_edit.text().strip()
+        valid = self._update_url_feedback(url)
+        # P3：用户开始输入即提前关闭首启气泡（不打扰）
+        if url:
+            self._dismiss_welcome_tip()
         # P2：URL 有效且未锁定时调度探活（600ms 防抖）；否则取消挂起探测并清空反馈
         if valid and not self._locked:
             self._probe_timer.start(self._PROBE_DEBOUNCE_MS)
