@@ -46,10 +46,12 @@ class _CheckWorker(QThread):
         *,
         fetcher: Any = None,
         mode: str = "check",
+        complete_rule_set: bool = False,
     ) -> None:
         super().__init__(parent)
         self.mode = mode
         self._rules_json = copy.deepcopy(rules_json)
+        self._complete_rule_set = complete_rule_set
         self.report: dict[str, dict[str, Any]] = {}
         self.rules_after: list[dict[str, Any]] = []
         self._fetcher = fetcher
@@ -94,10 +96,13 @@ class _CheckWorker(QThread):
             else:
                 events = asyncio.run(detector.check_all())
             self.report = detector.check_report()
-            self.rules_after = [rule.to_dict() for rule in detector.list_rules()]
+            rules = detector.list_rules()
+            self.rules_after = [rule.to_dict() for rule in rules]
             if self.mode != "status" and not self.is_cancelled():
                 from omnicrawler.scheduling.webhook import dispatch_webhooks
-                dispatch_webhooks(detector._store, detector.list_rules(), detector.network_broker(),
+                # Only a complete inventory can treat a missing rule as deleted.
+                scope = None if self._complete_rule_set else {rule.rule_id for rule in rules}
+                dispatch_webhooks(detector._store, rules, detector.network_broker(), scope_rule_ids=scope,
                                   force=self.mode == "retry", cancelled=self.is_cancelled)
             if self.is_cancelled():
                 # 取消是正常终态：**不把（可能被截断的）结果当成功交付**，
