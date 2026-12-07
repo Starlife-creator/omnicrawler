@@ -20,14 +20,15 @@ import math
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Any
 from urllib.parse import urlsplit
 
 from .._version import __version__
 from ..core.config import AppConfig, load_config
 from ..core.config_defaults import DEFAULTS
-from ..core.runtime_paths import VERSIONS_DIRNAME, application_dir, install_root, portable_data_root
+from ..core.file_lock import file_lock
+from ..core.runtime_paths import application_dir, install_root, portable_data_root
 from ..core.utils import atomic_write_text, deep_merge, user_agent
 from ..core.versions import is_newer, version_key
 from ..plugins.market_client import fetch_resource, open_resource
@@ -653,7 +654,8 @@ def cleanup(
         return plan, EXIT_OK
 
     pending_result = manager.run_pending_cleanup()
-    versions_result = manager.remove_stale_version_dirs()
+    with file_lock(manager.install_root / ".updates" / "versions.lock"):
+        versions_result = manager.remove_stale_version_dirs()
     detail = (
         f"已清理挂账残留 {pending_result.get('removed', 0)} 个"
         f"；删除旧版本目录 {len(versions_result.get('removed', []))} 个"
@@ -869,18 +871,25 @@ def apply(
         )
         version = feed.version if feed is not None else ""
         if to_versions:
-            # 可选：装到 <安装根>/versions/<新版>/，就地那份**原样不动**＝天然回退。
-            # ★ 目录与指针都放**安装根**（不是运行目录）：版本化布局下运行目录是
-            #   `<安装根>/versions/<v>/`，照旧写就会套出 `<v>/versions/<新版>/`（实测可复现）。
-            versions_root = manager.install_root / VERSIONS_DIRNAME / version
-            versions_root.mkdir(parents=True, exist_ok=False)
+            # 解包失败只会留下本次临时目录，由外层清理；目标版本名在落盘成功后才出现。
+            staged_root = Path(mkdtemp(prefix="version-", dir=incoming))
             result = manager.apply_archive(
                 archive_path,
                 strip_root=PORTABLE_ZIP_ROOT,
                 expected_sha256=expected_sha,
-                dest_root=versions_root,
+                dest_root=staged_root,
             )
-            _write_current_pointer(manager.install_root, version)
+            versions_root = manager.versions_root / version
+            with file_lock(manager.install_root / ".updates" / "versions.lock"):
+                manager.versions_root.mkdir(parents=True, exist_ok=True)
+                if versions_root.exists() or versions_root.is_symlink():
+                    raise FileExistsError(f"版本目录已存在：{versions_root}")
+                staged_root.rename(versions_root)
+                try:
+                    _write_current_pointer(manager.install_root, version)
+                except OSError:
+                    versions_root.rename(staged_root)
+                    raise
             if root.resolve() == manager.install_root.resolve():
                 plan["retired_entries"] = _retire_inplace_entries(root, platform=target_platform)
             plan["versions_root"] = str(versions_root)

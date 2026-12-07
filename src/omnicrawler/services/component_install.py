@@ -47,7 +47,12 @@ from uuid import uuid4
 from ..core.errors import PolicyBlockedError
 from ..core.utils import atomic_write
 from .component_recipe import (
-    RecipeError, install_from_recipe, load_recipe, recipe_digest, recipe_directory_name, validate_recipe,
+    RecipeError,
+    install_from_recipe,
+    load_recipe,
+    recipe_digest,
+    recipe_directory_name,
+    validate_recipe,
 )
 from .component_registry import read_document, registry_lock, safe_identifier
 

@@ -31,8 +31,7 @@ def validate(config_path: str | Path) -> dict[str, Any]:
         config_path: Path to the YAML configuration file.
 
     Returns:
-        Validation result dict with keys ``valid`` (bool), ``errors`` (list[str]),
-        and ``warnings`` (list[str]).
+        Validation result dict with ``ok``, ``errors``, ``warnings``, and ``plan_hash``.
 
     Raises:
         FileNotFoundError: If *config_path* does not exist.
@@ -53,8 +52,7 @@ def compile(config_path: str | Path, *, capabilities: list[str] | None = None) -
             declared in the config are assumed available.
 
     Returns:
-        Compilation result dict with keys ``plan`` (TaskPlan dict),
-        ``ir`` (TaskIR dict), and ``warnings`` (list[str]).
+        Serialized task plan with ``ir``, ``estimates``, ``conflicts``, and ``plan_hash``.
 
     Raises:
         ValueError: If the configuration references unknown source types
@@ -98,9 +96,9 @@ def query(config_path: str | Path) -> dict[str, Any]:
             should be queried.
 
     Returns:
-        Query result dict with keys ``run_id`` (str | None),
-        ``status`` (str), ``stats`` (dict), ``records`` (list[dict]),
-        and ``artifacts`` (list[dict]).
+        Dict with ``run`` and ``security``. The ``run`` entry has status
+        ``not_started`` before the workspace has a database. Otherwise it
+        contains ``latest_run`` and ``totals``.
 
     Stability: preview
     """

@@ -348,10 +348,10 @@ def test_apply_worker_reports_exceptions_instead_of_crashing_the_thread(qapp, mo
 
 
 @pytest.mark.parametrize(
-    ("action", "switch_task"),
-    [("incremental", False), ("full", True), ("ignore", False), ("cancel", False)],
+    ("action", "switch_task", "automatic"),
+    [("incremental", False, True), ("full", True, False), ("ignore", False, False), ("cancel", False, False)],
 )
-def test_update_dialog_uses_application_source(qapp, monkeypatch, tmp_path, action, switch_task):
+def test_update_dialog_uses_application_source(qapp, monkeypatch, tmp_path, action, switch_task, automatic):
     from PySide6.QtWidgets import QMainWindow, QMessageBox
 
     from omnicrawler.commands import self_update as cmd_self_update
@@ -429,7 +429,7 @@ def test_update_dialog_uses_application_source(qapp, monkeypatch, tmp_path, acti
     monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: clicked[box])
 
     try:
-        chrome.check_for_updates()
+        chrome.check_for_updates(automatic=automatic)
         assert checked == [feed_url]
         if not switch_task:
             assert window._config_path is None
@@ -440,6 +440,47 @@ def test_update_dialog_uses_application_source(qapp, monkeypatch, tmp_path, acti
             "full": [(checked[0], {"full": True, "expected_update": ("1.3.0", "b" * 64)})],
         }
         assert applied == expected_apply.get(action, [])
+    finally:
+        window.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("manual_join", [False, True])
+def test_background_check_failure_is_only_shown_on_manual_request(qapp, monkeypatch, manual_join):
+    from PySide6.QtWidgets import QMainWindow
+
+    from omnicrawler.commands import self_update as cmd_self_update
+    from omnicrawler.gui.delegates.chrome import WindowChromeBuilder
+    from omnicrawler.gui.update_check import _CheckWorker
+    from omnicrawler.gui.widgets.toast import ToastManager
+
+    window = QMainWindow()
+    window._settings = SimpleNamespace(update_feed_url="")
+    window._update_check_worker = None
+    window._close_after_background_jobs = False
+    notices = []
+    toast = SimpleNamespace(info=notices.append, warning=notices.append)
+    monkeypatch.setattr(ToastManager, "instance", lambda: toast)
+    monkeypatch.setattr(_CheckWorker, "start", lambda worker: None)
+    monkeypatch.setattr(
+        cmd_self_update, "check",
+        lambda **kwargs: ({"status": "failed", "detail": "offline"}, cmd_self_update.EXIT_FAILED),
+    )
+
+    try:
+        chrome = WindowChromeBuilder(window)
+        chrome.check_for_updates(automatic=True)
+        worker = window._update_check_worker
+        assert worker is not None
+        if manual_join:
+            chrome.check_for_updates()
+            assert window._update_check_worker is worker
+        worker.run()
+        assert window._update_check_worker is None
+        if manual_join:
+            assert "offline" in notices[-1]
+        else:
+            assert notices == []
     finally:
         window.deleteLater()
         qapp.processEvents()

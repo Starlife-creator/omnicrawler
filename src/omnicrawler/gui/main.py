@@ -601,8 +601,8 @@ class MainWindow(QMainWindow):
         self._result_delivery.workspace_changed()
         old_task_history.deleteLater()
 
-    def _check_for_updates(self) -> None:
-        self._chrome.check_for_updates()
+    def _check_for_updates(self, *, automatic: bool = False) -> None:
+        self._chrome.check_for_updates(automatic=automatic)
 
     def _restart_application(self) -> None:
         """拉起同一个可执行文件再退出当前进程。
@@ -1612,6 +1612,8 @@ def main() -> int:
 
         window = MainWindow()
         window.show()
+        if is_frozen():
+            window._check_for_updates(automatic=True)
 
         def _global_exception_hook(
             exc_type: type[BaseException],

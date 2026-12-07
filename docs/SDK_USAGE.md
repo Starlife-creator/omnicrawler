@@ -19,8 +19,13 @@ print(plan)
 # 2. 运行采集任务
 result = sdk.run(config_path)
 print(f"采集完成: {result['status']}, 记录数: {result.get('records', 0)}")
+```
 
-# 3. 查询运行状态与数据统计
+## 查询运行状态与数据统计
+
+```python
+from omnicrawler import sdk
+
 status = sdk.query(config_path)
 run = status["run"]
 if run.get("status") == "not_started":

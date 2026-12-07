@@ -140,6 +140,7 @@ def test_check_is_disabled_without_trust_root(tmp_path: Path, monkeypatch) -> No
     """
     from omnicrawler.core import runtime_paths
 
+    (tmp_path / "pyproject.toml").touch()
     monkeypatch.setattr(runtime_paths, "application_dir", lambda: tmp_path / "no-bundle")
     private, _ = _keypair()
     feed_dir = tmp_path / "feed"
@@ -325,6 +326,7 @@ def test_apply_is_disabled_without_trust_root(tmp_path: Path, monkeypatch) -> No
     """同上：既未配置、也没有随包内置信任根 ⇒ 拒绝执行。"""
     from omnicrawler.core import runtime_paths
 
+    (tmp_path / "pyproject.toml").touch()
     monkeypatch.setattr(runtime_paths, "application_dir", lambda: tmp_path / "no-bundle")
     _, _unused = _keypair()
     private, _ = _keypair()
@@ -1360,7 +1362,8 @@ def test_check_signature_failure_does_not_suggest_network_troubleshooting(tmp_pa
     assert code == cmd_self_update.EXIT_FAILED, payload
     assert "可以这样做" not in payload["detail"], "验签失败不该给网络排查指引"
 
-def test_second_versioned_update_keeps_previous_version_and_cleanup_plan(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure_at", ["extraction", "activation"])
+def test_second_versioned_update_can_retry_and_keeps_previous_version(tmp_path, monkeypatch, failure_at):
     private, public = _keypair()
     app = tmp_path / "app"
     app.mkdir()
@@ -1386,6 +1389,22 @@ def test_second_versioned_update_keeps_previous_version_and_cleanup_plan(tmp_pat
     monkeypatch.setattr(cmd_self_update, "application_dir", lambda: previous)
     monkeypatch.setattr(cmd_self_update, "install_root", lambda: app)
     second = feed_for("99.0.0")
+    with monkeypatch.context() as failure:
+        def interrupt(*_args, **_kwargs):
+            raise OSError("simulated installation failure")
+
+        if failure_at == "extraction":
+            failure.setattr(up.UpgradeManager, "apply_archive", interrupt)
+        else:
+            failure.setattr(cmd_self_update, "_write_current_pointer", interrupt)
+        failed, code = cmd_self_update.apply(
+            config_path=str(second), platform="windows", full=True, to_versions=True,
+        )
+        assert code == cmd_self_update.EXIT_FAILED, failed
+        assert "simulated installation failure" in failed["detail"]
+        assert (app / "versions" / "current.txt").read_text(encoding="utf-8").strip() == "98.0.0"
+        assert not (app / "versions" / "99.0.0").exists()
+
     payload, code = cmd_self_update.apply(
         config_path=str(second), platform="windows", full=True, to_versions=True,
     )

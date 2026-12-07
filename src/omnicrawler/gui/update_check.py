@@ -212,9 +212,10 @@ class _CheckWorker(QThread):
 
     finished_with = Signal(dict, int, str)
 
-    def __init__(self, feed_url: str, parent: Any = None) -> None:
+    def __init__(self, feed_url: str, parent: Any = None, *, automatic: bool = False) -> None:
         super().__init__(parent)
         self._feed_url = feed_url
+        self.automatic = automatic
         self.finished.connect(self.deleteLater)
 
     def run(self) -> None:

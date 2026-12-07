@@ -222,25 +222,31 @@ class WindowChromeBuilder(_BaseDelegate):
             return
         mw._settings.update_feed_url = feed_url
 
-    def check_for_updates(self) -> None:
+    def check_for_updates(self, *, automatic: bool = False) -> None:
         from ..update_check import _CheckWorker
 
         mw = self._mw
         if mw._update_check_worker is not None:
-            ToastManager.instance().info(_("更新检查正在进行中"))
+            if not automatic:
+                mw._update_check_worker.automatic = False
+                ToastManager.instance().info(_("更新检查正在进行中"))
             return
-        ToastManager.instance().info(_("正在检查更新……"))
-        worker = _CheckWorker(mw._settings.update_feed_url, mw)
+        if not automatic:
+            ToastManager.instance().info(_("正在检查更新……"))
+        worker = _CheckWorker(mw._settings.update_feed_url, mw, automatic=automatic)
         worker.finished_with.connect(self.on_update_checked)
         mw._update_check_worker = worker
         worker.start()
 
     def on_update_checked(self, payload: dict[str, Any], _code: int, feed_url: str) -> None:
         mw = self._mw
+        worker = mw._update_check_worker
         mw._update_check_worker = None
         if mw._close_after_background_jobs:
             return
         status = str(payload.get("status", ""))
+        if worker is not None and worker.automatic and status != "update-available":
+            return
         if status == "disabled":
             ToastManager.instance().info(_("应用自更新已禁用（缺少随包信任根）"))
             return
