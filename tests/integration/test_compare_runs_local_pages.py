@@ -8,6 +8,22 @@ from omnicrawler.cli import main
 from omnicrawler.services.application_service import ApplicationService
 
 
+def test_local_run_reports_missing_configured_processor(tmp_path: Path) -> None:
+    (tmp_path / "input.json").write_text('[{"id":1}]', encoding="utf-8")
+    config = tmp_path / "task.yaml"
+    config.write_text(json.dumps({
+        "project": {"name": "Missing processor", "root": ".", "workspace": "work"},
+        "source": {"kind": "file", "local_files": ["input.json"]},
+        "crawl": {"max_pages": 1, "concurrency": 1},
+        "extract": {"mode": "plugin-that-is-not-enabled"},
+        "outputs": {"jsonl": True, "csv": False, "xlsx": False},
+    }), encoding="utf-8")
+    result = ApplicationService(config).run()
+    assert (result["status"], result["errors"], result["records"]) == ("failed", 1, 0)
+    report = tmp_path / "work" / "output" / "error_center.json"
+    assert "plugin-that-is-not-enabled" in report.read_text(encoding="utf-8")
+
+
 def test_compare_runs_does_not_remove_then_readd_unchanged_local_page(tmp_path: Path) -> None:
     changed = tmp_path / "changed.json"
     unchanged = tmp_path / "constant.json"

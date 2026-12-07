@@ -229,6 +229,8 @@ class _PipelineExtract(_PipelineBase):
         extractor_name = str(extract_sec.get("extractor", "")).strip().casefold()
         if parser_name and extractor_name:
             raise ValueError("extract.parser and extract.extractor cannot both be selected")
+        if mode != "auto" and not (parser_name or extractor_name or processor_name in self.registry.processors):
+            raise ExtractionError(f"未加载 extract.mode 指定的处理器 {mode!r}。请检查插件是否安装并在此任务启用。")
         if parser_name or extractor_name or processor_name in self.registry.processors:
             try:
                 # S2.5.33：提取阶段整体隔离——异常以 ExtractionError 上抛，

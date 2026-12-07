@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-07T14:46:44+00:00",
-  "sequence": 1791080325,
+  "generated_at": "2026-12-07T15:03:56+00:00",
+  "sequence": 1791080327,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -670,16 +670,16 @@
     {
       "id": "hourly-weather-rows",
       "name": "Open-Meteo 逐小时记录",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "environment",
       "plugin_types": [
         "processor"
       ],
       "summary": "把 Open-Meteo 单地点逐小时平行数组转换成逐行记录。",
-      "description_file": "plugins/hourly-weather-rows/listing.md",
-      "plugin_file": "plugins/hourly-weather-rows/plugin.py",
-      "signature_file": "plugins/hourly-weather-rows/plugin.py.sig",
+      "description_file": "plugins/hourly-weather-rows/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/hourly-weather-rows/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/hourly-weather-rows/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=1.3.0",
@@ -689,22 +689,22 @@
         "json"
       ],
       "updated_at": "2026-12-07",
-      "creator_signature_file": "plugins/hourly-weather-rows/creator.sig",
-      "creator_identity_file": "plugins/hourly-weather-rows/creator.identity",
+      "creator_signature_file": "plugins/hourly-weather-rows/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/hourly-weather-rows/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/hourly-weather-rows/package.manifest.json",
-      "creator_package_signature_file": "plugins/hourly-weather-rows/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/hourly-weather-rows/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "9f0f00099800307d3cde5f42acacf162787391d22abccbf42e9508980e6cce3b",
+      "package_manifest_file": "plugins/hourly-weather-rows/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/hourly-weather-rows/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/hourly-weather-rows/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "6542f3e1980d33dc6430f0107518d45abefbfa9b586bcbf3eb591b395d70c503",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "0a2514e775d35ff8db40c33a4519f12a770876586f93bb05642dc8fb0284113c"
+        "1.0.1": {
+          "sha256": "02689645d9bf83f3d73e118a8094a8496d29656a93e62822c0d09df3f78688a1"
         }
       }
     },
@@ -1963,13 +1963,13 @@
     {
       "id": "environment/market/openmeteo-weather",
       "name": "Open-Meteo 天气预报",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "publisher": "starlife",
       "category": "environment/weather",
       "summary": "采集单个位置的逐小时温度、降水和风速预报。",
-      "description_file": "templates/environment--market--openmeteo-weather/versions/1.1.0/listing.md",
-      "template_file": "templates/environment--market--openmeteo-weather/versions/1.1.0/template.yaml",
-      "signature_file": "templates/environment--market--openmeteo-weather/versions/1.1.0/template.yaml.sig",
+      "description_file": "templates/environment--market--openmeteo-weather/versions/1.1.1/listing.md",
+      "template_file": "templates/environment--market--openmeteo-weather/versions/1.1.1/template.yaml",
+      "signature_file": "templates/environment--market--openmeteo-weather/versions/1.1.1/template.yaml.sig",
       "signature_algorithm": "ed25519",
       "compatible_core": ">=1.3.0",
       "license": "OmniCrawler-MIT; API 行为依据该服务官方文档; 内容版权归各自作者与平台",
@@ -1980,12 +1980,12 @@
         "公开数据"
       ],
       "updated_at": "2026-12-07",
-      "creator_signature_file": "templates/environment--market--openmeteo-weather/versions/1.1.0/creator.sig",
-      "creator_identity_file": "templates/environment--market--openmeteo-weather/versions/1.1.0/creator.identity",
-      "package_manifest_file": "templates/environment--market--openmeteo-weather/versions/1.1.0/package.manifest.json",
-      "creator_package_signature_file": "templates/environment--market--openmeteo-weather/versions/1.1.0/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "templates/environment--market--openmeteo-weather/versions/1.1.0/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "4c9a05ef0d83a3fec025bd4cbd23129bb473b942b2e672cb99c4b925004a5aa6",
+      "creator_signature_file": "templates/environment--market--openmeteo-weather/versions/1.1.1/creator.sig",
+      "creator_identity_file": "templates/environment--market--openmeteo-weather/versions/1.1.1/creator.identity",
+      "package_manifest_file": "templates/environment--market--openmeteo-weather/versions/1.1.1/package.manifest.json",
+      "creator_package_signature_file": "templates/environment--market--openmeteo-weather/versions/1.1.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/environment--market--openmeteo-weather/versions/1.1.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "654828f64d3828c00fed501beba5c579b0a0862f1ba2ce3d2301848561aff7b5",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
