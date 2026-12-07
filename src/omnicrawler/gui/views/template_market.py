@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QShowEvent
@@ -44,6 +44,8 @@ from ..i18n import _
 from ..widgets.empty_state import EmptyState, sync_list_empty_state
 from ..widgets.status_indicator import StatusIndicator
 from ..widgets.toast import ToastManager
+from .market_aggregation import selected_catalog_url
+from .market_row import catalog_row, entry_for_row, restore_row, row_key
 
 
 def _market_egress(project_root: Path) -> Any:
@@ -437,8 +439,7 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._populate_list()
 
     def _populate_list(self) -> None:
-        previous_id = self._selected_id
-        restore_row: int | None = None
+        previous_key = row_key(self._list.currentItem())
         self._list.blockSignals(True)
         self._list.clear()
         templates = (self._catalog or {}).get("templates", []) if self._catalog else []
@@ -451,17 +452,14 @@ class TemplateMarketView(WorkerOwnedWidget):
             version = entry.get("version", "")
             installed = self._is_installed(tid)
             label = f"{name}  v{version}" if version else name
-            item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, tid)
+            item = catalog_row(label, entry)
             if installed:
-                item.setText(f"✓ {label}")
-            item.setToolTip(tid)
-            if restore_row is None and tid == previous_id:
-                restore_row = self._list.count()
+                item.setText(f"✓ {item.text()}")
             self._list.addItem(item)
         self._list.blockSignals(False)
         if sync_list_empty_state(self._list, self._empty_state):
-            self._list.setCurrentRow(restore_row if restore_row is not None else 0)
+            restored = restore_row(self._list, previous_key)
+            self._list.setCurrentRow(restored if restored is not None else 0)
         else:
             if templates and query:
                 self._empty_state.set_message("🔎", _("没有匹配的模板"), _("换个关键词，或清空搜索查看全部模板。"))
@@ -510,7 +508,11 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._update_action_buttons()
 
         if entry and entry.get("description_file"):
-            source = (self._catalog or {}).get("_source", self._catalog_url)
+            try:
+                source = selected_catalog_url(self._catalog or {}, entry, self._catalog_url)
+            except ValueError:
+                self._on_listing_error(generation)
+                return
             if source:
                 self._listing_worker = _TemplateListingWorker(
                     source, entry["description_file"], self._egress, parent=self
@@ -521,6 +523,8 @@ class TemplateMarketView(WorkerOwnedWidget):
                 self._listing_worker.failed.connect(lambda _e, request=generation: self._on_listing_error(request))
                 self._listing_worker.finished.connect(self._listing_worker.deleteLater)
                 self._listing_worker.start()
+            else:
+                self._on_listing_error(generation)
 
     def _on_listing_loaded(self, generation: int, text: str) -> None:
         if not self._worker_shutdown_requested and generation == self._listing_generation:
@@ -670,10 +674,7 @@ class TemplateMarketView(WorkerOwnedWidget):
     def _entry_of(self, template_id: str) -> dict[str, Any] | None:
         if not self._catalog:
             return None
-        for entry in self._catalog.get("templates", []):
-            if entry.get("id") == template_id:
-                return cast("dict[str, Any]", entry)
-        return None
+        return entry_for_row(self._catalog.get("templates", []), self._list.currentItem(), template_id)
 
     def _update_action_buttons(self) -> None:
         tid = self._selected_id

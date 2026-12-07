@@ -277,11 +277,8 @@ def catalog_connectivity_label(result: tuple[str, str]) -> str:
 
 
 
-def selected_install_source(
-    catalog: Mapping[str, Any], entry: dict[str, Any], configured: Sequence[Mapping[str, Any]],
-    default_url: str, default_trust: str,
-) -> tuple[str, str, str]:
-    from ...plugins.market_client import catalog_entry_identity
+def selected_catalog_url(catalog: Mapping[str, Any], entry: Mapping[str, Any], default_url: str) -> str:
+    """Resolve the selected catalog origin for both listing reads and installations."""
     from ...security.redaction import redact_log_text
 
     reports = catalog.get("sources") or []
@@ -294,8 +291,17 @@ def selected_install_source(
             for item in reports
         ):
             raise ValueError("Selected source is not in the verified catalog")
-    else:
-        url = str(catalog.get("_source") or default_url)
+        return url
+    return str(catalog.get("_source") or default_url)
+
+
+def selected_install_source(
+    catalog: Mapping[str, Any], entry: dict[str, Any], configured: Sequence[Mapping[str, Any]],
+    default_url: str, default_trust: str,
+) -> tuple[str, str, str]:
+    from ...plugins.market_client import catalog_entry_identity
+
+    url = selected_catalog_url(catalog, entry, default_url)
     matching = [
         item for item in configured
         if item.get("enabled", True) and str(item.get("url") or "").strip() == url

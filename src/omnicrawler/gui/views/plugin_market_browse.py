@@ -11,13 +11,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QListWidgetItem
 
 from ...services.scenario_cards import describe_card
 from ..i18n import _
+from .market_aggregation import selected_catalog_url
+from .market_row import catalog_row, entry_for_row, restore_row, row_key
 from .plugin_market_logic import (
     _TYPE_LABELS,
     _badges,
@@ -66,6 +68,7 @@ class MarketBrowseMixin(_Base):
     _enabled_plugin_ids: set[str]
     _selected_id: str | None
     _listing_worker: _ListingWorker | None
+    _listing_generation: int
     #: 决策四「打开即检测」的只读结果：{plugin_id: DependencyStatus}。
     #: 由 _DependencyScanWorker 在后台填充，缺依赖时列表行/详情只画徽标，不弹框。
     _dependency_status: dict[str, Any]
@@ -96,10 +99,7 @@ class MarketBrowseMixin(_Base):
         # §8.4 #4（P1 长列表）：整列表重建不得丢用户状态。
         # 进入时记录当前选中插件与滚动位置；重建后若原选中项仍在列表里，
         # 则恢复其选中与滚动位置（筛选后不在了 ⇒ 维持既有行为：回到第 1 行）。
-        previous_pid = ""
-        current = self._list.currentItem()
-        if current is not None:
-            previous_pid = str(current.data(Qt.ItemDataRole.UserRole) or "")
+        previous_key = row_key(self._list.currentItem())
         saved_scroll = self._list.verticalScrollBar().value()
 
         self._list.blockSignals(True)
@@ -122,8 +122,8 @@ class MarketBrowseMixin(_Base):
             dep_text = f"{dep_badge} " if dep_badge else ""
             label = f"{name}  v{version}" if version else name
             label += f"  ·  {badge_text}{dep_text}{type_label} · {mode_label} · {risk_label}"
-            item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, pid)
+            item = catalog_row(label, entry)
+            label = item.text()
             enabled = pid in self._enabled_plugin_ids
             if enabled:
                 item.setText(_(f"● [已启用] ✓ {label}"))
@@ -139,7 +139,7 @@ class MarketBrowseMixin(_Base):
             )
             dep_tip = dependency_badge_tooltip(dep_status)
             tooltip_lines = [
-                pid,
+                item.toolTip(),
                 project_state,
                 f"{type_label} · {mode_label} · {risk_label} · {compatibility}",
             ]
@@ -184,14 +184,9 @@ class MarketBrowseMixin(_Base):
         if self._state == "ready":
             self._footer.setText(_(f"显示 {len(visible)} / {len(plugins)} 个已审核插件。"))
         if self._list.count() > 0:
-            restore_row: int | None = None
-            if previous_pid:
-                for row in range(self._list.count()):
-                    if str(self._list.item(row).data(Qt.ItemDataRole.UserRole) or "") == previous_pid:
-                        restore_row = row
-                        break
-            self._list.setCurrentRow(restore_row if restore_row is not None else 0)
-            if restore_row is not None:
+            restored = restore_row(self._list, previous_key)
+            self._list.setCurrentRow(restored if restored is not None else 0)
+            if restored is not None:
                 # 原选中项仍在：恢复滚动位置（doItemsLayout 确保未显示时滚动范围已就绪）
                 self._list.doItemsLayout()
                 self._list.verticalScrollBar().setValue(saved_scroll)
@@ -229,17 +224,17 @@ class MarketBrowseMixin(_Base):
     def _on_selection_changed(
         self, current: QListWidgetItem | None, _previous: QListWidgetItem | None
     ) -> None:
-        if current is None:
-            return
-        pid = current.data(Qt.ItemDataRole.UserRole)
-        self._show_detail(pid)
+        self._show_detail(current.data(Qt.ItemDataRole.UserRole) if current is not None else None)
 
     def _show_detail(self, plugin_id: str | None) -> None:
+        self._listing_generation += 1
+        generation = self._listing_generation
         self._selected_id = plugin_id
         if not plugin_id:
             self._detail_name.setText(_("未选择插件"))
             self._detail_meta.setText("")
             self._detail_tags.setText("")
+            self._detail_technical.clear()
             self._detail_capabilities.setText("")
             self._detail_summary.setText("")
             self._detail_listing.setText("")
@@ -330,35 +325,38 @@ class MarketBrowseMixin(_Base):
         # 懒加载 listing.md
         if entry and entry.get("description_file"):
             rel = entry["description_file"]
-            source = (self._catalog or {}).get("_source", self._catalog_url)
+            try:
+                source = selected_catalog_url(self._catalog or {}, entry, self._catalog_url)
+            except ValueError:
+                self._on_listing_error(generation)
+                return
             if source:
                 self._listing_worker = _ListingWorker(source, rel, self._egress, parent=self)
                 self._listing_worker.succeeded.connect(
-                    lambda text, pid=plugin_id: self._on_listing_loaded(pid, text)
+                    lambda text, request=generation: self._on_listing_loaded(request, text)
                 )
-                self._listing_worker.failed.connect(lambda _e, pid=plugin_id: self._on_listing_error(pid))
+                self._listing_worker.failed.connect(lambda _e, request=generation: self._on_listing_error(request))
                 self._listing_worker.finished.connect(self._listing_worker.deleteLater)
                 self._listing_worker.start()
+            else:
+                self._on_listing_error(generation)
 
-    def _on_listing_loaded(self, plugin_id: str, text: str) -> None:
+    def _on_listing_loaded(self, generation: int, text: str) -> None:
         if getattr(self, "_worker_shutdown_requested", False):
             return
-        if plugin_id == self._selected_id:
+        if generation == self._listing_generation:
             self._detail_listing.setText(text)
 
-    def _on_listing_error(self, plugin_id: str) -> None:
+    def _on_listing_error(self, generation: int) -> None:
         if getattr(self, "_worker_shutdown_requested", False):
             return
-        if plugin_id == self._selected_id:
+        if generation == self._listing_generation:
             self._detail_listing.setText(_("（功能说明加载失败）"))
 
     def _entry_of(self, plugin_id: str) -> dict[str, Any] | None:
         if not self._catalog:
             return None
-        for entry in self._catalog.get("plugins", []):
-            if entry.get("id") == plugin_id:
-                return cast("dict[str, Any]", entry)
-        return None
+        return entry_for_row(self._catalog.get("plugins", []), self._list.currentItem(), plugin_id)
 
     def _update_action_buttons(self, installed: bool | None = None) -> None:
         pid = self._selected_id

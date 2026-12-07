@@ -127,6 +127,7 @@ class MarketView(
         self._auto_loaded = False
         self._catalog_worker: _CatalogWorker | None = None
         self._listing_worker: _ListingWorker | None = None
+        self._listing_generation = 0
         self._install_worker: _InstallWorker | None = None
         # 决策四「打开即检测」：已装插件的只读依赖状态（后台填充，缺依赖只画徽标）
         self._dependency_worker: _DependencyScanWorker | None = None
