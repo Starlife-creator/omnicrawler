@@ -75,6 +75,10 @@ omnicrawler plugins audit --report --format json
 
 `convert` 的 stdout 仍是纯 JSON；新增 `status`（`completed` / `completed_with_warnings` /
 `completed_with_errors` / `skipped`）与结构化 `issues`，批处理不要只看退出码。
+如果 document-workbench 在读取预设或执行转换时返回错误，CLI 以 1 退出；
+从 `operation` 区分 `convertx.preset`（尚未调用转换）与 `convertx.convert`，
+从 `error.code` 和 `error.message` 读取插件原因。通用码 `plugin_failure` 本身不说明能否重试。
+`--quiet` 不会移除这些 JSON 字段。
 
 ```bash
 # 输出命名/冲突/时间戳（库层与 GUI 共用同一策略）
@@ -83,7 +87,8 @@ omnicrawler convert --from in.csv --to out.xlsx --output-dir delivered --name-te
 
 # 具名配方：内置 + 自定义 JSON（未知键/枚举降级并告警，不炸旧配置）
 omnicrawler convert --from in.csv --to out.parquet --preset table-archive
-omnicrawler convert --from in.csv --to out.parquet --preset-file my-preset.json
+omnicrawler convert --from in.csv --to out.parquet --preset my-preset --preset-file my-preset.json
+```
 
 > ★ 2026-12-01：本节原来还列了 6 条 `python -m omnicrawler.convertx ...` 的示例
 > （`--list-presets` / `--list-paths` / `--plan` / `--watch`）。
@@ -92,7 +97,6 @@ omnicrawler convert --from in.csv --to out.parquet --preset-file my-preset.json
 > `No module named omnicrawler.convertx`。那 6 条命令**一条都跑不通**，
 > 而它们躺在「agent 面」文档里 —— 照着做的 agent 会连续失败。
 > 现只保留宿主真正提供的 `omnicrawler convert`（配方、冲突策略、命名模板都在它上面）。
-```
 
 文档族出口：`txt/md/html/docx/pdf/xlsx`（表格与标题层级保留）；图片族：
 `png/jpg/webp/bmp/tiff/gif`（Pillow）。图片只与图片互转，不做图片→表格。

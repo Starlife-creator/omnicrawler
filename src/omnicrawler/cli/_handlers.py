@@ -27,7 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -1339,6 +1339,34 @@ def _run_convert(args: argparse.Namespace) -> None:
     # 后者会触发 N806（局部变量名混用类名风格），读者也会误以为它是导入的类。
     _convertx = convertx_module()
     convertx_convert = convert_with_preset
+    quiet = bool(getattr(args, "quiet", False))
+
+    def check_plugin_reply(reply: object, operation: str) -> None:
+        """Convert/preset return native objects on success, but a mapping on failure."""
+        if not isinstance(reply, Mapping):
+            return
+        from ..security.redaction import redact_log_text
+
+        match reply:
+            case {"ok": False, "error": {"code": str(code), "message": str(message)}} if code.strip() and message.strip():
+                code, message = redact_log_text(code), redact_log_text(message)
+            case _:
+                code, message = "invalid_plugin_reply", "document-workbench 返回了无法识别的转换响应。"
+
+        # plugin_failure covers input and dependency errors too; don't infer a
+        # retry policy or an exit code from the plugin's free-text message.
+        incompatible = code in {"invalid_plugin_reply", "unsupported_operation"}
+        if not quiet:
+            print(f"convert: {operation} [{code}]: {message}", file=sys.stderr)
+        _json({
+            "ok": False, "command": "convert", "operation": operation, "exit_code": 1,
+            "error": {"code": code, "message": message},
+        })
+        raise SystemExit(1) from command_exit(
+            reason="plugin_invalid" if incompatible else "internal_error",
+            suggestion=("请确认宿主与 document-workbench 插件的版本兼容。"
+                        if incompatible else "请查看插件返回的 error.message，按具体原因处理。"),
+        )
 
     preset = None
     if getattr(args, "preset_file", None) or getattr(args, "preset", None):
@@ -1352,6 +1380,7 @@ def _run_convert(args: argparse.Namespace) -> None:
         except (KeyError, ValueError) as exc:
             print(f"convert: {exc}", file=sys.stderr)
             raise SystemExit(2) from command_exit(reason="config_invalid", suggestion=str(exc))
+        check_plugin_reply(preset, "convertx.preset")
         for warning in preset.warnings:
             print(f"convert: WARN {warning}", file=sys.stderr)
 
@@ -1398,7 +1427,8 @@ def _run_convert(args: argparse.Namespace) -> None:
         on_error=on_error,
         output_rule=output_rule,
     )
-    if not getattr(args, "quiet", False):
+    check_plugin_reply(result, "convertx.convert")
+    if not quiet:
         written = result.extra.get("written_records")
         if result.status == "skipped":
             status = "⏭ 已跳过"
