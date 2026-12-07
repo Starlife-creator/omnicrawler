@@ -35,7 +35,12 @@ omnicrawler run -c configs/project.yaml --retry-failed
 
 # 字段规则或 transformer 改变后，不访问网络重做派生阶段
 omnicrawler reprocess -c configs/project.yaml --run-id <run_id>
+
+# 从单个 YAML 备份恢复当前任务的配置（不回滚数据库）
+omnicrawler recovery rollback-config -c configs/project.yaml --backup backups/project.yaml --apply
 ```
+
+`rollback-config` 按目标配置的位置和备份中声明的项目根校验相对引用，不要求把 PDF 子项目等依赖复制到备份目录。校验失败会保留当前配置；成功时，返回的 `previous_config` 指向覆盖前的原件，可作为下一次恢复的 `--backup`。
 
 `reprocess` 在删除派生结果前验证每个既有记录都有位于工作区内的原始归档；缺失、软链接或越界路径会拒绝执行。开始和结束均写入 `audit_events`。
 

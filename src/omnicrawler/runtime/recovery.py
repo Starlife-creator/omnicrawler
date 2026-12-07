@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -394,14 +395,21 @@ class RecoveryCenter:
         backup = backup.expanduser().resolve()
         if not backup.is_file():
             raise FileNotFoundError(f"配置备份不存在: {backup}")
-        load_config(backup)
-        stamp = utcnow().replace(":", "-").replace("+", "_")
-        preserved = self.config.path.with_name(f"{self.config.path.name}.before-rollback-{stamp}")
-        shutil.copy2(self.config.path, preserved)
-        shutil.copy2(backup, self.config.path)
-        load_config(self.config.path)
+        current = self.config.path
+        if backup.samefile(current):
+            raise ValueError("配置备份不能是当前配置文件")
+        # Relative dependencies belong to the destination project. Stage the
+        # backup once so the exact file we validate is also the one published.
+        with tempfile.TemporaryDirectory(prefix=".pending-rollback-", dir=current.parent) as pending:
+            staged = Path(pending) / current.name
+            shutil.copy2(backup, staged)
+            load_config(current, yaml_text=staged.read_text(encoding="utf-8"))
+            stamp = utcnow().replace(":", "-").replace("+", "_")
+            preserved = current.with_name(f"{current.name}.before-rollback-{stamp}")
+            shutil.copy2(current, preserved)
+            staged.replace(current)
         return {
             "restored_from": str(backup),
-            "config": str(self.config.path),
+            "config": str(current),
             "previous_config": str(preserved),
         }
