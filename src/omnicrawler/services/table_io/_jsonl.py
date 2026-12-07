@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,9 @@ from ._common import (
 # Both native writers emit "data"; the pipeline also includes the two state
 # identifiers. Arbitrary top-level fields belong to the application, not us.
 _NATIVE_RECORD_KEYS = frozenset((*_BASE_COLUMNS, "data", "evidence", "run_id", "request_fingerprint"))
+
+# surrogateescape marks only bytes the UTF-8 decoder could not interpret.
+_UNDECODABLE_BYTE = re.compile(r"[\udc80-\udcff]")
 
 
 @register_reader(".jsonl", ".ndjson")
@@ -54,12 +58,20 @@ def _iter_jsonl(path: Path, options: dict[str, Any]) -> Iterator[dict[str, Any]]
     content_hasher = options.get("_content_hasher")
     accepted = 0
     last_line = 0
-    with path.open("r", encoding="utf-8", newline="") as fh:
+    # Keep bad bytes reversible so decoder read-ahead cannot abort neighboring lines.
+    # newline="" preserves the original terminators for the optional source digest.
+    with path.open("r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
         for line_num, line in enumerate(fh, 1):
             check_cancel(options)
             if content_hasher is not None:
-                content_hasher.update(line.encode("utf-8"))
+                content_hasher.update(line.encode("utf-8", errors="surrogateescape"))
             last_line = line_num
+            if not line.isascii() and _UNDECODABLE_BYTE.search(line):
+                reason = "该行含有无效的 UTF-8 字节，请检查源文件编码"
+                if on_error == "abort":
+                    raise ValueError(f"JSONL 解析失败（行 {line_num}）: {reason}")
+                _record_rejection(options, line_num, reason)
+                continue
             line = line.strip()
             if not line:
                 continue

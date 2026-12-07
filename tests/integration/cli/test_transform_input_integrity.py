@@ -117,6 +117,31 @@ def test_value_error_policy_applies_before_replacing_output(tmp_path: Path, caps
         assert result["eval_failures"] == 1 and result["rejected_records"] == 0
 
 
+@pytest.mark.parametrize("policy", ["skip", "abort"])
+def test_bad_utf8_in_one_jsonl_line_obeys_the_row_policy(tmp_path, capsys, policy):
+    source = tmp_path / "source.ndjson"
+    # The decoder can read all of these in one buffer. U+FFFD in valid UTF-8 is real data.
+    source.write_bytes(
+        '{"id":"B","note":"雪🌱"}\r\n\r\n'.encode()
+        + b'{"id":"corrupt","note":"\xff"}\r\n'
+        + '{"id":"A","note":"\ufffd"}'.encode()
+    )
+    target = tmp_path / "receipt.jsonl"
+    target.write_bytes(b"previous delivery\n")
+    options = ["--on-error", "abort"] if policy == "abort" else []
+    result = _transform(source, target, "--sort", "id", *options, capsys=capsys, fails=bool(options))
+    if policy == "abort":
+        error = result["error"]
+        assert "行 3" in error["message"] and "UTF-8" in error["message"]
+        assert error["is_retryable"] is False
+        assert target.read_bytes() == b"previous delivery\n"
+    else:
+        assert result["rows"] == 2 and result["rejected_records"] == 1
+        sample, = result["rejection_samples"]
+        assert sample["line"] == 3 and "UTF-8" in sample["reason"]
+        assert _records(target) == [{"id": "A", "note": "\ufffd"}, {"id": "B", "note": "雪🌱"}]
+
+
 def test_zero_batch_size_cannot_bypass_mapping_all_rows(tmp_path, capsys):
     source = tmp_path / "source.jsonl"
     source.write_text('{"qty":4}\n', encoding="utf-8")
