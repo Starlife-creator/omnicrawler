@@ -174,8 +174,9 @@ class GenericSource:
         headers = {str(k): str(v) for k, v in self.source.get("headers", {}).items()}
         render = self.kind == "browser"
         body = None
-        if self.kind == "rest":
+        if self.kind in {"rest", "site_mediawiki"}:
             url = _with_query(url, self.source.get("params", {}))
+        if self.kind == "rest":
             body, payload_headers = encode_request_payload(method, self.source.get("payload"), str(self.source.get("content_type", "application/json")))
             headers = {**payload_headers, **headers}
         elif self.kind == "graphql":

@@ -94,6 +94,9 @@ class MediaWikiSource(DynamicApiSource):
 
 class DiscourseSource(DynamicApiSource):
     def discover(self, result: FetchResult) -> list[CrawlRequest]:
+        limit = self.source.get("max_pages")
+        if limit is not None and result.request.depth + 1 >= int(limit):
+            return []
         try:
             payload: Any = json.loads(decode_body(result))
             values = json_path(payload, "topic_list.more_topics_url")
@@ -102,7 +105,7 @@ class DiscourseSource(DynamicApiSource):
         if not values or not values[0]:
             return []
         url = canonicalize_url(result.final_url, str(values[0]))
-        return [CrawlRequest(url, headers=dict(result.request.headers), meta=result.request.meta)] if url else []
+        return self._next_request(result, url) if url else []
 
 
 def register(registry) -> None:

@@ -9,7 +9,7 @@ import yaml
 
 from omnicrawler.core.config import load_config
 from omnicrawler.core.models import FetchResult
-from omnicrawler.sources.site_adapters import MediaWikiSource, WordPressSource
+from omnicrawler.sources.site_adapters import DiscourseSource, MediaWikiSource, WordPressSource
 
 
 def _config(tmp_path: Path, kind: str, seed: str, **source_values):
@@ -54,6 +54,41 @@ def test_mediawiki_copies_all_continuation_parameters(tmp_path: Path) -> None:
     assert len(discovered) == 1
     assert "cmcontinue=page%7C123" in discovered[0].url
     assert "continue=-%7C%7C" in discovered[0].url
+
+
+def test_mediawiki_encodes_category_filter_and_preserves_it_on_continuation(tmp_path: Path) -> None:
+    category = "Category:alpha & beta + gamma # 中文"
+    source = MediaWikiSource(_config(
+        tmp_path, "site_mediawiki", "https://example.org/w/api.php?action=query",
+        params={"list": "categorymembers", "cmtitle": category},
+    ))
+    request, = source.seed()
+    seed = urlsplit(request.url)
+    expected = {"action": ["query"], "list": ["categorymembers"], "cmtitle": [category]}
+    assert not seed.fragment
+    assert parse_qs(seed.query) == expected
+
+    body = json.dumps({"continue": {"continue": "-||", "cmcontinue": "page+2#A"}}).encode()
+    discovered, = source.discover(FetchResult(request, request.url, 200, {}, body, 0.01))
+    assert parse_qs(urlsplit(discovered.url).query) == {
+        **expected, "continue": ["-||"], "cmcontinue": ["page+2#A"],
+    }
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_discourse_honors_page_limit_for_relative_continuations(tmp_path: Path, limit: int) -> None:
+    source = DiscourseSource(_config(tmp_path, "site_discourse", "https://example.org/latest.json", max_pages=limit))
+    request, = source.seed()
+    for page in range(1, limit + 1):
+        body = json.dumps({"topic_list": {"more_topics_url": f"/latest.json?page={page}"}}).encode()
+        children = source.discover(FetchResult(request, request.url, 200, {}, body, 0.01))
+        if page == limit:
+            assert children == []
+        else:
+            child, = children
+            assert child.url == f"https://example.org/latest.json?page={page}"
+            assert child.depth == page and child.parent_url == request.url
+            request = child
 
 
 def test_wordpress_replaces_page_on_every_hop_and_preserves_filters(tmp_path: Path) -> None:
