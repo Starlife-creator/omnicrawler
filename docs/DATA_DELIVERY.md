@@ -28,3 +28,7 @@
 `research-package` 和 `backup create` 不是字段交付：它们也会纳入工作区输出、已有状态数据库等内容。只需分享选定字段时请用上面的 `delivery create`。
 
 复现包和备份可在同一路径重新生成，即使目标在工作区的 `output/` 中，也不会把目标 ZIP 本身收进去。新包关闭且算出整包摘要后才替换旧包；创建失败不会覆盖上次的副本。收件人可用 `omnicrawler backup restore 包路径 --target 空目录` 校验并恢复。清单核对的是每个文件实际写入的字节，不表示所有源文件都来自同一时刻；如果各文件必须属于同一批次，请先等写入任务结束。
+
+恢复后，先进入接收目录，用 `omnicrawler status -c project/config.redacted.yaml` 查看归档的运行。有状态库且任务配置可在本机加载时，即使原工作区已移走，也可以用相同配置和归档的 run ID 执行 `delivery create`，不必重抓。新包的这份配置把项目根和工作区都指定为配置所在目录；`project/config.source.redacted.yaml` 仅保留发送端的脱敏设置供对照，不要用它定位恢复的数据库。旧包如果没有这份对照文件，请先复制其脱敏配置，在同目录的副本里把 `project.root` 与 `project.workspace` 都改成 `.` 再查看。
+
+查看已存结果不等于可以原样续跑。原始输入、自定义目录、外部依赖、插件和凭据可能不在包内；历史记录中的路径也不会被重写。确需续跑时，先逐项检查，在恢复目录的副本中用 `omnicrawler resume -c project/config.redacted.yaml`。如果创建包时没有状态库，就没有可恢复的历史运行。

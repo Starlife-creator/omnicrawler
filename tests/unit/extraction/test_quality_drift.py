@@ -50,8 +50,8 @@ def test_semantic_versions_quality_report_and_package(tmp_path: Path) -> None:
     result = create_research_package(config, package)
     assert result["files"] >= 4
     with zipfile.ZipFile(package) as archive:
-        packaged_config = archive.read("project/config.redacted.yaml").decode("utf-8")
-    assert "Bearer private" not in packaged_config
+        for name in ["project/config.redacted.yaml", "project/config.source.redacted.yaml"]:
+            assert b"Bearer private" not in archive.read(name)
     restored = restore_package(package, tmp_path / "restored")
     assert restored["verified"] is True
     assert (tmp_path / "restored" / "project" / "state.sqlite3").is_file()

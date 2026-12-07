@@ -111,9 +111,15 @@ def create_research_package(
     except (OSError, yaml.YAMLError):
         source_config = config.raw
     safe_config = _redact(source_config)
-    entries["project/config.redacted.yaml"] = yaml.safe_dump(
-        safe_config, allow_unicode=True, sort_keys=False
-    ).encode("utf-8")
+    if not isinstance(safe_config, dict) or not isinstance(safe_config.get("project", {}), dict):
+        raise ValueError("研究包源配置及 project 段必须为映射")
+    # The archive always puts the SQLite snapshot and output next to this config.
+    # Pin root as well as workspace so an unrelated ancestor pyproject cannot take precedence.
+    restored_config = {**safe_config, "project": {**safe_config.get("project", {}), "root": ".", "workspace": "."}}
+    for name, definition in [
+        ("config.redacted.yaml", restored_config), ("config.source.redacted.yaml", safe_config),
+    ]:
+        entries[f"project/{name}"] = yaml.safe_dump(definition, allow_unicode=True, sort_keys=False).encode("utf-8")
     environment = {
         "omnicrawler_version": __version__,
         "python": platform.python_version(),
@@ -147,12 +153,19 @@ def create_research_package(
             entries["project/state.sqlite3"] = snapshot
         readme = (
             b"OmniCrawler research reproduction package\n\n"
-            b"1. Install OmniCrawler with install_windows.ps1 or pip install .\n"
-            b"2. Review project/config.redacted.yaml and restore required secrets using secret:// references.\n"
-            b"3. Run: omnicrawler run -c project/config.redacted.yaml --resume\n"
+            b"Use an installed OmniCrawler from the restored directory.\n"
             b"The manifest contains SHA-256 hashes for integrity verification.\n"
+            b"Inspect the restored workspace:\n  omnicrawler status -c project/config.redacted.yaml\n"
+            b"config.redacted.yaml uses the packaged project/ directory as its root and workspace.\n"
+            b"project/config.source.redacted.yaml preserves the redacted source settings for reference only.\n"
+            b"Before any new run, review paths, original inputs, optional plugins and required credentials.\n"
+            b"Inputs and machine-specific resources are not automatically relocated.\n"
         )
-        entries["README.txt"] = readme
+        entries["README.txt"] = readme + (
+            b"After that review, work on a copy if you intend to resume:\n  "
+            b"omnicrawler resume -c project/config.redacted.yaml\n"
+            if snapshot.is_file() else b"No state database was included; there is no archived run to resume.\n"
+        )
         with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             hashes = {
                 name: _write_member(archive, name, value)
