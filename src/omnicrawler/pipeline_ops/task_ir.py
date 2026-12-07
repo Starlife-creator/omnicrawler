@@ -125,6 +125,12 @@ class TaskIR:
             base: Optional base config merged underneath the IR-derived values.
         """
         passthrough = self.extensions.get("config_passthrough", {})
+        if isinstance(passthrough, dict) and isinstance(passthrough.get("extract"), dict):
+            # The snapshot preserves unmodelled options, but fields are owned by the IR.
+            # Merging the old field rules would resurrect deleted columns or selectors.
+            extract_options = passthrough["extract"].copy()
+            extract_options.pop("fields", None)
+            passthrough = {**passthrough, "extract": extract_options}
         config = deep_merge(copy.deepcopy(dict(base or {})), passthrough if isinstance(passthrough, dict) else {})
         source = deep_merge(config.get("source", {}), self.source)
         if self.pagination:
