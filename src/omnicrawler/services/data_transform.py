@@ -5,7 +5,7 @@
   永不复写原列**（原列是证据，变换结果另列存放，可回滚可对账）。
 - 表达式经 ``core.ast_evaluator.safe_eval`` 白名单求值（仅 normalizers 公开
   值级函数 + 运算符 + 字面量），无副作用、解析失败返回原值。
-- 单行求值失败：该单元格写 None 并计入统计，不中断整批（值级契约）。
+- 单行求值失败：默认写 None 并计数；显式选择 abort 则报错，不发布输出。
 - ``--transform-steps`` 兼容：把旧「步骤列表」值级翻译为等价 ``--map``
   表达式；记录级算子（dedupe 等）不在白名单 → 明确报错走插件。
 """
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +30,8 @@ from .data_postprocess import (
     aggregate_records,
     sort_records,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _table_io() -> Any:
@@ -224,6 +227,7 @@ def transform_records(
     specs: list[MapSpec],
     *,
     batch_size: int = 1000,
+    on_error: str = "skip",
     on_progress: Callable[[int, int], None] | None = None,
 ) -> tuple[list[dict[str, Any]], TransformStats]:
     """逐行求值并追加 ``{lhs}_parsed`` 列。
@@ -240,9 +244,15 @@ def transform_records(
     若需要保留原始记录，调用方自己先 ``copy.deepcopy``。
 
     Returns:
-        (与入参同一列表, 统计)。求值失败单元格写 None 并计入 eval_failures；
+        (与入参同一列表, 统计)。默认求值失败单元格写 None 并计入 eval_failures；
+        abort 则立即抛错，已求值的记录可能已有就地修改，但不会发布输出文件。
         求值成功但**值没变**的单元格计入 ineffective_cells（见 TransformStats 说明）。
     """
+    on_error = on_error.lower()
+    if on_error not in {"skip", "abort"}:
+        raise ValueError("transform: on_error 必须为 skip 或 abort")
+    if batch_size <= 0:
+        raise ValueError("transform: --batch-size 必须大于 0")
     columns_added = tuple(spec.output_column for spec in specs)
     source_columns = {spec.output_column: _referenced_columns(spec.expression) for spec in specs}
     effective_by_column: dict[str, int] = {spec.output_column: 0 for spec in specs}
@@ -250,13 +260,18 @@ def transform_records(
     ineffective = 0
     samples: list[str] = []
     total = len(records)
-    for start in range(0, total, max(1, batch_size)):
+    for start in range(0, total, batch_size):
         batch = records[start : start + batch_size]
-        for record in batch:
+        for ordinal, record in enumerate(batch, start + 1):
             for spec in specs:
                 try:
                     result = safe_eval(spec.expression, record)
-                except Exception as exc:  # noqa: BLE001 —— 单值失败不中断批次
+                except Exception as exc:  # noqa: BLE001 —— 由调用者的单值错误策略决定是否中止
+                    if on_error == "abort":
+                        raise ValueError(
+                            f"第 {ordinal} 条已读记录的 {spec.output_column!r} 求值失败："
+                            f"{type(exc).__name__}: {exc}"
+                        ) from exc
                     record[spec.output_column] = None
                     failures += 1
                     if len(samples) < 5:
@@ -322,10 +337,20 @@ def transform_file(
     src_fmt = src_format or _io.sniff_format(src_path)
     if src_fmt not in _io.READERS:
         raise ValueError(f"transform: 不支持的源格式 {src_fmt!r}（已注册: {sorted(_io.READERS)}）")
-    records = _io.READERS[src_fmt](src_path, {"on_error": on_error})
+    read_stats: dict[str, Any] = {"complete": False, "rejected_records": 0, "rejection_samples": []}
+    records = _io.READERS[src_fmt](src_path, {"on_error": on_error, "_read_stats": read_stats})
+    read_notice = ""
+    if read_stats["complete"] and read_stats["rejected_records"]:
+        read_notice = f"读取源文件时跳过了 {read_stats['rejected_records']} 条记录。"
+        if read_stats["rejection_samples"]:
+            first = read_stats["rejection_samples"][0]
+            read_notice += f"首个问题在第 {first['line']} 行：{first['reason']}。"
+        LOGGER.warning("%s 可使用 --on-error abort 在首个错误处中止。", read_notice)
     if max_records is not None:
         records = records[:max_records]
-    transformed, stats = transform_records(records, specs, batch_size=batch_size, on_progress=on_progress)
+    transformed, stats = transform_records(
+        records, specs, batch_size=batch_size, on_error=on_error, on_progress=on_progress,
+    )
 
     # ── 记录级后处理（走查 R5.1） ────────────────────────────────────────
     rows_in = len(transformed)
@@ -334,7 +359,7 @@ def transform_file(
         # 静默返回空文件会被当成"跑成功了"。
         raise ValueError(
             "源数据没有记录（0 行），无法执行 --sort / --group-by / --agg。"
-            "请确认源文件是否有内容，或去掉这些参数。"
+            + (read_notice or "请确认源文件是否有内容，或去掉这些参数。")
         )
     if group_by or aggregations:
         transformed, post = aggregate_records(transformed, group_by, aggregations)
@@ -382,6 +407,8 @@ def transform_file(
         "source": str(src_path),
         "output": output_path,
         "written": written,
+        "rejected_records": read_stats["rejected_records"] if read_stats["complete"] else None,
+        "rejection_samples": read_stats["rejection_samples"],
         "preview": preview,
         "post_processing": post.to_dict(),
         "post_processed": post.post_processed,

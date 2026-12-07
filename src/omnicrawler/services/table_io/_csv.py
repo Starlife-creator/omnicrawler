@@ -20,6 +20,7 @@ from ._common import (
     _ProgressEmitter,
     _record_rejection,
     _require_file,
+    _require_unique_header,
     atomic_output,
     check_cancel,
     register_reader,
@@ -88,27 +89,37 @@ def _iter_csv(path: Path, options: dict[str, Any]) -> Iterator[dict[str, Any]]:
     pe = _ProgressEmitter(options.get("on_line_progress"))
     if encoding == "auto":
         encoding = _detect_csv_encoding(path, options)
-    fh = path.open("r", encoding=encoding, newline="")
-    try:
-        reader = csv.DictReader(fh)
-        accepted = 0
-        line_num = 0
-        for row in reader:
+    accepted = 0
+    end_line = 0
+    logical_rows = 0
+    header: list[str] | None = None
+    with path.open("r", encoding=encoding, newline="") as fh:
+        reader = csv.reader(fh)
+        for values in reader:
             check_cancel(options)
-            line_num += 1
-            try:
-                record = dict(row)
-            except Exception as exc:  # csv 一般不含异常；保留以对齐 on_error 语义
-                if on_error == "abort":
-                    raise ValueError(f"CSV 解析失败（逻辑行 {line_num}）: {exc}") from exc
-                _record_rejection(options, line_num, "CSV 记录无法解析")
+            # The previous CSV record may have spanned several physical lines.
+            start_line, end_line = end_line + 1, reader.line_num
+            if not values:
                 continue
+            if header is None:
+                _require_unique_header(values, format_name="CSV")
+                header = values
+                continue
+            logical_rows += 1
+            if len(values) > len(header):
+                reason = f"CSV 有 {len(values)} 个单元格，但表头只有 {len(header)} 列；请检查分隔符或补全表头"
+                if on_error == "abort":
+                    raise ValueError(f"第 {start_line} 行：{reason}")
+                _record_rejection(options, start_line, reason)
+                continue
+            # As with DictReader, a missing trailing cell is None, not an explicit empty string.
             accepted += 1
+            record: dict[str, Any] = dict(zip(header, values, strict=False))
+            if len(values) < len(header):
+                record.update(dict.fromkeys(header[len(values):]))
             yield record
-            pe.emit(line_num=line_num, records_so_far=accepted)
-    finally:
-        fh.close()
-    pe.flush(line_num=line_num, records_so_far=accepted)
+            pe.emit(line_num=logical_rows, records_so_far=accepted)
+    pe.flush(line_num=logical_rows, records_so_far=accepted)
 
 
 @register_writer(".csv")

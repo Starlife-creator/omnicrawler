@@ -20,6 +20,7 @@ from ._common import (
     _ProgressEmitter,
     _record_rejection,
     _require_file,
+    _require_unique_header,
     atomic_output,
     check_cancel,
     register_reader,
@@ -47,11 +48,12 @@ def _iter_xlsx(path: Path, options: dict[str, Any]) -> Iterator[dict[str, Any]]:
         sheet = workbook[sheet_name] if sheet_name else workbook.active
         rows_iter = sheet.iter_rows(values_only=True)
         try:
-            header = list(next(rows_iter))
+            cells = next(rows_iter)
         except StopIteration:
             pe.flush(line_num=0, records_so_far=0)
             return
-        header = [str(value) if value is not None else f"col_{index}" for index, value in enumerate(header)]
+        header = [str(value) if value is not None else f"col_{index}" for index, value in enumerate(cells)]
+        _require_unique_header(header, format_name="XLSX")
         accepted = 0
         row_num = 1
         for row in rows_iter:
@@ -59,6 +61,12 @@ def _iter_xlsx(path: Path, options: dict[str, Any]) -> Iterator[dict[str, Any]]:
             row_num += 1
             if row is None or all(value is None or value == "" for value in row):
                 continue
+            # Without worksheet dimensions, read-only mode does not pad the
+            # header to the last data column. Use the same positional names
+            # as files which declare their dimensions, retaining later cells.
+            if len(row) > len(header):
+                header.extend(f"col_{index}" for index in range(len(header), len(row)))
+                _require_unique_header(header, format_name="XLSX")
             try:
                 record = {key: row[index] for index, key in enumerate(header) if index < len(row)}
             except Exception as exc:

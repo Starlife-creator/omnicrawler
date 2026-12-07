@@ -1,0 +1,125 @@
+"""Exercise the real transform command and inspect the delivered file or preserved predecessor."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from omnicrawler import cli
+
+
+def _transform(source, target, *options, capsys, fails=False):
+    args = ["transform", str(source), str(target), "--confirm", "--json", *options]
+    if fails:
+        with pytest.raises(SystemExit) as raised:
+            cli.main(args)
+        assert raised.value.code == 1
+    else:
+        cli.main(args)
+    return json.loads(capsys.readouterr().out)
+
+
+def _xlsx(path, rows, *, streaming=False):
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook(write_only=streaming)
+    sheet = book.create_sheet() if streaming else book.active
+    for row in rows:
+        sheet.append(row)
+    book.save(path)
+    book.close()
+
+
+def _records(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+@pytest.mark.parametrize("policy", ["abort", "skip"])
+def test_ambiguous_header_cannot_publish_a_last_column_wins_result(tmp_path: Path, capsys, suffix, policy):
+    source = tmp_path / f"source.{suffix}"
+    if suffix == "csv":
+        source.write_text("id,price,price\nX,19,7\n", encoding="utf-8")
+    else:
+        _xlsx(source, [["id", "price", "price"], ["X", 19, 7]])
+    target = tmp_path / "receipt.jsonl"
+    target.write_bytes(b"previous delivery\n")
+    result = _transform(source, target, "--sort", "id", "--on-error", policy, capsys=capsys, fails=True)
+    message = result["error"]["message"]
+    assert "price" in message and "第 2 列" in message and "第 3 列" in message
+    assert target.read_bytes() == b"previous delivery\n"
+
+
+@pytest.mark.parametrize("policy", ["abort", "skip"])
+def test_surplus_csv_cell_is_never_an_anonymous_column(tmp_path: Path, capsys, policy):
+    source = tmp_path / "source.csv"
+    source.write_bytes(b'id,price,note\r\none,19,"two\r\nlines"\r\n\r\nbad,7,extra,unmapped\r\nshort,5\r\nlast,11,\r\n')
+    target = tmp_path / "receipt.jsonl"
+    target.write_bytes(b"previous delivery\n")
+    options = ["--on-error", "abort"] if policy == "abort" else []  # skip is the CLI default
+    result = _transform(source, target, "--map", "label = trim(id)", *options, capsys=capsys, fails=bool(options))
+    if policy == "abort":
+        assert "第 5 行" in result["error"]["message"]
+        assert target.read_bytes() == b"previous delivery\n"
+    else:
+        assert result["rows"] == 3 and result["rejected_records"] == 1
+        sample, = result["rejection_samples"]
+        assert sample["line"] == 5 and "4" in sample["reason"] and "3" in sample["reason"]
+        rows = _records(target)
+        assert [(r["id"], r["note"]) for r in rows] == [("one", "two\r\nlines"), ("short", None), ("last", "")]
+        assert all("null" not in row for row in rows)
+
+
+def test_all_rejected_source_explains_why_aggregation_has_no_input(tmp_path, capsys):
+    source = tmp_path / "source.csv"
+    source.write_text("price\n7,19\n", encoding="utf-8")
+    target = tmp_path / "receipt.jsonl"
+    result = _transform(source, target, "--agg", "count", capsys=capsys, fails=True)
+    assert "第 2 行" in result["error"]["message"] and not target.exists()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_xlsx_late_unnamed_column_keeps_its_value_with_or_without_declared_dimensions(tmp_path, capsys, streaming):
+    source = tmp_path / "source.xlsx"
+    _xlsx(source, [["id"], ["A"], ["B", 29]], streaming=streaming)
+    target = tmp_path / "receipt.jsonl"
+    _transform(source, target, "--sort", "id", capsys=capsys)
+    first, second = _records(target)
+    assert first["id"] == "A" and first.get("col_1") is None
+    assert second["id"] == "B" and second["col_1"] == 29
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_unnamed_xlsx_column_cannot_overwrite_an_explicit_positional_label(tmp_path, capsys, streaming):
+    source = tmp_path / "source.xlsx"
+    _xlsx(source, [["col_1"], ["A"], ["B", 29]], streaming=streaming)
+    target = tmp_path / "receipt.jsonl"
+    result = _transform(source, target, "--sort", "col_1", capsys=capsys, fails=True)
+    assert "col_1" in result["error"]["message"] and not target.exists()
+
+
+@pytest.mark.parametrize("policy", ["abort", "skip"])
+def test_value_error_policy_applies_before_replacing_output(tmp_path: Path, capsys, policy):
+    source = tmp_path / "source.jsonl"
+    source.write_text('{"qty":4}\n{"qty":0}\n{"qty":5}\n', encoding="utf-8")
+    target = tmp_path / "receipt.jsonl"
+    target.write_bytes(b"previous delivery\n")
+    result = _transform(
+        source, target, "--map", "rate = 20 / qty", "--batch-size", "1", "--on-error", policy,
+        capsys=capsys, fails=policy == "abort",
+    )
+    if policy == "abort":
+        assert "第 2 条" in result["error"]["message"] and "rate_parsed" in result["error"]["message"]
+        assert target.read_bytes() == b"previous delivery\n"
+    else:
+        assert [row["rate_parsed"] for row in _records(target)] == [5, None, 4]
+        assert result["eval_failures"] == 1 and result["rejected_records"] == 0
+
+
+def test_zero_batch_size_cannot_bypass_mapping_all_rows(tmp_path, capsys):
+    source = tmp_path / "source.jsonl"
+    source.write_text('{"qty":4}\n', encoding="utf-8")
+    target = tmp_path / "receipt.jsonl"
+    result = _transform(source, target, "--map", "rate = 20 / qty", "--batch-size", "0", capsys=capsys, fails=True)
+    assert "--batch-size" in result["error"]["message"] and not target.exists()

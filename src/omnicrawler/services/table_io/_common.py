@@ -250,6 +250,18 @@ def _ensure_parent_dir(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
+def _require_unique_header(header: Iterable[str], *, format_name: str) -> None:
+    """Check before building a dict: no row policy can resolve an ambiguous file schema."""
+    first_position: dict[str, int] = {}
+    for position, name in enumerate(header, 1):
+        if name in first_position:
+            raise ValueError(
+                f"{format_name} 表头重复：第 {first_position[name]} 列和第 {position} 列同名"
+                f"（{name!r}）。请为这些列设置不同的名称后重试。"
+            )
+        first_position[name] = position
+
+
 def _record_rejection(options: dict[str, Any], line: int, reason: str) -> None:
     stats = options.get("_read_stats")
     if stats is not None:
