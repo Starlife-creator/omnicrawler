@@ -115,6 +115,10 @@ for att in attachments:
     print(f"  附件: {att.path} ({att.size_bytes} bytes)")
 ```
 
+`records()` 读取最近一次已完成导出的记录：以 `output/summary.json` 的 `files` 为准，本次同时交付 JSONL 和 CSV 时优先 JSONL。切换为只导出 CSV 后，即使目录还留着上次的 JSONL，也只读本次 CSV。JSONL 保留嵌套的 `data`；CSV 返回展平的字符串列。
+
+两种格式都未交付时返回空迭代器，不代表其他格式里没有记录。没有摘要的旧目录仍按文件名识别；摘要损坏或已声明的记录文件全都缺失则报错，不拿旧文件顶替。请等导出结束再读，读取过程不是并发导出的快照。
+
 ## 稳定性保证
 
 - **stable**：按语义化版本维护，删除前至少一个小版本弃用期

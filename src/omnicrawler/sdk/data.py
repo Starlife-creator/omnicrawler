@@ -6,7 +6,7 @@ import csv
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 
@@ -45,18 +45,62 @@ class DatasetReader:
         """
         self.workspace = Path(workspace).expanduser().resolve()
 
+    def _record_file(self) -> Path | None:
+        formats = ("jsonl", "csv")
+        roots = (self.workspace / "output", self.workspace)
+        for root in roots:
+            summary_path = root / "summary.json"
+            try:
+                with summary_path.open(encoding="utf-8") as handle:
+                    summary = json.load(handle)
+            except FileNotFoundError:
+                continue
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"无法读取导出摘要 {summary_path}；不能确定本次记录文件") from exc
+            files = summary.get("files") if isinstance(summary, dict) else None
+            if not isinstance(files, dict):
+                raise ValueError(f"导出摘要 {summary_path} 缺少有效的 files 映射")
+
+            declared: list[Path] = []
+            for fmt in formats:
+                if fmt not in files:
+                    continue
+                name = f"records.{fmt}"
+                reference = files[fmt]
+                # The built-in exporter uses fixed filenames. Its directory can
+                # belong to a different machine after the workspace has moved.
+                if not isinstance(reference, str) or PureWindowsPath(reference).name != name:
+                    raise ValueError(f"导出摘要 {summary_path} 中 {fmt} 的文件名应为 {name}")
+                path = root / name
+                if path.is_file():
+                    return path
+                declared.append(path)
+            if declared:
+                raise FileNotFoundError(f"导出摘要 {summary_path} 列出的记录文件不存在：{declared[0]}")
+            return None
+
+        # Legacy workspaces and standalone record files have no export summary.
+        for fmt in formats:
+            for root in roots:
+                path = root / f"records.{fmt}"
+                if path.is_file():
+                    return path
+        return None
+
     def records(self) -> Iterator[dict[str, Any]]:
-        """Yield extracted records as plain dicts.
+        """Stream records from the most recently published export.
 
-        Auto-detects ``records.jsonl`` (preferred) or ``records.csv``.
-        Yields nothing if neither file exists.
-
-        A-P3-11：JSONL 逐行 ``open`` + 迭代，不再 ``read_text().splitlines()`` 整文件
-        入内存——大记录集的内存峰值与文件大小解耦；CSV 沿用 ``DictReader`` 流式。
+        Prefer JSONL to CSV *within that export*, not over a current CSV
+        when a previous export's JSONL remains on disk. Without a summary
+        the original filename-based discovery order is retained. If neither
+        format was exported, yield nothing. An invalid summary or a missing
+        declared delivery without a readable alternative is an error.
         """
-        jsonl = next((path for path in (self.workspace / "output" / "records.jsonl", self.workspace / "records.jsonl") if path.is_file()), None)
-        if jsonl:
-            with jsonl.open("r", encoding="utf-8") as handle:
+        path = self._record_file()
+        if path is None:
+            return
+        if path.suffix == ".jsonl":
+            with path.open("r", encoding="utf-8") as handle:
                 for line in handle:
                     line = line.strip()
                     if not line:
@@ -64,10 +108,8 @@ class DatasetReader:
                     value = json.loads(line)
                     if isinstance(value, dict):
                         yield value
-            return
-        csv_path = next((path for path in (self.workspace / "output" / "records.csv", self.workspace / "records.csv") if path.is_file()), None)
-        if csv_path:
-            with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+        else:
+            with path.open("r", encoding="utf-8-sig", newline="") as handle:
                 yield from csv.DictReader(handle)
 
     def iter_artifacts(self) -> Iterator[ArtifactInfo]:
