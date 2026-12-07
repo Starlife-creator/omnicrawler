@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import difflib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +15,49 @@ from .errors import ConfigParseError
 LOGGER = logging.getLogger("omnicrawler")
 
 
+class _TaskConfigLoader(yaml.SafeLoader):
+    """Reject duplicate explicit keys before PyYAML expands merges and drops key locations."""
+
+    _MERGE_KEY = object()  # a merge directive is not the literal string key "<<"
+
+    def __init__(self, stream: str) -> None:
+        super().__init__(stream)
+        self._key_locations: dict[yaml.MappingNode, dict[Hashable, yaml.Mark]] = {}
+
+    def compose_node(self, parent: yaml.Node | None, index: object) -> yaml.Node:
+        # Only mapping keys have a mapping parent and no index. Capture the use site:
+        # the composed node for an alias points back to its anchor's location.
+        mapping = parent if isinstance(parent, yaml.MappingNode) and index is None else None
+        mark = self.peek_event().start_mark if mapping is not None else None
+        node: yaml.Node = super().compose_node(parent, index)
+        if mapping is not None and mark is not None and isinstance(node, yaml.ScalarNode):
+            if node.tag == "tag:yaml.org,2002:merge":
+                key = self._MERGE_KEY
+            elif node.tag == "tag:yaml.org,2002:value":  # '=' is a string in key position
+                key = node.value
+            else:
+                key = self.construct_object(node)
+            if isinstance(key, Hashable):
+                locations = self._key_locations.setdefault(mapping, {})
+                first = locations.get(key)
+                if first is not None:
+                    # Show positions, not full source lines containing unrelated values.
+                    raise ConfigParseError(
+                        f"配置中存在重复键 {node.value!r}：首次在第 {first.line + 1} 行第 {first.column + 1} 列，"
+                        f"再次在第 {mark.line + 1} 行第 {mark.column + 1} 列。"
+                        "请将同一层级的设置合并为一项。"
+                    )
+                locations[key] = mark
+        return node
+
+
 def parse_yaml_mapping(config_path: Path, *, yaml_text: str | None = None) -> dict[str, Any]:
     """读取并安全解析 YAML 配置文件为顶层映射，附带行列号诊断。"""
     if yaml_text is None and not config_path.is_file():
         raise FileNotFoundError(f"配置文件不存在: {config_path}")
     try:
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8") if yaml_text is None else yaml_text) or {}
+        text = config_path.read_text(encoding="utf-8") if yaml_text is None else yaml_text
+        raw = yaml.load(text, Loader=_TaskConfigLoader) or {}
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         position = f"，第 {mark.line + 1} 行第 {mark.column + 1} 列" if mark is not None else ""

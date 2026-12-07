@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from omnicrawler.core.config import load_config, validate_config
+from omnicrawler.core.config_loader import parse_yaml_mapping
 from omnicrawler.core.errors import (
     ConfigParseError,
     LoginFailedError,
@@ -45,6 +46,31 @@ def test_s212_non_mapping_top_level_is_rejected(tmp_path: Path) -> None:
     path.write_text("- a\n- b\n", encoding="utf-8")
     with pytest.raises(ValueError, match="顶层必须是YAML对象"):
         load_config(path)
+
+
+def test_nested_inline_duplicate_shows_both_columns_not_the_values(tmp_path: Path) -> None:
+    with pytest.raises(ConfigParseError) as caught:
+        parse_yaml_mapping(tmp_path / "draft.yaml", yaml_text='fields: [{label: original, "label": edited}]')
+    message = str(caught.value)
+    assert "'label'" in message and "第 1 行第 11 列" in message and "第 1 行第 28 列" in message
+    assert "original" not in message and "edited" not in message
+
+
+def test_duplicate_aliased_key_reports_its_use_not_its_anchor(tmp_path: Path) -> None:
+    text = "name: &setting max_pages\ncrawl:\n  max_pages: 1\n  *setting: 2\n"
+    with pytest.raises(ConfigParseError) as caught:
+        parse_yaml_mapping(tmp_path / "draft.yaml", yaml_text=text)
+    message = str(caught.value)
+    assert "'max_pages'" in message and "第 3 行第 3 列" in message and "第 4 行第 3 列" in message
+
+
+def test_separate_mappings_and_merge_order_remain_independent(tmp_path: Path) -> None:
+    text = (
+        "primary: &p {limit: 2, label: one}\nsecondary: &s {limit: 3, label: two, depth: 4}\n"
+        "effective: {<<: [*p, *s], limit: 1}\n"
+    )
+    result = parse_yaml_mapping(tmp_path / "draft.yaml", yaml_text=text)
+    assert result["effective"] == {"limit": 1, "label": "one", "depth": 4}
 
 
 # ---------- ① 错误多行带编号 ----------
