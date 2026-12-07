@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
-import shutil
 import sqlite3
 import tempfile
 import zipfile
@@ -15,6 +14,7 @@ import yaml
 
 from .._version import __version__
 from ..core.config import AppConfig
+from .atomic_output import atomic_output
 
 MANIFEST_NAME = "omnicrawler-package.json"
 # P9-A1（B08-007）：扩展非标准连接串键名——研究包默认即分享，凭据可能藏在
@@ -81,6 +81,19 @@ def _sqlite_snapshot(source: Path, target: Path) -> None:
         src.close()
 
 
+def _write_member(archive: zipfile.ZipFile, name: str, value: bytes | Path) -> str:
+    """Hash the bytes written, not an earlier reading of a mutable output."""
+    if isinstance(value, bytes):
+        archive.writestr(name, value)
+        return hashlib.sha256(value).hexdigest()
+    digest = hashlib.sha256()
+    with value.open("rb") as source, archive.open(name, "w") as member:
+        while block := source.read(1024 * 1024):
+            member.write(block)
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def create_research_package(
     config: AppConfig,
     target: Path,
@@ -125,7 +138,8 @@ def create_research_package(
                 if path.is_file():
                     entries[f"project/{folder}/{path.relative_to(source).as_posix()}"] = path
 
-    with tempfile.TemporaryDirectory(prefix="omnicrawler-package-") as temporary:
+    # Inventory is fixed before staging so the temporary sibling is never included.
+    with atomic_output(target, {}) as staged, tempfile.TemporaryDirectory(prefix="omnicrawler-package-") as temporary:
         snapshot = Path(temporary) / "state.sqlite3"
         state_path = config.workspace / "state.sqlite3"
         if state_path.is_file():
@@ -139,29 +153,23 @@ def create_research_package(
             b"The manifest contains SHA-256 hashes for integrity verification.\n"
         )
         entries["README.txt"] = readme
-        hashes = {
-            name: hashlib.sha256(value.read_bytes() if isinstance(value, Path) else value).hexdigest()
-            for name, value in entries.items()
-        }
-        manifest = {
-            "format": 1,
-            "kind": "research-reproduction",
-            "created_at": environment["created_at"],
-            "include_raw": include_raw,
-            "include_artifacts": include_artifacts,
-            "files": hashes,
-        }
-        # B-P3-6：路径条目分块流式写入 zip，避免整文件先读入内存再打包。
-        zip_chunk = 1024 * 1024
-        with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-            for name, value in entries.items():
-                if isinstance(value, Path):
-                    with archive.open(name, "w") as target_handle, value.open("rb") as source_handle:
-                        shutil.copyfileobj(source_handle, target_handle, zip_chunk)
-                else:
-                    archive.writestr(name, value)
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            hashes = {
+                name: _write_member(archive, name, value)
+                for name, value in entries.items()
+                if not isinstance(value, Path) or value.resolve() != target
+            }
+            manifest = {
+                "format": 1,
+                "kind": "research-reproduction",
+                "created_at": environment["created_at"],
+                "include_raw": include_raw,
+                "include_artifacts": include_artifacts,
+                "files": hashes,
+            }
             archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
-    return {"created": str(target), "files": len(entries), "sha256": _sha256(target)}
+        package_digest = _sha256(staged)
+    return {"created": str(target), "files": len(hashes), "sha256": package_digest}
 
 
 def create_backup(config: AppConfig, target: Path, *, include_raw: bool = False) -> dict[str, Any]:

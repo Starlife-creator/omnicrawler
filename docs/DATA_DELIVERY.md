@@ -22,3 +22,9 @@
     omnicrawler delivery create -c job.yaml --run-id RUN_ID --view review-small --view-dir work/delivery_views -o results.zip
 
 预览和交付使用同一投影及过滤逻辑。预览遇到扫描或显示限额会明确标注截断。字段缺失不会补成 null。超过输入或输出限额的正式交付会报错，不留下一个看似完成的 ZIP。
+
+## 交付研究复现包或备份
+
+`research-package` 和 `backup create` 不是字段交付：它们也会纳入工作区输出、已有状态数据库等内容。只需分享选定字段时请用上面的 `delivery create`。
+
+复现包和备份可在同一路径重新生成，即使目标在工作区的 `output/` 中，也不会把目标 ZIP 本身收进去。新包关闭且算出整包摘要后才替换旧包；创建失败不会覆盖上次的副本。收件人可用 `omnicrawler backup restore 包路径 --target 空目录` 校验并恢复。清单核对的是每个文件实际写入的字节，不表示所有源文件都来自同一时刻；如果各文件必须属于同一批次，请先等写入任务结束。
