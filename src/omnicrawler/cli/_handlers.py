@@ -1109,8 +1109,10 @@ def _run_recovery(args: argparse.Namespace) -> None:
     fingerprints = getattr(args, "fingerprint", None)
     if fingerprints and args.action not in {"retry-failed", "retry-discovery"}:
         raise ValueError("fingerprint 仅用于 retry-failed / retry-discovery")
-    if args.run_id and args.action not in {"coverage", "retry-discovery"} or args.offset and args.action != "coverage":
-        raise ValueError("run-id / offset 仅用于发现清单与发现重试")
+    if args.run_id and args.action not in {"coverage", "retry-discovery"}:
+        raise ValueError("run-id 仅用于 coverage / retry-discovery")
+    if args.offset and args.action not in {"coverage", "failures"}:
+        raise ValueError("offset 仅用于 coverage / failures 分页")
     _json(cmd_recovery.execute(args.config, args.action, limit=args.limit, backup=args.backup or "",
                               fingerprints=fingerprints, run_id=args.run_id, offset=args.offset))
 

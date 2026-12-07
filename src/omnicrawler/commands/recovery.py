@@ -25,7 +25,7 @@ def execute(config: str, action: str, *, limit: int | None = None, backup: str =
     if action == "overview":
         return center.overview()
     if action == "failures":
-        return center.failed_requests(limit if limit is not None else 100)
+        return center.failed_requests(limit if limit is not None else 100, offset=offset)
     if action == "coverage":
         return center.coverage(limit if limit is not None else 100, offset=offset, run_id=run_id)
     if action == "retry-discovery":

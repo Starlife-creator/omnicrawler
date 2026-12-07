@@ -183,17 +183,30 @@ class RecoveryCenter:
             count = state.retry_failed(limit)
         return {"retried": count, "next_command": f"omnicrawler resume -c {self.config.path}"}
 
-    def failed_requests(self, limit: int = 100) -> dict[str, Any]:
-        if not 1 <= limit <= 1000:
+    def failed_requests(self, limit: int = 100, *, offset: int = 0) -> dict[str, Any]:
+        if type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("失败列表 limit 需要 1–1000")
-        if not self.database.is_file():
-            return {"failures": [], "total": 0, "truncated": False}
-        with StateStore(self.database) as state:
-            rows = state.rows("SELECT fingerprint, url, kind, attempts, last_error, meta_json FROM frontier "
-                              "WHERE status='failed' ORDER BY id LIMIT ?", (limit,))
-            total = int(state.conn.execute("SELECT COUNT(*) FROM frontier WHERE status='failed'").fetchone()[0])
+        if type(offset) is not int or offset < 0:
+            raise ValueError("失败列表 offset 必须是非负整数")
+        rows = []
+        if self.database.is_file():
+            with StateStore(self.database) as state:
+                # One SQLite snapshot for the count and the ordered page. The LEFT JOIN
+                # keeps the real total even when the requested page is past the end.
+                # Offsets above SQLite's largest integer are necessarily past that end.
+                rows = state.rows("""
+                    SELECT counts.total, page.* FROM
+                        (SELECT COUNT(*) AS total FROM frontier WHERE status='failed') AS counts
+                    LEFT JOIN (
+                        SELECT id, fingerprint, url, kind, attempts, last_error, meta_json FROM frontier
+                        WHERE status='failed' ORDER BY id LIMIT ? OFFSET ?
+                    ) AS page ON 1 ORDER BY page.id
+                """, (limit, min(offset, 2**63 - 1)))
+        total = int(rows[0]["total"]) if rows else 0
         failures = []
         for row in rows:
+            if row["id"] is None:
+                continue
             parts = urlsplit(str(row["url"]))
             # Diagnostics carry no query credentials, userinfo or raw exception text.
             display_url = urlunsplit((parts.scheme, parts.hostname or "", parts.path, "", ""))
@@ -205,7 +218,9 @@ class RecoveryCenter:
             failures.append({"fingerprint": row["fingerprint"], "url": display_url, "kind": row["kind"],
                              "attempts": row["attempts"], "reason": reason,
                              "next_action": "verified_login_recovery" if expired else "review_then_select_retry"})
-        return {"failures": failures, "total": total, "truncated": total > len(failures)}
+        end = offset + len(failures)
+        return {"failures": failures, "total": total, "offset": offset, "limit": limit,
+                "truncated": end < total, "next_offset": end if end < total else None}
 
     def coverage(self, limit: int = 100, *, offset: int = 0, run_id: str | None = None) -> dict[str, Any]:
         if type(limit) is not int or not 1 <= limit <= 1000 or type(offset) is not int or offset < 0:

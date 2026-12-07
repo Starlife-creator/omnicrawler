@@ -154,7 +154,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         ),
     )
     recovery.add_argument("--run-id", help="coverage / retry-discovery 的发现记录运行标识；默认最近运行")
-    recovery.add_argument("--offset", type=int, default=0, help="coverage 清单分页偏移")
+    recovery.add_argument("--offset", type=int, default=0, help="failures / coverage 清单分页偏移，默认 0")
     recovery.add_argument("--limit", type=int, help="单次返回条目上限（分页用）")
     recovery.add_argument("--fingerprint", action="append", help="retry-failed 选择失败请求；retry-discovery 选择发现清单中的父请求；可重复")
     recovery.add_argument("--backup", help="rollback-config使用的已验证配置备份")

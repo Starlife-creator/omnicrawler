@@ -29,7 +29,7 @@ omnicrawler resume -c papers.yaml
 omnicrawler export -c papers.yaml
 ```
 
-failures 返回请求指纹、去除查询凭据的 URL、尝试次数和原因码，不输出原始异常中的凭据；列表截断会明确标记。选定重试支持重复 --fingerprint，去重且只复位这些 failed 请求；done/blocked/无关失败保留。认证过期不能通过此入口跳过登录代次验证，须使用已验证登录恢复。工作区仍有任务资源时拒绝修改。未传 fingerprint 的历史全失败重试行为保持兼容。
+failures 返回请求指纹、去除查询凭据的 URL、尝试次数和原因码，不输出原始异常中的凭据；若 `truncated` 为 true，将返回的 `next_offset` 作为下次 `--offset`，直至它为 null。分页基于工作区当前的失败清单，先选完再重试；若期间队列有变，请从第一页重新查看。选定重试支持重复 --fingerprint，去重且只复位这些 failed 请求；done/blocked/无关失败保留。认证过期不能通过此入口跳过登录代次验证，须使用已验证登录恢复。工作区仍有任务资源时拒绝修改。未传 fingerprint 的历史全失败重试行为保持兼容。
 
 verified_pdf_manifest 在任务实际导出阶段启用，与 PDF 解析/OCR 分开。source_manifest.jsonl 保存累计 PDF 的来源 URL、父页、请求指纹、运行 ID、文件大小、哈希与 verified_file 状态；磁盘文件必须与完成记录一致，越界/链接/损坏时拒绝生成新清单。缺失文件明确计入 missing_files，不算完整交付。校验累计 PDF 有磁盘读取成本，通用任务默认关闭；学术模板显式开启。
 
