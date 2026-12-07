@@ -230,8 +230,8 @@ class ApplicationService:
         with _lazy("session_lease")(config.workspace), StateStore(database) as state:
             delivery = None
             if config.section("download").get("verified_pdf_manifest", False):
-                from ..pipeline_ops.provenance import write_pdf_source_manifest
-                delivery = write_pdf_source_manifest(config.workspace, state, run_id=run_id)
+                from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
+                delivery = write_configured_pdf_source_manifest(config, state, run_id=run_id)
             result = _lazy("export_all")(config, state, run_id)
             if delivery is not None:
                 result["pdf_delivery"] = delivery

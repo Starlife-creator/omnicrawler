@@ -6,31 +6,20 @@ from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig, resolve_pdf_template
-from ..security.paths import require_workspace_path
 from ..state import StateStore
-from .provenance import write_pdf_source_manifest
+from .provenance import pdf_input_dir, write_configured_pdf_source_manifest
 
 EventCallback = Callable[[str, dict[str, Any]], None]
 StopCallback = Callable[[], bool]
 
 
-def _pdf_input_dir(config: AppConfig) -> Path:
-    """S2.3.5：PDF 附件输入目录——显式配置 storage.objects.local_directory（非默认 "."）时
-    以其驱动，不再被硬编码 artifacts/pdf 绕过。B06-003：local_dir 来自配置，
-    可能含 ``../`` 穿越成分，展开后必须仍在 workspace 内。"""
-    objects = config.section("storage").get("objects", {})
-    local_dir = str(objects.get("local_directory", "")).strip() if isinstance(objects, dict) else ""
-    if local_dir and local_dir != ".":
-        return require_workspace_path(
-            config.workspace / local_dir / "pdf", root=config.workspace, what="PDF 附件输入目录"
-        )
-    return require_workspace_path(
-        config.workspace / "artifacts" / "pdf", root=config.workspace, what="PDF 附件输入目录"
-    )
-
-
 def ensure_pdf_project(config: AppConfig) -> tuple[Path, bool]:
     """创建一份持久化的 PDF 工作台配置，之后可独立调整和续跑。"""
+    project_path, created, _input_dir = _resolve_pdf_project(config)
+    return project_path, created
+
+
+def _resolve_pdf_project(config: AppConfig) -> tuple[Path, bool, Path]:
     # 第 2 批：经由 facade。
     from ..services.document_facade import create_project_config
 
@@ -48,18 +37,18 @@ def ensure_pdf_project(config: AppConfig) -> tuple[Path, bool]:
             # 条目 7 续：函数内惰性导入，宿主启动期不依赖 pdfx 可选组件。
             from ..services.document_facade import load_pdf_config as load_config
 
-            load_config(project_path)
+            project_input = Path(load_config(project_path).input_dir)
         except Exception as exc:  # noqa: BLE001 —— 任何加载失败都给可执行的提示
             raise ValueError(
                 f"PDF项目配置无法加载（请删除后重新生成）: {project_path}"
                 f"（{type(exc).__name__}: {exc}）"
             ) from exc
-        return project_path, False
+        return project_path, False, project_input
     if configured:
         raise FileNotFoundError(f"PDF项目配置不存在: {project_path}")
 
     template = resolve_pdf_template(config, settings.get("config", ""))
-    pdf_input = _pdf_input_dir(config)
+    pdf_input = pdf_input_dir(config)
     work = config.workspace / "pdf" / "work"
     output = config.workspace / "output" / "pdf"
     project_path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,7 +64,13 @@ def ensure_pdf_project(config: AppConfig) -> tuple[Path, bool]:
         ),
         ocr_component=str(settings.get("ocr_component", "")),
     )
-    return path, True
+    return path, True, pdf_input
+
+
+def _document_count(directory: Path) -> int:
+    # Match the workbench on suffix and file type (a file literally named ".pdf" has no suffix).
+    candidates = directory.rglob("*.pdf", case_sensitive=False)
+    return sum(1 for path in candidates if path.suffix and path.is_file())
 
 
 def run_pdf_pipeline(
@@ -94,11 +89,10 @@ def run_pdf_pipeline(
         ) from exc
 
     settings = config.section("processors").get("pdf", {})
-    pdf_input = _pdf_input_dir(config)
-    manifest = write_pdf_source_manifest(config.workspace, state, run_id=run_id)
-    # S2.3.5：子目录 PDF 也计入（rglob 递归），不再只扫顶层
-    pdf_files = list(pdf_input.rglob("*.pdf")) if pdf_input.exists() else []
-    if not pdf_files:
+    pdf_input = pdf_input_dir(config)
+    manifest = write_configured_pdf_source_manifest(config, state, run_id=run_id)
+    documents = _document_count(pdf_input)
+    if not documents:
         return {
             "enabled": True,
             "documents": 0,
@@ -106,19 +100,27 @@ def run_pdf_pipeline(
             "message": "未发现PDF附件",
         }
 
-    project_path, created = ensure_pdf_project(config)
-    result = run_extraction(
+    project_path, created, project_input = _resolve_pdf_project(config)
+    summary: dict[str, Any] = {
+        "enabled": True,
+        "documents": documents,
+        "project_config": str(project_path),
+        "project_created": created,
+        "source_manifest": manifest,
+    }
+    if project_input != pdf_input:
+        # An existing project is user-editable. Never rewrite its input or copy a
+        # manifest over the user's documents; distinguish those from crawl output.
+        summary["documents"] = _document_count(project_input)
+        summary["message"] = (
+            f"PDF 项目使用独立输入目录 {project_input}（PDF 文件数：{summary['documents']}）。"
+            f"如需处理本次采集的附件及来源清单，请将该项目的 input_dir 设为 {pdf_input}。"
+        )
+    summary["result"] = run_extraction(
         project_path,
         auto_prepare=True,
         run_ocr=not settings.get("skip_ocr", False),
         callback=callback,
         should_stop=should_stop,
     )
-    return {
-        "enabled": True,
-        "documents": len(pdf_files),
-        "project_config": str(project_path),
-        "project_created": created,
-        "source_manifest": manifest,
-        "result": result,
-    }
+    return summary

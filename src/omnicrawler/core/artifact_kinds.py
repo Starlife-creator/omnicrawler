@@ -20,6 +20,11 @@ CATEGORY_MEDIA = "media"
 CATEGORY_FILES = "files"
 
 
+def artifact_directory_key(category: str) -> str:
+    """Directory key inside the object store (not a workspace-relative path)."""
+    return f"artifacts/{category}"
+
+
 @dataclass(frozen=True, slots=True)
 class ArtifactKind:
     """一个 artifact 的落盘类别与写盘用的 Content-Type。"""

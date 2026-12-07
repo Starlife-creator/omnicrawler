@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..core.artifact_kinds import CATEGORY_PDF, classify_artifact
+from ..core.artifact_kinds import CATEGORY_PDF, artifact_directory_key, classify_artifact
 from ..core.models import CrawlRequest, FetchResult
 from ..core.utils import safe_filename
 from ..fetching.authentication import check_authentication
@@ -217,7 +217,7 @@ class _PipelineFetch(_PipelineBase):
         named = Path(name)
         name = f"{named.stem}_{result.content_hash[:12]}{named.suffix}"
         stored = self.object_store.put(
-            f"artifacts/{category}/{name}",
+            f"{artifact_directory_key(category)}/{name}",
             result.body,
             content_type=content_type,
         )

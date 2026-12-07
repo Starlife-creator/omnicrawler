@@ -42,7 +42,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     from ..core.config import load_config
     from ..pipeline import Pipeline
     from ..pipeline_ops.pdf_integration import ensure_pdf_project
-    from ..pipeline_ops.provenance import write_pdf_source_manifest
+    from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
 
     # 第 2 批：PDF 后端全部经由 facade（组件化时只改一处）。
     # 统一用模块前缀而不是逐个 `as` 别名：别名会让读者分不清
@@ -191,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             database_path = app.workspace / "state.sqlite3"
             if database_path.exists():
                 with StateStore(database_path) as state:
-                    write_pdf_source_manifest(app.workspace, state)
+                    write_configured_pdf_source_manifest(app, state)
             path, _created = ensure_pdf_project(app)
             self.events.put(("pdf_config", str(path)))
             return path

@@ -213,6 +213,11 @@ transformers:
 - `enabled`：采集后运行 PDF 流水线。
 - `config`：首次创建 PDF 子项目时使用的字段模板。
 - `project_config`：已有 PDF 子项目配置；留空则创建 `<workspace>/pdf/project.yaml`。
+- 自动创建的子项目从 `<workspace>/<storage.objects.local_directory>/artifacts/pdf/` 读取附件；
+  `source_manifest.jsonl` 与附件在同一目录。`local_directory` 默认是 `.`。
+  已有子项目保留自己的 `input_dir`，不会被静默改写。旧版若指向 `<对象目录>/pdf/`，
+  要处理采集到的文件，请将 `input_dir` 改为上述实际附件目录，不必重新下载。
+  切换对象目录不会删除旧清单；本次交付位置以运行或导出的 `pdf_delivery.path` 为准（启用验证清单时）。
 - `skip_ocr`：跳过错字层识别阶段。
 - `ocr_backend`：`auto`（按本机实际可用后端在**运行期**选择：优先 Paddle，其次
   Tesseract；都没有时给出可操作的原因并记为失败，不再静默跳过）、`none`（不启用后端）、

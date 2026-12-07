@@ -8,12 +8,37 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from ..core.artifact_kinds import CATEGORY_PDF, artifact_directory_key
 from ..core.safe_data import safe_json_loads
 from ..core.utils import atomic_write, utcnow
 from ..security.paths import require_workspace_path
 from ..state import StateStore
+
+if TYPE_CHECKING:
+    from ..core.config import AppConfig
+
+
+def _pdf_directory(workspace: Path, object_root: str = ".") -> Path:
+    return require_workspace_path(
+        workspace.resolve() / object_root / artifact_directory_key(CATEGORY_PDF),
+        root=workspace, what="PDF 附件输入目录",
+    )
+
+
+def pdf_input_dir(config: AppConfig) -> Path:
+    """Crawler PDF files live under the object store root, not beside it."""
+    objects = config.section("storage").get("objects", {})
+    object_root = str(objects.get("local_directory", ".")) if isinstance(objects, dict) else "."
+    return _pdf_directory(config.workspace, object_root)
+
+
+def write_configured_pdf_source_manifest(
+    config: AppConfig, state: StateStore, *, run_id: str | None = None,
+) -> dict[str, Any]:
+    """Place the verified manifest beside the PDFs, where the workbench consumes it."""
+    return _write_pdf_source_manifest(config.workspace, pdf_input_dir(config), state, run_id)
 
 
 def write_pdf_source_manifest(
@@ -22,8 +47,14 @@ def write_pdf_source_manifest(
     *,
     run_id: str | None = None,
 ) -> dict[str, Any]:
+    """Write the manifest for a workspace using the default local object store."""
+    return _write_pdf_source_manifest(workspace, _pdf_directory(workspace), state, run_id)
+
+
+def _write_pdf_source_manifest(
+    workspace: Path, pdf_dir: Path, state: StateStore, run_id: str | None,
+) -> dict[str, Any]:
     """将已下载 PDF 的 URL、父页、批次和哈希写入来源清单。"""
-    pdf_dir = workspace / "artifacts" / "pdf"
     pdf_dir.mkdir(parents=True, exist_ok=True)
     rows = state.rows(
         """

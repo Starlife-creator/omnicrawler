@@ -123,8 +123,8 @@ class _PipelineExports(_PipelineBase):
         export_started = time.monotonic()
         delivery = None
         if self.config.section("download").get("verified_pdf_manifest", False):
-            from ..pipeline_ops.provenance import write_pdf_source_manifest
-            delivery = write_pdf_source_manifest(self.workspace, self.state, run_id=run_id)
+            from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
+            delivery = write_configured_pdf_source_manifest(self.config, self.state, run_id=run_id)
         removals = None
         if status == "succeeded" and self.config.section("updates").get("notifications", {}).get("include_removed") is True:
             from ..services.record_deletions import finalize_removed
