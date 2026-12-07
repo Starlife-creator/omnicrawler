@@ -26,6 +26,7 @@ from ..core.utils import atomic_write_text, json_text, utcnow
 from ..core.workspace_paths import declared_paths
 from ..security.security_audit import scan_config_text
 from ..state.migrations import SCHEMA_VERSION
+from .workspace_databases import is_owned_state_database
 
 
 def _relative(value: str, origin: str) -> tuple[str, ...] | None:
@@ -110,25 +111,6 @@ def _rebind_local_files(
         allowed = set(source["seeds"])
         uri_map = {old: new for old, new in uri_map.items() if new in allowed}
     return [], uri_map
-
-
-def _is_owned_state_database(database: Path) -> bool:
-    with database.open("rb") as stream:
-        if stream.read(16) != b"SQLite format 3\0":
-            return False
-    # The canonical filename alone doesn't identify a StateStore. Probe the
-    # snapshot read-only and require several StateStore-specific schema markers.
-    expected = {
-        "runs": {"run_id", "project_name", "config_path", "summary_json"},
-        "records": {"record_id", "run_id", "request_fingerprint", "data_json", "evidence_json"},
-        "stage_checkpoints": {"run_id", "stage", "idempotency_key", "payload_json"},
-    }
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
-        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        return all(
-            table in tables and columns <= {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-            for table, columns in expected.items()
-        )
 
 
 def _rebind_local_frontier(connection: sqlite3.Connection, uri_map: dict[str, str]) -> None:
@@ -295,7 +277,7 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
                 unresolved.append({"config_field": label, "reason": "external_or_unknown_origin"})
         if "state.sqlite3" in workspace_entries:
             database = workspace / "state.sqlite3"
-            if database.is_file() and _is_owned_state_database(database):
+            if database.is_file() and is_owned_state_database(database):
                 unresolved.extend(_rebind_database(database, workspace, final_workspace, origin, local_uris))
             else:
                 unresolved.append({"database": "state.sqlite3", "reason": "unrecognized_state_database"})

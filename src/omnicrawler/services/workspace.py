@@ -29,6 +29,7 @@ from ..security.security_audit import scan_config_text
 from ..state import StateStore
 from ..state.migrations import SCHEMA_VERSION
 from .research_package import create_research_package
+from .workspace_databases import is_sqlite_file, sqlite_file_payloads, sqlite_payload_stamp
 
 WORKSPACE_FORMAT = 1
 
@@ -142,17 +143,27 @@ class WorkspaceManager:
                 raise ValueError("工作区打包不支持链接到其它位置的文件")
         with tempfile.TemporaryDirectory(prefix="omnicrawler-full-package-") as temporary:
             database_snapshots: dict[Path, Path] = {}
-            for database in paths:
-                if not database.is_file() or database.suffix not in {".sqlite3", ".sqlite", ".db"}:
-                    continue
-                if not include_outputs and database.relative_to(self.root).parts[0] == "output":
-                    continue
-                with database.open("rb") as handle:
-                    if handle.read(16) != b"SQLite format 3\0":
-                        continue
+            candidates = {
+                path for path in paths if path.suffix in {".sqlite3", ".sqlite", ".db"}
+                and path not in {target, exclude} and (include_outputs or path.relative_to(self.root).parts[0] != "output")
+                and is_sqlite_file(path)
+            }
+
+            def _snapshot(database: Path) -> None:
                 copied = Path(temporary) / f"database-{len(database_snapshots)}.sqlite3"
                 _backup_database(database, copied)
                 database_snapshots[database] = copied
+
+            # A logical SQLite backup folds in committed WAL, but can change file
+            # bytes even for a closed database. Preserve the actual input/evidence
+            # for a byte-oriented file source; do not "backup" it as a live store.
+            state = self.root / "state.sqlite3"
+            if state in candidates:
+                candidates.remove(state)
+                _snapshot(state)
+            payloads = sqlite_file_payloads(self.config, candidates, database_snapshots.get(state))
+            for database in sorted(candidates - payloads):
+                _snapshot(database)
             with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
 
                 def _add_bytes(name: str, payload: bytes) -> None:
@@ -165,6 +176,7 @@ class WorkspaceManager:
                     # S2.5.17：流式写出，多 GB 文件不整读内存
                     nonlocal file_count
                     digest = hashlib.sha256()
+                    stamp = sqlite_payload_stamp(path) if path in payloads else None
                     with path.open("rb") as source:
                         sample = source.read(128 * 1024)
                         info = zipfile.ZipInfo(name)
@@ -175,6 +187,8 @@ class WorkspaceManager:
                             while chunk := source.read(1 << 20):
                                 digest.update(chunk)
                                 member.write(chunk)
+                    if stamp is not None and sqlite_payload_stamp(path) != stamp:
+                        raise ValueError(f"SQLite 输入或证据在读取期间已变化：{path.name}；请使用静态副本，再重新打包")
                     hashes[name] = digest.hexdigest()
                     file_count += 1
 
