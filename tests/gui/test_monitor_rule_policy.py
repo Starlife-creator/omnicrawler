@@ -66,3 +66,35 @@ def test_suppressed_changes_are_quiet_but_openable_from_history(tmp_path, monkey
     finally:
         view.close()
         app.processEvents()
+
+
+def test_only_manual_retry_claims_desktop_receipt_during_backoff(tmp_path, monkeypatch, qapp):
+    from datetime import UTC, datetime
+
+    from omnicrawler.gui.views.change_monitor import _CheckWorker, _view
+    from omnicrawler.scheduling.change_detector import ChangeEvent
+    from omnicrawler.scheduling.monitor_store import MonitorStore
+
+    monkeypatch.setattr(_view, "default_monitor_dir", lambda: tmp_path)
+    store = MonitorStore(tmp_path)
+    view = _view.ChangeMonitorView()
+    view._rules_data = [{"rule_id": "r", "notify_methods": ["desktop"]}]
+    event = ChangeEvent("r", "r", "https://example.invalid", datetime.now(UTC), "before", "after")
+    store.save("r", {}, event.to_dict())
+    lease = store.claim(event.event_id)
+    assert lease
+    store.fail(event.event_id, lease_token=lease, delay=300)
+    notices = []
+    view.desktop_notify.connect(lambda title, message: notices.append(title))
+    monkeypatch.setattr(view, "_show_event_detail", lambda _: None)
+    try:
+        for mode, status in (("check", "retrying"), ("retry", "submitted")):
+            worker = _CheckWorker([], view, mode=mode)
+            view._worker = worker
+            worker.checked.connect(view._on_check_finished)
+            worker.checked.emit([event])
+            assert store.report()[0]["status"] == status
+        assert len(notices) == 1
+    finally:
+        view.close()
+        qapp.processEvents()

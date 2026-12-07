@@ -681,7 +681,7 @@ class ChangeDetector:
         for row in self._store.pending(active, force=force):
             if self._cancelled or not self._running:
                 break
-            lease = self._store.claim(row["event_id"])
+            lease = self._store.claim(row["event_id"], force=force)
             if not lease:
                 continue
             payload = json.loads(row["body_json"])

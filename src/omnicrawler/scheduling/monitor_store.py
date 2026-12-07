@@ -14,6 +14,13 @@ from ..state.notification_queue import DELIVERY_SCHEMA, enqueue_event
 
 _UNSET = object()
 
+# A listing is only a snapshot; the atomic claim must enforce the same predicate.
+# Explicit retries bypass a delay or failure, never a live lease or a closed receipt.
+_CLAIMABLE = (
+    "status IN ('pending','retrying','sending','failed') AND lease_until<=? "
+    "AND (? OR (status!='failed' AND next_attempt<=?))"
+)
+
 #: 变更监控默认数据目录名（在应用数据根之下）。
 MONITOR_DIRNAME = ".omnicrawler_monitor"
 
@@ -116,20 +123,19 @@ class MonitorStore:
             rows = connection.execute(
                 f"SELECT * FROM {table} WHERE rule_id IN (SELECT value FROM json_each(?)) "
                 "AND (? OR event_id IN (SELECT value FROM json_each(?))) "
-                "AND status IN ('pending','retrying','sending','failed') AND lease_until<=? "
-                "AND (? OR (status!='failed' AND next_attempt<=?)) ORDER BY rowid LIMIT 1000",
+                f"AND {_CLAIMABLE} ORDER BY rowid LIMIT 1000",
                 (json.dumps(sorted(rule_ids)), event_ids is None, json.dumps(sorted(event_ids or set())), now, force, now)).fetchall()
         return [dict(row) for row in rows]
 
-    def claim(self, event_id: str, *, target_id: str = "") -> str:
+    def claim(self, event_id: str, *, target_id: str = "", force: bool = False) -> str:
         with self.connection() as connection:
             now = time.time()
             table = "target_deliveries" if target_id else "deliveries"
             suffix, params = (" AND target_id=?", [target_id]) if target_id else ("", [])
             token = uuid4().hex
             cursor = connection.execute(f"UPDATE {table} SET status='sending',lease_until=?,lease_token=?,attempts=attempts+1 "
-                                        "WHERE event_id=? AND status IN ('pending','retrying','failed','sending') AND lease_until<=?" + suffix,
-                                        [now + 120, token, event_id, now, *params])
+                                        f"WHERE event_id=? AND {_CLAIMABLE}" + suffix,
+                                        [now + 120, token, event_id, now, force, now, *params])
             if cursor.rowcount == 1:
                 self._claims[(event_id, target_id)] = token
                 return token

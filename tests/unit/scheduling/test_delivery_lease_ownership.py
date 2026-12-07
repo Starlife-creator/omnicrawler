@@ -28,3 +28,16 @@ def test_unrelated_backlog_does_not_hide_active_rule_pending(tmp_path):
                          [(str(index),) for index in range(1001)])
     store.save("active", {}, {"event_id": "active-event"})
     assert [row["event_id"] for row in store.pending({"active"})] == ["active-event"]
+
+
+@pytest.mark.parametrize("target", ["", "webhook:test"])
+def test_force_does_not_steal_live_lease_or_reopen_submitted_receipt(tmp_path, target):
+    first, second = MonitorStore(tmp_path), MonitorStore(tmp_path)
+    first.save("r", {}, {"event_id": "e"}, targets=[target] if target else [])
+    token = first.claim("e", target_id=target)
+    assert token
+    assert not second.claim("e", target_id=target, force=True)
+    first.acknowledge("e", target_id=target, lease_token=token)
+    assert not second.claim("e", target_id=target, force=True)
+    row = next(row for row in second.report() if row["target_id"] == (target or "desktop"))
+    assert (row["status"], row["attempts"]) == ("submitted", 1)

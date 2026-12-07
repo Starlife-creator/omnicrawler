@@ -562,7 +562,7 @@ class ChangeMonitorView(QWidget):
                             reason = "monitor_paused" if self._paused else "desktop_disabled"
                             store.suppress_desktop(ed["rule_id"], event.event_id, reason)
                             break
-                        lease = store.claim(event.event_id)
+                        lease = store.claim(event.event_id, force=getattr(worker, "mode", "check") == "retry")
                         if lease:
                             self.desktop_notify.emit(_(f"变更监控: {ed['rule_name']}"), ed.get("diff_summary", _("检测到变化")))
                             store.acknowledge(event.event_id, lease_token=lease)

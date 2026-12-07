@@ -31,7 +31,7 @@ def dispatch_webhooks(store: MonitorStore, rules: list[Any], egress: Any, *,
         target = webhook_target_id(rule)
         if row["target_id"] != target:
             continue
-        lease = store.claim(row["event_id"], target_id=target)
+        lease = store.claim(row["event_id"], target_id=target, force=force)
         if not lease:
             continue
         try:
