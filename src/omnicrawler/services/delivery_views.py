@@ -114,7 +114,7 @@ def parse_view(definition: object, *, field_ids: Collection[str] | None = None) 
     if type(version) is not int or version not in {_VERSION, _NESTED_VERSION}:
         raise ValueError("不支持的交付视图版本")
     allowed = {"version", "name", "fields", "quality"}
-    paths = ()
+    paths: tuple[tuple[str, ...], ...] = ()
     if version == _NESTED_VERSION:
         allowed.add("field_paths")
         raw_paths = definition.get("field_paths")
