@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 
+from ...services.table_format_names import normalize_format_spec
+
 
 def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     package = sub.add_parser("research-package", help="创建脱敏、带校验和的研究复现包")
@@ -29,7 +31,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         "transform",
         help="数据变换与后处理：--map 值级变换、--sort/--group-by/--agg 排序与分组聚合（--confirm 才写文件）",
     )
-    transform_cmd.add_argument("source", help="源数据文件（CSV/JSONL）")
+    transform_cmd.add_argument("source", help="源表格文件（如 CSV、JSONL 或 XLSX）")
     transform_cmd.add_argument("target", nargs="?", default=None, help="输出文件（--confirm 时必填）")
     transform_cmd.add_argument("--map", action="append", default=[], help="'列名 = 表达式'，可多次；结果追加到 {列名}_parsed 列")
     transform_cmd.add_argument("--transform-steps", default=None, help="旧步骤列表（JSON 数组或 @file），值级翻译为等价 --map")
@@ -41,8 +43,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         default=[],
         help="聚合项 '函数(列名)[:别名]'，可多次；函数: count/count_distinct/sum/avg/min/max",
     )
-    transform_cmd.add_argument("--from", dest="src_format", default=None, help="显式源格式（csv/jsonl），默认按扩展名推断")
-    transform_cmd.add_argument("--to", dest="dst_format", default=None, help="显式目标格式（csv/jsonl），默认按扩展名推断")
+    transform_cmd.add_argument("--from", dest="src_format", default=None, help="显式源格式（如 csv 或 .csv），省略时按扩展名推断")
+    transform_cmd.add_argument("--to", dest="dst_format", default=None, help="显式目标格式（如 jsonl 或 .jsonl），省略时按扩展名推断")
     transform_cmd.add_argument("--dry-run", action="store_true", help="预览：展示前 N 条新旧列对照，不写文件")
     transform_cmd.add_argument("--confirm", action="store_true", help="确认写入输出文件（默认不写）")
     transform_cmd.add_argument("--batch-size", type=int, default=1000, help="求值分批大小（默认 1000）")
@@ -55,8 +57,11 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     )
     convert.add_argument("--from", "-f", dest="src", required=True, help="源文件路径（按后缀或 --src-format 判定格式）")
     convert.add_argument("--to", "-t", dest="dst", required=True, help="目标文件路径")
-    convert.add_argument("--src-format", help="显式指定源格式（.jsonl / .csv / .xlsx / .parquet / .duckdb）")
-    convert.add_argument("--dst-format", help="显式指定目标格式，同上")
+    convert.add_argument(
+        "--src-format", type=normalize_format_spec,
+        help="显式源格式（如 csv 或 .csv；ndjson 同 jsonl，db 同 duckdb）",
+    )
+    convert.add_argument("--dst-format", type=normalize_format_spec, help="显式目标格式（格式名写法同 --src-format）")
     convert.add_argument("--flat", action="store_true", default=True, help="JSONL Reader 把 .data 嵌套展开为 flat 列（默认开）")
     convert.add_argument("--nested", action="store_true", help="JSONL Writer 按 pipeline 原始 records.jsonl 结构：{record_id, source_url, data:{...}, evidence:{...}}")
     convert.add_argument("--table", default="records", help="DuckDB 读写时使用的表名（默认 records）")

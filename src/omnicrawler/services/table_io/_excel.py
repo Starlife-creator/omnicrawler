@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -43,8 +44,12 @@ def _iter_xlsx(path: Path, options: dict[str, Any]) -> Iterator[dict[str, Any]]:
     data_only = bool(options.get("data_only", True))
     on_error = str(options.get("on_error", "skip")).lower()
     pe = _ProgressEmitter(options.get("on_line_progress"))
-    workbook = load_workbook(filename=str(path), read_only=True, data_only=data_only)
-    try:
+    # The dispatcher already selected XLSX. A stream lets openpyxl validate the
+    # workbook itself instead of rejecting a valid workbook solely by its filename.
+    with (
+        path.open("rb") as stream,
+        closing(load_workbook(stream, read_only=True, data_only=data_only)) as workbook,
+    ):
         sheet = workbook[sheet_name] if sheet_name else workbook.active
         rows_iter = sheet.iter_rows(values_only=True)
         try:
@@ -78,8 +83,6 @@ def _iter_xlsx(path: Path, options: dict[str, Any]) -> Iterator[dict[str, Any]]:
             yield record
             pe.emit(line_num=row_num, records_so_far=accepted)
         pe.flush(line_num=row_num, records_so_far=accepted)
-    finally:
-        workbook.close()
 
 
 def _write_xlsx_iter(

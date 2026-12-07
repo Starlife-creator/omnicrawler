@@ -365,6 +365,8 @@ omnicrawler reprocess -c config.yaml --run-id <id>
 omnicrawler compare-runs -c config.yaml <before> <after> -o diff.json
 omnicrawler transform books.csv grouped.csv --map "价格 = parse_money(价格)" --group-by 分类 --agg "sum(价格_parsed):总价" --sort "总价:desc" --confirm
 omnicrawler transform books.csv sorted.csv --sort "价格:desc" --dry-run
+# 文件没有扩展名时显式指定格式：按 CSV 读取，按 JSON Lines 写出
+omnicrawler transform incoming delivery --from csv --to jsonl --sort id --confirm
 ```
 
 `transform` 对已落盘数据做「值级清洗 → 记录级排序/分组聚合」，不联网、默认不写文件
@@ -372,6 +374,9 @@ omnicrawler transform books.csv sorted.csv --sort "价格:desc" --dry-run
 `sum`/`avg` 只认严格十进制字面量，所以金额列要先 `--map "价格 = parse_money(价格)"`
 再对 `价格_parsed` 聚合；取不到数值时命令会报出跳过数并给一条可复制的补救命令
 （一个函数都修不好时如实回报，不编建议）。
+
+格式名不区分大小写，前导点可省略；`ndjson` 等同于 `jsonl`，`db` 指 DuckDB。注意两条命令的参数不同：
+`transform` 的 `--from` / `--to` 指**格式**，而 `convert` 的同名参数指**文件路径**，后者用 `--src-format` / `--dst-format` 指定格式。
 
 ### 安全与审计
 

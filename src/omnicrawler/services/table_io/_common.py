@@ -16,6 +16,8 @@ from typing import Any
 from ..atomic_output import ConversionCancelledError as ConversionCancelledError
 from ..atomic_output import atomic_output as atomic_output
 from ..atomic_output import check_cancel as check_cancel
+from ..table_format_names import TABLE_FORMAT_ALIASES
+from ..table_format_names import normalize_format_spec as normalize_format_spec
 
 LOGGER = logging.getLogger(__name__)
 
@@ -156,14 +158,6 @@ def register_writer(*extensions: str) -> Callable[[WriterFn], WriterFn]:
 
 
 # ── 工具 ──────────────────────────────────────────────────
-def normalize_format_spec(value: str | None) -> str:
-    """显式格式归一：``"csv"`` / ``"CSV"`` / ``".csv"`` 都收敛为 ``".csv"``。"""
-    text = (value or "").strip().lower()
-    if not text:
-        return ""
-    return text if text.startswith(".") else f".{text}"
-
-
 def sniff_format(path: Path) -> str | None:
     """根据文件后缀推断格式（统一返回 READERS/WRITERS 中注册的 key，如 '.jsonl'）。
 
@@ -172,10 +166,8 @@ def sniff_format(path: Path) -> str | None:
         .db     → .duckdb
     """
     suffix = path.suffix.lower()
-    if suffix == ".ndjson":
-        return ".jsonl"
-    if suffix == ".db":
-        return ".duckdb"
+    if suffix in TABLE_FORMAT_ALIASES:
+        return TABLE_FORMAT_ALIASES[suffix]
     if suffix in READERS or suffix in WRITERS:
         return suffix
     return normalize_image_extension(suffix)

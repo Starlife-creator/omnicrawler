@@ -123,3 +123,36 @@ def test_zero_batch_size_cannot_bypass_mapping_all_rows(tmp_path, capsys):
     target = tmp_path / "receipt.jsonl"
     result = _transform(source, target, "--map", "rate = 20 / qty", "--batch-size", "0", capsys=capsys, fails=True)
     assert "--batch-size" in result["error"]["message"] and not target.exists()
+
+
+@pytest.mark.parametrize(("source_name", "target_name", "flags"), [
+    ("input", "output", ("--from", "csv", "--to", "jsonl")),
+    ("input.jsonl", "output.csv", ("--from", " .CsV ", "--to", "NdJsOn")),
+    ("input.CSV", "output.NDJSON", ()),
+])
+def test_format_override_and_suffix_detection_select_the_intended_io(tmp_path, capsys, source_name, target_name, flags):
+    source, target = tmp_path / source_name, tmp_path / target_name
+    source.write_text("id,price\nB,7\nA,19\n", encoding="utf-8")
+    result = _transform(source, target, "--sort", "id", *flags, capsys=capsys)
+    assert result["written"] and result["rows"] == 2
+    assert _records(target) == [{"id": "A", "price": "19"}, {"id": "B", "price": "7"}]
+
+
+@pytest.mark.parametrize("flag", ["--from", "--to"])
+def test_unknown_explicit_format_never_falls_back_to_the_filename(tmp_path, capsys, flag):
+    source, target = tmp_path / "in.csv", tmp_path / "out.jsonl"
+    source.write_text("id\nA\n", encoding="utf-8")
+    target.write_bytes(b"previous delivery\n")
+    error = _transform(source, target, "--sort", "id", flag, "unknown", capsys=capsys, fails=True)
+    assert "unknown" in error["error"]["message"]
+    assert target.read_bytes() == b"previous delivery\n"
+
+
+@pytest.mark.parametrize(("format_name", "dependency"), [("xlsx", "openpyxl"), ("db", "duckdb"), ("parquet", "pyarrow")])
+def test_binary_table_keeps_its_contents_without_a_filename_extension(tmp_path, capsys, format_name, dependency):
+    pytest.importorskip(dependency)
+    source, binary, target = tmp_path / "in.jsonl", tmp_path / "snapshot", tmp_path / "result.jsonl"
+    source.write_text('{"id":"B","qty":3}\n{"id":"A","qty":7}\n', encoding="utf-8")
+    _transform(source, binary, "--sort", "id", "--to", format_name, capsys=capsys)
+    _transform(binary, target, "--sort", "id", "--from", format_name, capsys=capsys)
+    assert [(row["id"], row["qty"]) for row in _records(target)] == [("A", 7), ("B", 3)]

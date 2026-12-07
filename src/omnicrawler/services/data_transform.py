@@ -37,14 +37,14 @@ LOGGER = logging.getLogger(__name__)
 def _table_io() -> Any:
     """取表格数据读写注册表（`READERS` / `WRITERS` / `sniff_format`）。
 
-    **表格读写已上提到宿主**（`services/table_io.py`，2026-11-22）。
+    **表格读写已上提到宿主**（`services/table_io/`，2026-11-22）。
 
     此前它随 `convertx` 迁进 PDF 插件，导致 `omnicrawler transform`
     （支柱①数据加工）在未装插件时**完全不可用**，还给出"爬虫与 AI 主流程
     不受影响"的误导提示。表格读写是通用数据能力，不是文档工作台的职责。
 
-    现在插件与宿主共用**同一份实现**（插件经 `document_facade.table_io()`
-    取到这里），不存在两份漂移的问题。
+    这里使用宿主自己的注册表；`convert` 的文档/图片等转换能力仍由
+    `document-workbench` 插件提供，不因 `transform` 读写表格而加载。
     """
     from . import table_io
 
@@ -318,7 +318,7 @@ def transform_file(
     group_by: Sequence[str] = (),
     aggregations: Sequence[AggSpec] = (),
 ) -> dict[str, Any]:
-    """读取数据文件 → 值级变换 → **记录级后处理** → 写出（复用 ConvertX 读写器）。
+    """读取数据文件 → 值级变换 → **记录级后处理** → 写出（使用宿主的表格读写器）。
 
     流水线顺序固定为「值级先行」：`--map "金额 = parse_number(金额)"` 产出 ``金额_parsed``，
     随后 ``--sort`` / ``--agg`` 就可以作用在转换后的列上。这既是需求里的自然顺序
@@ -334,7 +334,7 @@ def transform_file(
     if not src_path.is_file():
         raise FileNotFoundError(f"transform: 源文件不存在: {src_path}")
     _io = _table_io()
-    src_fmt = src_format or _io.sniff_format(src_path)
+    src_fmt = _io.normalize_format_spec(src_format) or _io.sniff_format(src_path)
     if src_fmt not in _io.READERS:
         raise ValueError(f"transform: 不支持的源格式 {src_fmt!r}（已注册: {sorted(_io.READERS)}）")
     read_stats: dict[str, Any] = {"complete": False, "rejected_records": 0, "rejection_samples": []}
@@ -386,7 +386,7 @@ def transform_file(
     output_path: str | None = None
     if dst is not None:
         dst_path = Path(dst)
-        dst_fmt = dst_format or _io.sniff_format(dst_path)
+        dst_fmt = _io.normalize_format_spec(dst_format) or _io.sniff_format(dst_path)
         if dst_fmt not in _io.WRITERS:
             raise ValueError(f"transform: 不支持的目标格式 {dst_fmt!r}（已注册: {sorted(_io.WRITERS)}）")
         _io.WRITERS[dst_fmt](transformed, dst_path, {"on_error": on_error})
