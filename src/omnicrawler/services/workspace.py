@@ -250,9 +250,14 @@ class WorkspaceManager:
                 "reason": reason, "created_at": utcnow(), "app_compatibility": "1.3+",
                 "files": {path.name: _sha256(path) for path in stage.iterdir() if path.is_file()},
             }, ensure_ascii=False, indent=2), encoding="utf-8")
-            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-                for path in stage.iterdir():
-                    archive.write(path, path.name)
+            # Rollback accepts files directly in snapshots/. Keep the in-progress
+            # archive outside that set, but on the same filesystem for publication.
+            with tempfile.TemporaryDirectory(prefix=".pending-snapshot-", dir=target.parent) as pending:
+                staged = Path(pending) / "archive.partial"
+                with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as archive:
+                    for path in stage.iterdir():
+                        archive.write(path, path.name)
+                staged.replace(target)
         return target
 
     def transactional_upgrade(self, operation: Callable[[], Any]) -> dict[str, Any]:
