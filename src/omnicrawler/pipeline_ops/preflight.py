@@ -4,11 +4,11 @@ import copy
 import importlib.util
 import json
 import re
-import shutil
 from dataclasses import asdict, dataclass
 from typing import Any
 
 from ..core.config import AppConfig, validate_config
+from ..core.workspace_storage import DISK_SPACE_UNKNOWN, inspect_workspace_storage
 from ..plugins.plugin_dependency_check import (
     plugin_component_requirements,
     plugin_dependency_requirements,
@@ -48,29 +48,22 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
             )
         )
 
-    parent = config.workspace.parent if config.workspace.parent.exists() else config.root
-    # FINAL-D3：root 亦不存在时 disk_usage 抛 OSError 会使整个 preflight 崩溃——
-    # 降级为 unknown 检查项而非中断（磁盘检查不应比依赖检查更致命）。
-    try:
-        usage = shutil.disk_usage(parent)
+    storage = inspect_workspace_storage(config.workspace)
+    checks.append(PreflightCheck(
+        "workspace_directory", "error" if storage.write_error else "ok", "工作区目录",
+        storage.write_error or "工作区或可创建它的上级目录通过访问权限预检（未试写）。",
+        {"action": "open_config"} if storage.write_error else None,
+    ))
+    if storage.free_bytes is None:
+        checks.append(PreflightCheck("disk_space", "warning", "磁盘空间", DISK_SPACE_UNKNOWN))
+    else:
         minimum_free = int(config.section("resources").get("minimum_free_disk_bytes", 536_870_912))
-        disk_ok = usage.free >= minimum_free
-        disk_detail = f"可用 {usage.free / 1024 ** 3:.2f} GB；安全保留 {minimum_free / 1024 ** 3:.2f} GB"
-        disk_meta = {"action": "open_folder", "path": str(parent)} if not disk_ok else None
-    except OSError as exc:
-        disk_ok = True  # 未知不阻断（与依赖缺失的 warn 语义对齐）
-        disk_detail = f"无法读取磁盘空间（目标不存在？）：{exc}"
-        disk_meta = None
-    minimum_free = int(config.section("resources").get("minimum_free_disk_bytes", 536_870_912))
-    checks.append(
-        PreflightCheck(
-            "disk_space",
-            "ok" if disk_ok else "error",
-            "磁盘空间",
-            disk_detail,
-            disk_meta,
-        )
-    )
+        disk_ok = storage.free_bytes >= minimum_free
+        checks.append(PreflightCheck(
+            "disk_space", "ok" if disk_ok else "error", "磁盘空间",
+            f"可用 {storage.free_bytes / 1024 ** 3:.2f} GB；安全保留 {minimum_free / 1024 ** 3:.2f} GB",
+            None if disk_ok else {"action": "open_folder", "path": str(storage.directory)},
+        ))
     requirements = _required_dependencies(config)
     pdf_settings = config.section("processors").get("pdf", {})
     ocr_settings = {"component": pdf_settings.get("ocr_component"), "backend": pdf_settings.get("ocr_backend", "none")}

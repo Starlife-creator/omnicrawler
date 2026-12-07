@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 import platform
 import re
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -12,6 +10,7 @@ from urllib.parse import urlsplit
 
 from ..core.capabilities import capability_report
 from ..core.config import AppConfig, validate_config
+from ..core.workspace_storage import DISK_SPACE_UNKNOWN, inspect_workspace_storage
 
 # P3-3 生态清单：doctor 预检校验「✅ 已融合」行落点模块真实存在（防文档漂移）
 _ECOSYSTEM_DOC_NAME = "ECOSYSTEM_OBSERVATION.md"
@@ -199,7 +198,11 @@ def run_doctor(config: AppConfig, *, probe_ai: bool = True) -> dict[str, Any]:
             "paddleocr": "paddleocr", "pytesseract": "pytesseract",
         }.items()
     }
-    usage = shutil.disk_usage(config.workspace.parent if config.workspace.parent.exists() else config.root)
+    storage = inspect_workspace_storage(config.workspace)
+    if storage.write_error:
+        errors.append(storage.write_error)
+    if storage.directory is not None and storage.free_bytes is None:
+        warnings.append(DISK_SPACE_UNKNOWN)
     required: list[str] = ["yaml"]
     if config.source_kind == "browser":
         required.append(str(config.section("browser").get("engine", "playwright")))
@@ -402,8 +405,8 @@ def run_doctor(config: AppConfig, *, probe_ai: bool = True) -> dict[str, Any]:
         "ok": not errors,
         "python": sys.version.split()[0], "platform": platform.platform(),
         "config": str(config.path), "workspace": str(config.workspace),
-        "workspace_writable": os.access(config.workspace.parent if config.workspace.parent.exists() else config.root, os.W_OK),
-        "disk_free_gb": round(usage.free / 1024 ** 3, 2),
+        "workspace_writable": storage.write_error is None,
+        "disk_free_gb": round(storage.free_bytes / 1024 ** 3, 2) if storage.free_bytes is not None else None,
         "dependencies": dependencies,
         "capabilities": capabilities,
         "native_runtime": capabilities["native"],
