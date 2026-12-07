@@ -22,6 +22,7 @@ from ..quality.semantic_changes import (
     compare_record_data,
     entity_checkpoint_key,
     record_identity,
+    same_record_data,
     semantic_hash,
 )
 from .notification_queue import enqueue_event
@@ -353,7 +354,7 @@ class RecordsMixin:
                     (run_id, record.record_type, identity, record.source_url, bool(identity_fields)),
                 ).fetchone()
                 if observed is not None:
-                    if semantic_hash(json.loads(observed["data_json"]), ignored_fields=ignored_fields) != digest:
+                    if not same_record_data(json.loads(observed["data_json"]), record.data, ignored_fields=ignored_fields):
                         raise ValueError("同轮业务身份存在冲突值；请复核，不能静默覆盖")
                     before = record.data
                 change = compare_record_data(before, record.data, identity=identity, ignored_fields=ignored_fields)

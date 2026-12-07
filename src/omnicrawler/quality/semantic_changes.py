@@ -82,11 +82,42 @@ def record_identity(data: dict[str, Any], source_url: str = "", *, identity_fiel
     return "hash:" + hashlib.sha256(f"{source_url}|{stable}".encode()).hexdigest()[:24]
 
 
+def _ignored_names(ignored_fields: set[str] | None) -> set[str]:
+    return {"fetched_at", "updated_at", "crawl_time", "timestamp"} if ignored_fields is None else {
+        key.casefold() for key in ignored_fields
+    }
+
+
 def semantic_hash(data: dict[str, Any], *, ignored_fields: set[str] | None = None) -> str:
-    ignored = {"fetched_at", "updated_at", "crawl_time", "timestamp"} if ignored_fields is None else {key.casefold() for key in ignored_fields}
+    """Fingerprint the normalized JSON representation; equivalent numbers may have different spellings."""
+    ignored = _ignored_names(ignored_fields)
     cleaned = {key: value for key, value in data.items() if key.casefold() not in ignored}
     payload = json.dumps(normalize_value(cleaned), ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _field_changes(
+    before: dict[str, Any], after: dict[str, Any], ignored_fields: set[str] | None,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    ignored = _ignored_names(ignored_fields)
+    before_keys = {key for key in before if key.casefold() not in ignored}
+    after_keys = {key for key in after if key.casefold() not in ignored}
+    added = tuple(sorted(after_keys - before_keys))
+    removed = tuple(sorted(before_keys - after_keys))
+    modified = tuple(
+        sorted(
+            key for key in before_keys & after_keys
+            if not values_equal(before[key], after[key])
+        )
+    )
+    return added, removed, modified
+
+
+def same_record_data(
+    before: dict[str, Any], after: dict[str, Any], *, ignored_fields: set[str] | None = None,
+) -> bool:
+    """Check duplicate observations using the field diff, without computing display similarity."""
+    return not any(_field_changes(before, after, ignored_fields))
 
 
 def compare_record_data(
@@ -102,17 +133,7 @@ def compare_record_data(
         return SemanticChange("removed", identity, 0.0, removed_fields=tuple(sorted(before)), before=before)
     before = before or {}
     after = after or {}
-    ignored = {"fetched_at", "updated_at", "crawl_time", "timestamp"} if ignored_fields is None else {key.casefold() for key in ignored_fields}
-    before_keys = {key for key in before if key.casefold() not in ignored}
-    after_keys = {key for key in after if key.casefold() not in ignored}
-    added = tuple(sorted(after_keys - before_keys))
-    removed = tuple(sorted(before_keys - after_keys))
-    modified = tuple(
-        sorted(
-            key for key in before_keys & after_keys
-            if not values_equal(before[key], after[key])
-        )
-    )
+    added, removed, modified = _field_changes(before, after, ignored_fields)
     left = json.dumps(normalize_value(before), ensure_ascii=False, sort_keys=True, default=str)
     right = json.dumps(normalize_value(after), ensure_ascii=False, sort_keys=True, default=str)
     similarity = round(SequenceMatcher(None, left, right).ratio(), 4)

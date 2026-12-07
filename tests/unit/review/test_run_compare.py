@@ -160,3 +160,27 @@ def test_unfinished_snapshot_is_not_evidence_of_an_empty_page(tmp_path: Path, st
 
     assert report["removed"] == 0 and report["possibly_removed"] == 1
     assert "observations_unverified" in report["deletion_confirmation_reasons"]
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ({"rates": [0]}, {"rates": [False]}),
+    ("100", 100),
+    ({"rate": None}, {}),
+    ([1, 2], [2, 1]),
+    (2**53 + 1, float(2**53)),
+])
+def test_duplicate_values_still_reject_real_conflicts_in_collection_and_review(
+    tmp_path: Path, left: object, right: object,
+) -> None:
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run = state.start_run("catalog", "task.yaml")
+        records = [ExtractedRecord(_URL, "item", {"id": "A", "values": value}) for value in (left, right)]
+        with pytest.raises(ValueError, match="冲突"):
+            state.track_semantic_changes(run, records)
+        assert not state.rows("SELECT id FROM entity_observations WHERE run_id=?", (run,))
+
+        response = FetchResult(_REQUEST, _URL, 200, {}, b"synthetic snapshot", 0)
+        state.save_record_observation(run, response, records)
+        state.finish_run(run, "succeeded", {})
+        with pytest.raises(ValueError, match="冲突"):
+            compare_runs(state, run, run)

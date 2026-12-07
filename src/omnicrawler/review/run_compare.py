@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from ..core.run_state import COMPLETE_RUN_STATES, STATUS_ALIASES
-from ..quality.semantic_changes import compare_record_data, record_identity, semantic_hash
+from ..quality.semantic_changes import compare_record_data, record_identity, same_record_data
 from ..state import StateStore
 
 
@@ -94,9 +94,7 @@ def _records(
         identity = record_identity(data, source, identity_fields=identity_fields)
         key = json.dumps(["" if identity_fields else source, record["record_type"], identity], ensure_ascii=False)
         previous = result.get(key)
-        if previous is not None and (
-            semantic_hash(previous, ignored_fields=ignored) != semantic_hash(data, ignored_fields=ignored)
-        ):
+        if previous is not None and not same_record_data(previous, data, ignored_fields=ignored):
             raise ValueError("同轮业务身份存在冲突值；请复核，不能静默覆盖")
         result[key] = data
 
