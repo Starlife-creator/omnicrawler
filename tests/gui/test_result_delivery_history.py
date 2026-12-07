@@ -12,15 +12,19 @@ from types import SimpleNamespace
 import pytest
 
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QSettings, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 from omnicrawler.gui import settings
 from omnicrawler.gui.core.workers import JsonlSearchWorker
 from omnicrawler.gui.main import MainWindow
 from omnicrawler.gui.navigation import NavKey
+from omnicrawler.gui.views.professional_review import EvidenceView
 from omnicrawler.gui.views.result_facets_dialog import ResultFacetsDialog
 from omnicrawler.gui.views.result_table import ROWS_PER_PAGE
+from omnicrawler.state.capsule_store import Capsule, CapsuleStore
 from omnicrawler.state.schema import SCHEMA
 
 
@@ -205,6 +209,90 @@ def _open_evidence_csv(window, tmp_path):
     _wait(lambda: table._model.has_index and window._chart_view._worker is None)
     assert window._nav.currentRow() == window._nav_row_by_key[NavKey.RESULTS]
     return table
+
+
+def _capsule(workspace: Path, run: str, proof: str) -> Path:
+    return CapsuleStore(workspace / "capsules").append(
+        run, Capsule(run_id=run, action_type="extract_field", action_name="title", output={"value": proof}),
+    )
+
+
+def test_capsule_run_picker_changes_the_log_not_just_the_label(qapp, tmp_path):
+    older = _capsule(tmp_path, "a-first", "older proof")
+    _capsule(tmp_path, "z-other", "different proof")
+    view = EvidenceView(workspace=tmp_path)
+    view.show_record({"record_id": "r", "run_id": "z-other", "data": {}})
+    view.show()
+    picker, table = view._cap_run_combo, view._cap_table
+    view._btn_cap_refresh.click()
+    assert picker.currentData() == "z-other" and table.item(0, 3).text() == "different proof"
+    QTest.keyClick(picker, Qt.Key.Key_End)
+    assert picker.currentData() == "a-first" and table.item(0, 3).text() == "older proof"
+    _capsule(tmp_path, "zz-new", "new proof")
+    view._btn_cap_refresh.click()
+    assert picker.currentData() == "a-first" and table.item(0, 3).text() == "older proof"
+    older.rename(older.with_suffix(".archived"))
+    view._btn_cap_refresh.click()
+    assert picker.currentIndex() == -1 and table.rowCount() == 0
+    # Neither another run nor a filename guessed to be newest represents this record.
+    view._btn_cap_refresh.click()
+    assert picker.currentIndex() == -1 and table.rowCount() == 0
+    view.show_record({"record_id": "legacy-no-run", "data": {}})
+    view._btn_cap_refresh.click()
+    assert picker.currentIndex() == -1 and table.rowCount() == 0
+    view.show_record({"record_id": "next", "run_id": "b-late", "data": {}})
+    _capsule(tmp_path, "b-late", "newly available proof")
+    view._btn_cap_refresh.click()
+    assert picker.currentData() == "b-late" and table.item(0, 3).text() == "newly available proof"
+    view.close()
+
+
+def test_evidence_follows_delivered_workspace_and_detached_csv_has_no_workspace(window, tmp_path):
+    editor, delivered = tmp_path / "editor", tmp_path / "delivery"
+    window._config.workspace = str(editor)
+    window._on_workspace_changed()
+    _capsule(editor, "same-run", "editor-only proof")
+    _capsule(delivered, "same-run", "delivery-only proof")
+    csv = _output(delivered, "same-run", "csv")
+    csv.write_text("record_id,title\nr,one\n", encoding="utf-8")
+    jsonl = csv.with_suffix(".jsonl")
+    record = {"record_id": "r", "run_id": "same-run", "data": {"title": "one"}}
+    jsonl.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    export = {"run_id": "same-run", "files": {"csv": str(csv), "jsonl": str(jsonl)}}
+    (csv.parent / "pipeline_summary.json").write_text(
+        json.dumps({"run_id": "same-run", "export": export}), encoding="utf-8",
+    )
+    window._auto_load_results(delivered)
+    table, detail = window._result_table, window._evidence_view
+
+    def drill_down():
+        _wait(lambda: table._model.has_index and window._chart_view._worker is None)
+        table._table.setCurrentIndex(table._proxy.index(0, 0))
+        _wait(lambda: table._open_evidence_btn.isEnabled())
+        table._open_evidence_btn.click()
+        assert window._nav.currentRow() == window._nav_row_by_key[NavKey.EVIDENCE]
+
+    drill_down()
+    detail._btn_cap_refresh.click()
+    assert detail._cap_table.item(0, 3).text() == "delivery-only proof"
+
+    # An explicitly opened file carries row evidence, not a binding to a project database/log.
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(csv))])
+    args = (Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    for event in (QDragEnterEvent(QPoint(1, 1), *args), QDropEvent(QPointF(1, 1), *args)):
+        QApplication.sendEvent(window, event)
+        assert event.isAccepted()
+    assert not detail._evidence_text.toPlainText()
+    assert detail._cap_run_combo.count() == detail._cap_table.rowCount() == 0
+    drill_down()
+    assert detail._raw_record == record
+    assert detail._capsule_box.isHidden() and not detail._reprocess_btn.isEnabled()
+    detail._btn_cap_refresh.click()
+    assert detail._cap_run_combo.count() == detail._cap_table.rowCount() == 0
+    window._config.workspace = str(tmp_path / "another-workspace")
+    window._on_workspace_changed()
+    assert detail._raw_record is None and not detail._evidence_text.toPlainText()
 
 
 @pytest.mark.parametrize("row", [0, 2], ids=["cached-record", "missing-id"])

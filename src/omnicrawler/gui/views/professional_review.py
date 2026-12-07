@@ -13,7 +13,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import QSignalBlocker, Qt, Signal, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QComboBox,
@@ -161,6 +161,7 @@ class EvidenceView(QWidget):
         self._raw_record: dict[str, Any] | None = None
         self._capsule_store: CapsuleStore | None = None  # 懒加载 CapsuleStore
         self._capsule_workspace = Path(workspace) if workspace else None
+        self._requested_capsule_run: str | None = None
 
         self._setup_ui()
         self._apply_style()
@@ -290,6 +291,8 @@ class EvidenceView(QWidget):
         cap_row = QHBoxLayout()
         cap_row.addWidget(QLabel(_("运行：")))
         self._cap_run_combo = QComboBox()
+        self._cap_run_combo.setPlaceholderText(_("选择运行以查看时间线"))
+        self._cap_run_combo.currentIndexChanged.connect(self._load_capsules)
         cap_row.addWidget(self._cap_run_combo, 1)
         self._btn_cap_refresh = QPushButton(_("刷新"))
         self._btn_cap_refresh.clicked.connect(self._refresh_capsules)
@@ -318,27 +321,32 @@ class EvidenceView(QWidget):
     @Slot()
     def _refresh_capsules(self) -> None:
         """扫描 capsules/*.log 填充运行下拉 + 当前运行胶囊表。"""
-        self._cap_run_combo.blockSignals(True)
-        self._cap_run_combo.clear()
+        picker = self._cap_run_combo
         run_ids: list[str] = []
         if self._capsule_workspace is not None:
             capsules_dir = self._capsule_workspace / "capsules"
             if capsules_dir.is_dir():
                 run_ids = sorted(
-                    (p.stem for p in capsules_dir.glob("*.log")), reverse=True
+                    (p.stem for p in capsules_dir.glob("*.log") if p.is_file()), reverse=True
                 )
-        for run_id in run_ids:
-            self._cap_run_combo.addItem(run_id, run_id)
-        self._cap_run_combo.blockSignals(False)
-        if run_ids:
-            self._cap_run_combo.setCurrentIndex(0)
+        # A sorted filename isn't evidence of run identity. Refresh once, without
+        # transiently loading the first entry or substituting it for a vanished run.
+        with QSignalBlocker(picker):
+            picker.clear()
+            for run_id in run_ids:
+                picker.addItem(run_id, run_id)
+            picker.setCurrentIndex(picker.findData(self._requested_capsule_run))
         self._load_capsules()
 
+    @Slot()
     def _load_capsules(self) -> None:
         self._cap_table.setRowCount(0)
+        run_id = self._cap_run_combo.currentData()
+        if not isinstance(run_id, str):
+            return
+        self._requested_capsule_run = run_id
         store = self._capsule_store_ref()
-        run_id = str(self._cap_run_combo.currentData() or "")
-        if store is None or not run_id:
+        if store is None:
             return
         try:
             capsules = store.read(run_id)
@@ -404,12 +412,18 @@ class EvidenceView(QWidget):
         """从 JSONL 记录字典加载并展示完整证据链。"""
         self._raw_record = record
         self._current_item = _build_review_item(record)
+        run_id = record.get("run_id")
+        self._requested_capsule_run = run_id if isinstance(run_id, str) else None
+        self._cap_run_combo.setCurrentIndex(self._cap_run_combo.findData(self._requested_capsule_run))
         self._reprocess_btn.setEnabled(bool(record.get("record_id")) and self._capsule_workspace is not None)
         self._render()
 
-    def set_workspace(self, workspace: Path) -> None:
+    def set_workspace(self, workspace: Path | None) -> None:
+        """Start a fresh selection, even on a reused workspace. A dropped CSV has none."""
         self._capsule_workspace = workspace
         self._capsule_store = None
+        self.clear()
+        self._capsule_box.setVisible(workspace is not None)
 
     def _review_reprocess(self) -> None:
         from .reprocess_review import ReprocessReviewDialog
@@ -434,6 +448,8 @@ class EvidenceView(QWidget):
         """从 ReviewItem 加载并展示。"""
         self._current_item = item
         self._raw_record = None
+        self._requested_capsule_run = None
+        self._cap_run_combo.setCurrentIndex(-1)
         self._reprocess_btn.setEnabled(False)
         self._render()
 
@@ -441,10 +457,12 @@ class EvidenceView(QWidget):
         """清空视图。"""
         self._current_item = None
         self._raw_record = None
+        self._requested_capsule_run = None
         self._reprocess_btn.setEnabled(False)
         self._record_title.setText("")
         self._info_record_id.setText("")
         self._info_source.setText("")
+        self._info_source.setToolTip("")
         self._info_fields_count.setText("")
         self._risk_badge.setText("")
         self._risk_badge.setStyleSheet("")
@@ -452,6 +470,8 @@ class EvidenceView(QWidget):
         self._evidence_text.clear()
         self._evidence_text.setPlaceholderText(_("选择一条记录以查看原始证据数据"))
         self._field_table.setRowCount(0)
+        self._cap_run_combo.clear()
+        self._cap_table.setRowCount(0)
 
     # ── 渲染 ───────────────────────────────────────────────────
     def _render(self) -> None:

@@ -320,7 +320,7 @@ class CentralAreaBuilder(_BaseDelegate):
         mw._home.open_run_compare.connect(mw._show_run_comparison)
         stack_index_by_key[NavKey.HOME] = mw._stack.addWidget(mw._home)
 
-        mw._evidence_view = EvidenceView(workspace=Path(mw._config.workspace).expanduser())
+        mw._evidence_view = EvidenceView(workspace=mw._run_delegate.current_workspace())
         mw._evidence_view.back_to_results.connect(lambda: mw._nav.setCurrentRow(NavIndex.RESULTS))  # 返回结果与复核页
         stack_index_by_key[NavKey.EVIDENCE] = mw._stack.addWidget(mw._evidence_view)
 

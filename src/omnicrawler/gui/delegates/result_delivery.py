@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from ..runner.worker_task_runner import WorkerTaskRunner
     from ..views.chart_view import ChartView
     from ..views.file_list import FileList
+    from ..views.professional_review import EvidenceView
     from ..views.result_table import ResultTable
 
 
@@ -35,6 +36,7 @@ class _DeliveryHost(Protocol):
     _result_table: ResultTable
     _chart_view: ChartView
     _file_list: FileList
+    _evidence_view: EvidenceView
 
     @property
     def _run_delegate(self) -> _WorkspaceSource: ...
@@ -101,9 +103,11 @@ class ResultDelivery(_WindowDelegate[_DeliveryHost]):
     _config_workspace: Path | None = None
     _navigating = False
 
-    def _clear(self, message: str, *, database: Path | None = None, run_id: str | None = None) -> None:
+    def _clear(self, message: str, *, workspace: Path | None = None, database: Path | None = None,
+               run_id: str | None = None) -> None:
         mw = self._mw
         mw._result_table.clear(message, database=database, run_id=run_id)
+        mw._evidence_view.set_workspace(workspace)
         mw._chart_view.clear()
         mw._file_list.set_directory(None)
 
@@ -111,7 +115,7 @@ class ResultDelivery(_WindowDelegate[_DeliveryHost]):
         current = self._mw._run_delegate.current_workspace()
         if self._config_workspace is not None and self._config_workspace != current and hasattr(self._mw, "_result_table"):
             self._selection = None
-            self._clear(_("工作区已切换；请刷新以查看当前交付。"))
+            self._clear(_("工作区已切换；请刷新以查看当前交付。"), workspace=current)
         self._config_workspace = current
 
     def run_state_changed(self, state: str) -> None:
@@ -209,7 +213,7 @@ class ResultDelivery(_WindowDelegate[_DeliveryHost]):
             message = (_("本次交付没有可预览的 CSV。数据文件：{0}").format(formats)
                        if formats else _("没有找到可确认的结果文件：{0}").format(ws))
 
-        self._clear(message, database=database, run_id=run_id or None)
+        self._clear(message, workspace=ws, database=database, run_id=run_id or None)
         if message:
             return message
         mw._result_table.load_csv(files["csv"])
