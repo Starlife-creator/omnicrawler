@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QTimer, Slot
-from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QSystemTrayIcon
 
 from ..core.background_worker import BackgroundWorker, run_worker
 from ..core.run_states import is_delivered, is_success, is_terminal, normalize_state, state_label
@@ -26,6 +26,9 @@ class _RunDelivery:
     download_dir: str
 
 
+_STOPPABLE = frozenset({"running", "paused", "retrying"})
+
+
 class RunController(_BaseDelegate):
     """Task execution, stop, progress tracking, and state callbacks."""
 
@@ -35,6 +38,7 @@ class RunController(_BaseDelegate):
     _login_hint_gate: LoginHintGate | None = None
     _delivery: _RunDelivery | None = None
     _starting = False
+    _monitor_buttons: tuple[QPushButton, QPushButton, QPushButton] | None = None
 
     def current_workspace(self) -> Path:
         mw = self._mw
@@ -53,14 +57,38 @@ class RunController(_BaseDelegate):
             self._mw._running_task_id = None
             self._delivery = None
 
-    def toggle_pause(self) -> None:
+    def make_controls(self, *, monitor: bool = False) -> tuple[QPushButton, QPushButton, QPushButton]:
+        """Both the toolbar and monitor use the same actions and state policy."""
+        run, stop, pause = QPushButton(_("▶ 运行")), QPushButton(_("■ 停止")), QPushButton()
+        run.clicked.connect(self._mw._request_run)
+        stop.clicked.connect(self.stop_task)
+        pause.clicked.connect(self.toggle_pause)
+        buttons = run, stop, pause
+        self._render_controls(buttons, self._mw._task_runner.state)
+        if monitor:
+            self._monitor_buttons = buttons
+        return buttons
+
+    @staticmethod
+    def _render_controls(buttons: tuple[QPushButton, QPushButton, QPushButton], state: str) -> None:
+        run, stop, pause = buttons
+        run.setEnabled(state == "idle" or is_terminal(state))
+        stop.setEnabled(state in _STOPPABLE)
+        pause.setEnabled(state in {"running", "paused"})
+        pause.setText(_("▶ 继续") if state == "paused" else _("Ⅱ 暂停"))
+
+    def _sync_controls(self, state: str) -> None:
         mw = self._mw
-        if mw._task_runner.state == "paused":
-            mw._task_runner.resume()
-            mw._pause_btn.setText(_("Ⅱ 暂停"))
-        elif mw._task_runner.state == "running":
-            mw._task_runner.pause()
-            mw._pause_btn.setText(_("▶ 继续"))
+        self._render_controls((mw._run_btn, mw._stop_btn, mw._pause_btn), state)
+        if self._monitor_buttons is not None:
+            self._render_controls(self._monitor_buttons, state)
+
+    def toggle_pause(self) -> None:
+        runner = self._mw._task_runner
+        if runner.state == "paused":
+            runner.resume()
+        elif runner.state == "running":
+            runner.pause()
 
     def run_task(self, *, resume: bool = False) -> None:
         """启动任务（**唯一运行出口**）。
@@ -119,10 +147,7 @@ class RunController(_BaseDelegate):
             mw._config_delegate.save_config_as()
             if not mw._config_path:
                 return
-        mw._run_btn.setEnabled(False)
-        mw._stop_btn.setEnabled(True)
-        mw._pause_btn.setEnabled(True)
-        mw._pause_btn.setText(_("Ⅱ 暂停"))
+        self._sync_controls("starting")
         mw._progress_bar.setRange(0, 0)
         mw._progress_bar.setValue(0)
         mw._progress_url_label.setText("")
@@ -151,6 +176,7 @@ class RunController(_BaseDelegate):
             # 启动失败 ⇒ 本次没有归属，不能把它留给下一次状态回调
             mw._running_task_id = None
             self._delivery = None
+        self._sync_controls(mw._task_runner.state if ok else "failed")
         if ok:
             run_config_path = mw._task_runner.config_path or mw._config_path
             workspace = getattr(mw._task_runner, "delivery_workspace", None) or delivery.workspace
@@ -163,11 +189,8 @@ class RunController(_BaseDelegate):
                                                **getattr(mw._task_runner, "history_identity", {}))
             else:
                 mw._resource_monitor.set_pid(mw._task_runner.get_pid())
-                mw._set_status(_("运行中"))
+                mw._set_status(state_label(mw._task_runner.state))
         else:
-            mw._run_btn.setEnabled(True)
-            mw._stop_btn.setEnabled(False)
-            mw._pause_btn.setEnabled(False)
             mw._set_status(_("启动失败"))
         mw._nav.setCurrentRow(NavIndex.MONITOR)
 
@@ -267,10 +290,8 @@ class RunController(_BaseDelegate):
 
     def stop_task(self) -> None:
         mw = self._mw
-        mw._task_runner.stop()
-        mw._stop_btn.setEnabled(False)
-        mw._pause_btn.setEnabled(False)
-        mw._set_status(_("正在停止..."))
+        if mw._task_runner.state in _STOPPABLE:
+            mw._task_runner.stop()
 
     def update_elapsed(self) -> None:
         mw = self._mw
@@ -330,19 +351,11 @@ class RunController(_BaseDelegate):
         label = state_label(state)
         mw._status_text.setText(label)
         mw._monitor_status_text.setText(label)
-        if state == "paused":
-            mw._pause_btn.setEnabled(True)
-            mw._pause_btn.setText(_("▶ 继续"))
-        elif state == "running":
-            mw._pause_btn.setEnabled(True)
-            mw._pause_btn.setText(_("Ⅱ 暂停"))
+        self._sync_controls(state)
         if is_terminal(state):
             observed_progress = max(0, mw._progress_bar.value())
             mw._progress_bar.setRange(0, 100)
             mw._progress_bar.setValue(100 if normalize_state(state) == "succeeded" else observed_progress)
-            mw._run_btn.setEnabled(True)
-            mw._stop_btn.setEnabled(False)
-            mw._pause_btn.setEnabled(False)
             if mw._task_elapsed_timer:
                 mw._task_elapsed_timer.stop()
                 mw._task_elapsed_timer = None

@@ -16,6 +16,24 @@ from .log_parser import LogParser
 from .run_summary import build_run_summary_card, load_pipeline_summary
 
 
+def _with_control(state: str, control: object) -> str:
+    """Overlay acknowledged controls only on an active run.
+
+    During collection WorkerRuntime keeps its top-level status running and
+    returns the last control response separately. A terminal outcome always wins.
+    """
+    if state in {"running", "paused", "retrying"} and isinstance(control, dict):
+        if control.get("stop_requested") is True:
+            return "stopping"
+        if control.get("paused") is True:
+            return "paused"
+    return state
+
+
+def _worker_state(result: dict[str, object]) -> str:
+    return _with_control(normalize_state(str(result.get("status", "running"))), result.get("control"))
+
+
 def _derive_worker_command(omnicrawler_path: str) -> list[str] | None:
     """从用户指定的 CLI 路径推导配套 worker 可执行。
 
@@ -142,7 +160,7 @@ class WorkerTaskRunner(QObject):
             return False
         self._current_task_id = config.task_id
         self._capture_run_id(result)
-        self._set_state(normalize_state(str(result.get("status", "running"))))
+        self._set_state(_worker_state(result))
         self.log_line.emit(_("独立本地Worker已启动；关闭或重启GUI不会终止任务。"), "info")
         # S3.3.1：接管 LogParser——增量读取 worker 日志（workspace/logs/local-worker.log）。
         # CrawlConfig.workspace 是字符串，须按 AppConfig 规则相对 project_root 解析，与 worker 端落盘路径一致。
@@ -164,29 +182,26 @@ class WorkerTaskRunner(QObject):
             self.log_line.emit(_(f"无法重新连接Worker: {exc}"), "error")
             return False
         self._capture_run_id(result)
-        self._set_state(normalize_state(str(result.get("status", "running"))))
+        self._set_state(_worker_state(result))
         self._poller.start()
         self.log_line.emit(_("已重新连接工作区中的本地Worker。"), "info")
         return True
 
     def pause(self) -> None:
         try:
-            self._backend.pause()
-            self._set_state("paused")
+            self._set_state(_with_control("running", self._backend.pause()))
         except Exception as exc:
             self.log_line.emit(_(f"暂停失败: {exc}"), "error")
 
     def resume(self) -> None:
         try:
-            self._backend.resume()
-            self._set_state("running")
+            self._set_state(_with_control("running", self._backend.resume()))
         except Exception as exc:
             self.log_line.emit(_(f"继续失败: {exc}"), "error")
 
     def stop(self) -> None:
         try:
-            self._backend.stop()
-            self._set_state("stopping")
+            self._set_state(_with_control("running", self._backend.stop()))
         except Exception as exc:
             self.log_line.emit(_(f"停止失败: {exc}"), "error")
 
@@ -265,7 +280,7 @@ class WorkerTaskRunner(QObject):
             self._set_state("failed")
             self.log_line.emit(_(f"Worker连接中断，可从会话文件重新连接: {exc}"), "error")
             return
-        status = str(result.get("status", "running"))
+        status = _worker_state(result)
         if is_terminal(status):
             self._poller.stop()
             self._capture_run_id(result)
@@ -315,7 +330,7 @@ class WorkerTaskRunner(QObject):
             else:
                 self._set_state("failed")
                 self.task_finished.emit(self._current_task_id, 1)
-        elif status != self._state and status in {"running", "paused", "retrying"}:
+        elif status != self._state and status in {"running", "paused", "retrying", "stopping"}:
             self._set_state(status)
 
     def _set_state(self, state: str) -> None:

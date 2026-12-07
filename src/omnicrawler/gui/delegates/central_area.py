@@ -253,15 +253,8 @@ class CentralAreaBuilder(_BaseDelegate):
         monitor_layout.addWidget(mw._log_console)
 
         ctrl_layout = QHBoxLayout()
-        ctrl_run = QPushButton(_("▶ 运行"))
-        ctrl_run.clicked.connect(mw._request_run)
-        ctrl_layout.addWidget(ctrl_run)
-        ctrl_stop = QPushButton(_("■ 停止"))
-        ctrl_stop.clicked.connect(mw._run_delegate.stop_task)
-        ctrl_layout.addWidget(ctrl_stop)
-        ctrl_pause = QPushButton(_("Ⅱ 暂停/继续"))
-        ctrl_pause.clicked.connect(mw._run_delegate.toggle_pause)
-        ctrl_layout.addWidget(ctrl_pause)
+        for button in mw._run_delegate.make_controls(monitor=True):
+            ctrl_layout.addWidget(button)
         ctrl_layout.addStretch()
         monitor_layout.addLayout(ctrl_layout)
 

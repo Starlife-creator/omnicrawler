@@ -25,21 +25,14 @@ class ToolbarManager(_BaseDelegate):
         toolbar.addWidget(save_btn)
         toolbar.addSeparator()
 
-        mw._run_btn = QPushButton(_("▶ 运行"))
-        mw._run_btn.clicked.connect(mw._request_run)
+        mw._run_btn, mw._stop_btn, mw._pause_btn = mw._run_delegate.make_controls()
         mw._run_btn.setProperty("success", True)
         mw._run_btn.setToolTip(_("运行任务 ({0})").format(shortcuts["run"]))
         toolbar.addWidget(mw._run_btn)
 
-        mw._stop_btn = QPushButton(_("■ 停止"))
-        mw._stop_btn.clicked.connect(mw._run_delegate.stop_task)
-        mw._stop_btn.setEnabled(False)
         mw._stop_btn.setToolTip(_("停止任务 ({0})").format(shortcuts["stop"]))
         toolbar.addWidget(mw._stop_btn)
 
-        mw._pause_btn = QPushButton(_("Ⅱ 暂停"))
-        mw._pause_btn.clicked.connect(mw._run_delegate.toggle_pause)
-        mw._pause_btn.setEnabled(False)
         toolbar.addWidget(mw._pause_btn)
         toolbar.addSeparator()
 
