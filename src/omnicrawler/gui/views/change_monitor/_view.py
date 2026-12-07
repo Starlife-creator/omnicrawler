@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QColor, QContextMenuEvent
@@ -37,6 +38,15 @@ if TYPE_CHECKING:
     from omnicrawler.gui.settings import AppSettings
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _identified_rule(rule: dict) -> dict:
+    """Assign missing IDs before rows or worker snapshots consume these settings.
+
+    Equal names and URLs need not mean equal rules. Never guess which orphaned
+    historical baseline belonged to a definition that had no saved ID.
+    """
+    return rule if rule.get("rule_id") else {**rule, "rule_id": uuid4().hex[:12]}
 
 
 class ChangeMonitorView(QWidget):
@@ -72,7 +82,11 @@ class ChangeMonitorView(QWidget):
 
         # 加载持久化规则
         if settings:
-            self._rules_data = settings.value("monitor/rules", [], list)
+            saved = settings.value("monitor/rules", [], list)
+            self._rules_data = [_identified_rule(rule) for rule in saved]
+            if self._rules_data != saved:
+                # Already serialized: don't change dates or other settings during ID repair.
+                self._write_rule_settings(self._rules_data)
 
         # ── 布局 ────────────────────────────────────────────────────
         layout = QVBoxLayout(self)
@@ -293,13 +307,13 @@ class ChangeMonitorView(QWidget):
             item = QListWidgetItem("\n".join(lines))
             if not enabled:
                 item.setForeground(QColor(150, 150, 150))
-            item.setData(1, rule.get("rule_id", ""))  # 存储 rule_id
+            item.setData(Qt.ItemDataRole.UserRole, rule.get("rule_id", ""))
             self._rule_list.addItem(item)
 
     def _new_rule(self) -> None:
         dialog = NewRuleDialog(self, fetcher=self._fetcher)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            rule_data = dialog.get_rule_data()
+            rule_data = _identified_rule(dialog.get_rule_data())
             self._rules_data.append(rule_data)
             self._save_rules()
             self._refresh_list()
@@ -629,8 +643,12 @@ class ChangeMonitorView(QWidget):
                     elif val is None and key == "created_at":
                         d[key] = datetime.now(tz=UTC).isoformat()
                 serializable.append(d)
+            self._write_rule_settings(serializable)
+
+    def _write_rule_settings(self, rules: list[dict]) -> None:
+        if self._settings:
             try:
-                self._settings.set_value("monitor/rules", serializable)
+                self._settings.set_value("monitor/rules", rules)
             except Exception as exc:  # noqa: BLE001 - 写失败提示不崩溃
                 ToastManager.instance().error(_(f"监控规则保存失败: {exc}"))
 
@@ -662,7 +680,7 @@ class ChangeMonitorView(QWidget):
         item = self._rule_list.itemAt(viewport.mapFromGlobal(event.globalPos()))
         if item is None:
             return
-        rule_id = item.data(1)
+        rule_id = item.data(Qt.ItemDataRole.UserRole)
         if not rule_id:
             return
 
