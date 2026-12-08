@@ -12,6 +12,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from ..core.errors import SessionExpiredError
@@ -19,6 +20,16 @@ from ..core.models import CrawlRequest
 from ..core.utils import canonicalize_url, json_text, redact_headers, utcnow
 
 LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class PaginationTurns:
+    """Per run, not per worker. Counts non-seed admissions, never available budget."""
+    after: int
+    since_next: int = 0
+
+
+_NEXT_SQL = "(json_extract(meta_json,'$._priority_next')=1 OR json_extract(meta_json,'$._api_pagination_generated')=1)"
 
 
 class QueueMixin:
@@ -133,6 +144,13 @@ class QueueMixin:
                     "UPDATE frontier SET status='pending', last_error=NULL, priority=?, updated_at=? WHERE fingerprint=?",
                     (request.priority, now, request.fingerprint),
                 )
+            # The same fingerprint may be linked normally before another page
+            # explicitly identifies it as Next. Keep one row, never revive done work.
+            if not inserted and request.meta.get("_priority_next") is True:
+                self.conn.execute(
+                    "UPDATE frontier SET meta_json=json_set(meta_json,'$._priority_next',1) "
+                    "WHERE fingerprint=? AND status='pending'", (request.fingerprint,),
+                )
             return inserted
 
     def mark_redirect_target_done(self, request: CrawlRequest, final_url: str) -> bool:
@@ -194,13 +212,16 @@ class QueueMixin:
     def claim(self, limit: int, strategy: str = "bfs", *,
               domain_capacity: Callable[[str], int] | None = None,
               domain_scope: Callable[[str], str] | None = None,
-              worker: str | None = None) -> list[CrawlRequest]:
+              worker: str | None = None, pagination: PaginationTurns | None = None) -> list[CrawlRequest]:
         """原子认领 pending 请求为 in_progress。
 
         A-P3-10：认领只记录 ``claimed_at`` / ``worker`` 在途元数据，**不再递增
         ``attempts``**——attempts 是真实失败计数，仅在 :meth:`mark_failed` 时 +1；
         进程崩溃后 ``prepare_cycle`` 把在途项回 pending，重试额度不被重放扣减。
         """
+        if pagination is not None and (strategy != "priority" or type(pagination.after) is not int
+                                       or not 1 <= pagination.after <= 1000):
+            raise ValueError("分页轮换需要 priority 策略和 1–1000 的整数间隔")
         order = self._CLAIM_ORDER.get(strategy)
         if order is None:
             order = self._CLAIM_ORDER["bfs"]
@@ -215,14 +236,27 @@ class QueueMixin:
                 self.conn.create_function("claim_available", 1, lambda url: max(0, domain_capacity(url) - claimed_by_domain.get(domain_scope(url), 0)))
             # S2.5.3：候选先 SELECT 排序，再用条件 UPDATE（WHERE status='pending'）原子认领；
             # 被并发进程抢走的行 UPDATE 影响 0 行，跳过重取，杜绝 SELECT→UPDATE 双重认领。
+            next_unavailable = False
             while len(claimed) < limit:
+                wanted = limit - len(claimed)
+                due = pagination is not None and pagination.since_next >= pagination.after and not next_unavailable
+                if due:
+                    wanted = 1
+                elif pagination is not None and not next_unavailable:
+                    wanted = min(wanted, pagination.after - pagination.since_next)
+                predicate = "status='pending'" + (f" AND {_NEXT_SQL}" if due else "")
                 if domain_capacity is not None and domain_scope is not None:
                     query = (f"WITH eligible AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY claim_scope(url) ORDER BY {order}) AS domain_rank "
-                             "FROM frontier WHERE status='pending') SELECT * FROM eligible WHERE domain_rank<=claim_available(url) "
+                             f"FROM frontier WHERE {predicate}) SELECT * FROM eligible WHERE domain_rank<=claim_available(url) "
                              f"ORDER BY domain_rank,claim_recent(url),{order} LIMIT ?")
                 else:
-                    query = f"SELECT * FROM frontier WHERE status='pending' ORDER BY {order} LIMIT ?"
-                rows = self.conn.execute(query, (limit - len(claimed),)).fetchall()
+                    query = f"SELECT * FROM frontier WHERE {predicate} ORDER BY {order} LIMIT ?"
+                rows = self.conn.execute(query, (wanted,)).fetchall()
+                if not rows and due:
+                    # Capacities can only decrease within this atomic claim. Do
+                    # not reserve/idle a slot for an undiscovered or blocked Next.
+                    next_unavailable = True
+                    continue
                 if not rows:
                     break
                 for row in rows:
@@ -240,6 +274,12 @@ class QueueMixin:
                                 oldest = min(recent, key=lambda key: recent[key])
                                 del recent[oldest]
                             self._claim_domain_recent = recent
+                        if pagination is not None:
+                            meta = json.loads(row["meta_json"])
+                            if meta.get("_priority_next") or meta.get("_api_pagination_generated"):
+                                pagination.since_next = 0
+                            elif row["depth"] > 0:
+                                pagination.since_next = min(pagination.after, pagination.since_next + 1)
                         claimed.append(row)
                         if len(claimed) >= limit:
                             break

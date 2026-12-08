@@ -696,6 +696,22 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     crawl = config.section("crawl")
     if str(crawl.get("strategy", "bfs")) not in {"bfs", "dfs", "priority", "random"}:
         errors.append("crawl.strategy只能是bfs、dfs、priority或random")
+    rotation = crawl.get("priority_pagination", {})
+    if not isinstance(rotation, dict):
+        errors.append("crawl.priority_pagination 必须是映射")
+    elif rotation:
+        after = rotation.get("after")
+        if (set(rotation) - {"after", "selector"} or crawl.get("strategy") != "priority"
+                or type(after) is not int or not 1 <= after <= 1000):
+            errors.append("crawl.priority_pagination 仅用于 priority 策略，须声明整数 after (1–1000)，可选 selector")
+        if "selector" in rotation:
+            selector = rotation["selector"]
+            if not isinstance(selector, str) or not selector.strip() or len(selector) > 512:
+                errors.append("crawl.priority_pagination.selector 必须是 1–512 字符的非空 CSS 选择器")
+            else:
+                from ..extraction.html_tools import selector_is_valid
+                if not selector_is_valid(selector):
+                    errors.append("crawl.priority_pagination.selector CSS 无效或缺少 HTML 选择器依赖")
     for key, minimum, maximum in (("max_pages", 1, 1_000_000), ("concurrency", 1, 128), ("max_depth", 0, 100)):
         try:
             value = int(crawl.get(key, DEFAULTS["crawl"][key]))

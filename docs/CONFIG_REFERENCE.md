@@ -90,6 +90,18 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   **有记录的站点知识**，而不是散落在源码里的特例。内置名单**只增不减**。
 - `focus_keywords`：根据 URL 与锚文本计分。 详情页优先可先尝试 `strategy: priority` 配合站点自己的详情路径关键词；`max_pages`、`max_depth` 和允许范围仍约束执行，不等于为详情分配硬配额。若想跟随页面中的 `source.follow_xpath`，应使用 `source.kind: crawl`，而不是 `static_html`。
 
+- `priority_pagination`（默认 `{}`，不改变旧任务）：仅在 `strategy: priority` 下，把**已经发现且获准入队**的下一页与已有关键词排序穿插。例如：
+  ```yaml
+  crawl:
+    strategy: priority
+    focus_keywords: ["/detail/"]
+    priority_pagination: {after: 2, selector: ".pager a.next"}
+    max_pages: 60
+    max_depth: 3
+  ```
+  `after` 为 1–1000 的整数。种子不计；认领 N 个普通请求后，如有可认领的 Next，给它下一次机会。未发现 Next 或该域暂无并发名额时照常认领，不预留空名额。默认识别已有 `a[rel~=next]`；可选 CSS 选择器用来**替代** HTML 标识，须选中实际 `a[href]`，只认已有允许链接。按当前配置生成的 API 游标/Link 头下一页也可参与。不会猜页码、将普通菜单自动当分页、争抢已执行的请求，或补抓被 `follow_xpath` / 范围 / robots 拦截的页面。
+  默认 BFS（无关键词/额外分值）按浅层、后按入队顺序；已有关键词计分在 BFS 与 priority 中均先按分数，再按浅层、入队次序，域名并发仍独立约束。并发时这保证的是**认领机会**，不是响应完成顺序或记录产量。可用预算不足以走到下一次轮换时不能保证翻页；恢复/新运行重新计数并沿用既有去重。核对最终交付和 pending 数，不能把预算触顶当作抓全。
+
 ## http
 
 - `user_agent`：应含真实维护者联系方式。
