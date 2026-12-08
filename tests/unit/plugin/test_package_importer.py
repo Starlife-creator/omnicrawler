@@ -78,7 +78,8 @@ def test_market_import_requires_maintainer_signature(tmp_path: Path) -> None:
 
 def test_market_import_preserves_verified_detached_entry_only(tmp_path: Path) -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from omnicrawler.plugins.package_manifest import MANIFEST_NAME, MAINTAINER_SIGNATURE_NAME
+
+    from omnicrawler.plugins.package_manifest import MAINTAINER_SIGNATURE_NAME, MANIFEST_NAME
     package = _package(tmp_path)
     signer = Ed25519PrivateKey.generate()
     (package / MAINTAINER_SIGNATURE_NAME).write_bytes(signer.sign((package / MANIFEST_NAME).read_bytes()))

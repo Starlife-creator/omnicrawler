@@ -1,4 +1,3 @@
-from pathlib import Path
 
 import pytest
 import yaml
@@ -8,7 +7,8 @@ from omnicrawler.services import document_facade
 
 
 def test_explicit_host_project_and_path_bounds(tmp_path, monkeypatch):
-    root = tmp_path / "project"; root.mkdir()
+    root = tmp_path / "project"
+    root.mkdir()
     f = root / "project.yaml"
     def configure(path, *, enabled=True, external=False):
         f.write_text(yaml.safe_dump({"source":{"seeds":["https://example.invalid/"]}, "project":{"root":str(root)}, "plugins":{"paths":[str(path)],
