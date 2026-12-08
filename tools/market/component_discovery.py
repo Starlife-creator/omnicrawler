@@ -61,6 +61,11 @@ def iter_component_recipes(root: Path) -> list[Path]:
     **必须用 `rglob`**：组件按分类子目录组织
     （`components/<分类>/<id>/recipe.json`），一层 `glob` 扫不到任何东西。
     """
+    # Repository-root callers mean the published catalog's component tree,
+    # not unsigned staging or metadata in sibling folders.
+    published = root / COMPONENTS_DIR_NAME
+    if root.name != COMPONENTS_DIR_NAME and published.is_dir():
+        root = published
     if not root.is_dir():
         return []
     return sorted(

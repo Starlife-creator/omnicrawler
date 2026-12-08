@@ -76,7 +76,7 @@ def test_pagination_and_identity_fields_are_known_but_typos_still_warn(tmp_path:
 
     path = tmp_path / "config.yaml"
     raw = {
-        "source": {"kind": "static_html", "seeds": ["https://example.org/"], "follow_xpath": "//a[@rel='next']/@href"},
+        "source": {"kind": "crawl", "seeds": ["https://example.org/"], "follow_xpath": "//a[@rel='next']/@href"},
         "extract": {"fields": {"link": {"selector": "a", "attr": "href"}}, "deduplicate_by": ["link"]},
     }
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")

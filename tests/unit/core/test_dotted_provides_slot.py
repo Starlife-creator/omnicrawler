@@ -160,3 +160,15 @@ def test_a_real_ocr_component_can_serve_the_ocr_slot() -> None:
     )
     active = registry.slot("ocr").active()
     assert active is not None and active.provider_id == "ocr-paddle"
+
+
+def test_market_root_discovery_excludes_unsigned_candidates(tmp_path) -> None:
+    from tools.market.component_discovery import iter_component_recipes
+
+    official = tmp_path / "components" / "ocr" / "example" / "recipe.json"
+    candidate = tmp_path / "candidates" / "components" / "example" / "1.0.1" / "recipe.json"
+    for path in (official, candidate):
+        path.parent.mkdir(parents=True)
+        path.write_text("{}", encoding="utf-8")
+    assert iter_component_recipes(tmp_path) == [official]
+    assert iter_component_recipes(candidate.parents[2]) == [candidate]

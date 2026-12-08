@@ -65,7 +65,7 @@ def _build_synthetic_market(root: Path) -> Path:
                         "description_file": "plugins/demo/listing.md",
                         "signature_algorithm": "ed25519",
                         "author_fingerprint": fingerprint,
-                        "compatible_core": ">=2.7.0",
+                        "compatible_core": ">=1.0.0",
                     }
                 ],
                 "templates": [],
