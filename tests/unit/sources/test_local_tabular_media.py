@@ -69,20 +69,24 @@ def test_plain_csv_reaches_configured_processor_and_final_records(tmp_path, monk
     monkeypatch.setattr(mimetypes, "guess_type", lambda name, *a, **k:
                         ("application/vnd.ms-excel", None) if name.casefold().endswith(".csv") else original(name, *a, **k))
     (tmp_path / "orders.csv").write_text("sku,title\nAX,First\nBZ,Second\n", "utf-8")
-    task = {"project": {"name": "local-csv", "workspace": "work"},
+    task = {"project": {"name": "local-csv", "root": ".", "workspace": "work"},
             "source": {"kind": "file", "local_files": ["orders.csv"]},
             "extract": {"mode": "csv-fixture"},
             "outputs": {"jsonl": True, "csv": False, "xlsx": False}}
     path = tmp_path / "task.yaml"
     path.write_text(yaml.safe_dump(task), "utf-8")
     cfg = load_config(path)
+    assert cfg.workspace == (tmp_path / "work").resolve()
     with Pipeline(cfg) as pipeline:
         pipeline.registry.register_processor("csv-fixture", lambda *_: Rows())
         report = pipeline.run()
     assert report["status"] == "succeeded" and report["records"] == 2
     with closing(sqlite3.connect(cfg.workspace / "state.sqlite3")) as db:
-        stored = [json.loads(row[0]) for row in db.execute("SELECT data_json FROM records WHERE record_type='csv_row'")]
-        assert db.execute("SELECT count(*) FROM artifacts").fetchone() == (0,)
+        stored = [json.loads(row[0]) for row in db.execute(
+            "SELECT data_json FROM records WHERE run_id=? AND record_type='csv_row'", (report["run_id"],)
+        )]
+        assert db.execute("SELECT count(*) FROM artifacts WHERE run_id=?", (report["run_id"],)).fetchone() == (0,)
     exported = [json.loads(line)["data"] for line in (cfg.workspace / "output/records.jsonl").read_text("utf-8").splitlines()]
+    assert len(stored) == len(exported) == 2
     expected = {("AX", "First"), ("BZ", "Second")}
     assert {(r["sku"], r["title"]) for r in stored} == {(r["sku"], r["title"]) for r in exported} == expected
