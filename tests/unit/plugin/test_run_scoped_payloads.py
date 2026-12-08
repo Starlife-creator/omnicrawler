@@ -147,3 +147,16 @@ def test_run_id_reaches_the_plugin_end_to_end(tmp_path: Path) -> None:
     assert len(requests) == 1
     assert requests[0].meta["run_id"] == "run-e2e"
     host.close()
+
+
+def test_seed_only_source_does_not_call_unsupported_discovery(tmp_path: Path, monkeypatch) -> None:
+    from omnicrawler.core.models import CrawlRequest, FetchResult
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("the seed-only source must not invoke a plugin discovery operation")
+
+    host = _host(tmp_path)
+    monkeypatch.setattr(host, "call", unexpected)
+    url = "https://example.invalid/fixture"
+    response = FetchResult(CrawlRequest(url), url, 200, {}, b"fixture", 0)
+    assert SubprocessSourceAdapter(host).discover(response) == []
