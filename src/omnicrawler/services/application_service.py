@@ -219,8 +219,10 @@ class ApplicationService:
                 state_result = {"latest_run": state.latest_run(), "totals": state.stats()}
         return {"run": state_result, "security": _lazy("egress_audit_report")(config.workspace / "logs" / "egress-audit.jsonl")}
 
-    def export(self, run_id: str | None = None) -> dict[str, Any]:
+    def export(self, run_id: str | None = None, *, retry_exporter: str | None = None) -> dict[str, Any]:
         config = self._ensure_config()
+        if retry_exporter is not None and not run_id:
+            raise ValueError("单项补导须显式指定 --run-id")
         database = config.workspace / "state.sqlite3"
         if not database.is_file():
             # S2.5.35：空库显式报错，不再静默创建空库返回空结果
@@ -233,17 +235,19 @@ class ApplicationService:
             outputs.get("exporter", "default") != "default" or outputs.get("plugin_exporters")
             or plugins.get("hook_options") or "validate-items" in (plugins.get("enabled_market_plugins") or ())
         )
-        if configured_delivery:
+        if configured_delivery or retry_exporter is not None:
             with _lazy("Pipeline")(config) as pipeline:
                 latest = pipeline.state.latest_run() if run_id is None else None
                 selected = run_id if run_id is not None else (latest or {}).get("run_id")
                 if not selected:
                     raise ValueError("交付需要有记录的运行；请先运行采集任务或选择运行")
                 delivery = None
-                if config.section("download").get("verified_pdf_manifest", False):
+                if retry_exporter is None and config.section("download").get("verified_pdf_manifest", False):
                     from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
 
                     delivery = write_configured_pdf_source_manifest(config, pipeline.state, run_id=selected)
+                if retry_exporter is not None:
+                    return pipeline._run_exports(selected, retry_exporter=retry_exporter)
                 result = pipeline._run_exports(selected, force=True)
                 if delivery is not None:
                     result["pdf_delivery"] = delivery

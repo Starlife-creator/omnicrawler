@@ -72,6 +72,7 @@ class _PipelineBase:
     template_monitor: TemplateMonitor
     _api_discoveries: list[dict[str, Any]]
     run_control: RunControl
+    _failed_delivery: tuple[str, dict[str, Any]] | None = None
     regression_library: RegressionLibrary
 
     # --- Method signatures (Callable attributes) ----------------------------

@@ -40,6 +40,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     export = sub.add_parser("export", help="重新导出数据库结果")
     export.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     export.add_argument("--run-id", help="要导出的运行 id（见 status；缺省导出最近一次）")
+    export.add_argument("--retry-exporter", metavar="ID", help="只补导指定运行中先前失败的一项附加交付，不重新采集")
     delivery = sub.add_parser("delivery", help="生成并离线校验数据交付包")
     commands = delivery.add_subparsers(dest="delivery_action", required=True)
     create = commands.add_parser("create", help="从指定运行生成选定字段的离线交付包")

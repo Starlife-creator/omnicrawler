@@ -937,6 +937,11 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             errors.append(str(exc))
     if not isinstance(outputs.get("plugin_exporters", []), list):
         errors.append("outputs.plugin_exporters必须是数组")
+    from .export_policy import optional_exporters
+    try:
+        optional_exporters(outputs)
+    except ValueError as exc:
+        errors.append(str(exc))
     # E15：至少启用一种导出格式，否则 run 结束只产出辅助文件——以 warning 提示，
     # 不阻止加载（分析类任务可能有意只留 state.sqlite3）
     enabled_formats = [key for key in ("jsonl", "csv", "xlsx") if bool(outputs.get(key, False))]

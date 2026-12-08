@@ -564,6 +564,8 @@ class _PipelineRun(_PipelineBase):
                 self.diagnostics.failure(run_id, "pipeline", exc)
                 self._emit("on_error", run_id=run_id, stage="pipeline", error=exc, request=None)
                 summary = {"run_id": run_id, "status": status, "processed": processed, "error": str(exc), **self.state.stats(run_id)}
+                if self._failed_delivery is not None and self._failed_delivery[0] == run_id:
+                    summary["export"] = self._failed_delivery[1]
                 self._write_pipeline_summary(summary)
                 self.state.finish_run(run_id, status, summary)
             raise
@@ -716,14 +718,15 @@ class _PipelineRun(_PipelineBase):
                 tracker.end_stage("reprocess_export")
                 tracker.finish()
         self.metrics.record_stage("reprocess", time.monotonic() - reprocess_started)
+        delivery_incomplete = exported.get("delivery_outcome", {}).get("status") == "partial_success"
         summary = {
             "run_id": run_id,
-            "status": "failed" if failures else "succeeded",
-            "has_errors": bool(failures),
+            "status": "failed" if failures else "partial_success" if delivery_incomplete else "succeeded",
+            "has_errors": bool(failures) or delivery_incomplete,
             "reprocessed_responses": processed,
             "manual_review_required": bool(reset.get("preserved_records")),
             "failures": len(failures),
-            "export_refreshed": not failures,
+            "export_refreshed": not failures and not delivery_incomplete,
             "reset": reset,
             **self.state.stats(run_id),
             "export": exported,
@@ -900,7 +903,7 @@ class _PipelineRun(_PipelineBase):
                     tracker.cancel()
                 else:
                     tracker.finish()
-            self.state.finish_run(run_id, status, {"processed": completed, **self.state.stats(run_id)})
+            # _stage_exports already committed the detailed summary and exact terminal state.
             return exported
         except KeyboardInterrupt:
             status = "cancelled"
@@ -915,6 +918,8 @@ class _PipelineRun(_PipelineBase):
             self.diagnostics.failure(run_id, "stream", exc)
             self._emit("on_error", run_id=run_id, stage="stream", error=exc, request=None)
             summary = {"run_id": run_id, "status": status, "processed": completed, "error": str(exc), **self.state.stats(run_id)}
+            if self._failed_delivery is not None and self._failed_delivery[0] == run_id:
+                summary["export"] = self._failed_delivery[1]
             self._write_pipeline_summary(summary)
             self.state.finish_run(run_id, status, summary)
             if tracker is not None:

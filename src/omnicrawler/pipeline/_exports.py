@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from ..core.export_policy import optional_exporters
 from ..core.utils import atomic_write
 from ..plugins.plugin_runtime import run_exporter
 from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy, delivery_privacy_session
@@ -29,12 +30,14 @@ def _as_int(value: object) -> int:
 
 
 class _PipelineExports(_PipelineBase):
-    def _run_exports(self, run_id: str, *, force: bool = False) -> dict[str, Any]:
+    def _run_exports(self, run_id: str, *, force: bool = False, retry_exporter: str | None = None) -> dict[str, Any]:
         privacy = delivery_privacy(self.config)
         with delivery_privacy_session(privacy):
-            return self._run_configured_exports(run_id, force=force, privacy=privacy)
+            return self._run_configured_exports(run_id, force=force, privacy=privacy, retry_exporter=retry_exporter)
 
-    def _run_configured_exports(self, run_id: str, *, force: bool, privacy: DeliveryPrivacy) -> dict[str, Any]:
+    def _run_configured_exports(self, run_id: str, *, force: bool, privacy: DeliveryPrivacy,
+                                retry_exporter: str | None = None) -> dict[str, Any]:
+        self._failed_delivery = None
         outputs = self.config.section("outputs")
         primary = str(outputs.get("exporter", "default")).strip().casefold() or "default"
         extras_raw = outputs.get("plugin_exporters", [])
@@ -45,7 +48,29 @@ class _PipelineExports(_PipelineBase):
         options_by_name = outputs.get("exporter_options", {})
         if not isinstance(options_by_name, dict):
             raise TypeError("outputs.exporter_options must be a mapping")
+        optional = optional_exporters(outputs)
+        if self.config.section("plugins").get("fail_open", False):
+            optional.update(names[1:])  # Preserve the legacy global continuation policy.
+        selected = names
+        if retry_exporter is not None:
+            target = retry_exporter.strip().casefold()
+            if target not in names[1:]:
+                raise ValueError("只能补导本任务已配置的附加导出器")
+            previous = self.state.export_commit(f"{run_id}:export:{target}")
+            primary_commit = self.state.export_commit(f"{run_id}:export:{primary}")
+            if not primary_commit or primary_commit["status"] != "succeeded":
+                raise ValueError("指定运行没有已成功的主交付，不能独立补导")
+            if not previous or previous["status"] not in {"failed", "retrying"}:
+                raise ValueError("只允许补导指定运行中先前失败的导出项")
+            selected, force = [target], False
+        attempts = {name: {"required": name not in optional, "status": "not_attempted"} for name in selected}
 
+        for name in selected:
+            if name not in self.registry.exporters:
+                raise KeyError(f"Unknown exporter plugin: {name}")
+            if not isinstance(options_by_name.get(name, {}), dict):
+                raise TypeError(f"Exporter options must be a mapping: {name}")
+        # Even a targeted retry must pass the original task's complete pre-export gate.
         validations = self._emit("before_export", run_id=run_id, exporters=names)
         validation_reports = [privacy.sanitize(result["delivery_validation"]) for result in validations
                               if isinstance(result, dict) and isinstance(result.get("delivery_validation"), dict)]
@@ -70,12 +95,8 @@ class _PipelineExports(_PipelineBase):
                 message += "；校验报告计数：" + "；".join(details)
             raise ValueError(message + "。请核对记录和 fail_on 规则。")
         results: dict[str, Any] = {}
-        for name in names:
-            if name not in self.registry.exporters:
-                raise KeyError(f"Unknown exporter plugin: {name}")
+        for name in selected:
             options = options_by_name.get(name, {})
-            if not isinstance(options, dict):
-                raise TypeError(f"Exporter options must be a mapping: {name}")
             idempotency_key = f"{run_id}:export:{name}"
             state_digest = self.state.export_input_digest(run_id) if name == "default" else None
             input_fingerprint = None
@@ -99,6 +120,7 @@ class _PipelineExports(_PipelineBase):
                 commit = self.state.export_commit(idempotency_key)
                 if not refresh and commit and commit["status"] == "succeeded":
                     results[name] = commit["result"]
+                    attempts[name]["status"] = "succeeded"
                     continue
                 # S2.5.2：force（reprocess）路径绕过幂等提交缓存，重新导出刷新输出文件
                 if refresh:
@@ -108,6 +130,7 @@ class _PipelineExports(_PipelineBase):
                         raise RuntimeError(f"导出器{name}已有未完成提交，拒绝重复提交")
                 else:
                     raise RuntimeError(f"导出器{name}已有未完成提交，拒绝重复提交")
+            exporter_raised = False
             try:
                 if privacy.enabled:
                     from ..plugins.plugin_subprocess_adapter import SubprocessExporterAdapter
@@ -116,9 +139,11 @@ class _PipelineExports(_PipelineBase):
                     exporter = self.registry.exporters[name]
                     if exporter is not export_all and not isinstance(exporter, SubprocessExporterAdapter):
                         raise ValueError("此导出器未接入宿主管理的数据视图")
-                value = run_exporter(
-                    self.registry.exporters[name], self.config, self.state, run_id, options
-                )
+                try:
+                    value = run_exporter(self.registry.exporters[name], self.config, self.state, run_id, options)
+                except Exception:
+                    exporter_raised = True
+                    raise
                 result_value = value if isinstance(value, dict) else {"value": value}
                 if state_digest is None:
                     self.state.finish_export(idempotency_key, result_value)
@@ -131,11 +156,20 @@ class _PipelineExports(_PipelineBase):
                         input_fingerprint=input_fingerprint, output_receipts=receipts,
                     )
                 results[name] = result_value
+                attempts[name]["status"] = "succeeded"
             except Exception as exc:
-                self.state.fail_export(idempotency_key, str(exc))
-                if name == primary or not self.config.section("plugins").get("fail_open", False):
+                # Never downgrade custody/privacy/integrity or ledger failures.
+                tolerated = exporter_raised and name in optional and retry_exporter is None
+                attempts[name]["status"] = "failed"
+                self.state.fail_export(idempotency_key, "附加导出器未能完成交付" if tolerated else str(exc))
+                if not tolerated:
+                    saved: dict[str, Any] = {"delivery_outcome": {"status": "failed", "primary": primary,
+                                                                   "exporters": attempts}}
+                    if primary == "default" and primary in results:
+                        saved["files"] = results[primary].get("files", {})
+                    self._failed_delivery = (run_id, saved)
                     raise
-                self.registry.record_error(f"exporter:{name}", f"{type(exc).__name__}: {exc}")
+                self.registry.record_error(f"exporter:{name}", "附加交付失败；请检查该导出器的配置与输入格式")
         self._emit("after_export", run_id=run_id, results=results)
         primary_result = results.get(primary, {})
         if not isinstance(primary_result, dict):
@@ -145,6 +179,13 @@ class _PipelineExports(_PipelineBase):
         primary_result["plugin_exporters"] = {
             name: value for name, value in results.items() if name != primary
         }
+        if len(names) > 1:
+            primary_result["delivery_outcome"] = {
+                "status": "partial_success" if any(a["status"] == "failed" for a in attempts.values()) else "succeeded",
+                "primary": primary, "exporters": attempts,
+            }
+            if retry_exporter is not None:
+                primary_result["delivery_outcome"].update(scope="retry", run_id=run_id)
         if validation_reports:
             primary_result["validation"] = validation_reports
         return primary_result
@@ -172,6 +213,8 @@ class _PipelineExports(_PipelineBase):
             # their initial input so the files and their receipts agree.
             removals = finalize_removed(self.config, self.state, run_id, provisional_collection_status=status)
         exported = self._run_exports(run_id)
+        if status == "succeeded" and exported.get("delivery_outcome", {}).get("status") == "partial_success":
+            status = "partial_success"
         self.metrics.record_stage("export", time.monotonic() - export_started)
         summary: dict[str, Any] = {
             "run_id": run_id, "status": status, "processed": processed,

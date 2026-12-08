@@ -1241,7 +1241,9 @@ def _run_export(args: argparse.Namespace) -> None:
     from ..services.application_service import ApplicationService
 
     load_config(args.config)
-    _json(ApplicationService(args.config).export(args.run_id))
+    service = ApplicationService(args.config)
+    target = getattr(args, "retry_exporter", None)
+    _json(service.export(args.run_id) if target is None else service.export(args.run_id, retry_exporter=target))
 
 
 @_register("delivery")
