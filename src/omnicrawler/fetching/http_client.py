@@ -280,7 +280,7 @@ def build_safe_opener(
             purpose,
         )
     )
-    proxy = str(http.get("proxy", "")).strip()
+    proxy = str(http.get("proxy") or "").strip()
     if proxy:
         policy.require(parse_proxy_endpoint(proxy).server)
         handlers.append(ExplicitProxyHandler({"http": proxy, "https": proxy}))

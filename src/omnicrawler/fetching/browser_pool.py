@@ -354,7 +354,7 @@ class PlaywrightPool:
         # 行为一致（二者自始即校验配置代理），浏览器路径此前是唯一未校验的旁路。
         # 注意：本地网关代理（如 127.0.0.1:7890）属私网目标，默认被拒——
         # 需要时在 http 段显式开启 allow_private_network: true（三引擎通用开关）。
-        proxy = str(request.meta.get("proxy") or self.config.section("http").get("proxy", ""))
+        proxy = str(request.meta.get("proxy") or self.config.section("http").get("proxy") or "")
         if proxy:
             endpoint = parse_proxy_endpoint(proxy)
             self.target_policy.require(endpoint.server)

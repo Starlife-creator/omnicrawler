@@ -10,7 +10,7 @@ from omnicrawler.core.proxy_config import parse_proxy_endpoint
 
 @pytest.mark.parametrize("raw", [
     "http://fixture-private@proxy.invalid:8080", "http://fixture-private:@proxy.invalid:8080",
-    "http://:fixture-private@proxy.invalid", "http://fixture-private:abc%zz@proxy.invalid",
+    "http://fixture%3Aprivate:fixture-private@proxy.invalid", "http://:fixture-private@proxy.invalid", "http://fixture-private:abc%zz@proxy.invalid",
     "http://fixture-private:S%0dX@proxy.invalid", "http://proxy.invalid:fixture-private",
     "http://fixture-private:fixture-password@proxy.invalid/path", "http://proxy.invalid/?token=fixture-private",
     {"password": "fixture-private"}, "http://[fixture-private", "socks5://fixture-private:secret@proxy.invalid",

@@ -152,3 +152,16 @@ def test_config_local_proxy_allowed_with_allow_private_network(tmp_path: Path) -
     request = CrawlRequest("https://example.org/")
     pool._new_context(_Browser(), pool._context_key(request), request)
     assert calls["proxy"] == {"server": "http://127.0.0.1:7890"}
+
+
+def test_explicit_yaml_null_is_the_same_as_no_proxy(tmp_path: Path) -> None:
+    path = tmp_path / "task.yaml"
+    path.write_text("source: {kind: static_html, seeds: ['https://example.invalid/']}\nhttp: {proxy: null}\n")
+    pool = _pool(path)
+    options = {}
+    browser = SimpleNamespace(new_context=lambda **kw: options.update(kw))
+    request = CrawlRequest("https://example.invalid/")
+    key = pool._context_key(request)
+    assert key.endswith("|")
+    pool._new_context(browser, key, request)
+    assert "proxy" not in options

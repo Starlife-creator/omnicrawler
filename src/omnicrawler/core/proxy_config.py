@@ -46,6 +46,8 @@ def parse_proxy_endpoint(value: object) -> ProxyEndpoint:
             username, password = unquote(parts.username, errors="strict"), unquote(parts.password, errors="strict")
         except UnicodeDecodeError:
             raise ValueError("http.proxy 认证编码无效") from None
+        if ":" in username:
+            raise ValueError("http.proxy 的 Basic 认证用户名不能包含冒号")
         if any(ord(c) < 32 or ord(c) == 127 for c in username + password):
             raise ValueError("http.proxy 认证不能含控制字符")
     return ProxyEndpoint(parts.scheme + "://" + authority, username, password)
