@@ -119,9 +119,45 @@ class DeliveryPrivacy:
         if not self.enabled:
             return data, evidence
         originals: dict[str, str] = {}
+        # Alias conflicts may carry a rejected observation only in evidence, not
+        # in the final data. Project the *canonical field's* privacy rule onto
+        # its observed alternatives before sanitizing unstructured evidence.
+        data = self._protect_conflict_values(data, evidence, counts, originals)
         clean_data = self._transform(data, (), counts, originals)
         clean_evidence = self._transform(evidence, (), counts, originals, is_evidence=True)
         return clean_data, clean_evidence
+
+    def _protect_conflict_values(
+        self, data: Any, evidence: Any, counts: Counter[str], originals: dict[str, str],
+    ) -> Any:
+        if not isinstance(data, dict) or not isinstance(evidence, dict):
+            return data
+        projected = data.copy()
+        for key, entries in evidence.items():
+            if (not isinstance(key, str) or not re.fullmatch(r"_field_alias_conflicts(?:_[0-9]+)?", key)
+                    or not isinstance(entries, list)):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                target, values = entry.get("field"), entry.get("values")
+                if not isinstance(target, str) or not isinstance(values, dict) or len(values) < 2:
+                    continue
+                kind = self._kind((target,))
+                if (self.rules.get((target,)) in (None, "keep") and kind not in self.kinds | {"secret_token"}):
+                    continue
+                if self.rules.get((target,)) == "keep" and kind != "secret_token":
+                    continue
+                for source, value in values.items():
+                    # Never add an evidence-only value back to data. Even when
+                    # drop_source=True, remember it so copied evidence is clean.
+                    safe = self._transform(value, (target,), counts, originals)
+                    if source != target and source in projected and projected[source] == value:
+                        if safe is _DROP:
+                            projected.pop(source)
+                        else:
+                            projected[source] = safe
+        return projected
 
     def _kind(self, path: tuple[str, ...]) -> str:
         if not path:
