@@ -700,6 +700,19 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     crawl = config.section("crawl")
     if str(crawl.get("strategy", "bfs")) not in {"bfs", "dfs", "priority", "random"}:
         errors.append("crawl.strategy只能是bfs、dfs、priority或random")
+    detail_paths = crawl.get("priority_detail_paths", [])
+    if not isinstance(detail_paths, list) or len(detail_paths) > 32:
+        errors.append("crawl.priority_detail_paths 必须是最多 32 条路径前缀的数组")
+    elif detail_paths:
+        if crawl.get("strategy") != "priority":
+            errors.append("crawl.priority_detail_paths 仅用于 priority 策略")
+        for prefix in detail_paths:
+            if (not isinstance(prefix, str) or not 2 <= len(prefix) <= 256
+                    or not prefix.startswith("/") or "//" in prefix
+                    or any(char.isspace() or ord(char) < 32 or ord(char) == 127 or char in "\\?#*[]" for char in prefix)
+                    or any(segment in {".", ".."} for segment in prefix.split("/"))):
+                errors.append("crawl.priority_detail_paths 需要 2–256 字符的字面 URL 路径前缀；不含主机、查询、通配符或相对路径段")
+                break
     rotation = crawl.get("priority_pagination", {})
     if not isinstance(rotation, dict):
         errors.append("crawl.priority_pagination 必须是映射")

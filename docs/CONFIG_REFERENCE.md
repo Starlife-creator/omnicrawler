@@ -90,6 +90,8 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   **有记录的站点知识**，而不是散落在源码里的特例。内置名单**只增不减**。
 - `focus_keywords`：根据 URL 与锚文本计分。 详情页优先可先尝试 `strategy: priority` 配合站点自己的详情路径关键词；`max_pages`、`max_depth` 和允许范围仍约束执行，不等于为详情分配硬配额。若想跟随页面中的 `source.follow_xpath`，应使用 `source.kind: crawl`，而不是 `static_html`。
 
+- `priority_detail_paths`（默认 `[]`，不改变旧任务）：仅在 `strategy: priority` 下，按区分大小写的站内 URL 路径段优先安排**已发现且获准入队**的详情链接。它不匹配锚文字、不猜测地址，也不是硬配额。URL 的主机、查询参数和通配符不是这里的配置项。原有访问范围、robots、深度和页数预算照常约束；可和 `priority_pagination` 一起使用。例：`priority_detail_paths: ["/books/detail"]` 优先 `/books/detail/a`，不把 `/books/details` 当同一前缀。
+
 - `priority_pagination`（默认 `{}`，不改变旧任务）：仅在 `strategy: priority` 下，把**已经发现且获准入队**的下一页与已有关键词排序穿插。例如：
   ```yaml
   crawl:
@@ -265,7 +267,7 @@ outputs:
   privacy: null
 ```
 
-正文自动交付默认关闭；显式设 `outputs.page_markdown: true` 后只从本次归档生成，可与结构化格式共存。[产物、独立回执与离线重试](DATA_DELIVERY.md#把网页正文读成-markdown而不是导出结果表)。
+正文自动交付默认关闭；显式设 `outputs.page_markdown: true` 后只从本次归档生成，可与结构化格式共存。已启用正文交付且没有明确的语义正文容器时，会尝试识别唯一可信的纯正文块；有多个候选或证据不足则按原有整页回退。不会为此默认开启归档、改变结构化采集规则，或关闭隐私过滤。[产物、独立回执与离线重试](DATA_DELIVERY.md#把网页正文读成-markdown而不是导出结果表)。
 
 `outputs.privacy: {}` 使用应用 Profile 中的交付脱敏策略。`null` 保留既有任务的自动导出行为。
 任务可以覆盖启用状态、识别类型、处理方式和字段路径规则。参见 [交付脱敏](DATA_DELIVERY.md#交付脱敏)。

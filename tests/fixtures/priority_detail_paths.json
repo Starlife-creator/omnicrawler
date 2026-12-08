@@ -1,0 +1,9 @@
+{
+  "description": "Synthetic book catalogue. All eligible links say Book, including utility links. SKU text is present only on genuine detail pages.",
+  "list_1": {"utility_links": 52, "distinct_skus": [1, 7], "next": "/catalog/2"},
+  "list_2": {"utility_links": 0, "distinct_skus": [8, 77]},
+  "page_budget": 60,
+  "request_budget": 60,
+  "detail_path": "/books",
+  "next_after": 4
+}

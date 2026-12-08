@@ -63,6 +63,9 @@ class GenericSource:
         self.config = config
         self.source = config.section("source")
         self.kind = config.source_kind
+        self._detail_path_prefixes = tuple(
+            dict.fromkeys(prefix.rstrip("/") for prefix in config.section("crawl").get("priority_detail_paths", []))
+        )
         #: 本次运行中「页面声明的 canonical 与自身 URL 不一致」的页数。
         #: **只用于观测**：它不改变任何抓取行为（见 discover() 里的说明）。
         self._canonical_mismatch_seen = 0
@@ -341,7 +344,7 @@ class GenericSource:
                 elif is_media and (download.get("media") or self.kind == "media"):
                     discovered.append(self._child(result, url, "asset", label))
                 elif can_crawl and link_kind == "link":
-                    child = self._child(result, url, "page", label)
+                    child = self._child(result, url, "page", label, html_page=True)
                     if allowed_links is None or href.strip() in allowed_links:
                         if url in next_urls:
                             child.meta["_priority_next"] = True
@@ -368,7 +371,7 @@ class GenericSource:
                     child.meta["_priority_next"] = True
         return discovered
 
-    def _child(self, result: FetchResult, url: str, kind: str, label: str) -> CrawlRequest:
+    def _child(self, result: FetchResult, url: str, kind: str, label: str, *, html_page: bool = False) -> CrawlRequest:
         keywords = [str(item).casefold() for item in self.config.section("crawl").get("focus_keywords", [])]
         score = sum(1 for word in keywords if word in f"{url} {label}".casefold())
         priority: float
@@ -379,6 +382,14 @@ class GenericSource:
             priority = random.random()
         else:
             priority = float(score)
+            if html_page and strategy == "priority" and self._detail_path_prefixes:
+                # Match only the canonical URL's literal, case-sensitive path.
+                # Independent of anchor/host/query and segment-safe (/book != /booklet).
+                # The bonus outranks any number of keyword matches; overlapping
+                # prefixes count only once. Pagination turns and policy stay unchanged.
+                path = urllib.parse.urlsplit(url).path
+                if any(path == prefix or path.startswith(prefix + "/") for prefix in self._detail_path_prefixes):
+                    priority += len(keywords) + 1
         return CrawlRequest(
             url=url, kind=kind, priority=priority, depth=result.request.depth + 1,
             # 继承父请求的 render：浏览器源发现的子页必须同样渲染。否则同一页在

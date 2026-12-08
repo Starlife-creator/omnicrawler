@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -44,6 +45,100 @@ def _safe_href(href: str, base: str) -> str:
     return quote(url.geturl(), safe=":/%+&=@-._~")
 
 
+@dataclass(slots=True)
+class _Prose:
+    chars: int = 0
+    links: int = 0
+    paragraphs: int = 0
+    prose_chars: int = 0
+    headings: int = 0
+    linked_headings: int = 0
+    peer_regions: int = 0
+    looks_like_list: bool = False
+
+
+def _text_units(text: str) -> int:
+    # Count letters/digits, not padding or punctuation. CJK prose uses fewer
+    # characters than space-delimited scripts for comparable paragraphs.
+    return sum(2 if "\u3400" <= c <= "\u9fff" else 1 for c in text if c.isalnum())
+
+
+def _legacy_prose_region(body: Any) -> Any | None:
+    """Only narrow the fallback when one headline and one coherent prose region agree."""
+    from bs4 import NavigableString
+
+    heads = body.find_all("h1", limit=2) or body.find_all("h2", limit=2)
+    if len(heads) != 1:
+        return None
+    heading = heads[0]
+    wrappers = []
+    for parent in heading.parents:
+        if parent is body:
+            break
+        if parent.name == "div":
+            wrappers.append(parent)
+    if not wrappers:
+        return None
+    watched = {id(parent) for parent in wrappers} | {id(body), id(heading)}
+    estimates: dict[int, _Prose] = {}
+    live: dict[int, _Prose] = {}
+    # One bottom-up pass under the existing DOM cap. Never get_text() on each
+    # candidate subtree, which degenerates on deeply nested legacy wrappers.
+    for tag in reversed([body, *body.find_all(True)]):
+        score = _Prose()
+        card_children = 0
+        for child in tag.children:
+            if type(child) is NavigableString:  # ignore comments and other non-visible string subclasses
+                score.chars += _text_units(str(child))
+                continue
+            part = live.pop(id(child), None)
+            if part is None:
+                continue
+            score.chars += part.chars
+            score.links += part.links
+            score.paragraphs += part.paragraphs
+            score.prose_chars += part.prose_chars
+            score.headings += part.headings
+            score.linked_headings += part.linked_headings
+            score.peer_regions += part.peer_regions
+            score.looks_like_list |= part.looks_like_list
+            if part.headings and part.links and 1 <= part.paragraphs <= 2:
+                card_children += 1
+        if tag.name == "a":
+            score.links = score.chars
+        elif tag.name in {"h1", "h2", "h3"} and score.chars:
+            if score.links * 2 >= score.chars:
+                score.linked_headings += 1
+            else:
+                score.headings += 1
+        elif tag.name == "p" and score.chars >= 70 and score.links * 5 <= score.chars:
+            score.paragraphs += 1
+            score.prose_chars += score.chars
+        elif tag.name in {"ul", "ol", "table"}:
+            # Linked cards, table cells and lists are poor evidence of continuous prose.
+            score.paragraphs = score.prose_chars = score.peer_regions = 0
+        score.looks_like_list |= card_children >= 3 or score.linked_headings >= 2
+        if (tag.name in {"div", "section"} and score.headings and score.paragraphs >= 3
+                and score.links * 6 <= score.chars):
+            # A chain of nested wrappers is one region; disjoint peers remain distinct.
+            score.peer_regions = max(1, score.peer_regions)
+        live[id(tag)] = score
+        if id(tag) in watched:
+            estimates[id(tag)] = score
+
+    total = estimates[id(body)]
+    if (not estimates[id(heading)].headings or total.peer_regions != 1
+            or total.looks_like_list or total.paragraphs < 3 or total.prose_chars < 240):
+        return None
+    for wrapper in wrappers:  # tightest enclosing DIV first, not first match in page order
+        region = estimates[id(wrapper)]
+        if (region.paragraphs == total.paragraphs and region.links * 8 <= region.chars
+                and region.prose_chars * 2 >= region.chars
+                and region.prose_chars * 2 >= total.chars):
+            return wrapper
+    return None
+
+
 def _select(document: Any) -> tuple[Any, str]:
     # Prefer unique scopes: a timeline/landing page with several articles is not just its first card.
     body = document.body or document
@@ -59,6 +154,10 @@ def _select(document: Any) -> tuple[Any, str]:
         marked = region.select('[itemprop~="articleBody"], #main-content, .article-content', limit=2)
         if len(marked) == 1 and marked[0].get_text(strip=True):
             return marked[0], "content-marker"
+        if not mains and not marked:
+            legacy = _legacy_prose_region(body)
+            if legacy is not None:
+                return legacy, "legacy-prose"
     return body, "body-fallback"
 
 
@@ -96,7 +195,7 @@ def render_page(
     selected, reason = _select(document)
     for header in selected.find_all("header"):
         # A headline in an article's header is part of the document, not a site masthead.
-        if not header.find_parent("article") and not (reason == "main" and header.find(["h1", "h2"])):
+        if not header.find_parent("article") and not (reason in {"main", "legacy-prose"} and header.find(["h1", "h2"])):
             header.decompose()
     for image in selected.find_all("img"):
         image.replace_with(NavigableString(str(image.get("alt", ""))))  # never embed tracking pixels

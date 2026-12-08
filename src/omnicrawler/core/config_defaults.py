@@ -70,6 +70,8 @@ DEFAULTS: dict[str, Any] = {
         "allow_patterns": [], "focus_keywords": [], "concurrency": 4,
         # Optional bounded scheduling of already-eligible, explicitly marked next pages.
         "priority_pagination": {},
+        # Literal path-segment prefixes: rank existing HTML page links, never authorize new ones.
+        "priority_detail_paths": [],
         # ★ 内置写操作语义 URL 拦截的**显式放行**表（正则）。留空＝完全启用内置保护
         #   （见 security/policy.py 的 _BUILTIN_WRITE_GUARD_PATTERNS）：带「加入购物车 / 下单 /
         #   登出 / 删除」语义的 URL 默认不跟随，避免对第三方产生真实副作用（2026-09-18 走查 R1.4）。

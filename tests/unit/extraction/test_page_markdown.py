@@ -76,3 +76,63 @@ def test_sitewide_chrome_class_does_not_remove_document(root_class):
 
 def test_explicitly_hidden_document_is_not_revealed_by_root_guard():
     assert _render('<html class="site-menu" hidden><body><p>Hidden page</p></body></html>')[0] == ""
+
+
+def _long_paragraph(label):
+    return f"<p>{label}. " + (
+        "The team compared the observations from each district and documented the differences "
+        "between the records before preparing the handover for independent review."
+    ) + "</p>"
+
+
+def test_plain_legacy_article_keeps_sections_but_not_neighbor_promotions():
+    paragraphs = "".join(_long_paragraph(word) for word in ("Introduction", "Findings", "Conclusion"))
+    markdown, reason = _render(f"""<body class="site-navigation-preferences">
+       <div><a href="/a">Unrelated directory</a></div><div class="v9">
+       <header><h1>Field report</h1></header><section><h2>Study notes</h2>{paragraphs}</section>
+       <a href="/details">Permalink</a><a href="/private?session=1">Private link</a>
+       <p>Contact reader@example.invalid</p><div hidden>Invisible text</div></div>
+       <div>Unrelated subscription offer</div></body>""")
+    assert reason == "legacy-prose"
+    for expected in ("# Field report", "## Study notes", "Introduction", "Findings", "Conclusion",
+                     "[Permalink](https://example.invalid/details)", "Private link"):
+        assert expected in markdown
+    for absent in ("Unrelated", "session=1", "reader@example.invalid", "Invisible"):
+        assert absent not in markdown
+
+
+def test_ambiguous_legacy_peers_fall_back_without_dropping_sections():
+    p = _long_paragraph("Observation") * 3
+    _, reason = _render(f"<body><div><h1>Alpha</h1>{p}</div><div><h1>Beta</h1>{p}</div></body>")
+    assert reason == "body-fallback"
+    markdown, reason = _render(f"""<body><p>Before both</p><div>
+       <div><h1>Alpha</h1>{p}</div><div><h2>Beta</h2>{p}</div></div><p>After both</p></body>""")
+    assert reason == "body-fallback"
+    assert all(v in markdown for v in ("Before both", "# Alpha", "## Beta", "After both"))
+
+
+@pytest.mark.parametrize("content", [
+    "<p>First.</p><p>Second.</p><p>Third.</p>",
+    "".join(f"<div><h2><a href='/n{i}'>Card {i}</a></h2>{_long_paragraph('Teaser')}</div>" for i in range(4)),
+    "<ul>" + ("<li>" + _long_paragraph("Item") + "</li>") * 4 + "</ul>",
+    _long_paragraph("Linked words").replace("<p>", "<p><a href='/n'>").replace("</p>", "</a></p>") * 4,
+])
+def test_short_link_heavy_and_listing_legacy_pages_stay_whole(content):
+    md, reason = _render(f"<body><div><h1>Roundup</h1>{content}</div><p>Keep surrounding context</p></body>")
+    assert reason == "body-fallback" and "Keep surrounding context" in md
+
+
+def test_structural_markers_take_precedence_over_legacy_and_privacy_remains_fail_closed():
+    p = _long_paragraph("Evidence") * 3
+    md, reason = _render(f"<body><main><p>Keep preamble</p><div><h1>Headline</h1>{p}</div></main></body>")
+    assert reason == "main" and "Keep preamble" in md
+    with pytest.raises(ValueError, match="跨标签"):
+        _render(f"<div><h1>Report</h1>{p}<p>reader@<span>example.invalid</span></p></div>")
+
+
+def test_deep_nested_wrappers_are_one_region_and_hidden_prose_does_not_qualify():
+    p = _long_paragraph("Full paragraph") * 3
+    md, reason = _render("<body>" + "<div>" * 180 + f"<h1>Report</h1>{p}" + "</div>" * 180 + "</body>")
+    assert reason == "legacy-prose" and "Full paragraph" in md
+    md, reason = _render(f"<body><div><h1>Report</h1><div hidden>{p}</div></div><p>Outside</p></body>")
+    assert reason == "body-fallback" and "Outside" in md and "Full paragraph" not in md
