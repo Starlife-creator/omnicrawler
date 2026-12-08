@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,17 @@ def _config(tmp_path: Path) -> Path:
     return config_path
 
 
+@pytest.fixture
+def offline_example_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve only the fixture name. Authorizations do not connect to the address."""
+    def resolve(host: str, port: int, *, type: int) -> list[tuple]:
+        assert host == "example.org" and type == socket.SOCK_STREAM
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+
+
+@pytest.mark.usefixtures("offline_example_dns")
 def test_engine_authorizes_through_broker(tmp_path: Path) -> None:
     broker = EgressBroker(load_config(_config(tmp_path)))
     engine = Crawl4AIEngine(egress=broker)
@@ -82,6 +94,7 @@ def test_engine_authorizes_through_broker(tmp_path: Path) -> None:
     assert broker.audit_status()["write_failures"] == 0
 
 
+@pytest.mark.usefixtures("offline_example_dns")
 def test_engine_budget_enforced_by_broker(tmp_path: Path) -> None:
     from omnicrawler.core.errors import EgressBudgetExceededError
 
