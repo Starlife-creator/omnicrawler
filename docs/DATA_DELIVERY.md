@@ -94,3 +94,7 @@ outputs:
 标题、段落、普通列表、代码缩进、简单表格和安全的 HTTP(S) 链接会保留。图片只保留替代文本；脚本、表单、含凭据/查询/片段的链接不带入可点击目标。本地 HTML 的相对链接只保留文字；网页内的相对链接可按原页面地址解析。复杂合并表格没有 Excel 的行列还原语义。此入口复用宿主现有的 HTML/Markdown 降维逻辑，不会暗中安装或调用市场的 trafilatura、markdownify 组件。页面是按原始来源生成的正文，不套用结果字段的筛选、翻译或编辑。它与桌面结果表上的“导出 Markdown”不是同一用途。
 
 分享前请看一遍正文。命令沿用分享脱敏 Profile；遇到无法可靠映射到自由文本的字段级脱敏规则或字段标注，会拒绝整页导出，保留 `delivery create --field …` 这条路。单次最多 100 个有记录的来源，原始 HTML 每页 2 MiB、合计 16 MiB，每页正文 100,000 字符、输出合计 4 MiB。原始归档丢失/被改动、限额不足或没有可读 HTML 都会显式报错，不留下半份文件，也不覆盖同名文件。
+
+## 本地源码性能复测
+
+用 `python tools/benchmarks/benchmark_local_startup.py --baseline <旧源码目录> --candidate <新源码目录> --output local-startup.json` 在相同的 Python 环境和同一文件系统上，对合成输入比较冷进程和常驻执行。脚本通过夹具核对产物；其原始计时与统计解释见 [启动性能复验](benchmarks/startup-dec08/README.md)。
