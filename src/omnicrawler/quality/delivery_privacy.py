@@ -223,6 +223,8 @@ def delivery_privacy(config: Any, *, sharing: bool = False) -> DeliveryPrivacy:
     active = _ACTIVE_PRIVACY.get()
     if active is not None and not sharing:
         return active
+    if config is None:
+        return DeliveryPrivacy()
     project = config.section("outputs").get("privacy")
     if project is None and not sharing:
         return DeliveryPrivacy()
