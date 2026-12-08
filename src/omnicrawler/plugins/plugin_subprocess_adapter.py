@@ -282,6 +282,7 @@ def _build_broker(
     run_id: str,
     dataset_reader: Any | None,
     network_client: Any | None,
+    temp_root: Path | None = None,
     secrets_allowlist: tuple[str, ...] = (),
     secret_resolver: Any | None = None,
     audit_hook: Any | None = None,
@@ -311,6 +312,18 @@ def _build_broker(
         if workspace is not None
         else None
     )
+    exact_project_inputs = False
+    if "files:read" in permissions and input_files and config is not None and hasattr(config, "section"):
+        source = config.section("source")
+        if isinstance(source, dict) and source.get("kind") == plugin_id:
+            # Give the broker the very same canonical configured files as the
+            # source adapter; manifest globs are a guard, not filesystem grants.
+            one, many = resolve_input_entries(
+                source.get("file") or source.get("input_file"),
+                source.get("files"), workspace=workspace, declared=input_files,
+            )
+            input_files = tuple(dict.fromkeys(([one] if one is not None else []) + many))
+            exact_project_inputs = True
     return CapabilityBroker(
         permissions=permissions,
         system_info=_system_info(config),
@@ -319,6 +332,8 @@ def _build_broker(
         dataset_reader=dataset_reader,
         network_client=network_client,
         input_files=input_files,
+        exact_project_inputs=exact_project_inputs,
+        temp_root=temp_root,
         artifact_root=artifact_root,
         secrets_allowlist=secrets_allowlist,
         secret_resolver=secret_resolver,
@@ -457,6 +472,8 @@ class _SubprocessSessionHost:
                 run_id=self._run_id,
                 dataset_reader=self._dataset_reader,
                 network_client=self._network_client,
+                # Use the same private root already mounted for this worker.
+                temp_root=getattr(self._session, "_owned_temp_root", None),
                 secrets_allowlist=self._secrets_allowlist,
                 secret_resolver=self._secret_resolver,
                 audit_hook=self._audit_hook,

@@ -85,6 +85,7 @@ class BrokerFilesMixin:
 
     # ---- 宿主契约：实例属性 ----
     _input_files: tuple[str, ...]
+    _exact_project_inputs: bool
     _temp_dir: Path | None
     _temp_root: Path
     #: 会话 temp 总量配额（``plugin_defense.TempQuota``）；None = 不设限。
@@ -149,6 +150,8 @@ class BrokerFilesMixin:
             if path == item:
                 hit_root = item
                 break
+            if self._exact_project_inputs:
+                continue
             if path.startswith(item.rstrip("/\\") + "/") or path.startswith(
                 item.rstrip("/\\") + "\\"
             ):
@@ -161,7 +164,9 @@ class BrokerFilesMixin:
         except OSError as exc:
             raise CapabilityError(E_RESOURCE, f"路径解析失败: {exc}") from exc
         # 逃逸校验：解析后目标必须在命中白名单根的解析目录内
-        root = Path(hit_root).resolve(strict=False)
+        root = Path(hit_root) if self._exact_project_inputs else Path(hit_root).resolve(strict=False)
+        if self._exact_project_inputs and (candidate != root or not candidate.is_file()):
+            raise CapabilityError(E_PERMISSION, "本次授权的输入文件已发生变化或不是普通文件")
         if candidate != root and root not in candidate.parents:
             raise CapabilityError(
                 E_PERMISSION,

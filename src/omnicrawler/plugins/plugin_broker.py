@@ -120,6 +120,7 @@ class CapabilityBroker(
         network_client: Any | None = None,
         input_files: tuple[str, ...] = (),
         temp_root: Path | None = None,
+        exact_project_inputs: bool = False,
         artifact_root: Path | None = None,
         maximum_artifact_bytes: int = 256 * 1024 * 1024,
         secrets_allowlist: tuple[str, ...] = (),
@@ -151,6 +152,7 @@ class CapabilityBroker(
         self._dataset = dataset_reader
         self._network = network_client
         self._input_files = tuple(input_files)
+        self._exact_project_inputs = exact_project_inputs
         self._temp_root = Path(temp_root) if temp_root else Path(tempfile.gettempdir())
         self._temp_dir: Path | None = None
         self._artifact_root = Path(artifact_root) if artifact_root else self._temp_root
