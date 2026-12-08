@@ -80,6 +80,18 @@ class RunsMixin:
                     (run_id, current, target, "finish", json_text(summary), utcnow()),
                 )
 
+    def save_page_markdown_receipt(self, run_id: str, receipt: dict[str, Any]) -> None:
+        """Update only the opted-in handoff; do not re-finish or reclassify the run."""
+        with self._lock, self.conn:
+            cursor = self.conn.execute(
+                "UPDATE runs SET summary_json=json_set(summary_json,'$.page_markdown',json(?)) "
+                "WHERE run_id=? AND status IN ('succeeded','partial_success') AND "
+                "json_extract(summary_json,'$.page_markdown.status') IN ('pending','failed')",
+                (json_text(receipt), run_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("此运行没有待完成或失败的正文交付")
+
     def transition_run(
         self,
         run_id: str,

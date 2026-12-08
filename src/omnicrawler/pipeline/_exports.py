@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core.export_policy import optional_exporters
+from ..core.run_state import SUCCESS_RUN_STATES
 from ..core.utils import atomic_write
 from ..plugins.plugin_runtime import run_exporter
 from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy, delivery_privacy_session
@@ -259,8 +260,20 @@ class _PipelineExports(_PipelineBase):
             summary["notifications"]["removals"] = removals
         summary["egress_audit"] = self.egress.audit_status()
         self._emit("after_run", run_id=run_id, summary=summary)
+        requested = self.config.section("outputs").get("page_markdown") is True and status in SUCCESS_RUN_STATES
+        if requested:
+            summary["page_markdown"] = {"status": "pending"}
         self._write_pipeline_summary(summary)
         self.state.finish_run(run_id, status, summary)
+        if requested:
+            # Archive delivery requires a committed terminal snapshot. Never let an
+            # optional output error invalidate the already-committed primary run.
+            from ..services.page_markdown_stage import try_automatic_delivery
+            summary["page_markdown"] = try_automatic_delivery(self.config, self.state, run_id)
+            try:
+                self._write_pipeline_summary(summary)
+            except OSError:
+                summary["page_markdown_summary_warning"] = "未能更新摘要文件；请查看运行的数据库回执。"
         if callback:
             callback("completed", summary)
         return summary

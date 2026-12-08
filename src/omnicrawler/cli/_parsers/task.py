@@ -56,6 +56,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     page_md.add_argument("--run-id", required=True, help="已结束的运行 ID")
     page_md.add_argument("--record-id", help="只导出此记录所属的来源页面；默认按页面去重")
     page_md.add_argument("--output", "-o", required=True, help="新的 .md 文件；不覆盖已有文件")
+    page_md.add_argument("--retry-auto", action="store_true",
+                         help="只重试本次运行待完成或失败的整页自动交付，并更新其回执；不重跑采集")
     view_save = commands.add_parser("view-save", help="保存可复用的字段与质量过滤条件")
     view_save.add_argument("definition", help="JSON 视图定义文件")
     view_save.add_argument("--view-dir", required=True, help="保存命名视图的目录")

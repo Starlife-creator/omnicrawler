@@ -20,6 +20,12 @@ _HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hi
 _CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
 
 
+class PageMarkdownError(ValueError):
+    """A safe, actionable reason for an optional page delivery (never raw input/paths)."""
+
+    retryable = False
+
+
 def _safe_href(href: str, base: str) -> str:
     if not href or len(href) > 4096 or any(char.isspace() or ord(char) < 32 for char in href):
         return ""
@@ -61,16 +67,16 @@ def render_page(
 ) -> tuple[str, str]:
     """Return (safe Markdown, selection reason). No scripts, downloads or outbound resources."""
     if BeautifulSoup is None:
-        raise ValueError("正文 Markdown 需要安装现有的 OmniCrawler html 扩展（beautifulsoup4）")
+        raise PageMarkdownError("正文 Markdown 需要安装现有的 OmniCrawler html 扩展（beautifulsoup4）")
     from bs4 import NavigableString
 
     # Bound construction as well as the converted document: a small byte string can contain many tags.
     if html.count("<") > 2 * _MAX_DOM_NODES:
-        raise ValueError("HTML 标记过多，超过正文 Markdown 限额")
+        raise PageMarkdownError("HTML 标记过多，超过正文 Markdown 限额")
     document = parse_html(html)  # exclusive tree: cleanup must not mutate the Pipeline DOM cache
     nodes = document.find_all(True, limit=_MAX_DOM_NODES + 1)
     if len(nodes) > _MAX_DOM_NODES:
-        raise ValueError("HTML 节点数超过正文 Markdown 限额")
+        raise PageMarkdownError("HTML 节点数超过正文 Markdown 限额")
     for node in nodes:
         if not node.name:  # a previously pruned parent already removed this node
             continue
@@ -105,12 +111,12 @@ def render_page(
     joined = selected.get_text()
     if sanitize(joined) != joined:
         # A value may span inline nodes and escape the first pass. Never silently expose it.
-        raise ValueError("正文跨标签仍含需脱敏的文本，请选择字段交付")
+        raise PageMarkdownError("正文跨标签仍含需脱敏的文本，请选择字段交付")
 
     parser = _ReducerParser(delivery=True)
     parser.feed(str(selected))
     parser.close()
     result = parser.text()
     if len(result) > _MAX_PAGE_CHARS:
-        raise ValueError("单页 Markdown 超过输出限额；没有截断交付")
+        raise PageMarkdownError("单页 Markdown 超过输出限额；没有截断交付")
     return result, reason

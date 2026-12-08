@@ -552,7 +552,8 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         },
         "http": set(DEFAULTS["http"]) | {"retry_max"},
         "incremental": set(DEFAULTS["incremental"]) | {"since_date"},
-        "outputs": set(DEFAULTS["outputs"]) | {"exporter_options"},
+        # Keep the absent opt-in out of legacy plan/delivery fingerprints.
+        "outputs": set(DEFAULTS["outputs"]) | {"exporter_options", "page_markdown"},
         "plugins": set(DEFAULTS["plugins"]) | {
             # ★ 2026-12-03：**多索引配置**。`AppConfig.plugin_catalogs`（同文件）专门读它，
             #   `docs/CONFIG_REFERENCE.md` 的 plugins 示例里也写着它 —— 但白名单漏了，
@@ -925,6 +926,13 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     if ai_mode != "disabled" and not ai.get("default_provider") and not ai.get("routing"):
         warnings.append("AI已启用，但尚未为任何能力选择provider；系统将使用确定性回退")
     outputs = config.section("outputs")
+    if not isinstance(outputs.get("page_markdown", False), bool):
+        errors.append("outputs.page_markdown 必须为布尔值")
+    elif outputs.get("page_markdown") is True:
+        if config.source_kind in {"redis", "scrapy"}:
+            errors.append("当前数据源不使用本机归档管线，不支持 outputs.page_markdown")
+        if not config.section("incremental").get("archive_raw", True):
+            warnings.append("outputs.page_markdown 需要本次运行的原始 HTML 归档，不会自动开启或补抓")
     hook_options = config.section("plugins").get("hook_options", {})
     if not isinstance(hook_options, dict) or any(not isinstance(item, dict) for item in hook_options.values()):
         errors.append("plugins.hook_options 须按插件 ID 配置选项对象")
@@ -945,7 +953,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     # E15：至少启用一种导出格式，否则 run 结束只产出辅助文件——以 warning 提示，
     # 不阻止加载（分析类任务可能有意只留 state.sqlite3）
     enabled_formats = [key for key in ("jsonl", "csv", "xlsx") if bool(outputs.get(key, False))]
-    if not enabled_formats and not outputs.get("plugin_exporters"):
+    if not enabled_formats and not outputs.get("plugin_exporters") and outputs.get("page_markdown") is not True:
         warnings.append("outputs未启用任何导出格式（jsonl/csv/xlsx）或 plugin_exporters，运行只会产出辅助/状态文件")
     from .workspace_paths import declared_paths
     try:
