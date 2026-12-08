@@ -125,7 +125,7 @@ def context_key_for_request(config: AppConfig, request: CrawlRequest) -> str:
     """
     session = config.section("session")
     account = str(request.meta.get("account") or session.get("name", "default"))
-    proxy = str(request.meta.get("proxy") or config.section("http").get("proxy", ""))
+    proxy = str(request.meta.get("proxy") or config.section("http").get("proxy") or "")
     return context_key(account=account, proxy=proxy)
 
 
