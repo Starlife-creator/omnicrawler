@@ -137,14 +137,13 @@ class _PipelineRun(_PipelineBase):
             # ★ 2026-12-04：`link-header` 与游标一样是「派生请求」——下一页由上一页
             #   的响应决定，不是预先生成的种子。若不在这里重置，**第二轮起上一轮的
             #   第 2..N 页会被当成"已抓过"**，新一轮只更新第一页，而运行照样"成功"。
-            reset_api_pagination = (
-                isinstance(source_pagination, dict)
-                and (
+            reset_api_pagination = not resume and (
+                self.config.source_kind == "site_oai_pmh"
+                or (isinstance(source_pagination, dict) and (
                     bool(source_pagination.get("next_path"))
                     or str(source_pagination.get("type") or "").strip().lower()
                     in {"link-header", "link", "link_header"}
-                )
-                and not resume
+                ))
             )
             self.state.prepare_cycle(
                 reset_all=reset_all,

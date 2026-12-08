@@ -35,7 +35,7 @@ GENERIC_SOURCE_KINDS: tuple[str, ...] = (
 
 #: 内置站点适配器的 kind（由 `site_adapters` 注册专用类；重名冲突）。
 SITE_ADAPTER_KINDS: tuple[str, ...] = (
-    "site_wordpress", "site_drupal", "site_mediawiki", "site_discourse",
+    "site_wordpress", "site_drupal", "site_mediawiki", "site_discourse", "site_oai_pmh",
 )
 
 #: 校验用的**全量白名单**（GUI 白名单与内核注册共用这一份）。

@@ -775,6 +775,17 @@ def json_field_values(item: Any, name: Any, rule: Any) -> tuple[str, list[Any]]:
     return selected, values
 
 
+def _columnar_json_items(items: list[Any]) -> list[dict[str, Any]]:
+    if len(items) != 1 or not isinstance(items[0], dict) or not items[0]:
+        raise ValueError("列式 JSON 的 item_path 必须指向一个包含数组列的对象")
+    columns = items[0]
+    if any(not isinstance(values, list) for values in columns.values()):
+        raise ValueError("列式 JSON 的每列必须是数组")
+    if len({len(values) for values in columns.values()}) != 1:
+        raise ValueError("列式 JSON 的数组长度不一致")
+    return [dict(zip(columns, row, strict=True)) for row in zip(*columns.values(), strict=True)]
+
+
 class JSONProcessor:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
@@ -786,6 +797,11 @@ class JSONProcessor:
             raise ValueError(f"响应体不是合法 JSON，无法按 JSON 模式提取（{result.final_url}）")
         extract = self.config.section("extract")
         items = json_path(payload, str(extract.get("item_path", "$")))
+        columnar = extract.get("json_columnar", False)
+        if not isinstance(columnar, bool):
+            raise ValueError("extract.json_columnar 须为布尔值")
+        if columnar:
+            items = _columnar_json_items(items)
         fields = extract.get("fields", {})
         records: list[ExtractedRecord] = []
         for index, item in enumerate(items, 1):
@@ -1311,7 +1327,10 @@ def choose_processor(result: FetchResult) -> str:
 
 
 def register(registry) -> None:
+    from .oai_pmh import OaiPmhProcessor
+
     registry.register_processor("html", HTMLProcessor)
     registry.register_processor("json", JSONProcessor)
+    registry.register_processor("oai-pmh", OaiPmhProcessor)
     registry.register_processor("text", TextProcessor)
     registry.register_processor("table", TableProcessor)

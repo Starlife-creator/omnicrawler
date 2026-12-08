@@ -148,6 +148,13 @@ auth:
 
 ## extract
 
+`extract.json_columnar: true` 可在 JSON 模式中将平行数组转成记录。让 `item_path` 指向数组列所在的对象，
+字段路径相对于一行，例如 `accessionNumber`。空数组得到零条记录，各列长度不一致时报告结构错误。
+
+`source.kind: site_oai_pmh` 配合 `extract.mode: oai-pmh` 处理 arXiv OAI-PMH。
+`source.params` 设置首轮的 `verb: ListRecords` 和日期窗口，续页只发送 `verb` 与服务器返回的
+`resumptionToken`。分页应用任务的页数和深度限制。
+
 - `mode`：`auto/html/json/table/text` 或 processor 插件名。
 - `parser/extractor`：独立 parser/extractor 插件；不可同时指定。
 - `parser_options/extractor_options`：插件选项。

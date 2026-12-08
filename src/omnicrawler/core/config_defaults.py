@@ -12,7 +12,7 @@ SOURCE_KINDS = {
     "static_html", "crawl", "focused", "incremental", "url_list", "rest",
     "graphql", "form", "sitemap", "feed", "browser", "file", "media",
     "websocket", "sse", "long_poll", "redis", "scrapy",
-    "site_wordpress", "site_drupal", "site_mediawiki", "site_discourse",
+    "site_wordpress", "site_drupal", "site_mediawiki", "site_discourse", "site_oai_pmh",
 }
 
 # AI defaults merged from former standalone AI_CONFIG_DEFAULTS
@@ -265,6 +265,7 @@ DEFAULTS: dict[str, Any] = {
     "auth": {"provider": "", "options": {}},
     "extract": {
         "mode": "auto", "parser": "", "extractor": "", "item_selector": "", "fields": {},
+        "json_columnar": False,
         "quality_threshold": 0.8, "review_low_confidence": True, "review_policy": "recall",
         # table 模式的表格 CSS 选择器（extraction/extractors.TableProcessor）。
         # 随包示例 examples/configs/table.yaml 就写着它，却此前不在 schema ⇒ 报未知字段。

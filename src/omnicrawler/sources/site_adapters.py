@@ -7,6 +7,7 @@ from typing import Any
 from ..core.models import CrawlRequest, FetchResult
 from ..core.utils import canonicalize_url
 from ..extraction.extractors import decode_body, json_path
+from ..extraction.oai_pmh import list_records, resumption_token
 from ..plugins.plugins import PluginMetadata
 from .sources import GenericSource, _replace_query
 
@@ -37,7 +38,7 @@ class DynamicApiSource(GenericSource):
         seen = [*result.request.meta.get("_cms_pagination_seen", []),
                 result.request.url, result.final_url]
         if url in seen:
-            raise ValueError("CMS pagination repeated a continuation URL; collection is incomplete")
+            raise ValueError("API pagination repeated a continuation URL; collection is incomplete")
         request = result.request
         return [CrawlRequest(
             url, method=request.method, headers=dict(request.headers), body=request.body,
@@ -108,6 +109,17 @@ class DiscourseSource(DynamicApiSource):
         return self._next_request(result, url) if url else []
 
 
+class OaiPmhSource(DynamicApiSource):
+    def discover(self, result: FetchResult) -> list[CrawlRequest]:
+        token = resumption_token(list_records(result.body))
+        if not token.strip():
+            return []
+        url = urllib.parse.urlsplit(result.final_url)
+        query = urllib.parse.urlencode({"verb": "ListRecords", "resumptionToken": token})
+        return self._next_request(result, url._replace(query=query, fragment="").geturl(),
+                                  _api_pagination_generated=True)
+
+
 def register(registry) -> None:
     from .sources import SITE_ADAPTER_KINDS
 
@@ -116,13 +128,14 @@ def register(registry) -> None:
         "site_drupal": DrupalJsonApiSource,
         "site_mediawiki": MediaWikiSource,
         "site_discourse": DiscourseSource,
+        "site_oai_pmh": OaiPmhSource,
     }
     for name in SITE_ADAPTER_KINDS:
         registry.register_source(name, adapters[name])
     registry.plugins.append(PluginMetadata(
         name="builtin-site-adapters",
         version="1.0.0",
-        description="Official-API adapters for WordPress, Drupal, MediaWiki and Discourse",
+        description="Official-API adapters for WordPress, Drupal, MediaWiki, Discourse and OAI-PMH",
         plugin_types=("source",),
         capabilities=("server-driven-pagination", "continuation-token", "cms-detection"),
         domains=("*",),
