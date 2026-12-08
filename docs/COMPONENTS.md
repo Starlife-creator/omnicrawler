@@ -182,3 +182,18 @@ Schema v2 落地后由 `platform_matrix` 取代，过渡字段一并删除。
 开发目录 `market-plugin-and-template-development/comprehensive-20261004/plugins/ocr-tesseract-runtime` 保存入口源码、离线模型和原生 DLL；开发包使用临时测试签名，公钥与证据保存在独立验收目录，不进入正式市场信任根。真实扫描/低质扫描经组件完成 ingest→parse→ocr→extract→export，输入摘要核对，篡改安装入口后在执行前拒绝。
 
 试点压缩包 45,891,005 字节，安装文件合计 97,223,061 字节。相同渲染 PNG、各一次新进程的总进程树 RSS 测量：直接路径约 202.82 MiB，组件约 205.95 MiB；没有证据表明总体 OCR 更省内存。此结果证明组件交付协议可执行，不证明 Standard/Full 应用已减重。完整原生 DLL 再分发归属、干净机器断网及发布冻结矩阵完成前保持开发试点。详细证据见 [全面优化记录](COMPREHENSIVE_OPTIMIZATION_2026-10-04.md)。
+
+### 让已安装的正文组件真正参与一次任务
+
+这是一个**显式**选择，不会因为安装组件就修改旧项目结果。在该任务项目的市场中安装宿主当前签名目录列出的 `extract-article`，对已取得的 HTML 设置：
+
+```yaml
+extract:
+  extractor: component-article
+```
+
+它使用市场包内的 trafilatura，而不是宿主 Python 里某个碰巧可导入的库。不要同时指定 parser、字段或列表选择器；如果已有逐字段选择规则，请继续使用原提取器。每个实际识别的页面输出一条 `article` 主记录，正文在 `data.text`，`evidence.article_extraction` 记录具体组件版本、配方摘要、输入摘要和 `extract.article/v1`。它不会自动转为 Markdown。
+
+输入最多 2 MiB，结果最多 1 MiB；非 HTML、无正文、配方不支持当前平台、组件缺失或原始 wheel 校验失败会给出提取错误，不把探针或空串当作成功。该链路不会为文章、模型或组件重新联网。它以**本项目**的市场安装回执与应用签名目录为准，再从随安装保留的原始 wheel 核验并私有装配；旧安装没有原始 wheel 时，按市场界面先卸载旧组件，再在同一项目重新安装。手工解压的文件或独立运行 `components run` 成功均不能替代该证明。
+
+适用于选择正文质量优先的页面；启用后每次真正提取都要复核并装配本地 wheel，有额外的磁盘和冷启动成本。短文、列表、侧栏和多语言页面仍须用输出验收，不保证每个站点都能自动识别。

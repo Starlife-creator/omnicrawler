@@ -196,6 +196,13 @@ def main() -> int:
 
     _trace(f"dispatch engine={engine} module={module_name}")
     adapter = _ADAPTERS.get(engine)
+    if os.environ.get("OMNICRAWL_COMPONENT_OPERATION") == "extract.article/v1":
+        from .article_operation import extract_local_article
+
+        if (engine, module_name) != ("generic", "trafilatura"):
+            print(json.dumps({"ok": False, "error": "正文组件操作与模块不匹配"}))
+            return 2
+        adapter = extract_local_article
     if adapter is None:
         print(
             json.dumps(
