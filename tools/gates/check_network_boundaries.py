@@ -14,9 +14,11 @@ APPROVED_DIRECT_CALLS = {
         "context manager, same precedent as streams.py/change_detector.py."
     ),
     "fetching/http_client.py": (
-        "build_safe_opener is the single authorized safe-opener builder; its "
-        "build_opener/ProxyHandler construction happens inside the EgressBroker-"
-        "wired path (P0 fail-closed batch, 优化方案 §14.2)."
+        "The shared DNS-pinned opener is wired to the EgressBroker boundary."
+    ),
+    "services/release_download.py": (
+        "The signed application release channel uses the OS HTTPS transport. "
+        "EgressBroker authorizes the exact release origins and every redirect."
     ),
 }
 

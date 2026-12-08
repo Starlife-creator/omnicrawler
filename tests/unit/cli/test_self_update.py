@@ -12,8 +12,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import ssl
 import sys
+import urllib.request
 import zipfile
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -24,7 +27,11 @@ from omnicrawler import __version__
 from omnicrawler.cli._handlers import _registry
 from omnicrawler.cli._main import build_parser
 from omnicrawler.commands import self_update as cmd_self_update
+from omnicrawler.core.config import AppConfig
+from omnicrawler.core.errors import PolicyBlockedError
 from omnicrawler.core.safe_action import ConfirmationRequiredError
+from omnicrawler.security.egress import EgressBroker
+from omnicrawler.security.policy import NetworkTargetPolicy
 from omnicrawler.services import update_feed as uf
 from omnicrawler.services import updater as up
 
@@ -218,6 +225,84 @@ def test_application_update_uses_bundled_key_and_defaults(tmp_path: Path, monkey
     else:
         assert code == cmd_self_update.EXIT_FAILED
         assert "验签失败" in result["detail"]
+
+
+def test_official_release_check_and_download_follow_system_network(tmp_path, monkeypatch):
+    config = AppConfig(tmp_path, tmp_path, {}, tmp_path)
+    proxy = "http://127.0.0.1:7896"
+    payload = b"verified payload"
+    names = []
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": proxy})
+    monkeypatch.setattr(NetworkTargetPolicy, "addresses", lambda *_: pytest.fail("preflight DNS lookup"))
+
+    def open_https(opener, request, *, timeout):
+        assert request.full_url.startswith(uf.DEFAULT_FEED_URL + "/")
+        assert timeout > 0
+        assert next(h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)).proxies["https"] == proxy
+        context = next(h for h in opener.handlers if isinstance(h, urllib.request.HTTPSHandler))._context
+        assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+        names.append(request.full_url.rsplit("/", 1)[-1])
+        return BytesIO(payload)
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", open_https)
+    name = "update-windows-standard.json"
+    assert cmd_self_update._fetch(uf.DEFAULT_FEED_URL, name, config) == payload
+    archive = tmp_path / "release.zip"
+    cmd_self_update._download_asset(
+        uf.DEFAULT_FEED_URL, archive.name, config, archive,
+        sha256=hashlib.sha256(payload).hexdigest(), size=len(payload),
+    )
+    assert archive.read_bytes() == payload
+    assert names == [name, archive.name]
+
+
+def test_official_release_redirect_checks_every_destination(tmp_path, monkeypatch):
+    config = AppConfig(tmp_path, tmp_path, {}, tmp_path)
+
+    def check_redirects(opener, request, *, timeout):
+        redirect = next(h for h in opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
+        request.add_header("Proxy-Authorization", "Basic example")
+        targets = (
+            "https://github.com/Starlife-creator/omnicrawler/releases/download/v1.3.2/update.json",
+            "https://release-assets.githubusercontent.com/asset?signature=example",
+        )
+        for target in targets:
+            redirected = redirect.redirect_request(request, None, 302, "", {}, target)
+            assert redirected.full_url == target
+            assert not redirected.has_header("Proxy-authorization")
+        for target in (
+            "http://release-assets.githubusercontent.com/asset",
+            "https://release-assets.githubusercontent.com:444/asset",
+            "https://github.com/another-owner/omnicrawler/releases/download/v1.3.2/update.json",
+            "https://github.com/Starlife-creator/omnicrawler/releases/download/v1.3.2/%2e%2e",
+            "https://release-assets.githubusercontent.com.evil.test/asset",
+            "https://127.0.0.1/asset",
+        ):
+            with pytest.raises(PolicyBlockedError):
+                redirect.redirect_request(request, None, 302, "", {}, target)
+        return BytesIO(b"manifest")
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", check_redirects)
+    assert cmd_self_update._fetch(uf.DEFAULT_FEED_URL, "update.json", config) == b"manifest"
+
+
+def test_custom_mirror_keeps_private_dns_guard(tmp_path, monkeypatch):
+    config = AppConfig(tmp_path, tmp_path, {}, tmp_path)
+    monkeypatch.setattr(NetworkTargetPolicy, "addresses", lambda *_: ("198.18.0.106",))
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda *_a, **_kw: pytest.fail("network opened"))
+    with pytest.raises(PolicyBlockedError, match="198.18.0.106"):
+        cmd_self_update._fetch("https://mirror.example.org/updates", "update.json", config)
+
+
+def test_official_release_respects_global_disconnect(tmp_path, monkeypatch):
+    config = AppConfig(tmp_path, tmp_path, {}, tmp_path)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda *_a, **_kw: pytest.fail("network opened"))
+    EgressBroker.emergency_disconnect_all()
+    try:
+        with pytest.raises(PolicyBlockedError):
+            cmd_self_update._fetch(uf.DEFAULT_FEED_URL, "update.json", config)
+    finally:
+        EgressBroker.restore_global_network()
 
 
 def test_check_reports_failure_when_feed_is_tampered(tmp_path: Path) -> None:

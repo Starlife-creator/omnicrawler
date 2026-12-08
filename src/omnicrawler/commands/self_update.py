@@ -5,10 +5,9 @@
 * **应用内更新默认使用官方源和随包公钥**；显式 CLI 配置仍可用于独立部署。
   缺少可信公钥 ⇒ 明确报"已禁用"（fail-closed），
   不降级为"不校验"、不提供跳过开关。
-* **取回复用市场同一条受控出站读**（``market_client.fetch_resource``：egress 未注入即拒网、
-  认 ``http.proxy``、DNS 逐地址尝试可回退 IPv4、重定向仍过策略与审计）。
-  更新源按"**相对基址的资源**"组织（``update.json`` + 资产文件名），与 ``catalog.json``
-  同模型 ⇒ 不再长出第二套代理/DNS/重定向处理（第二真源）。
+* **取回经受控出站读**。内置 GitHub 发布源使用系统网络并核对每次 HTTPS 跳转；
+  自定义源复用市场的出站策略、DNS 校验和审计。
+  更新清单和资产均按更新源的基址取回。
 * ``apply`` 会**覆盖应用文件**（受保护的工作区路径由 ``UpgradeManager`` 挡住）⇒ 属破坏性动作，
   必须显式 ``--yes/--apply``（判据沿用 ``core.safe_action``）；``--dry-run`` 只输出计划。
 """
@@ -19,9 +18,10 @@ import hashlib
 import math
 import zipfile
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory, mkdtemp
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 
 from .._version import __version__
@@ -31,7 +31,8 @@ from ..core.file_lock import file_lock
 from ..core.runtime_paths import application_dir, install_root, portable_data_root
 from ..core.utils import atomic_write_text, deep_merge, user_agent
 from ..core.versions import is_newer, version_key
-from ..plugins.market_client import fetch_resource, open_resource
+from ..plugins.market_client import open_resource
+from ..services.release_download import is_official_release_base, open_official_release
 from ..services.update_feed import (
     DEFAULT_EDITION,
     DEFAULT_FEED_URL,
@@ -224,25 +225,26 @@ def _require_matching_target(feed: Any, platform: str, edition: str) -> None:
     _require_matching_edition(feed, edition)
 
 
-def _fetch(base: str, relative: str, config: AppConfig) -> bytes:
-    """受控取回：远程基址必须给出 EgressBroker，本地目录不需要（也不出网）。"""
-    egress = None
-    if _is_remote(base):
-        from ..security.egress import EgressBroker
+def _open_update_resource(base: str, relative: str, config: AppConfig) -> AbstractContextManager[BinaryIO]:
+    if is_official_release_base(base):
+        return open_official_release(base, relative, config)
 
-        egress = EgressBroker(config)
-    return fetch_resource(base, relative, egress=egress)
+    from ..security.egress import EgressBroker
+
+    return open_resource(base, relative, egress=EgressBroker(config) if _is_remote(base) else None)
+
+
+def _fetch(base: str, relative: str, config: AppConfig) -> bytes:
+    with _open_update_resource(base, relative, config) as source:
+        return source.read()
 
 
 def _download_asset(
     base: str, name: str, config: AppConfig, destination: Path, *, sha256: str, size: int,
 ) -> None:
-    from ..security.egress import EgressBroker
-
     digest = hashlib.sha256()
     received = 0
-    egress = EgressBroker(config) if _is_remote(base) else None
-    with open_resource(base, name, egress=egress) as source, destination.open("xb") as output:
+    with _open_update_resource(base, name, config) as source, destination.open("xb") as output:
         while chunk := source.read(1024 * 1024):
             received += len(chunk)
             if size and received > size:
