@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
 
+from ..core.utils import canonicalize_url
+
 BeautifulSoup: Any
 Tag: Any
 try:
@@ -26,7 +28,7 @@ class MiniNode:
     attrs: dict[str, str] = field(default_factory=dict)
     parent: MiniNode | None = None
     children: list[MiniNode] = field(default_factory=list)
-    parts: list[str] = field(default_factory=list)
+    contents: list[str | MiniNode] = field(default_factory=list)
 
     def iter_descendants(self) -> Iterable[MiniNode]:
         for child in self.children:
@@ -34,11 +36,13 @@ class MiniNode:
             yield from child.iter_descendants()
 
     def get_text(self, separator: str = " ", strip: bool = True) -> str:
-        values = list(self.parts)
-        for child in self.children:
-            values.append(child.get_text(separator, strip))
+        values = (
+            item if isinstance(item, str) else item.get_text(separator, strip)
+            for item in self.contents
+        )
+        if strip:
+            values = (value.strip() for value in values)
         text = separator.join(item for item in values if item)
-        text = html.unescape(text)
         return re.sub(r"\s+", " ", text).strip() if strip else text
 
 
@@ -53,6 +57,7 @@ class _MiniParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         node = MiniNode(tag.lower(), {k.lower(): v or "" for k, v in attrs}, self.current)
         self.current.children.append(node)
+        self.current.contents.append(node)
         if tag.lower() not in self.VOID:
             self.current = node
 
@@ -70,9 +75,7 @@ class _MiniParser(HTMLParser):
             node = node.parent or self.root
 
     def handle_data(self, data: str) -> None:
-        cleaned = data.strip()
-        if cleaned:
-            self.current.parts.append(cleaned)
+        self.current.contents.append(data)
 
 
 def _match_simple(node: MiniNode, token: str) -> bool:
@@ -257,23 +260,32 @@ def node_markup(node: Any) -> str:
     """Serialize either the optional BeautifulSoup tree or the built-in mini tree."""
 
     if isinstance(node, MiniNode):
-        children = "".join(node_markup(child) for child in node.children)
-        parts = "".join(html.escape(value) for value in node.parts)
+        contents = "".join(html.escape(value, quote=False) if isinstance(value, str) else node_markup(value)
+                           for value in node.contents)
         if node.tag == "document":
-            return parts + children
+            return contents
         attributes = "".join(
             f' {html.escape(str(key))}="{html.escape(str(value), quote=True)}"'
             for key, value in node.attrs.items()
         )
         if node.tag in _MiniParser.VOID:
             return f"<{node.tag}{attributes}>"
-        return f"<{node.tag}{attributes}>{parts}{children}</{node.tag}>"
+        return f"<{node.tag}{attributes}>{contents}</{node.tag}>"
     return str(node)
+
+
+def document_base_url(document: Any, fetched_url: str) -> str:
+    """Use the first HTML base for resolving URLs, not as a new source or permission."""
+    bases = select_nodes(document, "base[href]")
+    if not bases:
+        return fetched_url
+    href = node_attr(bases[0], "href")
+    return (canonicalize_url(fetched_url, href) if href else None) or fetched_url
 
 
 def discover_links(document: Any) -> list[tuple[str, str, str]]:
     found: list[tuple[str, str, str]] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for selector, attribute, kind in (
         ("a[href]", "href", "link"), ("iframe[src]", "src", "link"),
         ("img[src]", "src", "media"), ("source[src]", "src", "media"),
@@ -286,7 +298,8 @@ def discover_links(document: Any) -> list[tuple[str, str, str]]:
             # S2.5.34：伪协议链接（javascript:/mailto:/tel:/void(0)）直接过滤
             if _is_pseudo_protocol(value):
                 continue
-            key = value.casefold()
+            # Only the authority is case insensitive, not the path or query.
+            key = (kind, value.strip())
             if key in seen:
                 continue  # 链接去重
             seen.add(key)

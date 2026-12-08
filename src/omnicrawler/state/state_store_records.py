@@ -21,6 +21,8 @@ from ..quality.business_events import mapped_events
 from ..quality.semantic_changes import (
     compare_record_data,
     entity_checkpoint_key,
+    legacy_identity_lookups,
+    legacy_key_digest,
     record_identity,
     same_record_data,
     semantic_hash,
@@ -241,6 +243,36 @@ class RecordsMixin:
         scope = (self.checkpoint(run_id, "setup", "setup") or {}).get("payload", {}).get("comparison_scope", "")
         return str(task_key), str(scope)
 
+    def _historical_business_aliases(
+        self, task_key: str, scope: str, fields: tuple[str, ...],
+    ) -> dict[tuple[str, str], set[str]]:
+        # Only uncommon structured/very wide keys need a scan. Scalar keys use indexed lookups.
+        # Cache only mismatched aliases, not whole record payloads. No durable history is rewritten.
+        if not hasattr(self, "_business_alias_cache"):
+            self._business_alias_cache: dict[tuple[str, str, tuple[str, ...]], dict[tuple[str, str], set[str]]] = {}
+        key = (task_key, scope, fields)
+        if key not in self._business_alias_cache:
+            sql = ("SELECT record_type, identity, data_json FROM entity_observations "
+                   "WHERE task_key=? AND comparison_scope=? GROUP BY record_type, identity")
+            sources = [self.conn.execute(sql, (task_key, scope))]
+            if task_key.startswith("legacy:") and not scope:
+                sources.append(self.conn.execute(
+                    "SELECT v.record_type, v.identity, v.data_json FROM record_versions v "
+                    "JOIN runs r ON r.run_id=v.run_id WHERE r.project_name=? GROUP BY v.record_type, v.identity",
+                    (task_key.removeprefix("legacy:"),),
+                ))
+            aliases: dict[tuple[str, str], set[str]] = {}
+            for source in sources:
+                for row in source:
+                    data = json.loads(row["data_json"])
+                    if not isinstance(data, dict) or any(data.get(field) in (None, "", []) for field in fields):
+                        continue
+                    current = record_identity(data, identity_fields=fields)
+                    if current != row["identity"] and row["identity"] == legacy_key_digest(data, fields):
+                        aliases.setdefault((row["record_type"], current), set()).add(row["identity"])
+            self._business_alias_cache[key] = aliases
+        return self._business_alias_cache[key]
+
     def _preload_versions(
         self,
         run_id: str,
@@ -255,10 +287,19 @@ class RecordsMixin:
         self._require_run_id(run_id)
         if not records:
             return {}
+        task_key, scope = self._observation_context(run_id)
         keys: list[tuple[str, str, str]] = []
+        aliases: dict[tuple[str, str, str], set[str]] = {}
         for record in records:
             identity = record_identity(record.data, record.source_url, identity_fields=identity_fields)
-            keys.append((record.source_url, record.record_type, identity))
+            row_key = (record.source_url, record.record_type, identity)
+            keys.append(row_key)
+            if identity_fields and row_key not in aliases:
+                forms = legacy_identity_lookups(record.data, identity_fields)
+                if forms is None:
+                    forms = self._historical_business_aliases(task_key, scope, identity_fields).get(
+                        (record.record_type, identity), set())
+                aliases[row_key] = forms | {identity}
         seen: set[tuple[str, str, str]] = set()
         unique_keys: list[tuple[str, str, str]] = []
         for k in keys:
@@ -270,20 +311,20 @@ class RecordsMixin:
             return result
         # Batch query via temporary table + LEFT JOIN (single round-trip)
         self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS _rv_lookup("
-                          "source_url TEXT, record_type TEXT, identity TEXT, tombstone_key TEXT)")
+                          "source_url TEXT, record_type TEXT, identity TEXT, lookup_identity TEXT, tombstone_key TEXT)")
         self.conn.execute("DELETE FROM _rv_lookup")
         self.conn.executemany(
-            "INSERT INTO _rv_lookup VALUES(?,?,?,?)",
-            [(*key, entity_checkpoint_key(key[1], key[2])) for key in unique_keys],
+            "INSERT INTO _rv_lookup VALUES(?,?,?,?,?)",
+            [(*key, lookup, entity_checkpoint_key(key[1], lookup)) for key in unique_keys
+             for lookup in aliases.get(key, {key[2]})],
         )
-        task_key, scope = self._observation_context(run_id)
         rows = self.conn.execute(
             """
             SELECT l.source_url, l.record_type, l.identity, r.data_json, u.rowid AS cycle
             FROM _rv_lookup l
             JOIN entity_observations r
                 ON (r.source_url = l.source_url OR ?)
-               AND r.record_type = l.record_type AND r.identity = l.identity
+               AND r.record_type = l.record_type AND r.identity = l.lookup_identity
                AND r.run_id <> ? AND r.task_key = ? AND r.comparison_scope = ?
             JOIN runs u ON u.run_id=r.run_id
             UNION ALL
@@ -303,7 +344,7 @@ class RecordsMixin:
             legacy = self.conn.execute(
                 "SELECT l.source_url, l.record_type, l.identity, v.data_json "
                 "FROM _rv_lookup l JOIN record_versions v ON v.source_url=l.source_url "
-                "AND v.record_type=l.record_type AND v.identity=l.identity "
+                "AND v.record_type=l.record_type AND v.identity=l.lookup_identity "
                 "JOIN runs u ON u.run_id=v.run_id WHERE v.run_id<>? AND u.project_name=? "
                 "ORDER BY v.last_seen_at DESC, v.id DESC",
                 (run_id, task_key.removeprefix("legacy:")),

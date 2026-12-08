@@ -643,6 +643,7 @@ def cleanup(
         "app_root": str(root),
         "install_root": str(manager.install_root),
         "pending_cleanup": pending_plan,
+        "pending_restore_receipts": manager.pending_restore_receipts(),
         "stale_version_dirs": [
             {"path": str(package.relative_to(manager.install_root)), "size": size}
             for package, size in stale_dirs
@@ -665,9 +666,16 @@ def cleanup(
     )
     if pending_result.get("remaining"):
         detail += f"；仍有 {len(pending_result['remaining'])} 个被占用、留待下次"
+    if pending_result.get("restored"):
+        detail += f"；已恢复 {len(pending_result['restored'])} 个原文件"
+    blocked = pending_result.get("pending_restore", [])
+    if blocked:
+        detail += f"；{len(blocked)} 个原文件仍待恢复，已保护旧版目录"
     return {
-        "status": "cleaned",
+        "status": "recovery_pending" if blocked else "cleaned",
         "detail": detail,
+        "restored": pending_result.get("restored", []),
+        "pending_restore": blocked,
         "pending_removed": pending_result.get("removed", 0),
         "pending_remaining": pending_result.get("remaining", []),
         "version_dirs_removed": versions_result.get("removed", []),

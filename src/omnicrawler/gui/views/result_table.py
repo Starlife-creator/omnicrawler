@@ -248,7 +248,7 @@ class CsvStreamModel(QAbstractTableModel):
                     reader = csv.reader(text)
                     count = 0
                     for row in reader:
-                        self._rows.append([str(c).strip() for c in row])
+                        self._rows.append(row)
                         count += 1
                         if count >= ROWS_PER_PAGE:
                             break
@@ -262,7 +262,7 @@ class CsvStreamModel(QAbstractTableModel):
                             break
                     count = 0
                     for row in reader:
-                        self._rows.append([str(c).strip() for c in row])
+                        self._rows.append(row)
                         count += 1
                         if count >= ROWS_PER_PAGE:
                             break

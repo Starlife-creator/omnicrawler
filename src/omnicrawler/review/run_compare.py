@@ -23,7 +23,8 @@ def compare_runs(
         raise ValueError("不能比较不同任务的运行")
     before_settings = (state.checkpoint(before_run, "setup", "setup") or {}).get("payload", {}).get("semantic_settings", {})
     after_settings = (state.checkpoint(after_run, "setup", "setup") or {}).get("payload", {}).get("semantic_settings", {})
-    before = _records(state, before_run, before_settings, _has_unobserved_responses(state, before_run))
+    before_missing = _has_unobserved_responses(state, before_run)
+    before = _records(state, before_run, before_settings, before_missing)
     after_missing = _has_unobserved_responses(state, after_run)
     after = _records(state, after_run, after_settings, after_missing)
     ignored = set(after_settings["ignored_fields"]) if "ignored_fields" in after_settings else None
@@ -31,6 +32,8 @@ def compare_runs(
     run_rows = state.rows("SELECT run_id, status, summary_json FROM runs WHERE run_id IN (?,?)", (before_run, after_run))
     statuses = {row["run_id"]: row["status"] for row in run_rows}
     reasons = _deletion_reasons(state, before_run, after_run, run_rows, provisional_collection_status, after_missing)
+    # A newly observed entity is not proof of an addition if the baseline was partial.
+    baseline_reasons = _deletion_reasons(state, before_run, before_run, run_rows, None, before_missing)
     identity_changed = before_settings.get("identity_fields", []) != after_settings.get("identity_fields", [])
     if identity_changed:
         reasons.append("identity_contract_changed")
@@ -41,12 +44,19 @@ def compare_runs(
     for key in keys:
         old = before.get(key)
         new = after.get(key)
-        source_url, record_type, identity = json.loads(key)
-        change = compare_record_data(old, new, identity=f"{record_type}|{identity}", ignored_fields=ignored)
+        _, record_type, identity = json.loads(key)
+        change = compare_record_data(old[0] if old else None, new[0] if new else None,
+                                     identity=f"{record_type}|{identity}", ignored_fields=ignored)
         if change.change_type != "unchanged":
             item = change.to_dict()
-            item["source_url"] = source_url
-            if change.change_type == "removed" and not after_complete:
+            before_urls = sorted(old[1]) if old else []
+            after_urls = sorted(new[1]) if new else []
+            item.update(source_url=(after_urls or before_urls)[0],
+                        before_source_urls=before_urls, after_source_urls=after_urls)
+            if change.change_type == "added" and baseline_reasons:
+                item["change_type"] = "first_seen"
+                item["confirmed"] = False
+            elif change.change_type == "removed" and not after_complete:
                 item["change_type"] = "possibly_removed"
                 item["confirmed"] = False
                 possible_removed += 1
@@ -58,6 +68,7 @@ def compare_runs(
         "removed": sum(item["change_type"] == "removed" for item in changes),
         "modified": sum(item["change_type"] == "modified" for item in changes),
         "possibly_removed": possible_removed,
+        "first_seen": sum(item["change_type"] == "first_seen" for item in changes),
     }
     return {
         "identity_confidence": "stable" if task_keys[before_run].startswith("id:") else "legacy_name_only",
@@ -65,9 +76,10 @@ def compare_runs(
         "after_run": after_run,
         "after_run_status": statuses.get(after_run, "unknown"),
         "deletion_confirmation_reasons": reasons,
+        "addition_baseline_reasons": baseline_reasons,
         **counts,
         "changes": changes,
-        "notification_summary": {"total": len(changes), **counts, "requires_review": bool(possible_removed) or context_changed,
+        "notification_summary": {"total": len(changes), **counts, "requires_review": bool(possible_removed or counts["first_seen"]) or context_changed,
                                  "changed_fields": sorted({field for item in changes for field in item.get("modified_fields", [])})},
     }
 
@@ -83,8 +95,8 @@ def _has_unobserved_responses(state: StateStore, run_id: str) -> bool:
 
 def _records(
     state: StateStore, run_id: str, settings: dict[str, Any], missing_observations: bool,
-) -> dict[str, dict[str, Any]]:
-    result: dict[str, dict[str, Any]] = {}
+) -> dict[str, tuple[dict[str, Any], set[str]]]:
+    result: dict[str, tuple[dict[str, Any], set[str]]] = {}
     identity_fields = tuple(settings.get("identity_fields", ()))
     ignored = set(settings["ignored_fields"]) if "ignored_fields" in settings else None
 
@@ -94,9 +106,12 @@ def _records(
         identity = record_identity(data, source, identity_fields=identity_fields)
         key = json.dumps(["" if identity_fields else source, record["record_type"], identity], ensure_ascii=False)
         previous = result.get(key)
-        if previous is not None and not same_record_data(previous, data, ignored_fields=ignored):
+        if previous is None:
+            result[key] = (data, {source})
+        elif same_record_data(previous[0], data, ignored_fields=ignored):
+            previous[1].add(source)
+        else:
             raise ValueError("同轮业务身份存在冲突值；请复核，不能静默覆盖")
-        result[key] = data
 
     # Reused pages keep their request snapshot, but do not create entity rows
     # when notifications are off. Even one changed page would otherwise mask

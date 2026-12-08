@@ -30,7 +30,14 @@ from ..core.models import CrawlRequest, FetchResult
 from ..core.pagination import body_location_payload_error
 from ..core.utils import canonicalize_url
 from ..extraction.extractors import decode_body, json_path
-from ..extraction.html_tools import canonical_link, discover_links, node_attr, parse_html_shared, select_nodes
+from ..extraction.html_tools import (
+    canonical_link,
+    discover_links,
+    document_base_url,
+    node_attr,
+    parse_html_shared,
+    select_nodes,
+)
 from ..fetching.http_client import encode_request_payload
 from ..security.robots_signals import signals_from_headers, signals_from_html
 
@@ -237,6 +244,7 @@ class GenericSource:
         if "html" in result.content_type:
             # ★ 2026-11-27：共享解析（只读契约）—— 提取阶段刚刚解析过同一份字节。
             document = parse_html_shared(decode_body(result))
+            base_url = document_base_url(document, result.final_url)
             # browser 也参与链接发现：浏览器源同样受 crawl.max_pages / max_depth /
             # same_host 约束（既有模板 authenticated/cookie-session、
             # generic/infinite-scroll 都声明了 max_depth），把它排除在外会让
@@ -277,7 +285,7 @@ class GenericSource:
                 #   改写 frontier 会破坏指纹与断点恢复（`CrawlRequest.fingerprint`
                 #   用 self.url，且 frontier 存的也是它），所以接线必须走
                 #   `mark_redirect_target_done` 那种 alias 形态，且需先有证据。
-                resolved_canonical = canonicalize_url(result.final_url, declared_canonical)
+                resolved_canonical = canonicalize_url(base_url, declared_canonical)
                 if resolved_canonical and resolved_canonical != canonicalize_url(
                     result.final_url, result.final_url
                 ):
@@ -311,12 +319,12 @@ class GenericSource:
                     if not selector and "next" not in (node_attr(node, "rel") or "").casefold().split():
                         continue
                     href = node_attr(node, "href")
-                    target = canonicalize_url(result.final_url, href) if href else None
+                    target = canonicalize_url(base_url, href) if href else None
                     if target:
                         next_urls.add(_strip_attribution(target, extra_strip) if strip_attribution else target)
             seen_targets: set[str] = set()
             for href, label, link_kind in discover_links(document):
-                url = canonicalize_url(result.final_url, href)
+                url = canonicalize_url(base_url, href)
                 if not url:
                     continue
                 if strip_attribution:
@@ -605,29 +613,50 @@ class GenericSource:
         return [child]
 
 
-#: HTTP `Link` 头里的一个关系段：`<url>; rel="next"`（RFC 8288 的常见形态）。
-#:
-#: 刻意**不用** `urllib.request.parse_header_links`：那个函数在**整头**上有
-#: 未闭合尖括号 / 多余分号时会直接抛 ValueError，而 Link 头来自**不可信响应**。
-#: 这里的判据是「能认出几段就用几段」，认不出的一律跳过 —— 与
-#: `discover_links` 对畸形 href 的态度一致：一条坏链接不该让整轮采集失败。
-_LINK_SEGMENT_RE = re.compile(r"<([^<>]*)>\s*((?:;[^,;]*)*)")
+def _link_parts(value: str, delimiter: str) -> list[str]:
+    """Split an HTTP Link field only outside URI references and quoted strings."""
+    parts: list[str] = []
+    start = 0
+    quoted = in_target = escaped = False
+    for index, ch in enumerate(value):
+        if escaped:
+            escaped = False
+        elif quoted:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quoted = False
+        elif in_target:
+            if ch == ">":
+                in_target = False
+        elif ch == '"':
+            quoted = True
+        elif ch == "<":
+            in_target = True
+        elif ch == delimiter:
+            parts.append(value[start:index])
+            start = index + 1
+    return [*parts, value[start:]]
 
 
 def _parse_link_header(value: str) -> dict[str, str]:
-    """把 `Link` 头解析成 {rel: url}。**只保留首个**同名 rel（后者覆盖前者是错的）。"""
+    """Map each relation to its first target, ignoring unrelated parameters."""
     relations: dict[str, str] = {}
-    for match in _LINK_SEGMENT_RE.finditer(value or ""):
-        target, params = match.group(1).strip(), match.group(2)
-        rel = ""
-        rel_match = re.search(r'rel\s*=\s*"?([^";]+)"?', params, flags=re.I)
-        if rel_match:
-            rel = rel_match.group(1).strip().lower()
-        if not target or not rel:
+    for segment in _link_parts(value or "", ","):
+        target, *params = _link_parts(segment, ";")
+        match = re.fullmatch(r"\s*<([^<>]+)>\s*", target)
+        if not match:
             continue
-        # 一个 Link 段可以带多个 rel（空格分隔，如 rel="next last"）：每个都记上。
-        for name in rel.split():
-            relations.setdefault(name, target)
+        for param in params:
+            name, equals, raw = param.strip().partition("=")
+            if not equals or name.strip().casefold() != "rel":
+                continue
+            raw = raw.strip()
+            if raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
+                raw = re.sub(r"\\(.)", r"\1", raw[1:-1])
+            for rel in raw.casefold().split():
+                relations.setdefault(rel, match.group(1).strip())
+            break
     return relations
 
 

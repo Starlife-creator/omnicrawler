@@ -176,3 +176,16 @@ def test_recipe_confirmation_displays_the_exact_root_passed_to_install(panel, tm
     else:
         assert not calls
     assert not root.exists()  # confirmation alone does not create a receipt
+
+
+def test_selecting_alternative_component_keeps_its_actual_source(panel) -> None:
+    from omnicrawler.gui.views.component_market_logic import ComponentEntry
+
+    def row(source, digest):
+        return ComponentEntry("same", "same", "1", "creator", "", "recipe.json",
+                              digest * 64, 1, source=source, has_conflict=True)
+    panel._entries = [row("source A", "a"), row("source B", "b")]
+    panel._reload_catalog_filtered()
+    panel._market_list.setCurrentRow(1)
+    assert panel._selected_entry() is panel._entries[1]
+    assert "source B" in panel._market_list.currentItem().text()

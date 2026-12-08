@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import os
 import re
-import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from ..core.utils import atomic_write_text
 from ..templates.template_catalog import bundled_template_catalog, user_template_dirs
 
 # B09-002：name 参与文件路径构造，必须为纯文件名（拒绝路径分隔符与穿越段）。
@@ -52,6 +52,21 @@ def localized_project_id(name: str) -> str:
     return "project-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
 
 
+def _create_once(target: Path, payload: bytes) -> None:
+    """Make complete bytes visible only if the destination does not exist."""
+    handle = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(payload)
+        if os.name == "nt":
+            temporary.rename(target)  # Windows rename fails if the destination exists
+        else:
+            os.link(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def execute(template: str, output: str, name: str) -> dict[str, Any]:
     bundled = Path(__file__).resolve().parent.parent / "templates"
     data = _draft_config(template, bundled)
@@ -73,7 +88,7 @@ def execute(template: str, output: str, name: str) -> dict[str, Any]:
     data.setdefault("outputs", {})["privacy"] = {}
     if project_id != name:
         data["project"]["task_id"] = project_id
-    atomic_write_text(target, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+    _create_once(target, yaml.safe_dump(data, allow_unicode=True, sort_keys=False).encode("utf-8"))
     # pdf_end_to_end 特判按**用户原始请求名**判定（别名改向后仍要带上 bundled/pdf 资产，
     # documents/pdf_collection 的 processors 引用 builtin:pdf/generic_template.yaml）。
     if template == "pdf_end_to_end":
@@ -82,8 +97,11 @@ def execute(template: str, output: str, name: str) -> dict[str, Any]:
         target_pdf.mkdir(parents=True, exist_ok=True)
         for item in bundled_pdf.iterdir():
             destination = target_pdf / item.name
-            if item.is_file() and not destination.exists():
-                shutil.copy2(item, destination)
+            if item.is_file():
+                try:
+                    _create_once(destination, item.read_bytes())
+                except FileExistsError:
+                    pass  # Already provided by the user or a concurrent initializer.
     return {"created": str(target), "next": f"omnicrawler validate -c {target}"}
 
 

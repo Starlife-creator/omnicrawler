@@ -694,14 +694,18 @@ class TemplateMarketView(WorkerOwnedWidget):
         self._install_btn.setText(_("安装所选版本") if installed else _("安装"))
         self._uninstall_btn.setEnabled(installed)
         self._verify_btn.setEnabled(installed)
-        from ...services.market_template_trial import sample_present
+        from ...services.market_template_trial import sample_preview_kind
         if not installed or not tid or not entry:
             notice = _("安装已签名的模板后可试用固定样本")
         elif status != "compatible":
             notice = detail
-        elif not sample_present(self._dest_root / tid):
-            notice = _("没有固定样本，只能查看说明")
         else:
-            notice = ""
+            kind = sample_preview_kind(self._dest_root / tid)
+            notice = {
+                "builtin_processor": "",
+                "specialized": _("附有专项离线样本，不能在此使用内置 HTML/JSON 预览；请按模板说明进行专项验收"),
+                "missing": _("没有固定样本，只能查看说明"),
+                "invalid": _("固定样本声明无效或不受支持，不能预览"),
+            }[kind]
         self._trial_btn.setEnabled(not notice)
         self._trial_btn.setToolTip(notice)

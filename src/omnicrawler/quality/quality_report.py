@@ -4,6 +4,7 @@ import html
 import json
 import logging
 import math
+from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig
@@ -180,6 +181,7 @@ def build_quality_report(
     parsed_evidence: list[Any] | None = None,
     parsed_data: list[Any] | None = None,
     record_total: int | None = None,
+    output_dir: Path | None = None,
 ) -> dict[str, Any]:
     """汇总质量报告。
 
@@ -244,6 +246,10 @@ def build_quality_report(
     # 走查 R1.1：参与去重比对的记录数。必须与 near_duplicates 一起看 ——
     # 「比对为 0」时 near_duplicates 的 0 是**判据没运行**，不是「没有重复」。
     dedup_compared = sum(bool(item.get("dedup_compared")) for item in qualities)
+    pair_counts = [item.get("dedup_pair_checks") for item in qualities if item.get("dedup_compared")]
+    # Historical evidence only reports eligibility. Never turn an unknown count into zero.
+    known_counts = [value for value in pair_counts if type(value) is int and value >= 0]
+    pair_checks = sum(known_counts) if len(known_counts) == len(pair_counts) else None
     scores = [score for item in qualities if (score := _assessed_score(item)) is not None]
     average_score = round(math.fsum(scores) / len(scores), 4) if scores else None
     report: dict[str, Any] = {
@@ -258,10 +264,17 @@ def build_quality_report(
         "review_required": review,
         "near_duplicates": near_duplicates,
         "dedup_compared": dedup_compared,
+        "dedup_pair_checks": pair_checks,
+        "dedup_scope": "page_batch",
+        "dedup_scope_notice": "仅在同一页的同一批记录中筛选并比较候选；未进行跨页或全库比对。",
         "dedup_notice": (
             "近似重复判据未参与比对（0 条记录可用于比较）"
             "—— near_duplicates 的 0 不代表「没有重复」"
             if total and dedup_compared == 0
+            else "有可用记录，但没有实际候选对比较；0 不代表全局没有重复。"
+            if total and pair_checks == 0
+            else "旧记录未保存实际候选对比次数；不能据此判断全局无重复。"
+            if pair_checks is None
             else ""
         ),
         "entities_resolved": resolved_entities,
@@ -275,7 +288,7 @@ def build_quality_report(
             [payload for payload in data_payloads if isinstance(payload, dict)]
         ),
     }
-    output = config.workspace / "output"
+    output = output_dir if output_dir is not None else config.workspace / "output"
     output.mkdir(parents=True, exist_ok=True)
     json_path = output / "quality_report.json"
     html_path = output / "quality_report.html"
@@ -301,14 +314,15 @@ def _render_html(report: dict[str, Any]) -> str:
         ("有评分", f"{report['scored_records']} / {report['records']}"),
         ("需复核", report["review_required"]),
         ("近似重复", report["near_duplicates"]),
-        ("去重比对", report.get("dedup_compared", 0)),
+        ("去重可用记录", report.get("dedup_compared", 0)),
+        ("候选对实比次数", report["dedup_pair_checks"] if report.get("dedup_pair_checks") is not None else "未知"),
         ("实体归一", report["entities_resolved"]),
     )
     card_html = "".join(
         f'<div class="card"><span>{html.escape(str(label))}</span><strong>{html.escape(str(value))}</strong></div>'
         for label, value in cards
     )
-    notice = str(report.get("dedup_notice") or "")
+    notice = " ".join(str(report.get(key) or "") for key in ("dedup_scope_notice", "dedup_notice")).strip()
     notice_html = (
         f'<section style="border-color:#e6b422;background:#fff9e8"><strong>注意</strong>：'
         f'{html.escape(notice)}</section>'

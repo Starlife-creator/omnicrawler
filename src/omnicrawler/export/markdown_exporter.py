@@ -13,7 +13,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -61,10 +61,10 @@ class MarkdownExporter:
 
         Args:
             csv_path: Path to the results CSV.
-            jsonl_path: Optional records.jsonl for per-row evidence (appended after each row).
+            jsonl_path: Optional records.jsonl for per-row evidence (listed below each complete table).
             output_path: Destination .md file; defaults to csv_path with .md extension.
             include_evidence: When True and jsonl_path is provided, embed the JSON
-                evidence block after each record's table row.
+                evidence blocks below each complete table.
             group_by: CSV column name to group records under H2 sections.
             max_records: Cap on exported records (0 = unlimited).
 
@@ -112,14 +112,9 @@ class MarkdownExporter:
                     fh.write("| " + " | ".join("---" for _ in headers) + " |\n")
                     for row in rows:
                         fh.write(MarkdownExporter._row_to_md(headers, row) + "\n")
-                        if include_evidence:
-                            rid = row.get("record_id", "")
-                            if rid and rid in evidence_index:
-                                fh.write("\n```json\n")
-                                fh.write(json.dumps(
-                                    evidence_index[rid], ensure_ascii=False, indent=2, default=str,
-                                ))
-                                fh.write("\n```\n\n")
+                    if include_evidence:
+                        for line in MarkdownExporter._evidence_lines(rows, evidence_index):
+                            fh.write(line + "\n")
 
         _logger.info("Markdown exported → %s (%d records)", output, len(rows))
         return output
@@ -143,7 +138,11 @@ class MarkdownExporter:
         """
         record_id = str(record.get("record_id", "—"))
         source_url = str(record.get("source_url", record.get("url", "—")))
-        field_values = record.get("field_values", record.get("fields", {}))
+        field_values = next(
+            (value for key in ("field_values", "fields", "data")
+             if isinstance(value := record.get(key), (list, dict)) and value),
+            {},
+        )
 
         lines: list[str] = []
         lines.append(f"# Record: {_md_escape(record_id[:60])}")
@@ -222,47 +221,35 @@ class MarkdownExporter:
             lines.append("_No results._")
             return "\n".join(lines) + "\n"
 
-        # Table header
-        lines.append("| " + " | ".join(_md_escape(h) for h in headers) + " |")
-        lines.append("| " + " | ".join("---" for _ in headers) + " |")
-
-        # Grouped or flat
-        if group_by and group_by in headers:
-            groups: dict[str, list[dict[str, str]]] = {}
-            for row in rows:
-                key = row.get(group_by, "—")
-                groups.setdefault(key, []).append(row)
-
-            for group_key in sorted(groups):
-                group_rows = groups[group_key]
-                lines.append("")
-                lines.append(f"## {_md_escape(group_key)} ({len(group_rows)} records)")
-                lines.append("")
-                lines.append("| " + " | ".join(_md_escape(h) for h in headers) + " |")
-                lines.append("| " + " | ".join("---" for _ in headers) + " |")
-                for row in group_rows:
-                    lines.append(MarkdownExporter._row_to_md(headers, row))
-                    if include_evidence:
-                        rid = row.get("record_id", "")
-                        if rid and rid in evidence_index:
-                            lines.append("")
-                            lines.append("```json")
-                            lines.append(json.dumps(evidence_index[rid], ensure_ascii=False, indent=2, default=str))
-                            lines.append("```")
-                            lines.append("")
-        else:
-            for row in rows:
-                lines.append(MarkdownExporter._row_to_md(headers, row))
-                if include_evidence:
-                    rid = row.get("record_id", "")
-                    if rid and rid in evidence_index:
-                        lines.append("")
-                        lines.append("```json")
-                        lines.append(json.dumps(evidence_index[rid], ensure_ascii=False, indent=2, default=str))
-                        lines.append("```")
-                        lines.append("")
-
+        groups: dict[str, list[dict[str, str]]] = {}
+        grouped = bool(group_by and group_by in headers)
+        for row in rows:
+            groups.setdefault(row.get(group_by, "—") if grouped and group_by else "", []).append(row)
+        for group_key in sorted(groups):
+            group_rows = groups[group_key]
+            if grouped:
+                lines.extend([f"## {_md_escape(group_key)} ({len(group_rows)} records)", ""])
+            lines.append("| " + " | ".join(_md_escape(h) for h in headers) + " |")
+            lines.append("| " + " | ".join("---" for _ in headers) + " |")
+            lines.extend(MarkdownExporter._row_to_md(headers, row) for row in group_rows)
+            if include_evidence:
+                lines.extend(MarkdownExporter._evidence_lines(group_rows, evidence_index))
+            lines.append("")
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _evidence_lines(
+        rows: list[dict[str, str]], evidence_index: dict[str, dict[str, Any]],
+    ) -> Iterator[str]:
+        for row in rows:
+            rid = row.get("record_id", "")
+            if rid and rid in evidence_index:
+                yield ""
+                yield f"**Evidence: {_md_escape(rid)}**"
+                yield ""
+                yield "```json"
+                yield json.dumps(evidence_index[rid], ensure_ascii=False, indent=2, default=str)
+                yield "```"
 
     @staticmethod
     def _row_to_md(headers: Sequence[str], row: dict[str, str]) -> str:

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig
+from ..core.errors import TaskStoppedError
 from ..fetching.session import invalidate_cookie_sessions
 from ..fetching.session_lease import session_lease
 from ..quality.diagnostics import DiagnosticRecorder
@@ -197,6 +198,9 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
             # S4.5 P3#135：插件 hook_fail_open 只读一次，_emit 不再每事件重读配置
             self._hook_fail_open = bool(config.section("plugins").get("hook_fail_open", False))
             self._executor: ThreadPoolExecutor | None = None
+            self._close_guard = threading.Lock()
+            self._close_requested = False
+            self._resources_closed = threading.Event()
             self.resource_guard = ResourceGuard(config)
             self._auth_provider = self._build_auth_provider()
             self._transformers = self._build_transformers()
@@ -229,6 +233,30 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
 
     def close(self) -> None:
         """Release shared fetchers, the thread pool, record sinks, and state."""
+        with self._close_guard:
+            if self._close_requested:
+                return
+            self._close_requested = True
+            if self._drain_retired:
+                # A thread blocked in a third-party read cannot be killed safely.
+                # Keep *all* of its clients, state and the OS workspace lease
+                # alive until it exits. Only this janitor can release that lease.
+                threading.Thread(target=self._finish_deferred_close, name="omnicrawler-drain", daemon=True).start()
+                return
+        try:
+            self._close_resources()
+        finally:
+            self._resources_closed.set()
+
+    def _finish_deferred_close(self) -> None:
+        try:
+            self._close_resources()
+        except Exception:
+            LOGGER.exception("延后关闭旧管线资源失败")
+        finally:
+            self._resources_closed.set()
+
+    def _close_resources(self) -> None:
         errors: list[Exception] = []
         # Drain active work before closing its clients/state or releasing the
         # session lease. Pending work is cancelled and remains resumable.
@@ -284,6 +312,9 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
         return self._executor
 
     def _emit(self, event: str, **context: Any) -> list[Any]:
+        if self._drain_retired and event in {"before_fetch", "after_fetch"}:
+            # Late results cannot invoke business callbacks in a retired generation.
+            raise TaskStoppedError("上一轮读取超过收尾时限；不再交付该请求的结果")
         return self.registry.emit(
             event,
             # Error observers may fail too: keep their exception in the registry

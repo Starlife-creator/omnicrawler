@@ -58,6 +58,15 @@ def _first_fixture_difference(expected: Any, actual: Any) -> dict[str, Any] | No
 
 def verify_fixture(catalog: Any, template_id: str, url: str, fixture: Path, expected: Path,
                    *, values: dict[str, Any] | None = None, store: VerificationStore | None = None) -> dict[str, Any]:
+    # Public verification requires a positive sample; empty-only checks must not
+    # promote a template in recommendation history.
+    return _verify_fixture_case(catalog, template_id, url, fixture, expected, values=values,
+                                store=store or VerificationStore(), expectation="positive")
+
+
+def _verify_fixture_case(catalog: Any, template_id: str, url: str, fixture: Path, expected: Path,
+                         *, values: dict[str, Any] | None, store: VerificationStore,
+                         expectation: str) -> dict[str, Any]:
     record = catalog.get(template_id)
     if record is None:
         raise KeyError(template_id)
@@ -66,7 +75,12 @@ def verify_fixture(catalog: Any, template_id: str, url: str, fixture: Path, expe
         raise ValueError("固定样本复验需要不含明文凭据的HTTP(S)来源URL；不会访问网络")
     payload = _read_bounded(fixture)
     truth = json.loads(_read_bounded(expected).decode("utf8"))
-    if not isinstance(truth, list) or not truth or len(truth) > 10000 or any(not isinstance(item, dict) for item in truth):
+    if expectation == "confirmed_empty":
+        if truth != []:
+            raise ValueError("确证空集合样本的真值必须为 []")
+    elif expectation != "positive":
+        raise ValueError("未知的样本预期")
+    elif not isinstance(truth, list) or not truth or len(truth) > 10000 or any(not isinstance(item, dict) for item in truth):
         raise ValueError("固定样本真值必须包含1至10000条原始提取记录")
     parameters = parameters_for(record, url, values)
     raw = catalog.render(record, parameters)
@@ -89,13 +103,17 @@ def verify_fixture(catalog: Any, template_id: str, url: str, fixture: Path, expe
                                    {"content-type": "application/json" if mode == "json" else "text/html; charset=utf-8"}, payload, 0))
         actual = [item.data for item in result.records]
         report.update(actual_sha256=digest(actual), expected_records=len(truth), actual_records=len(actual))
-        report["status"] = "passed" if digest(actual) == digest(truth) else "failed"
+        evidence_ok = expectation == "positive" or result.confirmed_empty is True
+        report["expectation"] = expectation
+        report["status"] = "passed" if evidence_ok and digest(actual) == digest(truth) else "failed"
         report["verification"] = "fixture_verified" if report["status"] == "passed" else "unverified"
         report["diagnostic"] = "" if report["status"] == "passed" else "processor_output_mismatch"
-        if report["status"] == "failed":
+        if not evidence_ok:
+            report["diagnostic"] = "processor_did_not_confirm_empty"
+        elif report["status"] == "failed":
             report["first_difference"] = _first_fixture_difference(truth, actual) or {"path": [], "kind": "digest"}
     except Exception as exc:
         report["diagnostic"] = type(exc).__name__
-    (store or VerificationStore()).record(report)
+    store.record(report)
     return {"ok": report["status"] == "passed", **report,
             "next_action": "review_fields_or_try_generic_template" if report["status"] != "passed" else "retain_as_historical_fixture_evidence"}

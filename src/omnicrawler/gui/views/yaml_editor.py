@@ -5,8 +5,15 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import logging
+import re
+import tempfile
+from collections.abc import Iterator
+from io import StringIO
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import (
@@ -28,9 +35,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ruamel.yaml import YAML
 
 from ..core.config_model import CrawlConfig
-from ..core.config_serializer import format_yaml, from_yaml, to_yaml
+from ..core.config_serializer import format_yaml, from_yaml, load_yaml, to_yaml
 from ..core.validator import validate_schema
 from ..design_system import FONT_FAMILY_MONO, RADIUS, ThemeManager, scaled_font_px
 from ..i18n import _
@@ -133,12 +141,12 @@ class DiffDialog(QDialog):
         layout = QVBoxLayout(self)
 
         layout.addWidget(QLabel(
-            _("以下字段在编辑器和表单中存在差异，请选择如何处理:")
+            _("以下字段与上次载入或保存的基线存在差异，请选择如何处理:")
         ))
 
         self._table = QTableWidget(len(diffs), 4)
         self._table.setHorizontalHeaderLabels([
-            _("字段"), _("编辑器值"), _("表单值"), _("采用")
+            _("字段"), _("编辑器值"), _("基线值"), _("采用")
         ])
         header = self._table.horizontalHeader()
         assert header is not None
@@ -235,6 +243,36 @@ class DiffDialog(QDialog):
                 self._choices[key] = "editor" if choice == _("编辑器") else "form"
 
 
+_MISSING = object()
+_FIELD_LABELS = {
+    ("project", "name"): "项目名", ("project", "workspace"): "工作区",
+    ("source", "kind"): "网站类型", ("source", "seeds"): "种子 URL",
+    ("crawl", "max_pages"): "最大页数", ("crawl", "concurrency"): "并发数",
+    ("http", "delay_seconds"): "请求延迟", ("http", "user_agent"): "用户代理",
+    ("download", "enabled"): "下载开关", ("download", "extensions"): "文件扩展名",
+}
+
+
+def _yaml_changes(
+    before: Any, after: Any, path: tuple[Any, ...] = (),
+) -> Iterator[tuple[str, tuple[Any, ...], Any, Any]]:
+    # Keep path segments (not a split dotted string): a literal key can itself contain a dot.
+    if isinstance(before, dict) and isinstance(after, dict):
+        for k in sorted(set(before) | set(after), key=str):
+            yield from _yaml_changes(before.get(k, _MISSING), after.get(k, _MISSING), (*path, k))
+    elif before is _MISSING or after is _MISSING or before != after or (
+        isinstance(before, bool) != isinstance(after, bool)
+    ):
+        label = _(_FIELD_LABELS[path]) if path in _FIELD_LABELS else "/" + "/".join(
+            str(key).replace("~", "~0").replace("/", "~1") for key in path
+        )
+        yield label, path, before, after
+
+
+def _display_yaml_value(value: Any) -> str:
+    return "" if value is _MISSING else json.dumps(value, ensure_ascii=False, default=str)
+
+
 class YamlEditor(QWidget):
     """高级 YAML 编辑器视图。
 
@@ -255,11 +293,15 @@ class YamlEditor(QWidget):
         super().__init__(parent)
         self.setAccessibleName(_("YAML 编辑器"))
         self._updating = False
+        self._pending_validation = False
         # P2-4：文本相对最近一次权威快照(diff 基线)，用于动态启停差异按钮
         self._baseline_text = ""
         self._config: CrawlConfig | None = None
         self._filepath: Path | None = None
-        self._last_mtime: float = 0.0
+        self._file_stamp: tuple[int, int] | None = None
+        self._external_temp: tempfile.TemporaryDirectory | None = None
+        self._file_baseline = ""
+        self._rendered_model: str | None = None
         self._external_check_timer = QTimer(self)
         self._external_check_timer.timeout.connect(self._check_external_change)
         self._external_check_timer.setInterval(2000)
@@ -326,11 +368,15 @@ class YamlEditor(QWidget):
     def set_config(self, config: CrawlConfig) -> None:
         """从配置对象更新编辑器内容。"""
         self._sync_timer.stop()
+        self._pending_validation = False
+        self._rendered_model = None
         self._editor.document().setModified(False)
         self.update_from_config(config)
+        self._baseline_text = self._editor.toPlainText()
+        self._sync_diff_btn_state()
 
     def has_pending_edit(self) -> bool:
-        return self._editor.document().isModified()
+        return self._pending_validation or self._editor.document().isModified()
 
     def flush_pending_edit(self) -> bool:
         if self.has_pending_edit():
@@ -338,10 +384,20 @@ class YamlEditor(QWidget):
             self._try_sync_from_editor()
         return not self.has_pending_edit()
 
+    def _config_from_editor(self, text: str) -> CrawlConfig:
+        config = from_yaml(text)
+        # Legacy source files can have no persisted identity at all. Editing a
+        # selector or comment must not create a new task on every debounce.
+        project = config.passthrough.get("project")
+        explicit = isinstance(project, dict) and project.get("task_id")
+        if self._config and not explicit and not re.search(r"^\s*#\s*task_id:\s*[a-f0-9-]+\s*$", text, re.M):
+            config.task_id = self._config.task_id
+        return config
+
     def get_config(self) -> CrawlConfig | None:
         """获取当前编辑器中的配置。"""
         try:
-            return from_yaml(self._editor.toPlainText())
+            return self._config_from_editor(self._editor.toPlainText())
         except Exception as exc:  # noqa: BLE001 - 编辑器内容可能随时是半成品
             # 解析失败时返回 None；留痕只为排查 GUI 状态不同步时能区分
             # 「编辑器里就是坏的」与「同步逻辑没跑」。
@@ -352,22 +408,47 @@ class YamlEditor(QWidget):
         """从表单配置同步到编辑器（由表单变更触发）。"""
         if self._updating or self.has_pending_edit():
             return
+        initial = self._config is None
         self._updating = True
-        self._config = config
-        self._update_editor_from_config()
-        self._updating = False
+        try:
+            self._config = config
+            self._update_editor_from_config()
+        finally:
+            self._updating = False
+        if initial:
+            self._baseline_text = self._editor.toPlainText()
+        self._sync_diff_btn_state()
+
+    def bind_document_path(self, filepath: Path | None) -> None:
+        """Bind the watched file only to the newly active document or explicit save."""
+        self._external_check_timer.stop()
+        self._external_temp = None
+        self._filepath = filepath.resolve() if filepath is not None else None
+        self._file_stamp = None
+        if self._filepath and self._filepath.is_file():
+            # Match the actual opened document, including its comments and layout.
+            raw = self._filepath.read_text(encoding="utf-8-sig")
+            self.set_yaml_text(raw)
+            self._baseline_text = self._editor.toPlainText()
+            self._sync_diff_btn_state()
+            info = self._filepath.stat()
+            self._file_stamp = info.st_mtime_ns, info.st_size
+            self._external_check_timer.start()
+        self._file_baseline = self._editor.toPlainText()
 
     def load_file(self, filepath: Path) -> bool:
-        """加载 YAML 文件。"""
+        """Read and validate before replacing the visible editor or its model."""
         try:
-            yaml_str = filepath.read_text(encoding="utf-8")
-            self._editor.setPlainText(yaml_str)
-            self._editor.document().setModified(False)
-            # P2-4：加载文件后以其内容为 diff 基线
-            self._baseline_text = yaml_str
-            self._filepath = filepath
-            self._last_mtime = filepath.stat().st_mtime if filepath.is_file() else 0.0
-            self._external_check_timer.start()
+            config = load_yaml(filepath)
+            errors, _warnings = validate_schema(config.passthrough)
+            if errors:
+                raise ValueError("; ".join(map(str, errors)))
+            scratch = self._external_temp
+            self.set_config(config)  # Includes stable identity for legacy YAML without an explicit ID.
+            self.bind_document_path(filepath)
+            if scratch and filepath.parent == Path(scratch.name):
+                self._external_temp = scratch
+            self.sync_to_form.emit(config)
             self.config_changed.emit()
             return True
         except Exception as e:
@@ -393,8 +474,11 @@ class YamlEditor(QWidget):
         if self._config is None:
             return
         try:
-            yaml_str = to_yaml(self._config)
-            self._editor.setPlainText(yaml_str)
+            yaml_str = to_yaml(self._config, include_generated_header=False)
+            if self._rendered_model != yaml_str:
+                if self._editor.toPlainText() != yaml_str:
+                    self._editor.setPlainText(yaml_str)
+                self._rendered_model = yaml_str
         except Exception as e:
             self.sync_status.emit(_(f"生成 YAML 失败: {e}"))
 
@@ -407,10 +491,10 @@ class YamlEditor(QWidget):
     def _on_editor_changed(self) -> None:
         """编辑器内容变更处理。"""
         if self._updating:
-            # 程序批量写入（表单/加载/格式化）：以当前全文为新基线，差异重置
-            self._baseline_text = self._editor.toPlainText()
+            # Rendering or debouncing an edit does not replace the document baseline.
             self._sync_diff_btn_state()
             return
+        self._pending_validation = True
         self._editor.document().setModified(True)
         self._sync_diff_btn_state()
         self._sync_timer.start(500)  # 500ms 防抖
@@ -419,7 +503,7 @@ class YamlEditor(QWidget):
         """尝试从编辑器同步到表单。"""
         yaml_text = self._editor.toPlainText()
         try:
-            config = from_yaml(yaml_text)
+            config = self._config_from_editor(yaml_text)
             # 2026-09-24：同步校验覆盖**全部段**（此前只手工重造 project/source 两段，
             # 编辑器里其他段写错不会标红——验收条件未闭环型缺陷，测试与 lint 均不报）。
             # passthrough = from_yaml 存下的完整原始 dict；validate_schema 自带
@@ -435,7 +519,9 @@ class YamlEditor(QWidget):
             self._apply_editor_style()
             self.sync_status.emit(_("已同步"))
             self._config = config
+            self._rendered_model = to_yaml(config, include_generated_header=False)
             self.sync_to_form.emit(config)
+            self._pending_validation = False
             self._editor.document().setModified(False)
 
         except Exception as e:
@@ -480,86 +566,65 @@ class YamlEditor(QWidget):
             return
 
         try:
-            editor_config = from_yaml(self._editor.toPlainText())
+            baseline = from_yaml(self._baseline_text).passthrough
+            edited = from_yaml(self._editor.toPlainText()).passthrough
         except Exception:
             QMessageBox.warning(self, _("无法对比"), _("编辑器中的 YAML 格式无效，无法对比差异。"))
             return
-
-        diffs = self._compute_diffs(self._config, editor_config)
+        diffs = self._diff_rows(baseline, edited)
         if not diffs:
-            QMessageBox.information(self, _("无差异"), _("编辑器和表单配置完全一致。"))
+            QMessageBox.information(self, _("无差异"), _("配置字段与上次载入或保存时完全一致。"))
             return
-
         dialog = DiffDialog(diffs, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            choices = dialog.get_choices()
-            self._apply_choices(choices)
+            self._apply_choices(dialog.get_choices())
+
+    @staticmethod
+    def _diff_rows(baseline: dict[str, Any], edited: dict[str, Any]) -> list[tuple[str, str, str]]:
+        return [(label, _display_yaml_value(new), _display_yaml_value(old))
+                for label, _, old, new in _yaml_changes(baseline, edited)]
 
     def _compute_diffs(
         self, form_config: CrawlConfig, editor_config: CrawlConfig
     ) -> list[tuple[str, str, str]]:
-        """计算两个配置之间的差异。"""
-        diffs: list[tuple[str, str, str]] = []
-
-        def _add(key: str, fv: str, ev: str) -> None:
-            if fv != ev:
-                diffs.append((key, ev, fv))
-
-        _add(_("项目名"), form_config.project_name, editor_config.project_name)
-        _add(_("工作区"), form_config.workspace, editor_config.workspace)
-        _add(_("网站类型"), form_config.source_kind, editor_config.source_kind)
-        _add(_("种子 URL"), "\n".join(form_config.seed_urls), "\n".join(editor_config.seed_urls))
-        _add(_("最大页数"), str(form_config.max_pages), str(editor_config.max_pages))
-        _add(_("请求延迟"), str(form_config.delay), str(editor_config.delay))
-        _add(_("并发数"), str(form_config.concurrency), str(editor_config.concurrency))
-        _add(_("用户代理"), form_config.user_agent, editor_config.user_agent)
-        _add(_("下载开关"), str(form_config.download.enabled), str(editor_config.download.enabled))
-        _add(_("文件扩展名"), ", ".join(form_config.download.extensions),
-             ", ".join(editor_config.download.extensions))
-        _add(_("字段数"), str(len(form_config.fields)), str(len(editor_config.fields)))
-
-        return diffs
+        return self._diff_rows(
+            from_yaml(to_yaml(form_config, include_generated_header=False)).passthrough,
+            from_yaml(to_yaml(editor_config, include_generated_header=False)).passthrough,
+        )
 
     def _apply_choices(self, choices: dict[str, str]) -> None:
-        """应用差异选择结果：逐字段合并，尊重用户在每个字段上的选择。"""
-        if not self._config:
-            return
         try:
-            editor_config = from_yaml(self._editor.toPlainText())
-        except Exception:
-            editor_config = self._config
-
-        # 逐字段应用选择
-        if choices.get(_("项目名")) == "editor":
-            self._config.project_name = editor_config.project_name
-        if choices.get(_("工作区")) == "editor":
-            self._config.workspace = editor_config.workspace
-        if choices.get(_("网站类型")) == "editor":
-            self._config.source_kind = editor_config.source_kind
-        if choices.get(_("种子 URL")) == "editor":
-            self._config.seed_urls = editor_config.seed_urls
-        if choices.get(_("最大页数")) == "editor":
-            self._config.max_pages = editor_config.max_pages
-        if choices.get(_("请求延迟")) == "editor":
-            self._config.delay = editor_config.delay
-        if choices.get(_("并发数")) == "editor":
-            self._config.concurrency = editor_config.concurrency
-        if choices.get(_("用户代理")) == "editor":
-            self._config.user_agent = editor_config.user_agent
-        if choices.get(_("下载开关")) == "editor":
-            self._config.download.enabled = editor_config.download.enabled
-        if choices.get(_("文件扩展名")) == "editor":
-            self._config.download.extensions = editor_config.download.extensions
-        if choices.get(_("字段数")) == "editor":
-            self._config.fields = editor_config.fields
-
-        editor_count = sum(1 for v in choices.values() if v == "editor")
-        self._update_editor_from_config()
-        self.sync_to_form.emit(self._config)
-        if editor_count > 0:
-            self.sync_status.emit(_("已按选择合并字段"))
-        else:
-            self.sync_status.emit(_("已采用表单值"))
+            baseline = from_yaml(self._baseline_text).passthrough
+            edited = from_yaml(self._editor.toPlainText()).passthrough
+            merged = copy.deepcopy(baseline)
+            for label, path, _old, new in _yaml_changes(baseline, edited):
+                if choices.get(label) != "editor":
+                    continue
+                parent = merged
+                for segment in path[:-1]:
+                    parent = parent[segment]
+                if new is _MISSING:
+                    parent.pop(path[-1])
+                else:
+                    parent[path[-1]] = copy.deepcopy(new)
+            buf = StringIO()
+            YAML().dump(merged, buf)
+            config = self._config_from_editor(buf.getvalue())
+            errors, _warnings = validate_schema(config.passthrough)
+            if errors:
+                raise ValueError("; ".join(map(str, errors)))
+        except (TypeError, ValueError, KeyError) as exc:
+            self.sync_status.emit(_("无法合并: {}").format(exc))
+            return
+        self._sync_timer.stop()
+        self.set_yaml_text(buf.getvalue())
+        self._pending_validation = False
+        self._editor.document().setModified(False)
+        self._config = config
+        self._rendered_model = to_yaml(config, include_generated_header=False)
+        self.sync_to_form.emit(config)
+        self._sync_diff_btn_state()
+        self.sync_status.emit(_("已按选择合并字段"))
 
     def _format_yaml(self) -> None:
         """格式化 YAML。"""
@@ -574,28 +639,38 @@ class YamlEditor(QWidget):
         """在系统编辑器中打开。"""
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
-        if self._filepath and self._filepath.is_file():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._filepath)))
-            self._last_mtime = self._filepath.stat().st_mtime
-        else:
-            # A24：临时文件写系统临时目录，避免污染 cwd
-            import tempfile
-            temp_path = Path(tempfile.gettempdir()) / "omnicrawler_temp_config.yaml"
-            temp_path.write_text(self._editor.toPlainText(), encoding="utf-8")
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(temp_path)))
+        if self._filepath is None:
+            self._external_temp = tempfile.TemporaryDirectory(prefix="omnicrawler-yaml-", ignore_cleanup_errors=True)
+            self._filepath = Path(self._external_temp.name) / "task.yaml"
+            self._file_baseline = self._editor.toPlainText()
+            self._filepath.write_text(self._file_baseline, encoding="utf-8")
+            info = self._filepath.stat()
+            self._file_stamp = info.st_mtime_ns, info.st_size
+            self._external_check_timer.start()
+        elif not self._filepath.is_file():
+            QMessageBox.warning(self, _("无法打开"), _("任务文件已不存在，请先另存为。"))
+            return
+        elif self._editor.toPlainText() != self._file_baseline:
+            # Never replace the actual task with an unreviewed editor buffer, or open stale disk bytes.
+            QMessageBox.warning(self, _("有未保存的修改"), _("请先保存当前 YAML，再用系统编辑器打开。"))
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._filepath))):
+            self.sync_status.emit(_("系统编辑器无法打开任务文件。"))
 
     def _check_external_change(self) -> None:
         """检查外部文件是否被修改。"""
         if not self._filepath or not self._filepath.is_file():
             return
         try:
-            mtime = self._filepath.stat().st_mtime
-            if mtime != self._last_mtime:
-                self._last_mtime = mtime
+            info = self._filepath.stat()
+            stamp = info.st_mtime_ns, info.st_size
+            if stamp != self._file_stamp:
+                self._file_stamp = stamp
                 reply = QMessageBox.question(
                     self, _("文件已修改"),
-                    _("配置文件已被外部程序修改，是否重新加载？"),
+                    _("配置文件已被外部程序修改。重新加载会替换当前编辑器中的修改，是否继续？"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
                 )
                 if reply == QMessageBox.StandardButton.Yes:
                     self.load_file(self._filepath)

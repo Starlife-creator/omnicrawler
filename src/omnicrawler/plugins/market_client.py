@@ -188,8 +188,8 @@ def aggregate_catalogs(
       ``_conflict``（不静默择一，交用户判断）；同一 id+指纹多处出现 ⇒ 按 ``priority``
       （小的优先）择一，并在 ``_sources`` 里保留全部来源。
     """
-    merged: dict[tuple[str, str], dict[str, Any]] = {}
-    seen_sources_by_id: dict[str, set[str]] = {}
+    merged: dict[tuple[str, str, tuple[str, ...]], dict[str, Any]] = {}
+    seen_sources_by_id: dict[tuple[str, str], set[tuple[str, ...]]] = {}
     source_report: list[dict[str, Any]] = []
 
     def _report(url: str, kind: str, ok: bool, error: str, count: int) -> None:
@@ -258,7 +258,16 @@ def aggregate_catalogs(
                 labelled["_trust"] = trust_level(kind)
                 labelled["_kind"] = kind
                 labelled["_priority"] = priority
-                key = (entry_id, fingerprint)
+                identity = (fingerprint,)
+                if package_type == "component":
+                    # A shared publisher name is not identity. Old entries stay source-bound;
+                    # a different recipe under the same id/signing key stays independently selectable.
+                    digest = str(entry.get("recipe_digest") or "").strip()
+                    verified = (len(fingerprint) == 32 and len(digest) == 64
+                                and all(c in "0123456789abcdef" for c in fingerprint + digest))
+                    identity = (fingerprint, digest) if verified else ("unverified", url, digest)
+                    labelled["_creator_known"] = verified
+                key = (package_type, entry_id, identity)
                 previous = merged.get(key)
                 if previous is None:
                     labelled["_sources"] = [url]
@@ -268,7 +277,7 @@ def aggregate_catalogs(
                     if priority < int(previous.get("_priority", 100)):
                         labelled["_sources"] = previous["_sources"]
                         merged[key] = labelled
-                seen_sources_by_id.setdefault(entry_id, set()).add(fingerprint)
+                seen_sources_by_id.setdefault((package_type, entry_id), set()).add(identity)
                 count += 1
         source_report.append(
             {
@@ -290,7 +299,7 @@ def aggregate_catalogs(
     # 同一 id 出现多个指纹 ⇒ 双方标记冲突（不静默择一）
     conflicted_ids = {i for i, fps in seen_sources_by_id.items() if len(fps) > 1}
     for entry in merged.values():
-        entry["_conflict"] = str(entry.get("id")) in conflicted_ids
+        entry["_conflict"] = (str(entry["_package_type"]), str(entry.get("id"))) in conflicted_ids
 
     ordered = sorted(
         merged.values(),
@@ -301,7 +310,7 @@ def aggregate_catalogs(
         "templates": [e for e in ordered if e.get("_package_type") == "template"],
         "components": [e for e in ordered if e.get("_package_type") == "component"],
         "sources": source_report,
-        "conflicts": sorted(conflicted_ids),
+        "conflicts": sorted({entry_id for _, entry_id in conflicted_ids}),
     }
 
 

@@ -6,7 +6,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from ..core.file_lock import file_lock
 from ..core.utils import atomic_write, utcnow
 
 
@@ -26,18 +28,31 @@ class RunControl:
         return raw if isinstance(raw, dict) else {"paused": False, "stop_requested": False}
 
     def update(self, *, paused: bool | None = None, stop_requested: bool | None = None) -> dict[str, Any]:
-        state = self.read()
-        if paused is not None:
-            state["paused"] = bool(paused)
-        if stop_requested is not None:
-            state["stop_requested"] = bool(stop_requested)
-        state["updated_at"] = utcnow()
-        with self._lock:
+        return self._transition(paused=paused, stop_requested=stop_requested)
+
+    def _transition(self, *, paused: bool | None, stop_requested: bool | None,
+                    new_generation: bool = False) -> dict[str, Any]:
+        # All CLI/GUI/process writers must serialize the whole read-modify-write.
+        # Lock a stable sibling: replacing the JSON invalidates a lock on the JSON itself.
+        with self._lock, file_lock(self.path.with_suffix(".lock")):
+            state = self.read()
+            if new_generation:
+                state = {"paused": False, "stop_requested": False, "generation": uuid4().hex}
+            elif state.get("stop_requested"):
+                return state  # Terminal for this generation; only an actual new run resets it.
+            else:
+                if paused is not None:
+                    state["paused"] = bool(paused)
+                if stop_requested is not None:
+                    state["stop_requested"] = bool(stop_requested)
+                if state.get("stop_requested"):
+                    state["paused"] = False
+            state["updated_at"] = utcnow()
             atomic_write(self.path, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
-        return state
+            return state
 
     def reset(self) -> dict[str, Any]:
-        return self.update(paused=False, stop_requested=False)
+        return self._transition(paused=False, stop_requested=False, new_generation=True)
 
     def pause(self) -> dict[str, Any]:
         return self.update(paused=True)

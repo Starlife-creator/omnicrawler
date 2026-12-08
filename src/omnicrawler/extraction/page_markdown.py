@@ -83,10 +83,15 @@ def render_page(
         attrs = node.attrs
         role = set(str(attrs.get("role", "")).casefold().split())
         classes = attrs.get("class", [])
+        # Root classes frequently encode a site-wide UI preference, not a UI node.
+        # Never let a keyword in an html/body class discard the whole document.
+        class_noise = node.name not in {"html", "body"} and any(
+            c.casefold() in _NOISE_CLASSES or _class_is_chrome(c) for c in classes
+        )
         if (node.name in _SKIP_TAGS or node.name in _EXTRA_NOISE or role & _CHROME_ROLE
                 or "hidden" in attrs or "inert" in attrs or str(attrs.get("aria-hidden", "")).casefold() == "true"
                 or _HIDDEN_STYLE.search(str(attrs.get("style", "")))
-                or any(c.casefold() in _NOISE_CLASSES or _class_is_chrome(c) for c in classes)):
+                or class_noise):
             node.decompose()
     selected, reason = _select(document)
     for header in selected.find_all("header"):

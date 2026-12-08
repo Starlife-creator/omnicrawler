@@ -97,9 +97,7 @@ class RecoveryCenter:
         in_progress = int(frontier.get("in_progress", 0))
         failed = int(frontier.get("failed", 0))
         pending = int(frontier.get("pending", 0))
-        incomplete_runs = state.rows(
-            "SELECT run_id, status FROM runs WHERE status IN ('running', 'paused', 'retrying') ORDER BY started_at"
-        )
+        incomplete_runs = state.incomplete_runs()
         latest = state.latest_run()
         discovery_gaps = state.discovery_coverage(latest["run_id"], limit=1)["known_discovery_gaps"] if latest else 0
         sessions = self.config.workspace / "sessions"

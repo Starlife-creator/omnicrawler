@@ -54,3 +54,25 @@ def test_missing_html_extra_has_actionable_error(monkeypatch):
     monkeypatch.setattr("omnicrawler.extraction.page_markdown.BeautifulSoup", None)
     with pytest.raises(ValueError, match="html 扩展"):
         _render("<h1>Read</h1>")
+
+
+@pytest.mark.parametrize("root_class", [
+    "vector-feature-language-in-main-menu-disabled",
+    "site-navigation-preferences",
+])
+def test_sitewide_chrome_class_does_not_remove_document(root_class):
+    markdown, choice = _render(f"""<!doctype html><html class="{root_class}">
+        <body class="layout-with-menu"><nav>Global menu noise</nav><main>
+        <article><h1>Offline encyclopedia fixture</h1><p>Real introduction.</p>
+        <h2>History</h2><p>History text.</p>
+        <h2>Methods</h2><p>Methods text.</p>
+        <div class="cookie-banner">Cookie banner noise</div>
+        <div aria-hidden="true">Hidden noise</div>
+        </article></main><footer>Footer noise</footer></body></html>""")
+    assert choice == "article"
+    assert all(s in markdown for s in ("# Offline encyclopedia fixture", "## History", "## Methods"))
+    assert "noise" not in markdown
+
+
+def test_explicitly_hidden_document_is_not_revealed_by_root_guard():
+    assert _render('<html class="site-menu" hidden><body><p>Hidden page</p></body></html>')[0] == ""

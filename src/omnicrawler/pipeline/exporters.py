@@ -3,13 +3,17 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import os
 import re
 import shutil
+import tempfile
 from collections import Counter
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig
+from ..core.file_lock import file_lock
 from ..core.utils import excel_integer_needs_text, excel_safe, utcnow
 from ..quality.artifact_integrity import verify_artifacts
 from ..quality.error_center import build_error_center
@@ -42,7 +46,14 @@ def _validate_column_names(columns: list[str]) -> list[str]:
     Raises:
         ValueError: If any column name contains characters outside the safe set.
     """
+    seen: dict[str, str] = {}
     for name in columns:
+        if not isinstance(name, str):
+            raise ValueError(f"Invalid DuckDB column name: {name!r}")
+        folded = name.lower()
+        if folded in seen:
+            raise ValueError(f"DuckDB column names collide (case-insensitive): {seen[folded]!r}, {name!r}")
+        seen[folded] = name
         if not _VALID_COLUMN_RE.fullmatch(name):
             raise ValueError(
                 f"Invalid DuckDB column name: {name!r}. "
@@ -63,6 +74,16 @@ def _infer_column_type(
     if declared is not None and declared not in ALLOWED_EXPORT_SQL_TYPES:
         raise ValueError(f"Invalid DuckDB column type: {declared!r}")
     inferred = _infer_sample_column_type(name, records)
+    if (declared or inferred) == "DOUBLE":
+        for row in records:
+            value = row.get(name)
+            if type(value) is int:
+                try:
+                    exact = int(float(value)) == value
+                except OverflowError:
+                    exact = False
+                if not exact:
+                    raise ValueError(f"DuckDB column {name!r}: DOUBLE cannot preserve integer precision")
     if declared is None:
         return inferred
     numeric_widening = inferred in {"INTEGER", "BIGINT"} and declared == "DOUBLE"
@@ -163,46 +184,87 @@ def _excel_cell(value: Any) -> Any:
 
 
 def _preserve_previous_delivery(
-    output: Path, run_id: str | None, *, current_records: int
+    final: Path, staged: Path, files: dict[str, str], run_id: str | None,
 ) -> list[str]:
-    """本次是**空交付**时，把上一次已有的交付另存到 ``output/previous/``。
-
-    走查 R1.3 背景（0.13.0 实测）：同一工作区第二次 ``run`` 交付 0 条，``records.jsonl``
-    被写成 **0 字节**、``records.csv`` 只剩表头 —— 数据其实还在断点库里（``export`` 可恢复），
-    但用户看到的是「上次的结果没了」。这是对 §4.2「已有有效输出得到保护」的直接违反。
-
-    这里取**不改产物布局**的最小形态：覆盖前先另存一份，并在摘要里说明去哪儿找。
-    返回被另存的文件名（相对 ``output/``）；空列表＝没有需要保护的东西。
-
-    ★ 完整形态（导出按 run 维度隔离 + ``latest`` 指针 + 标记 ``stale``）会动到 GUI 与多处
-    既有路径，按 §3.2「分开审查」留作独立批次（见《优化方案》§6.5 R1.3）。
-    """
-    if current_records:
-        return []
-    saved: list[str] = []
+    """Stage recoverable copies of the products an empty delivery is about to replace."""
     stamp = re.sub(r"[^0-9A-Za-z]", "", str(run_id or utcnow()))[:24] or "previous"
-    for name, min_lines in (("records.csv", 2), ("records.jsonl", 1), ("record_quality.csv", 2)):
-        source = output / name
-        if not source.is_file() or source.stat().st_size == 0:
+    try:
+        last = json.loads((final / "summary.json").read_text(encoding="utf-8"))
+        prior_files = last["files"]
+        if not isinstance(prior_files, dict):
+            raise ValueError("invalid files")
+        previous_count = int(last["records"])
+    except (OSError, ValueError, TypeError, KeyError):
+        previous_count, prior_files = -1, {}
+    saved = []
+    for key, min_lines in (("csv", 2), ("jsonl", 1), ("quality_csv", 2),
+                           ("xlsx", 0), ("parquet", 0), ("duckdb", 0)):
+        if key not in files:
             continue
-        # 只需判定「是否有 >= min_lines 行非空内容」（min_lines 最大为 2）；
-        # 逐行计数 + 提前退出，避免为阈值把整个（可能数百 MB 的）jsonl 读进内存。
-        nonblank = 0
-        with source.open("r", encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                if line.strip():
-                    nonblank += 1
-                    if nonblank >= min_lines:
-                        break
-        if nonblank < min_lines:  # 空/仅表头 => 没有值得保护的内容
+        source = final / Path(files[key]).name
+        if not source.is_file() or not source.stat().st_size:
             continue
-        target_dir = output / "previous"
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = require_workspace_path(target_dir / f"{stamp}_{name}", root=output,
-                                        what="previous delivery destination")
+        if min_lines:
+            with source.open("r", encoding="utf-8-sig", errors="replace") as handle:
+                if sum(1 for _ in islice((line for line in handle if line.strip()), min_lines)) < min_lines:
+                    continue
+        elif previous_count == 0 and prior_files.get(key) == str(source):
+            # This same binary was delivered empty. Never replace the last useful backup with it.
+            continue
+        # Unknown/missing legacy receipts: preserve the binary rather than silently discard it.
+        suffix = 0
+        while True:
+            leaf = f"{stamp}_{source.name}" if not suffix else f"{stamp}_{suffix}_{source.name}"
+            relative = Path("previous") / leaf
+            if not require_workspace_path(final / relative, root=final, what="previous delivery").exists():
+                break
+            suffix += 1
+        target = staged / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-        saved.append(f"previous/{target.name}")
+        saved.append(relative.as_posix())
     return saved
+
+
+class _DeliveryRecoveryError(RuntimeError):
+    """The OS also refused rollback; leave the original products available."""
+
+
+def _publish_delivery(final: Path, staged: Path, names: list[Path]) -> None:
+    """Commit summary last; if replacing a file fails, roll back already-replaced paths."""
+    backups = staged / ".rollback"
+    backups.mkdir()
+    replaced: list[tuple[Path, Path | None]] = []
+    try:
+        for name in dict.fromkeys(names):
+            target = require_workspace_path(final / name, root=final, what="delivery destination")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            saved = None
+            if target.exists():
+                saved = backups / name
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(target, saved)
+                except OSError:
+                    shutil.copy2(target, saved)
+            (staged / name).replace(target)
+            replaced.append((target, saved))
+    except BaseException:
+        locked = []
+        for target, saved in reversed(replaced):
+            try:
+                if saved is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    saved.replace(target)
+            except OSError:
+                locked.append(str(target))
+        if locked:
+            raise _DeliveryRecoveryError(
+                f"交付回滚被阻止；关闭占用以下文件的程序后重试：{', '.join(locked)}。"
+                f"原文件按原有名称保存在 {backups}；新建的文件没有原件。"
+            ) from None
+        raise
 
 
 def export_all(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
@@ -247,12 +309,29 @@ def _write_rows(handle: Any, headers: list[str], rows: list[dict[str, Any]]) -> 
 
 
 def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
+    final = validate_default_export_directory(config.workspace)
+    final.mkdir(parents=True, exist_ok=True)
+    lock = require_workspace_path(config.workspace / ".export-delivery.lock", root=config.workspace,
+                                  what="delivery lock")
+    with file_lock(lock, busy_message="同一工作区正在交付，请稍后重试"):
+        stage = Path(tempfile.mkdtemp(prefix=".delivery-", dir=final))
+        retain = False
+        try:
+            return _stage_delivery(config, state, run_id, final, stage)
+        except _DeliveryRecoveryError:
+            retain = True
+            raise
+        finally:
+            if not retain:
+                shutil.rmtree(stage)
+
+
+def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
+                    final: Path, output: Path) -> dict[str, Any]:
     from ..quality.delivery_privacy import delivery_privacy
 
     privacy = delivery_privacy(config)
     redactions: Counter[str] = Counter()
-    output = validate_default_export_directory(config.workspace)
-    output.mkdir(parents=True, exist_ok=True)
     where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
     raw_records = state.rows(f"SELECT * FROM records{where} ORDER BY created_at, record_id", params)
     records: list[dict[str, Any]] = []
@@ -341,12 +420,34 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         )
     outputs = config.section("outputs")
     # 走查 R1.3：覆盖前先保护上一次的交付（空交付不得毁掉已有结果）。
-    preserved = _preserve_previous_delivery(output, run_id, current_records=len(records))
-    if preserved:
-        optional_warnings.append(
-            "本次没有产生新记录，已把上一次的交付另存为 " + "、".join(preserved)
-            + "（避免覆盖丢结果）。若要从断点库重新导出，请运行 omnicrawler export --config <配置>。"
-        )
+    extract_fields = config.section("extract").get("fields", {})
+    headers = list(dict.fromkeys([
+        "record_id", "source_url", "record_type", "created_at",
+        *(str(key) for key in extract_fields if isinstance(extract_fields, dict)),
+    ]))
+    for row in records:
+        for key in row:
+            if key not in headers:
+                headers.append(key)
+    duckdb_plan = None
+    if outputs.get("duckdb", False):
+        try:
+            import duckdb
+        except ImportError:
+            optional_warnings.append(
+                "DuckDB output was requested but duckdb is unavailable; install omnicrawler-platform[storage]"
+            )
+        else:
+            columns = _validate_column_names(headers or ["record_id"])
+            rules = config.section("extract").get("fields")
+            declared_types = export_types_from_rules(rules if isinstance(rules, dict) else None)
+            for base_column in _BASE_DELIVERY_COLUMNS:
+                declared_types.pop(base_column, None)
+            typed = ", ".join(
+                f'"{name}" {_infer_column_type(name, records, declared_types.get(name))}'
+                for name in columns
+            )
+            duckdb_plan = columns, declared_types, typed
     if outputs.get("jsonl", True):
         path = output / "records.jsonl"
         from ..services.atomic_output import atomic_output
@@ -389,15 +490,6 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
             "这是正常的，不是没抓到；按 `record_type` 过滤即可分开使用。"
         )
     # S3.4.1 ②：CSV 列按字段定义顺序（extract.fields 键序），附加列按首次出现顺序
-    extract_fields = config.section("extract").get("fields", {})
-    headers = list(dict.fromkeys([
-        "record_id", "source_url", "record_type", "created_at",
-        *(str(key) for key in extract_fields if isinstance(extract_fields, dict)),
-    ]))
-    for row in records:
-        for key in row:
-            if key not in headers:
-                headers.append(key)
     if outputs.get("csv", True):
         path = output / "records.csv"
         with path.open("w", encoding="utf-8-sig", newline="") as handle:
@@ -599,49 +691,39 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
             pq.write_table(table, path, compression="zstd")
             files["parquet"] = str(path)
 
-    if outputs.get("duckdb", False):
+    if duckdb_plan is not None:
+        columns, declared_types, typed = duckdb_plan
+        path = output / "analytics.duckdb"
+        prior_db = final / path.name
+        if prior_db.is_file():
+            if Path(str(prior_db) + ".wal").exists():
+                raise ValueError("DuckDB delivery has pending writes; close the database and retry")
+            shutil.copy2(prior_db, path)  # preserve non-record tables in an existing delivery
+        placeholders = ", ".join("?" for _ in columns)
+        connection = duckdb.connect(str(path))
         try:
-            import duckdb
-        except ImportError:
+            connection.begin()
+            connection.execute("DROP TABLE IF EXISTS records")
+            connection.execute(f"CREATE TABLE records ({typed})")
+            if records:
+                # S3.4.1 ③：保留原始类型插入（不再全 str 化）
+                connection.executemany(
+                    f"INSERT INTO records VALUES ({placeholders})",
+                    [[row.get(key) for key in columns] for row in records],
+                )
+            connection.commit()
+        except duckdb.ConversionException:
+            connection.rollback()
+            if not declared_types.keys() & set(columns):
+                raise
             optional_warnings.append(
-                "DuckDB output was requested but duckdb is unavailable; install omnicrawler-platform[storage]"
+                "DuckDB 未更新：部分数据无法转换为契约声明的列类型。"
+                "请查看日志中的类型冲突，并核对原始记录与字段契约。"
             )
         else:
-            path = output / "analytics.duckdb"
-            columns = _validate_column_names(headers or ["record_id"])
-            rules = config.section("extract").get("fields")
-            declared_types = export_types_from_rules(rules if isinstance(rules, dict) else None)
-            for base_column in ("record_id", "source_url", "record_type", "created_at"):
-                declared_types.pop(base_column, None)
-            typed = ", ".join(
-                f'"{name}" {_infer_column_type(name, records, declared_types.get(name))}'
-                for name in columns
-            )
-            placeholders = ", ".join("?" for _ in columns)
-            connection = duckdb.connect(str(path))
-            try:
-                connection.begin()
-                connection.execute("DROP TABLE IF EXISTS records")
-                connection.execute(f"CREATE TABLE records ({typed})")
-                if records:
-                    # S3.4.1 ③：保留原始类型插入（不再全 str 化）
-                    connection.executemany(
-                        f"INSERT INTO records VALUES ({placeholders})",
-                        [[row.get(key) for key in columns] for row in records],
-                    )
-                connection.commit()
-            except duckdb.ConversionException:
-                connection.rollback()
-                if not declared_types.keys() & set(columns):
-                    raise
-                optional_warnings.append(
-                    "DuckDB 未更新：部分数据无法转换为契约声明的列类型。"
-                    "请查看日志中的类型冲突，并核对原始记录与字段契约。"
-                )
-            else:
-                files["duckdb"] = str(path)
-            finally:
-                connection.close()
+            files["duckdb"] = str(path)
+        finally:
+            connection.close()
 
     # 复用本函数已解析好的 evidence —— 否则 build_quality_report 会再 SELECT
     # 一遍 records 并再 json.loads 一遍（2 万条实测多付 1 次读库 + 1 次解析）。
@@ -650,6 +732,7 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         parsed_evidence=parsed_evidence,
         parsed_data=parsed_data,
         record_total=len(raw_records),
+        output_dir=output,
     )
     files["quality_report_json"] = quality_report["files"]["json"]
     files["quality_report_html"] = quality_report["files"]["html"]
@@ -747,6 +830,16 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
             f"确认需要全量时请调大 crawl.max_pages 后重新运行。"
         )
 
+    preserved = [] if records else _preserve_previous_delivery(final, output, files, run_id)
+    if preserved:
+        optional_warnings.append(
+            "本次没有产生新记录，已把上一次的交付另存为 " + "、".join(preserved)
+            + "（避免覆盖丢结果）。若要从断点库重新导出，请运行 omnicrawler export --config <配置>。"
+        )
+    names = [Path(name).relative_to(output) for name in files.values()]
+    for mapping in (files, quality_report["files"], error_center["files"]):
+        for key, value in mapping.items():
+            mapping[key] = str(final / Path(value).relative_to(output))
     summary = {
         "project": config.project_name, "run_id": run_id, "exported_at": utcnow(),
         "records": len(records), "responses": len(response_rows),
@@ -761,7 +854,8 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         summary["privacy"] = {"policy_sha256": privacy.fingerprint(), "counts": dict(redactions)}
     summary_path = output / "summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    files["summary"] = str(summary_path)
+    files["summary"] = str(final / summary_path.name)
+    _publish_delivery(final, output, [*(Path(name) for name in preserved), *names, Path(summary_path.name)])
     return summary
 
 

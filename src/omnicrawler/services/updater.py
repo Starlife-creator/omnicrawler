@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import time
@@ -20,6 +21,7 @@ from ..core.archive_security import (
     validate_zip_archive,
 )
 from ..core.runtime_paths import VERSIONS_DIRNAME
+from ..core.utils import atomic_write
 from .component_manager import _verify_ed25519
 
 # ★ 判据同源：`is_user_owned` 定义在 `update_feed`（载荷语义的归属地），
@@ -183,6 +185,7 @@ class UpgradeManager:
         ★ **回滚不复制副本**：任何一步失败，就把新写的文件删掉、把 ``.old-*`` 改名回去
         （同卷 rename，瞬时、零额外空间）——这比"先复制一份备份"省一整个载荷的空间。
         """
+        self._require_restored()
         stage = stage.resolve()
         staging_root = (self.updates / "staging").resolve()
         if staging_root not in stage.parents:
@@ -229,6 +232,7 @@ class UpgradeManager:
         """
         if expected_sha256 is None:
             raise ValueError("整包必须提供 expected_sha256（来自已签名清单），否则无从校验")
+        self._require_restored()
         target_root = (dest_root or self.app_root).resolve()
         # ★★ 2026-12-04（实测）：此前这里**无条件** `zipfile.ZipFile(...)`，而 Linux 的
         #   主产物是 `.tar.xz`（`build_linux.sh` 只产它、不产 zip）⇒ Linux 用户一旦走到
@@ -354,20 +358,62 @@ class UpgradeManager:
 
         ``applied`` 的第一项是**绝对目标路径**（这样"装到 versions/" 时也能正确还原）。
         """
-        leftovers: list[str] = []
         for destination, aside in reversed(applied):
             try:
                 if aside is not None and aside.exists():
-                    destination.unlink(missing_ok=True)
+                    # Atomic replacement also works when the partial copy still exists.
                     os.replace(aside, destination)
                 elif aside is None:
                     destination.unlink(missing_ok=True)
             except OSError:
-                # 回滚失败也不能再抛（会掩盖原始异常）；把残留登记进待清理，别静默丢下
                 if aside is not None and aside.exists():
-                    leftovers.append(aside.relative_to(self.app_root).as_posix())
-        if leftovers:
-            self._record_pending(leftovers)
+                    # A rollback preimage is never garbage. Even if writing the
+                    # recovery receipt fails, keep the only original bytes.
+                    try:
+                        self._record_restore(destination, aside)
+                    except (OSError, ValueError):
+                        logging.getLogger(__name__).exception("保留原文件 %s；无法登记自动恢复", aside)
+
+    def _record_restore(self, destination: Path, aside: Path) -> None:
+        scope, root = ("app", self.app_root) if aside.is_relative_to(self.app_root) else ("install", self.install_root)
+        relative = aside.relative_to(root)
+        receipt = self.updates / f"pending-restore-{time.time_ns():x}.json"
+        atomic_write(receipt, json.dumps({"scope": scope, "backup": relative.as_posix(),
+                                         "destination_stamp": _file_stamp(destination)}).encode())
+
+    def _retry_restores(self) -> tuple[list[str], list[str]]:
+        restored: list[str] = []
+        blocked: list[str] = []
+        for receipt in sorted(self.updates.glob("pending-restore-*.json")):
+            label = receipt.name
+            try:
+                data = json.loads(receipt.read_text(encoding="utf-8"))
+                root = {"app": self.app_root, "install": self.install_root}[data["scope"]]
+                relative = _safe_upgrade_path(data["backup"])
+                aside = root.joinpath(*relative.parts)
+                stem, marker, suffix = aside.name.rpartition(ASIDE_MARKER)
+                if (not stem or not marker or not suffix or any(c not in "0123456789abcdef" for c in suffix)
+                        or not aside.resolve().is_relative_to(root) or aside.is_symlink()):
+                    raise ValueError("无效的回滚记录")
+                dest = aside.with_name(stem)
+                label = relative.as_posix()
+                if aside.exists():
+                    # Never overwrite an independently replaced file on a later startup.
+                    if dest.is_symlink() or (_file_stamp(dest) not in (None, data["destination_stamp"])):
+                        raise ValueError("目标文件已变化，保留原件供核对")
+                    os.replace(aside, dest)
+                elif not dest.is_file():
+                    raise OSError("回滚原件及目标均缺失")
+                receipt.unlink()
+                restored.append(label)
+            except (KeyError, TypeError, ValueError, OSError):
+                blocked.append(label)
+        return restored, blocked
+
+    def _require_restored(self) -> None:
+        _, blocked = self._retry_restores()
+        if blocked:
+            raise OSError("上次更新回滚尚未完成，保留原文件：" + ", ".join(blocked))
 
     def _finish(self, applied: list[tuple[Path, Path | None]]) -> dict[str, Any]:
         """收尾：删掉改名让位出来的旧文件；删不掉的挂账。"""
@@ -402,14 +448,25 @@ class UpgradeManager:
         """尽量删掉上次挂账的残留；删不掉的继续留着。**幂等、不抛异常。**"""
         remaining: list[str] = []
         removed = 0
+        restored, blocked = self._retry_restores()
         for relative in self.pending_cleanup():
+            backup = self.app_root / relative
+            stem, marker, _ = backup.name.rpartition(ASIDE_MARKER)
+            if relative in blocked or (marker and stem and not backup.with_name(stem).exists()):
+                # Old-format cleanup journals did not distinguish rollback from
+                # garbage. Never erase the last copy just because its name is old.
+                remaining.append(relative)
+                continue
             try:
                 _discard(self.app_root / relative)
                 removed += 1
             except OSError:
                 remaining.append(relative)
         _write_pending(self.pending_file, remaining)
-        return {"removed": removed, "remaining": remaining}
+        result: dict[str, Any] = {"removed": removed, "remaining": remaining}
+        if restored or blocked:
+            result.update(restored=restored, pending_restore=blocked)
+        return result
 
     def record_pending(self, relatives: list[str]) -> None:
         """把"当场删不掉"的残留登记进待清理清单（供调用方在删除失败后调用）。"""
@@ -433,6 +490,19 @@ class UpgradeManager:
         except OSError:
             return ""
 
+    def pending_restore_receipts(self) -> list[str]:
+        """Read-only hint for cleanup previews; the receipt never belongs to garbage collection."""
+        return sorted(path.name for path in self.updates.glob("pending-restore-*.json"))
+
+    def _version_cleanup_held(self) -> bool:
+        # A receipt in the running version may protect bytes in *another*
+        # version. Do not recursively remove either end of an interrupted update.
+        if self.pending_restore_receipts() or any((self.install_root / ".updates").glob("pending-restore-*.json")):
+            return True
+        return any(not package.is_symlink() and package.is_dir()
+                   and next((package / ".updates").glob("pending-restore-*.json"), None) is not None
+                   for package in self.versions_root.iterdir())
+
     def stale_version_dirs(self) -> list[tuple[Path, int]]:
         """返回"**可清理**的旧版本目录"（绝对路径 + 体积字节）。
 
@@ -449,6 +519,8 @@ class UpgradeManager:
         """
         versions = self.versions_root
         if not versions.is_dir():
+            return []
+        if self._version_cleanup_held():
             return []
         pointed = self.current_pointed_version()
         stale: list[tuple[Path, int]] = []
@@ -469,11 +541,12 @@ class UpgradeManager:
         if not versions.is_dir():
             return []
         pointed = self.current_pointed_version()
+        recovery_hold = self._version_cleanup_held()
         protected: list[tuple[Path, str]] = []
         for package in sorted(versions.iterdir()):
             if not package.is_dir() or (pointed and package.name == pointed):
                 continue
-            reason = user_workspace_reason(package)
+            reason = "旧版文件仍待回滚恢复" if recovery_hold else user_workspace_reason(package)
             if reason:
                 protected.append((package, reason))
         return protected
@@ -528,6 +601,14 @@ def _aside_path(destination: Path) -> Path:
     return destination.with_name(f"{destination.name}{ASIDE_MARKER}{time.time_ns():x}")
 
 
+def _file_stamp(path: Path) -> list[int] | None:
+    try:
+        entry = path.stat()
+    except FileNotFoundError:
+        return None
+    return [entry.st_ino, entry.st_size, entry.st_mtime_ns]
+
+
 def _discard(path: Path) -> None:
     """删除一个改名让位出来的残留文件。
 
@@ -555,7 +636,7 @@ def _read_pending(path: Path) -> list[str]:
 def _write_pending(path: Path, relatives: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"files": list(relatives), "updated_at": int(time.time())}
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write(path, (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 def _safe_upgrade_path(value: str) -> PurePosixPath:

@@ -40,7 +40,7 @@ class RunsMixin:
     if TYPE_CHECKING:
         @staticmethod
         def _require_run_id(run_id: str | None) -> str | None: ...
-    def start_run(self, project_name: str, config_path: str, *, task_id: str = "") -> str:
+    def start_run(self, project_name: str, config_path: str, *, task_id: str = "", resume: bool = False) -> str:
         run_id = uuid.uuid4().hex
         with self._lock, self.conn:
             self.conn.execute(
@@ -57,6 +57,27 @@ class RunsMixin:
                 "INSERT INTO run_identities(run_id, task_key) VALUES(?,?)",
                 (run_id, "id:" + task_id if task_id else "legacy:" + project_name),
             )
+            if resume:
+                # Only an explicit resume under the pipeline lease takes over
+                # the old queue. Keep the interrupted history, never call it a success.
+                old = self.conn.execute(
+                    "SELECT r.run_id,r.status FROM runs r JOIN run_identities i USING(run_id) "
+                    "WHERE r.run_id<>? AND r.config_path=? AND i.task_key=? "
+                    "AND r.status IN ('running','paused','retrying')",
+                    (run_id, config_path, "id:" + task_id if task_id else "legacy:" + project_name),
+                ).fetchall()
+                for previous in old:
+                    stamp = utcnow()
+                    self.conn.execute(
+                        "UPDATE runs SET status='cancelled',finished_at=?,"
+                        "summary_json=json_set(COALESCE(summary_json,'{}'),'$.resumed_by',?) WHERE run_id=?",
+                        (stamp, run_id, previous["run_id"]),
+                    )
+                    self.conn.execute(
+                        "INSERT INTO run_state_events(run_id,from_state,to_state,reason,details_json,created_at) "
+                        "VALUES(?,?,'cancelled','superseded_by_resume',?,?)",
+                        (previous["run_id"], previous["status"], json_text({"resumed_by": run_id}), stamp),
+                    )
         return run_id
 
     def finish_run(self, run_id: str, status: str, summary: dict[str, Any]) -> None:
@@ -116,6 +137,24 @@ class RunsMixin:
             )
             return target
 
+    def incomplete_runs(self) -> list[dict[str, Any]]:
+        # A legacy resume created a fresh run but did not link its predecessor.
+        # Suppress only a retrying row with positive evidence of a later, fully
+        # successful resume of the SAME config and task. A normal later run,
+        # another task, a failed resume or a live running/paused row is not proof.
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT r.run_id,r.status FROM runs r LEFT JOIN run_identities i USING(run_id) "
+                "WHERE r.status IN ('running','paused','retrying') AND NOT (r.status='retrying' AND EXISTS ("
+                "SELECT 1 FROM runs n JOIN stage_checkpoints c ON n.run_id=c.run_id "
+                "LEFT JOIN run_identities ni ON ni.run_id=n.run_id "
+                "WHERE n.rowid>r.rowid AND n.status='succeeded' AND n.config_path=r.config_path "
+                "AND COALESCE(ni.task_key,'legacy:'||n.project_name)=COALESCE(i.task_key,'legacy:'||r.project_name) "
+                "AND c.stage='setup' AND c.idempotency_key='setup' AND c.status='succeeded' "
+                "AND json_type(c.payload_json,'$.resume')='true')) ORDER BY r.started_at,r.rowid"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def recover_incomplete_runs(self, *, stale_seconds: float = 0.0) -> list[str]:
         """Move crash-interrupted runs to retrying without claiming they succeeded.
 
@@ -128,9 +167,7 @@ class RunsMixin:
 
         recovered: list[str] = []
         with self._lock, self.conn:
-            rows = self.conn.execute(
-                "SELECT run_id, status FROM runs WHERE status IN ('running','paused','retrying')"
-            ).fetchall()
+            rows = self.incomplete_runs()
             for row in rows:
                 current = str(row["status"])
                 if current == "paused":

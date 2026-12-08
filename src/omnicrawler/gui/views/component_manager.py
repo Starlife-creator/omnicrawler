@@ -499,6 +499,9 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             state = _("[已安装]") if installed else _("[未安装]")
             item = QListWidgetItem(f"{mark}{state} {entry.name} {entry.version}")
             item.setData(Qt.ItemDataRole.UserRole, entry.id)
+            item.setData(Qt.ItemDataRole.UserRole + 2, entry.selection_key)
+            if entry.has_conflict:
+                item.setText(f"{item.text()} [{entry.display_source}]")
             if installed:
                 item.setData(Qt.ItemDataRole.UserRole + 1, installed)
                 listed_receipts.add(installed["receipt_id"])
@@ -552,7 +555,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             return None
         component_id = item.data(Qt.ItemDataRole.UserRole)
         for entry in self._entries:
-            if entry.id == component_id:
+            if entry.id == component_id and entry.selection_key == tuple(item.data(Qt.ItemDataRole.UserRole + 2) or ()):
                 return entry
         return None
 
@@ -572,15 +575,16 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self._set_write_enabled()
             return
         key = str(current.data(Qt.ItemDataRole.UserRole) or "")
-        entry = next((e for e in self._entries if e.id == key), None)
+        binding = tuple(current.data(Qt.ItemDataRole.UserRole + 2) or ())
+        entry = next((e for e in self._entries if e.id == key and e.selection_key == binding), None)
         installed_info = self._selected_installed_info()
 
         if entry is not None:
-            from .component_market_logic import human_bytes, pre_install_checks
+            from .component_market_logic import pre_install_checks
 
             blockers, warnings = pre_install_checks(entry)
             parts = [
-                f"{human_bytes(entry.declared_total_bytes)} · "
+                f"{entry.size_text} · "
                 f"{_('上游：')}{(', '.join(entry.hosts) or _('无上游'))}"
             ]
             if warnings:
@@ -591,7 +595,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self._detail_title.setText(f"{entry.name} {entry.version}")
             self._details.setPlainText(
                 _("安装通道：市场 recipe 装配\n声明体积：{0}\n上游域名：{1}").format(
-                    human_bytes(entry.declared_total_bytes),
+                    entry.size_text,
                     ", ".join(entry.hosts) or _("无上游"),
                 )
             )

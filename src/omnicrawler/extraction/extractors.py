@@ -24,6 +24,7 @@ from ..core.models import ExtractedRecord, FetchResult, ProcessResult
 from ..core.safe_data import safe_json_loads, safe_regex_search
 from ..core.utils import absolutize_resource_url
 from .html_tools import (
+    document_base_url,
     node_attr,
     node_markup,
     node_text,
@@ -607,6 +608,7 @@ class HTMLProcessor:
         # ★ 2026-11-27：用**共享**解析（只读契约）—— 同一页随后还要被链接发现解析一次，
         #   而 HTML 解析占单页 CPU 的 43%–60%。这里只读不改（改树的是 change_detector 那条路径）。
         document = parse_html_shared(text)
+        base_url = document_base_url(document, result.final_url)
         structured = _structured_metadata(document, result, text)
         extract = self.config.section("extract")
         item_selector = str(extract.get("item_selector", ""))
@@ -677,14 +679,14 @@ class HTMLProcessor:
                     try:
                         if is_embedded_relative_rule(rule):
                             value, trace = _embedded_value(
-                                item, rule, base_url=result.final_url
+                                item, rule, base_url=base_url
                             )
                         else:
                             handled, value, trace = _structured_rule(
-                                str(name), rule, structured, base_url=result.final_url
+                                str(name), rule, structured, base_url=base_url
                             )
                             if not handled:
-                                value, trace = _apply_rule(item, rule, base_url=result.final_url)
+                                value, trace = _apply_rule(item, rule, base_url=base_url)
                     except Exception as exc:  # noqa: BLE001 - 字段级隔离，禁止冒泡中断整页
                         LOGGER.warning("字段 %s 选择器/规则执行失败，已跳过: %s: %s",
                                        name, type(exc).__name__, exc)
@@ -725,7 +727,7 @@ class HTMLProcessor:
             for name, rule in doc_fields.items():
                 try:
                     handled, value, trace = _structured_rule(
-                        name, rule, structured, base_url=result.final_url
+                        name, rule, structured, base_url=base_url
                     )
                 except Exception as exc:  # noqa: BLE001 - 字段级隔离
                     LOGGER.warning("文档级字段 %s 执行失败，已跳过: %s: %s",
@@ -733,7 +735,7 @@ class HTMLProcessor:
                     continue
                 if not handled:
                     # 声明成文档级却给了纯选择器规则 ⇒ 不静默丢，按整页取一次
-                    value, trace = _apply_rule(document, rule, base_url=result.final_url)
+                    value, trace = _apply_rule(document, rule, base_url=base_url)
                 if value is not None:
                     doc_data[name] = value
                 doc_evidence[name] = {"source_url": result.final_url, **trace}
@@ -850,7 +852,10 @@ class JSONProcessor:
                         kind=_address_rule_kind(rule, key_path=path),
                         base_url=result.final_url,
                     )
-                    if value is not None:
+                    # An explicit JSON null is data; an unmatched path is not.
+                    keep_null = isinstance(rule, dict) and rule.get("preserve_null") is True
+                    emit = bool(values) if keep_null else value is not None
+                    if emit:
                         data[str(name)] = value
                     evidence[str(name)] = entry
             else:

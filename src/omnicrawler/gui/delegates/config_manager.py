@@ -151,6 +151,7 @@ class ConfigManager(_BaseDelegate):
         editor = getattr(mw, "_yaml_editor", None)
         if editor is not None:
             editor.set_config(config)
+            editor.bind_document_path(path)
         self._document_baseline = self._document_snapshot(config) if clean else None
         if autosave is not None and not clean:
             autosave.set_config(config, recovered_path=recovered_path)
@@ -241,6 +242,9 @@ class ConfigManager(_BaseDelegate):
         try:
             mw._config_history.snapshot(path, reason="before_save")
             save_yaml(mw._config, path)
+            if editor := getattr(mw, "_yaml_editor", None):
+                editor.set_config(mw._config)
+                editor.bind_document_path(path)
             self.mark_document_clean()
             self._clear_draft()
             mw._bind_application_controllers()
@@ -320,14 +324,20 @@ class ConfigManager(_BaseDelegate):
     def export_config_package(self) -> None:
         mw = self._mw
         import zipfile
+
+        from ...services.atomic_output import atomic_output
+        if not self._flush_editor(title=_("无法导出")):
+            return
+        # A modal picker runs the Qt event loop. Keep one validated document for both ZIP members.
+        snapshot = copy.deepcopy(mw._config)
         filepath, _filter = QFileDialog.getSaveFileName(
-            mw, _("导出配置包"), f"{mw._config.project_name}.zip", _("ZIP 文件 (*.zip)"))
+            mw, _("导出配置包"), f"{snapshot.project_name}.zip", _("ZIP 文件 (*.zip)"))
         if not filepath:
             return
         try:
             from ...security.security_audit import scan_config_text
             from ..core.config_serializer import to_yaml
-            yaml_str = to_yaml(mw._config)
+            yaml_str = to_yaml(snapshot)
             report = scan_config_text(yaml_str)
             if not report["ok"]:
                 lines = "、".join(str(item["line"]) for item in report["findings"])
@@ -335,10 +345,10 @@ class ConfigManager(_BaseDelegate):
                     _("导出配置包含明文凭据（第 {} 行），已拒绝导出；请改用 secret:// 引用或环境变量。")
                     .format(lines)
                 )
-            with zipfile.ZipFile(filepath, "w", zipfile.ZIP_DEFLATED) as zf:
+            with atomic_output(Path(filepath), {}) as staged, zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("config.yaml", yaml_str)
                 manifest = {"exported_at": datetime.now().isoformat(), "gui_version": APP_VERSION,
-                            "config_name": mw._config.project_name, "task_id": mw._config.task_id}
+                            "config_name": snapshot.project_name, "task_id": snapshot.task_id}
                 zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             ToastManager.instance().success(_("配置包已导出"))
         except Exception as e:

@@ -306,6 +306,8 @@ def _validate_json_field_paths(fields: dict[str, Any]) -> list[str]:
         if isinstance(rule, str):
             paths = [rule]
         elif isinstance(rule, dict):
+            if "preserve_null" in rule and not isinstance(rule["preserve_null"], bool):
+                problems.append(f"extract.fields.{name}.preserve_null 须为布尔值")
             candidates = rule.get("paths")
             if isinstance(candidates, list) and candidates:
                 paths = [str(item) for item in candidates]

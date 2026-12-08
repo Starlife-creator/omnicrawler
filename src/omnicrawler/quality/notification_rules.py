@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from typing import Any
 
 from .business_events import EVENT_TYPES
@@ -59,6 +61,19 @@ def validate_policy(policy: Any) -> list[str]:
     return errors
 
 
+def _exact_amount(value: Any) -> Fraction:
+    """Use the decimal amount as written, bounded before exact arithmetic."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
+        raise ValueError("not numeric")
+    raw = str(value)
+    if len(raw) > 1024:
+        raise ValueError("amount outside supported range")
+    number = Decimal(raw)
+    if not number.is_finite() or (number and abs(number.adjusted()) > 1024):
+        raise ValueError("amount outside supported range")
+    return Fraction(number) if number else Fraction(0)
+
+
 def threshold_reason(before: dict[str, Any], after: dict[str, Any], fields: dict[str, Any]) -> str:
     """Any watched field can trigger; thresholds within one field all apply."""
     reasons = []
@@ -70,23 +85,21 @@ def threshold_reason(before: dict[str, Any], after: dict[str, Any], fields: dict
         if not numeric:
             return ""
         try:
-            if type(before.get(name)) is bool or type(after.get(name)) is bool:
-                raise ValueError("bool is not numeric")
-            old, new = float(before[name]), float(after[name])
-            if not math.isfinite(old) or not math.isfinite(new):
-                raise ValueError("non-finite value")
-        except (KeyError, ValueError, TypeError, OverflowError):
+            old, new = _exact_amount(before[name]), _exact_amount(after[name])
+            absolute = _exact_amount(rule.get("minimum_absolute_change", 0))
+            relative = _exact_amount(rule.get("minimum_relative_change", 0))
+        except (KeyError, ValueError, TypeError, OverflowError, InvalidOperation):
             reasons.append("numeric_value_unavailable")
             continue
         delta = new - old
         direction = rule.get("direction", "any")
         if direction == "increase" and delta <= 0 or direction == "decrease" and delta >= 0:
             reasons.append("direction_not_matched")
-        elif abs(delta) < rule.get("minimum_absolute_change", 0):
+        elif abs(delta) < absolute:
             reasons.append("below_absolute_threshold")
         elif "minimum_relative_change" in rule and old == 0:
             reasons.append("relative_baseline_zero")
-        elif "minimum_relative_change" in rule and abs(delta) / abs(old) < rule["minimum_relative_change"]:
+        elif "minimum_relative_change" in rule and abs(delta) < abs(old) * relative:
             reasons.append("below_relative_threshold")
         else:
             return ""

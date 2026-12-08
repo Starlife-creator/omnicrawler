@@ -1,0 +1,2 @@
+{"record_id":"r1","source_url":"https://example.invalid/a","record_type":"sample","data":{"amount":0,"enabled":false,"sku":"first"},"evidence":{"locator":"h1"}}
+{"record_id":"r2","source_url":"https://example.invalid/b","record_type":"sample","data":{"amount":2.5,"enabled":true,"sku":"second"},"evidence":{"locator":"h2"}}

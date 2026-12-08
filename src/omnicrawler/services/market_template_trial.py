@@ -13,7 +13,7 @@ from ..plugins.market_eligibility import require_catalog_compatibility
 from ..plugins.package_manifest import verify_package
 from ..templates.template_catalog import TemplateCatalog, TemplateRecord
 from ..templates.verification import VerificationStore
-from .template_verification import _read_bounded, verify_fixture
+from .template_verification import _read_bounded, _verify_fixture_case, verify_fixture
 
 SAMPLE_FILES = ("sample/fixture.json", "sample/body.txt", "sample/expected.json")
 
@@ -31,6 +31,27 @@ def sample_present(root: Path) -> bool:
     return all((root / path).is_file() for path in SAMPLE_FILES)
 
 
+def sample_preview_kind(root: Path) -> str:
+    """Cheap display hint only. preview_sample independently verifies the signed package."""
+    if not sample_present(root):
+        return "missing"
+    descriptor = root / SAMPLE_FILES[0]
+    try:
+        if not descriptor.resolve().is_relative_to(root.resolve()):
+            return "invalid"
+        data = json.loads(_read_bounded(descriptor))
+    except (OSError, ValueError, RecursionError, RuntimeError):
+        return "invalid"
+    if not isinstance(data, dict) or not isinstance(data.get("url"), str):
+        return "invalid"
+    kind = data.get("verification_kind", "builtin_processor")  # existing signed samples
+    if kind == "specialized":
+        return "specialized"
+    if kind == "builtin_processor" and data.get("expectation", "positive") == "positive":
+        return "builtin_processor"
+    return "invalid"
+
+
 def preview_sample(root: Path, entry: dict[str, Any], trust: str) -> tuple[TemplateCatalog, TemplateRecord, dict[str, Any]]:
     if not sample_present(root):
         raise FileNotFoundError("没有固定样本，只能查看说明")
@@ -45,6 +66,14 @@ def preview_sample(root: Path, entry: dict[str, Any], trust: str) -> tuple[Templ
     descriptor = json.loads(_read_bounded(root / SAMPLE_FILES[0]))
     if not isinstance(descriptor, dict) or not isinstance(descriptor.get("url"), str):
         raise ValueError("样本描述缺少 URL")
+    kind = descriptor.get("verification_kind", "builtin_processor")
+    if kind == "specialized":
+        raise ValueError("此样本需要专项验收（专用处理器、插件或附件），不支持内置 HTML/JSON 预览")
+    if kind != "builtin_processor" or descriptor.get("expectation", "positive") != "positive":
+        raise ValueError("基本预览必须包含内置处理器的正向样本")
+    has_empty_case = descriptor.get("confirmed_empty_case", False)
+    if type(has_empty_case) is not bool:
+        raise ValueError("confirmed_empty_case 必须是布尔值")
     values = descriptor.get("parameters", {})
     if not isinstance(values, dict):
         raise ValueError("固定样本参数必须是键值对象")
@@ -56,6 +85,24 @@ def preview_sample(root: Path, entry: dict[str, Any], trust: str) -> tuple[Templ
         catalog, verified.package_id, descriptor["url"], root / SAMPLE_FILES[1], root / SAMPLE_FILES[2],
         values=values, store=_TransientVerification(),
     )
+    if result["ok"] and has_empty_case:
+        # The path is a fixed package member, never a path supplied by a descriptor.
+        # verify_package above binds the exact payload set, including this extra case.
+        case = root / "sample" / "cases" / "confirmed_empty"
+        marker = json.loads(_read_bounded(case / "fixture.json"))
+        if not isinstance(marker, dict) or marker.get("expectation") != "confirmed_empty":
+            raise ValueError("缺少确证空集样本声明")
+        if marker.get("url") != descriptor["url"] or marker.get("parameters", {}) != values:
+            raise ValueError("空集样本应与正例使用相同 URL 和参数")
+        secondary = _verify_fixture_case(
+            catalog, verified.package_id, descriptor["url"], case / "body.txt", case / "expected.json",
+            values=values, store=_TransientVerification(), expectation="confirmed_empty",
+        )
+        result["confirmed_empty_case"] = secondary
+        if not secondary["ok"]:
+            result.update(ok=False, status="failed", verification="unverified",
+                          diagnostic="confirmed_empty_case_failed",
+                          next_action="review_fields_or_try_generic_template")
     if result["ok"]:
         examples = json.loads(_read_bounded(root / SAMPLE_FILES[2]))[:5]
         result["preview"] = json.dumps(examples, ensure_ascii=False, indent=2)[:4000]

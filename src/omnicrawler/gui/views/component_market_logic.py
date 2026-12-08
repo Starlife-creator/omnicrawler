@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from ...security.redaction import redact_log_text
 from ..i18n import _
 
 #: 上游域名 → 风险说明。未列出的域名按「未知来源」处理，一律提示确认。
@@ -80,6 +81,31 @@ class ComponentEntry:
     declared_total_bytes: int
     artifacts: list[ComponentArtifact] = field(default_factory=list)
     source: str = ""
+    has_conflict: bool = False
+    creator_fingerprint: str = ""
+    host_download_bytes: int | None = None
+    selection_error: str = ""
+    selection_known: bool = False
+    has_builtin: bool = False
+
+    @property
+    def display_source(self) -> str:
+        return redact_log_text(self.source) if self.source else _("未提供")
+
+    @property
+    def selection_key(self) -> tuple[str, str, str]:
+        return self.source, self.recipe_digest, self.creator_fingerprint
+
+    @property
+    def size_text(self) -> str:
+        if self.selection_error:
+            return _("本机不兼容或构件清单无效")
+        if self.selection_known:
+            if self.host_download_bytes is None:
+                return _("本机下载量未知（部分构件未声明大小）")
+            size = human_bytes(self.host_download_bytes) if self.host_download_bytes else "0 B"
+            return _("本机声明下载量 {size}（未扣缓存）").format(size=size)
+        return _("全平台声明量 {size}；本机下载量未知").format(size=human_bytes(self.declared_total_bytes))
 
     @property
     def hosts(self) -> list[str]:
@@ -116,8 +142,36 @@ def parse_component_entry(entry: dict[str, Any]) -> ComponentEntry | None:
     if not component_id or not version:
         return None
 
+    from ...services.component_recipe import check_compatibility
+
     artifacts: list[ComponentArtifact] = []
     raw_artifacts = entry.get("artifacts")
+    total = entry.get("declared_total_bytes")
+    if not isinstance(total, int):
+        total = sum(item["size"] for item in (raw_artifacts if isinstance(raw_artifacts, list) else []) if isinstance(item, dict)
+                    and type(item.get("size")) is int and item["size"] >= 0)
+    known = entry.get("artifact_selection_version") == 1
+    selection_error = ""
+    host_bytes: int | None = None
+    has_builtin = False
+    if known:
+        try:
+            selected = check_compatibility(entry)
+            remote = [item for item in selected if item.get("source", "remote") != "builtin"]
+            if all(type(item.get("size")) is int and item["size"] >= 0 for item in remote):
+                host_bytes = sum(item["size"] for item in remote)
+            has_builtin = len(remote) < len(selected)
+            if any(not isinstance(item.get("sha256"), str) or len(item["sha256"]) != 64
+                   or any(c not in "0123456789abcdef" for c in item["sha256"]) for item in selected):
+                selection_error = _("适用构件缺少合法 sha256")
+
+            raw_artifacts = remote
+            if any(not str(item.get("url", "")).startswith(("https://", "http://")) for item in remote):
+                selection_error = _("适用构件缺少可验证的上游地址")
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+            selection_error = str(exc)
+            raw_artifacts = []
+
     if isinstance(raw_artifacts, list):
         for item in raw_artifacts:
             if not isinstance(item, dict):
@@ -138,10 +192,6 @@ def parse_component_entry(entry: dict[str, Any]) -> ComponentEntry | None:
                 )
             )
 
-    total = entry.get("declared_total_bytes")
-    if not isinstance(total, int):
-        total = sum(a.size or 0 for a in artifacts)
-
     return ComponentEntry(
         id=component_id,
         name=str(entry.get("name") or component_id),
@@ -153,6 +203,10 @@ def parse_component_entry(entry: dict[str, Any]) -> ComponentEntry | None:
         declared_total_bytes=total,
         artifacts=artifacts,
         source=str(entry.get("_source") or ""),
+        has_conflict=bool(entry.get("_conflict")),
+        creator_fingerprint=str(entry.get("creator_fingerprint") or ""),
+        host_download_bytes=host_bytes, selection_known=known,
+        selection_error=selection_error, has_builtin=has_builtin,
     )
 
 
@@ -186,7 +240,9 @@ def pre_install_checks(entry: ComponentEntry) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     warnings: list[str] = []
 
-    if not entry.artifacts:
+    if entry.selection_error:
+        blockers.append(entry.selection_error)
+    elif not entry.artifacts and not entry.has_builtin:
         blockers.append(_("该组件没有可下载的构件声明"))
     for artifact in entry.artifacts:
         if not artifact.has_valid_digest:
@@ -196,10 +252,16 @@ def pre_install_checks(entry: ComponentEntry) -> tuple[list[str], list[str]]:
     if not entry.recipe_digest:
         blockers.append(_("条目缺少 recipe 摘要，无法核对声明是否被改动"))
 
-    if entry.declared_total_bytes > LARGE_DOWNLOAD_BYTES:
-        mb = entry.declared_total_bytes / (1024 * 1024)
-        warnings.append(_("需要下载 {mb:.0f} MB，请注意流量与磁盘占用").format(mb=mb))
+    estimate = entry.host_download_bytes if entry.selection_known else entry.declared_total_bytes
+    if estimate is not None and estimate > LARGE_DOWNLOAD_BYTES:
+        warnings.append(entry.size_text)
+    if entry.has_conflict:
+        warnings.append(_("同 ID 的来源或配方不一致，请核对所选来源和配方摘要。"))
+    seen = set()
     for artifact in entry.artifacts:
+        if artifact.host in seen:
+            continue
+        seen.add(artifact.host)
         if artifact.host_risk == "unknown":
             warnings.append(_("上游域名未知：{host} 请确认可信").format(host=artifact.host or _("(无法解析)")))
         elif artifact.host_risk == "medium":
@@ -241,7 +303,9 @@ def describe_for_confirm(entry: ComponentEntry) -> str:
     lines = [
         f"{entry.name} {entry.version}",
         _("发布者：{p}").format(p=entry.publisher),
-        _("需要下载：{size}").format(size=human_bytes(entry.declared_total_bytes)),
+        entry.size_text,
+        _("创作者指纹：{fp}").format(fp=entry.creator_fingerprint or _("旧条目未提供")),
+        _("市场来源：{source}").format(source=entry.display_source),
         _("上游域名：{hosts}").format(hosts=', '.join(entry.hosts) or _("(无)")),
         "",
         _("安装时会从上述上游拉取文件，并按条目声明的 sha256 校验。"),

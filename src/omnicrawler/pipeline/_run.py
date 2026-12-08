@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, as_completed, wait
+from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, wait
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +62,7 @@ _PIPELINE_STAGES = (
 
 
 class _PipelineRun(_PipelineBase):
+    _drain_retired = False
     def _diagnostic_config_digest(self) -> str:
         from ..templates.capture import config_digest
         return config_digest(self.config)
@@ -93,6 +94,12 @@ class _PipelineRun(_PipelineBase):
         Returns:
             The assembled run summary dict, including export results.
         """
+        crawl = self.config.section("crawl")
+        limit = crawl.get("max_pages", 100) if max_pages is None else max_pages
+        if type(limit) is not int or limit < 0:
+            raise ValueError(f"max_pages 必须是非负整数: {limit}")
+        if self._drain_retired or getattr(self, "_close_requested", False):
+            raise RuntimeError("上一轮超时请求仍由该管线隔离收尾；请关闭管线后重新打开工作区")
         if self.config.source_kind in {"websocket", "sse", "long_poll"}:
             return self._run_stream(
                 max_pages=max_pages,
@@ -106,6 +113,9 @@ class _PipelineRun(_PipelineBase):
             from ..sources.frameworks import run_scrapy
             return run_scrapy(self.config, should_stop=should_stop)
 
+        max_requests = int(crawl.get("max_requests", max(1, limit * 5)))
+        if max_requests < 1:
+            raise ValueError(f"max_requests 不能小于 1: {max_requests}")
         # 进度协议初始化：task_id 先用 project_name，run_id 生成后再补
         tracker_task_id = ""
         try:
@@ -122,7 +132,7 @@ class _PipelineRun(_PipelineBase):
         self.resource_guard.check(force=True)
         self.run_control.reset()
         self.egress.reconnect_task()
-        run_id = self.state.start_run(self.config.project_name, str(self.config.path), task_id=str(self.config.section("project").get("task_id", "")))
+        run_id = self.state.start_run(self.config.project_name, str(self.config.path), task_id=str(self.config.section("project").get("task_id", "")), resume=resume)
         self.registry.bind_plugin_run(run_id)
         tracker._task_id = run_id
         tracker.start()
@@ -187,10 +197,6 @@ class _PipelineRun(_PipelineBase):
             self.state.finish_run(run_id, "failed", summary)
             raise
 
-        crawl = self.config.section("crawl")
-        limit = int(crawl.get("max_pages", 100)) if max_pages is None else max_pages
-        if limit < 0:
-            raise ValueError(f"max_pages 不能为负数: {limit}")
         concurrency = effective_concurrency(self.config, int(crawl.get("concurrency", 4)))
         # ★ 2026-11-29：``tuning.live_*`` 三个键此前**零读取点**（``live_concurrency``
         #   里是硬编码的 16 / 200 / 1000），改配置不会有任何效果。
@@ -205,9 +211,6 @@ class _PipelineRun(_PipelineBase):
         pagination = PaginationTurns(rotation["after"]) if strategy == "priority" and rotation else None
         maximum_depth = int(crawl.get("max_depth", 3))
         attempts = int(self.config.section("http").get("retries", 3))
-        max_requests = int(crawl.get("max_requests", limit * 5))
-        if max_requests < 1:
-            raise ValueError(f"max_requests 不能小于 1: {max_requests}")
         # A-P2-1：退出路径 drain 总超时（默认 30s）；超时后取消在途 future 并安全收尾。
         drain_timeout = max(1.0, float(crawl.get("drain_timeout_seconds", 30)))
         processed = 0
@@ -323,30 +326,32 @@ class _PipelineRun(_PipelineBase):
                 self.metrics.increment("omnicrawler_failures_total", stage="fetch", error=type(exc).__name__)
                 self._emit("on_error", run_id=run_id, stage="fetch", error=exc, request=request)
 
-        def drain(timeout: float | None = None) -> None:
-            """消费在途 future；带 ``timeout`` 时到点取消未完成任务并安全收尾。
-
-            A-P2-1：旧实现 ``as_completed(list(inflight))`` 无总超时——卡死的在途任务
-            会让取消 / 中断 / 异常三条退出路径永久挂住。现在带总超时等待，超时后
-            ``future.cancel()`` 剩余任务，被取消项由 ``consume`` 退回 pending。
-            """
-            pending = list(inflight)
-            if not pending:
+        def drain(timeout: float) -> None:
+            """Consume results within the grace period; never join a running fetch here."""
+            if not inflight:
                 return
-            if timeout is None:
-                for future in as_completed(pending):
-                    consume(future)
-                return
-            done, remaining = wait(pending, return_when=FIRST_COMPLETED, timeout=timeout)
+            done, remaining = wait(inflight, timeout=timeout)
             for future in done:
                 consume(future)
-            if remaining:
-                LOGGER.warning("drain 总超时 %.1fs：取消 %d 个未完成在途任务", timeout, len(remaining))
-                for future in remaining:
-                    future.cancel()
-                wait(remaining, timeout=1.0)
-                for future in remaining:
-                    consume(future)
+            if not remaining:
+                return
+            still_running = 0
+            for future in remaining:
+                # cancel() cannot stop a running Python thread. Remove ownership
+                # of its result on the coordinator, *without* calling result().
+                if not future.cancel():
+                    still_running += 1
+                    self._drain_retired = True
+                request = inflight.pop(future)
+                self.state.mark_done(request.fingerprint, status="pending")
+            if still_running:
+                self.egress.disconnect_task()
+            self.state.save_checkpoint(run_id, "drain", "deadline", {
+                "requeued": len(remaining), "retired_fetches": still_running,
+                "workspace_lease_held_until_worker_exit": bool(still_running),
+            })
+            LOGGER.warning("收尾达到 %.1fs：退回 %d 个请求；%d 个未退出的读取保留原工作区租约",
+                           timeout, len(remaining), still_running)
 
         def safe_drain() -> None:
             """三路退出路径复用的安全收尾：带超时 drain，异常隔离不阻断终态落库。"""
@@ -436,7 +441,8 @@ class _PipelineRun(_PipelineBase):
                     break
 
                 wait_timeout = float(crawl.get("wait_timeout_seconds", 60))
-                done, _pending = wait(inflight, return_when=FIRST_COMPLETED, timeout=wait_timeout)
+                # A long fetch timeout is not the poll interval for a user's stop.
+                done, _pending = wait(inflight, return_when=FIRST_COMPLETED, timeout=min(wait_timeout, 0.25))
                 for future in done:
                     consume(future)
 

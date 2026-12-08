@@ -7,6 +7,7 @@ import re
 import statistics
 from dataclasses import asdict, dataclass
 from difflib import SequenceMatcher
+from itertools import product
 from typing import Any
 
 
@@ -59,12 +60,58 @@ def values_equal(left: Any, right: Any) -> bool:
     return _equal_normalized(normalize_value(left), normalize_value(right))
 
 
+def _key_number_form(value: Any) -> Any:
+    """Canonicalize only exactly integral JSON floats; never coerce bool, strings or large ints."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, list):
+        return [_key_number_form(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _key_number_form(item) for key, item in value.items()}
+    return value
+
+
+def _key_digest(parts: list[tuple[str, Any]]) -> str:
+    stable = json.dumps(parts, ensure_ascii=False, default=str)
+    return "key:" + hashlib.sha256(stable.encode()).hexdigest()
+
+
+def legacy_identity_lookups(data: dict[str, Any], fields: tuple[str, ...]) -> set[str] | None:
+    """Old indexed keys for equivalent values. Complex keys fall back to observed data, never 2**N lookups."""
+    values = [normalize_value(data[key]) for key in fields]
+    variants: list[list[Any]] = []
+    count = 1
+    for value in values:
+        if isinstance(value, (list, dict)):
+            return None
+        forms = [value]
+        if type(value) is int or (isinstance(value, float) and value.is_integer()):
+            integer = int(value)
+            forms = [integer]
+            try:
+                real = float(integer)
+            except OverflowError:
+                real = math.inf
+            if real == integer:
+                forms.append(real)
+                if integer == 0:
+                    forms.append(-0.0)
+        count *= len(forms)
+        if count > 16:
+            return None
+        variants.append(forms)
+    return {_key_digest(list(zip(fields, values, strict=True))) for values in product(*variants)}
+
+
+def legacy_key_digest(data: dict[str, Any], fields: tuple[str, ...]) -> str:
+    return _key_digest([(key, normalize_value(data[key])) for key in fields])
+
+
 def record_identity(data: dict[str, Any], source_url: str = "", *, identity_fields: tuple[str, ...] = ()) -> str:
     if identity_fields:
         if any(data.get(key) in (None, "", []) for key in identity_fields):
             raise ValueError("显式业务主键缺失；不能退化为标题或内容身份")
-        stable = json.dumps([(key, normalize_value(data[key])) for key in identity_fields], ensure_ascii=False, default=str)
-        return "key:" + hashlib.sha256(stable.encode()).hexdigest()
+        return _key_digest([(key, _key_number_form(normalize_value(data[key]))) for key in identity_fields])
     # 中英文等价键都要认：本项目分析器产出的字段名是中文（标题/编号/链接地址/名称），
     # 而这里原先只认英文键 ⇒ 中文配置下退化成"按内容哈希取身份"，
     # 于是**任何字段变化（如改价）都会被判成「删除+新增」而不是「修改」**，

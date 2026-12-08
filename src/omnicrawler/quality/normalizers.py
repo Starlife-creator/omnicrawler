@@ -464,6 +464,48 @@ def normalize_cell(
 # ── 记录级入口 ───────────────────────────────────────────────
 
 
+def _deliver_inferred_money_text(
+    originals: dict[str, list[tuple[Any, str]]], records: list[Any], reserved: set[str],
+) -> None:
+    """Preserve source displays in ordinary outputs without replacing a business field."""
+    if not originals:
+        return
+    occupied = set(reserved)
+    for record in records:
+        occupied.update(record.data)
+    for name, rows in originals.items():
+        base = f"{name}_raw"
+        dest = base
+        suffix = 2
+        while dest in occupied and not all(row.data.get(dest) == raw for row, raw in rows):
+            dest = f"{base}_{suffix}"
+            suffix += 1
+        occupied.add(dest)
+        for row, raw in rows:
+            row.data.setdefault(dest, raw)
+            evidence = getattr(row, "evidence", None)
+            notes = evidence.get("_normalization") if isinstance(evidence, dict) else None
+            note = notes.get(name) if isinstance(notes, dict) else None
+            if isinstance(note, dict):
+                note["source_display_field"] = dest
+
+
+def _protected_display_fields(records: list[Any]) -> dict[int, set[str]]:
+    protected: dict[int, set[str]] = {}
+    for record in records:
+        evidence = getattr(record, "evidence", None)
+        notes = evidence.get("_normalization") if isinstance(evidence, dict) else None
+        if not isinstance(notes, dict):
+            continue
+        for note in notes.values():
+            if not isinstance(note, dict):
+                continue
+            dest = note.get("source_display_field")
+            if isinstance(dest, str) and record.data.get(dest) == note.get("original"):
+                protected.setdefault(id(record), set()).add(dest)
+    return protected
+
+
 def normalize_records(
     records: list[Any],
     *,
@@ -496,6 +538,8 @@ def normalize_records(
         return NormalizeReport(policy.l1_enabled, policy.l2_enabled, 0, ())
 
     stats: list[FieldNormalizeStats] = []
+    originals: dict[str, list[tuple[Any, str]]] = {}
+    protected = _protected_display_fields(records)
     total_changed = 0
     for field_name in sorted(scope):
         values = [
@@ -524,11 +568,24 @@ def normalize_records(
             data = getattr(record, "data", None)
             if not isinstance(data, dict) or field_name not in data:
                 continue
+            observed = data[field_name]
+            inferred = explicit not in _TYPE_KINDS and not (isinstance(field_rule, dict) and field_rule.get("type"))
+            if inferred and field_name in protected.get(id(record), ()):
+                continue  # Don't infer and strip the sidecar on a second pass.
+            if inferred and profile.kind == "date" and isinstance(observed, str) and len(observed) <= policy.max_cell_length:
+                date_match = _DATE_DMY_RE.fullmatch(_normalize_ws(observed))
+                if date_match and len(date_match.group(3)) == 2:
+                    skipped += 1  # The source gave no century. Only an explicit date rule selects one.
+                    continue
             cell = normalize_cell(
-                data[field_name], profile.kind, policy,
+                observed, profile.kind, policy,
                 require_uniform=profile.uniform,
             )
             if cell.changed:
+                if inferred and isinstance(observed, str):
+                    money = _MONEY_RE.fullmatch(_normalize_ws(observed))
+                    if money and (money.group(1) or money.group(3)):
+                        originals.setdefault(field_name, []).append((record, observed))
                 data[field_name] = cell.value
                 changed_cells += 1
                 rules[cell.rule] += 1
@@ -553,6 +610,7 @@ def normalize_records(
                 skipped=skipped,
             ))
         total_changed += changed_cells
+    _deliver_inferred_money_text(originals, records, scope)
     return NormalizeReport(
         enabled_l1=policy.l1_enabled,
         enabled_l2=policy.l2_enabled,

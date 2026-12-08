@@ -21,8 +21,8 @@ def test_inference_does_not_override_declared_currency_text(declared: str) -> No
     })
     normalize_records([row], fields={"raw": {"type": declared}, "amount": {"type": declared},
                                       "legacy": {}}, policy=NormalizePolicy(types={"amount": "money"}))
-    # A deliberate money override and old undeclared columns keep their behavior.
-    assert row.data == {"raw": "$12.00", "amount": "12", "legacy": "12"}
+    # Numeric consumers keep their column; undeclared monetary inference also delivers its display.
+    assert row.data == {"raw": "$12.00", "amount": "12", "legacy": "12", "legacy_raw": "$12.00"}
 
 
 def test_price_recipe_preserves_source_currency_in_sqlite_and_exports(tmp_path: Path) -> None:

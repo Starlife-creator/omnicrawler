@@ -77,9 +77,8 @@ def show_run_comparison(parent: QWidget, *, project_root: Path, config_workspace
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     QMessageBox.information(
         parent, _("运行对比完成"),
-        _(f"新增：{report['added']}\n修改：{report['modified']}\n") +
-
-        _(f"确认删除：{report['removed']}\n可能删除：{report['possibly_removed']}\n\n报告：{output}"),
+        _(f"新增：{report['added']}\n首次观测（未确认新增）：{report.get('first_seen', 0)}\n修改：{report['modified']}\n")
+        + _(f"确认删除：{report['removed']}\n可能删除：{report['possibly_removed']}\n\n报告：{output}"),
     )
 
 

@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import time
 import zipfile
@@ -45,6 +46,35 @@ WORKSPACE_DIRECTORIES = (
     "config_versions", "raw", "attachments", "rules", "review", "logs", "output",
     "snapshots", "temp", "components",
 )
+
+
+def _workspace_zip_info(name: str, sample: bytes, *, posix_mode: int | None) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name)
+    if posix_mode is not None:
+        # Preserve ordinary executable/read/write flags, never special bits.
+        info.create_system = 3
+        info.external_attr = (stat.S_IFREG | (posix_mode & 0o777)) << 16
+    info.compress_type = _workspace_compression(sample)
+    return info
+
+
+def _declared_static_locks(config: AppConfig, paths: list[Path]) -> set[Path]:
+    """Whitelist only explicit local source files; never copy synchronization state."""
+    source = config.section("source")
+    entries = source.get("local_files")
+    root = source.get("local_root") or ""
+    if not isinstance(entries, list) or not isinstance(root, str):
+        return set()
+    base = config.path.parent / root
+    explicit = {Path(os.path.abspath(base / os.path.expanduser(value))) for value in entries
+                if isinstance(value, str) and value.lower().endswith(".lock")}
+    workspace = config.workspace.resolve()
+    owned = {workspace / name for name in (".session-use.lock", "run_control.lock", "worker-session.lock",
+                                            ".updates/versions.lock")}
+    return {path for path in paths if path in explicit and path not in owned
+            and path.name.casefold() != ".registry.lock"
+            and not path.name.casefold().endswith(".maintenance.lock")
+            and not (path.parent == workspace and path.name.casefold().startswith(".page-markdown-"))}
 
 
 def _reject_plaintext_config(config_path: Path) -> None:
@@ -138,6 +168,7 @@ class WorkspaceManager:
         hashes: dict[str, str] = {}
         file_count = 0
         paths = sorted(item for item in self.root.rglob("*") if item.is_file())
+        static_locks = _declared_static_locks(self.config, paths)
         for path in paths:
             if path.is_symlink() or any(parent.is_symlink() or parent.is_junction() for parent in path.parents if self.root in parent.parents):
                 raise ValueError("工作区打包不支持链接到其它位置的文件")
@@ -179,8 +210,8 @@ class WorkspaceManager:
                     stamp = sqlite_payload_stamp(path) if path in payloads else None
                     with path.open("rb") as source:
                         sample = source.read(128 * 1024)
-                        info = zipfile.ZipInfo(name)
-                        info.compress_type = _workspace_compression(sample)
+                        mode = os.fstat(source.fileno()).st_mode if os.name == "posix" else None
+                        info = _workspace_zip_info(name, sample, posix_mode=mode)
                         with archive.open(info, "w", force_zip64=True) as member:
                             digest.update(sample)
                             member.write(sample)
@@ -200,7 +231,9 @@ class WorkspaceManager:
                     relative = path.relative_to(self.root).as_posix()
                     if path.is_symlink() or any(parent.is_symlink() or parent.is_junction() for parent in path.parents if self.root in parent.parents):
                         raise ValueError("工作区打包不支持链接到其它位置的文件")
-                    if path.name.endswith(("-wal", "-shm", ".lock", ".restore.pending.json")) or any(
+                    if (path.name.lower().endswith(".lock") and path not in static_locks) or path.name.endswith((
+                        "-wal", "-shm", ".restore.pending.json",
+                    )) or any(
                         part.endswith(".leases") for part in path.relative_to(self.root).parts
                     ):
                         continue

@@ -17,13 +17,16 @@ _NOISE = ["menu-noise", "advert-noise", "sidebar-noise", "footer-noise"]
 
 
 def _task(root, setting=None):
-    html = "<nav>menu-noise</nav><main><article><h1>Demo</h1>" + "".join(
+    html = (
+        '<!doctype html><html class="vector-feature-language-in-main-menu-disabled"><body>'
+        '<nav>menu-noise</nav><main><article><h1>Demo</h1>'
+    ) + "".join(
         f"<h2>{title}</h2><p>Value: {number}</p>" for number, title in enumerate(_SECTIONS)
     ) + (
         "<p>Contact reader@example.invalid</p><p><a href='https://example.invalid/manual'>Manual</a></p>"
         "<pre><code>x = 1</code></pre><table><tr><th>A</th></tr><tr><td>0</td></tr></table>"
         "<div class='ad-slot'>advert-noise</div></article></main>"
-        "<aside>sidebar-noise</aside><footer>footer-noise</footer>"
+        "<aside>sidebar-noise</aside><footer>footer-noise</footer></body></html>"
     )
     (root / "article.html").write_text(html, encoding="utf-8")
     config = {"project": {"name": "Pages", "root": ".", "workspace": "work"},

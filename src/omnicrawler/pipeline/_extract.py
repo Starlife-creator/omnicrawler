@@ -362,7 +362,7 @@ class _PipelineExtract(_PipelineBase):
                     if extract_config.get("enrich", True)
                     else {
                         "entities_resolved": 0, "near_duplicates": 0,
-                        "dedup_compared": 0, "dedup_fields": [],
+                        "dedup_compared": 0, "dedup_pair_checks": 0, "dedup_fields": [],
                     }
                 )
                 self.metrics.increment(
@@ -375,6 +375,7 @@ class _PipelineExtract(_PipelineBase):
                 # 「没有重复」（实测曾把 448 条里 400 条重复报成零重复、质量分满分）。
                 dedup_compared = int(intelligence.get("dedup_compared", 0))
                 self.metrics.increment("omnicrawler_dedup_compared_total", dedup_compared)
+                self.metrics.increment("omnicrawler_dedup_candidate_pairs_total", int(intelligence.get("dedup_pair_checks", 0)))
                 if outcome.records and dedup_compared == 0:
                     LOGGER.warning(
                         "近似重复判据未参与比对：本页 %d 条记录中没有任何字段可用于比较"

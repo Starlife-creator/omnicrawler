@@ -665,6 +665,12 @@ quality:
     types: {}
 ```
 
+未显式声明清洗类型时，金额保留两种表示。例如采集到 “£51.77”：原有 price 仍为数值字符串 “51.77”，并在记录中附带 `price_raw = “£51.77”`。原样保留币种符号、书写精度和金额单位，不推断 ISO 币种、不进行换汇。若业务数据已有不同的 price_raw，不覆盖它，改用 `price_raw_2` 等名称；证据 `_normalization.price.source_display_field` 指向实际原文列。常规 JSONL、CSV、XLSX 与 SQLite 均可保留；主动限定输出列时请把原文列列入投影。已有旧记录不会被重写，新一次采集可能多报一次原文列的新增；之后符号变化本身也是有意义的记录差异。
+
+明确需要数值而不要伴随列时，用 `quality.normalize.types: {price: money}`；只要显示值时，提取规则可声明 `type: text`。未声明 date 的两位年份（如 31/12/99）没有世纪依据，按原文交付；显式 date 延用既有年份转换约定。
+
+JSON 抽取默认沿用历史行为；当数据源用 null 表示“观察到空值”时，声明 `extract.fields.value: {path: value, preserve_null: true}` 即可保留显式 null。缺失路径仍不产生字段，0 仍是 0。
+
 ## regression
 
 ```yaml

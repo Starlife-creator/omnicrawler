@@ -143,12 +143,12 @@ def enrich_records(records: list[ExtractedRecord], config: AppConfig) -> dict[st
     )
     threshold = max(0, min(32, int(settings.get("near_duplicate_hamming", 3))))
     maximum = max(0, int(settings.get("near_duplicate_max_records", 5000)))
-    hashes: list[tuple[int, ExtractedRecord]] = []
+    candidate_pairs = 0
     duplicates = 0
     compared = 0
     buckets: dict[tuple[int, int], list[tuple[int, ExtractedRecord]]] = defaultdict(list)
     for record in records[:maximum]:
-        text = " ".join(str(record.data.get(field, "")) for field in text_fields).strip()
+        text = " ".join(str(value) for field in text_fields if (value := record.data.get(field)) is not None).strip()
         if not text:
             continue
         # ★ 记录"判据真的用上了"——报告据此区分「没有重复」与「没有比对」（走查 R1.1）。
@@ -170,6 +170,8 @@ def enrich_records(records: list[ExtractedRecord], config: AppConfig) -> dict[st
                     break
             if match:
                 break
+        record.evidence["_quality"]["dedup_pair_checks"] = len(checked)
+        candidate_pairs += len(checked)
         if match:
             record.evidence.setdefault("_quality", {})["near_duplicate"] = True
             record.evidence["_quality"]["near_duplicate_source_url"] = match.source_url
@@ -178,12 +180,13 @@ def enrich_records(records: list[ExtractedRecord], config: AppConfig) -> dict[st
         for band in range(4):
             band_value = (value >> (band * 16)) & 0xFFFF
             buckets[(band, band_value)].append((value, record))
-        hashes.append((value, record))
     return {
         "entities_resolved": resolved,
         "near_duplicates": duplicates,
         # 判据可观测性（走查 R1.1）：这四项让「没重复」与「没比对」在报告里可区分。
-        "dedup_compared": compared,
+        "dedup_compared": compared,  # Legacy count of eligible records, not pairs.
+        "dedup_pair_checks": candidate_pairs,
+        "dedup_scope": "page_batch",
         "dedup_skipped": max(0, min(len(records), maximum) - compared),
         "dedup_truncated": max(0, len(records) - maximum),
         "dedup_fields": list(text_fields),

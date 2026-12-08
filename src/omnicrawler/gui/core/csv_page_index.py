@@ -38,7 +38,7 @@ def index_csv_pages(
                     yield line.encode("latin-1").decode("utf-8-sig" if first else "utf-8", errors="replace")
 
         reader = csv.reader(lines())
-        headers = [str(cell).strip() for cell in next(reader, [])]
+        headers = next(reader, [])
         offsets: list[int] = []
         count = 0
         start = position
@@ -54,7 +54,7 @@ def index_csv_pages(
                 offsets.append(offset)
             count += 1
             if on_first_page is not None:
-                first_page.append([cell.strip() for cell in row])
+                first_page.append(row)
                 if count == rows_per_page:
                     on_first_page(headers, first_page)
                     on_first_page = None
