@@ -25,6 +25,7 @@ from .robots_signals import (
     signals_from_headers,
     signals_from_robots_text,
 )
+from .robots_specificity import ConservativeRobots
 
 LOGGER = logging.getLogger(__name__)
 
@@ -641,7 +642,7 @@ class RobotsPolicy:
         2. **到期重验证**：TTL 到期后带 `If-Modified-Since` / `If-None-Match` 请求；
            304 时**沿用上一份策略**（不是"失败"，也不是"放行"）。
         """
-        parser = urllib.robotparser.RobotFileParser(f"{origin}/robots.txt")
+        parser = ConservativeRobots(f"{origin}/robots.txt")
         parser.set_url(f"{origin}/robots.txt")
         try:
             opener = self._safe_opener()

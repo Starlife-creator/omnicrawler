@@ -245,12 +245,13 @@ class QueueMixin:
                 elif pagination is not None and not next_unavailable:
                     wanted = min(wanted, pagination.after - pagination.since_next)
                 predicate = "status='pending'" + (f" AND {_NEXT_SQL}" if due else "")
+                pick_order = "id ASC" if due else order
                 if domain_capacity is not None and domain_scope is not None:
-                    query = (f"WITH eligible AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY claim_scope(url) ORDER BY {order}) AS domain_rank "
+                    query = (f"WITH eligible AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY claim_scope(url) ORDER BY {pick_order}) AS domain_rank "
                              f"FROM frontier WHERE {predicate}) SELECT * FROM eligible WHERE domain_rank<=claim_available(url) "
-                             f"ORDER BY domain_rank,claim_recent(url),{order} LIMIT ?")
+                             f"ORDER BY domain_rank,claim_recent(url),{pick_order} LIMIT ?")
                 else:
-                    query = f"SELECT * FROM frontier WHERE {predicate} ORDER BY {order} LIMIT ?"
+                    query = f"SELECT * FROM frontier WHERE {predicate} ORDER BY {pick_order} LIMIT ?"
                 rows = self.conn.execute(query, (wanted,)).fetchall()
                 if not rows and due:
                     # Capacities can only decrease within this atomic claim. Do
