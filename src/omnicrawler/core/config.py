@@ -1035,6 +1035,10 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         pdf: dict[str, Any] = {}
     else:
         pdf = pdf_raw
+    if pdf.get("main_records", "none") not in ("none", "pages", "documents", "pages_and_documents"):
+        errors.append("processors.pdf.main_records须为none、pages、documents或pages_and_documents")
+    elif pdf.get("main_records", "none") != "none" and not pdf.get("enabled", False):
+        errors.append("启用PDF主记录前须先开启processors.pdf.enabled")
     if pdf.get("enabled", False):
         project_value = str(pdf.get("project_config", "")).strip()
         template_value = str(pdf.get("config", "")).strip()

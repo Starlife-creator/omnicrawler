@@ -353,6 +353,7 @@ DEFAULTS: dict[str, Any] = {
             "config": DEFAULT_PDF_TEMPLATE,
             "project_config": "",
             "skip_ocr": False,
+            "main_records": "none",
             "ocr_backend": "none",
             "ocr_component": "",
         }
