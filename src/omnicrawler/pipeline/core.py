@@ -286,7 +286,10 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
     def _emit(self, event: str, **context: Any) -> list[Any]:
         return self.registry.emit(
             event,
-            fail_open=self._hook_fail_open,
+            # Error observers may fail too: keep their exception in the registry
+            # diagnostics, and let the original failure complete its normal cleanup.
+            # All other event/callback failures retain their configured behavior.
+            fail_open=self._hook_fail_open or (event == "on_error" and isinstance(context.get("error"), Exception)),
             pipeline=self,
             **context,
         )

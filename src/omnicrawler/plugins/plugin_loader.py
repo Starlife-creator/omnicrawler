@@ -702,7 +702,8 @@ def _load_local_plugin(
             registry.exporters[plugin_id] = SubprocessExporterAdapter(host)
         if "hook" in effective_types:
             hook_adapter = SubprocessHookAdapter(host)
-            for event in CONTRACT2_HOOK_EVENTS:
+            events = static_meta.hook_events if static_meta is not None else None
+            for event in (events if events is not None else CONTRACT2_HOOK_EVENTS):
                 registry.register_hook(event, hook_adapter.callback(event))
         if "resource_provider" in effective_types:
             registry.resource_providers[plugin_id] = SubprocessResourceProviderAdapter(host)

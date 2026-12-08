@@ -453,3 +453,12 @@ custom_plugin:
   inputs: [work/default/raw/input.json]
   output: work/default/output/plugin
 ```
+
+
+### 可选的严格生命周期订阅
+
+支持该字段的宿主可从已签源文件的 `PLUGIN_METADATA` 读取 `hook_events`。例如只在导出前校验：
+`{"plugin_types": ["hook"], "hook_events": ["before_export"]}`。列出实际处理的事件，不带 `hook.` 前缀。
+宿主拒绝未知名、重复、空列表以及非 hook 角色声明；未声明的旧包维持广播方式。
+推荐先在目标宿主版本测试并声明市场兼容区间，不要把新字段加入旧版仍要加载的既有签名包。
+此字段不会放宽权限或处理契约。处理既有业务错误时，若另一个 on_error 观察者抛错，宿主分别保留观察者诊断和原始失败，不把后者替换为观察者错误。
