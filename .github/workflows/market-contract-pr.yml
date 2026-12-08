@@ -1,0 +1,49 @@
+name: market entry contract
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/market-contract-pr.yml'
+      - 'src/omnicrawler/core/market_semver.py'
+      - 'src/omnicrawler/plugins/market_*.py'
+      - 'src/omnicrawler/plugins/catalog_trust.py'
+      - 'src/omnicrawler/plugins/trust.py'
+      - 'src/omnicrawler/plugins/plugin_dep*.py'
+      - 'src/omnicrawler/plugins/plugin_loader.py'
+      - 'src/omnicrawler/gui/views/*market*.py'
+      - 'src/omnicrawler/services/market_template_trial.py'
+      - 'src/omnicrawler/templates/template_catalog.py'
+      - 'src/omnicrawler/pipeline_ops/preflight.py'
+      - 'tests/unit/plugin/test_market_compatibility_runtime.py'
+      - 'tests/unit/template/test_market_template_trial.py'
+      - 'tests/unit/plugin/test_plugin_dependency_check.py'
+      - 'tests/unit/gui/test_plugin_market_tombstones.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  signed-local-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -c constraints/quality.txt -e ".[dev,security,html]"
+      # No checkout of latest market and no credentials for signing or submitting.
+      - run: >-
+          python -m pytest -q tests/unit/plugin/test_market_compatibility_runtime.py
+          tests/unit/plugin/test_plugin_dependency_check.py
+          tests/unit/template/test_market_template_trial.py
+          tests/unit/gui/test_plugin_market_tombstones.py
+          --junitxml=market-contract.xml
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-market-contract
+          path: market-contract.xml
+          if-no-files-found: warn

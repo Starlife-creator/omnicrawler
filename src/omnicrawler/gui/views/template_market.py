@@ -36,6 +36,7 @@ from ...plugins.market_client import (
     fetch_resource,
     verify_market_installation,
 )
+from ...plugins.market_eligibility import catalog_compatibility
 from ...services.scenario_cards import describe_card
 from ..core.background_worker import BackgroundWorker
 from ..core.worker_owned_widget import WorkerOwnedWidget
@@ -548,9 +549,7 @@ class TemplateMarketView(WorkerOwnedWidget):
         if entry is None:
             ToastManager.instance().warning(_("目录中找不到所选模板"))
             return
-        from ...plugins.market_eligibility import catalog_compatibility
-
-        status, detail = catalog_compatibility(entry)
+        status, detail = catalog_compatibility(entry, tombstones=(self._catalog or {}).get("tombstones"), item_id=tid)
         if status in {"incompatible", "blocked"}:
             ToastManager.instance().warning(detail)
             return
@@ -619,12 +618,13 @@ class TemplateMarketView(WorkerOwnedWidget):
     def _preview_sample(self) -> None:
         from ...services.market_template_trial import preview_sample, write_new_draft
         from .market_aggregation import selected_install_source
-        from .plugin_market_logic import _compatibility
         from .template_parameters import TemplateParametersDialog
 
         tid = self._selected_id
         entry = self._entry_of(tid) if tid else None
-        if not tid or not entry or _compatibility(entry)[0] != "compatible":
+        if not tid or not entry or catalog_compatibility(
+            entry, tombstones=(self._catalog or {}).get("tombstones"), item_id=tid
+        )[0] != "compatible":
             return
         try:
             _source, trust, _entry_identity = selected_install_source(
@@ -686,10 +686,8 @@ class TemplateMarketView(WorkerOwnedWidget):
         tid = self._selected_id
         installed = self._is_installed(tid) if tid else False
         can_network = self._state == "ready"
-        from ...plugins.market_eligibility import catalog_compatibility
-
         entry = self._entry_of(tid) if tid else None
-        status, detail = catalog_compatibility(entry or {})
+        status, detail = catalog_compatibility(entry or {}, tombstones=(self._catalog or {}).get("tombstones"), item_id=tid)
         blocked = status in {"incompatible", "blocked"}
         self._install_btn.setEnabled(bool(entry) and can_network and not blocked)
         self._install_btn.setToolTip(detail if blocked else "")

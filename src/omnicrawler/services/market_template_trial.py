@@ -41,7 +41,7 @@ def preview_sample(root: Path, entry: dict[str, Any], trust: str) -> tuple[Templ
         != (entry.get("id"), entry.get("version"), entry.get("package_manifest_sha256"))
     ):
         raise ValueError("已安装样本与所选目录版本不一致")
-    require_catalog_compatibility(entry)
+    require_catalog_compatibility(entry, known=True)
     descriptor = json.loads(_read_bounded(root / SAMPLE_FILES[0]))
     if not isinstance(descriptor, dict) or not isinstance(descriptor.get("url"), str):
         raise ValueError("样本描述缺少 URL")

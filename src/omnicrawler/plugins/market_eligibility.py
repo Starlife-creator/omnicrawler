@@ -18,9 +18,16 @@ from ..core.market_semver import core_version_satisfies
 from ..i18n import _
 
 
-def catalog_compatibility(entry: Mapping[str, Any], current: str = __version__) -> tuple[str, str]:
+def catalog_compatibility(
+    entry: Mapping[str, Any], current: str = __version__, *,
+    tombstones: list[dict[str, Any]] | None = None, item_id: str | None = None,
+) -> tuple[str, str]:
+    from .catalog_trust import check_revocation
     from .plugin_broker_contracts import validate_required_capabilities
 
+    allowed, reason = check_revocation(dict(entry), tombstones=tombstones, plugin_id=item_id)
+    if not allowed:
+        return "blocked", reason
     capabilities = entry.get("required_capabilities", {})
     if not isinstance(capabilities, dict):
         return "blocked", _("能力版本声明无效")

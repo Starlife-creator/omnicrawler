@@ -36,7 +36,7 @@ def test_signed_offline_sample_and_independent_draft(tmp_path: Path, monkeypatch
     maintainer = Ed25519PrivateKey.generate()
     (root / MAINTAINER_SIGNATURE_NAME).write_bytes(maintainer.sign((root / MANIFEST_NAME).read_bytes()))
     trust = maintainer.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
-    entry = {"id": signed.package_id, "version": signed.version, "package_manifest_sha256": signed.manifest_sha256}
+    entry = {"compatible_core": ">=0.7.0", "id": signed.package_id, "version": signed.version, "package_manifest_sha256": signed.manifest_sha256}
     history = tmp_path / "history.db"
     monkeypatch.setenv("OMNICRAWL_TEMPLATE_CHECKS_PATH", str(history))
     catalog, record, result = preview_sample(root, entry, trust)
@@ -52,6 +52,12 @@ def test_signed_offline_sample_and_independent_draft(tmp_path: Path, monkeypatch
         write_new_draft(draft, saved)
     with pytest.raises(ValueError, match="不一致"):
         preview_sample(root, {**entry, "version": "1.1.0"}, trust)
+    with pytest.raises(ValueError, match="兼容性未知"):
+        preview_sample(root, {k:v for k,v in entry.items() if k != "compatible_core"}, trust)
+    with pytest.raises(ValueError, match="999.0.0"):
+        preview_sample(root, {**entry, "compatible_core": ">=999.0.0"}, trust)
+    with pytest.raises(ValueError, match="吊销"):
+        preview_sample(root, {**entry, "revoked_versions": ["1.0.0"]}, trust)
     body.write_text("different", encoding="utf8")
     with pytest.raises(ValueError):
         preview_sample(root, entry, trust)
