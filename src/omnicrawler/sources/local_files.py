@@ -1,8 +1,11 @@
 """Explicit local imports, separate from HTTP fetchers and network policy."""
 from __future__ import annotations
 
+import codecs
 import mimetypes
+import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +13,34 @@ from ..core.config import AppConfig
 from ..core.models import CrawlRequest, FetchResult
 
 MAX_LOCAL_BYTES = 16 * 1024 * 1024
+_DELIMITED_TEXT = {".csv": "text/csv", ".tsv": "text/tab-separated-values"}
+_XLS = bytes.fromhex("d0cf11e0a1b11ae1")
+_XLSX = b"PK\x03\x04"
+_BINARY_CONTROLS = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _local_content_type(path: Path, body: bytes) -> str:
+    tabular = _DELIMITED_TEXT.get(path.suffix.casefold())
+    if not tabular:
+        return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    # Windows registry associations may call plain CSV an Excel workbook. Only
+    # classify these two explicitly declared, bounded local formats, not remote
+    # Content-Type headers or other file extensions. The processor owns CSV parsing.
+    if body.startswith((_XLSX, b"PK\x05\x06", _XLS, b"%PDF-")):
+        return "application/octet-stream"
+    # Legitimate BOM-marked UTF-16/32 spreadsheets contain NUL bytes. Test their
+    # decoded characters rather than mistaking every such export for a binary file.
+    for marks, encoding in (
+        ((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE), "utf-32"),
+        ((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE), "utf-16"),
+    ):
+        if body.startswith(marks):
+            try:
+                text = body.decode(encoding)
+            except UnicodeError:
+                return "application/octet-stream"
+            return tabular if not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text) else "application/octet-stream"
+    return "application/octet-stream" if _BINARY_CONTROLS.search(body) else tabular
 
 
 def declared_files(config: AppConfig) -> dict[str, Path]:
@@ -62,6 +93,11 @@ def fetch(config: AppConfig, request: CrawlRequest) -> FetchResult:
         body = stream.read(MAX_LOCAL_BYTES + 1)
     if len(body) > MAX_LOCAL_BYTES:
         raise ValueError("读取期间本地文件超过 16 MiB")
-    content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    content_type = _local_content_type(path, body)
+    suffix = path.suffix.casefold()
+    if (suffix == ".xlsx" and body.startswith(_XLSX)) or (suffix == ".xls" and body.startswith(_XLS)):
+        # OOXML's correct MIME contains "xml" but the workbook is a binary ZIP container.
+        # Preserve that MIME while preventing a text processor from consuming its bytes.
+        request = replace(request, kind="asset")
     return FetchResult(request, request.url, 200, {"content-type": content_type}, body,
                        time.monotonic() - started, {"local_import": True, "declared_path": str(path)})
