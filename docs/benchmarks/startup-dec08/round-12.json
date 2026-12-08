@@ -1,0 +1,221 @@
+{
+  "profile": "local HTML to JSONL (no plugins); separate strict registry with one signed zero-dependency fixture; no network input",
+  "comparison": "alternating matched fresh processes (interpreter and code cold, OS cache not controlled); alternating warm blocks of up to 3 per interpreter (each with 1 discarded warm-up); fresh workspaces",
+  "metric": "wall milliseconds through successful command exit, outputs read and asserted for every trial",
+  "non_claims": [
+    "first-record latency",
+    "frozen startup",
+    "browser throughput",
+    "external product ranking"
+  ],
+  "python": "3.13.5",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "repetitions": 12,
+  "registry_warm_batch_size": 200,
+  "source_sha256": {
+    "baseline": {
+      "src/omnicrawler/pipeline/__init__.py": "d53acfc61377501cf16abb171d65a41616810449c556e24b350a2aad72986594",
+      "src/omnicrawler/pipeline/exporters.py": "9f0cb26cf7e98673b1c363b145e0545bfa16c8b6c24308d4bc8f48e42fa6c63f",
+      "src/omnicrawler/plugins/plugin_dep_roots.py": "f62777eaac3ba4da37f723fd59a8f51b965f6da64fd04f5bfad5a0e98a5ec92f"
+    },
+    "candidate": {
+      "src/omnicrawler/pipeline/__init__.py": "e6063a92c37ee22e5a097a111f6ed18de7d2c77a20660f13479ba66d72117c60",
+      "src/omnicrawler/pipeline/exporters.py": "415dc0008be7a304abb0733609883c98fff2fef4a5ecb6172f406d19c7a97676",
+      "src/omnicrawler/plugins/plugin_dep_roots.py": "d3d5786bb9659db7e920c629d6e2f0f14d30a36d80fd93061eec4fa1efb80e87"
+    }
+  },
+  "input_sha256": "363969e7d898945b40d06b9025dfa87f5952371a86d4bd19bb88b82d9dd1d0b6",
+  "config_sha256": "48c7ca8500b1b547135b39a9706d0876db45385b9163f6fc343c5dbf98391617",
+  "raw_ms": {
+    "baseline": {
+      "registry_fresh": [
+        346.537,
+        297.123,
+        290.779,
+        243.919,
+        388.335,
+        273.923,
+        317.51,
+        323.179,
+        328.002,
+        365.733,
+        294.883,
+        274.915
+      ],
+      "cli_run_fresh": [
+        825.313,
+        689.62,
+        927.117,
+        703.194,
+        776.484,
+        1082.45,
+        787.607,
+        1037.947,
+        628.529,
+        554.919,
+        522.622,
+        505.817
+      ],
+      "registry_warm": [
+        0.012,
+        0.011,
+        0.011,
+        0.012,
+        0.013,
+        0.011,
+        0.014,
+        0.011,
+        0.012,
+        0.011,
+        0.011,
+        0.011
+      ],
+      "cli_run_warm": [
+        40.429,
+        36.915,
+        36.568,
+        40.138,
+        41.543,
+        39.35,
+        112.319,
+        40.283,
+        37.388,
+        40.456,
+        36.435,
+        37.129
+      ],
+      "signed_registry_warm": [
+        2.264,
+        2.131,
+        2.413,
+        2.597,
+        2.812,
+        2.469,
+        3.028,
+        2.671,
+        2.983,
+        2.714,
+        2.199,
+        2.364
+      ],
+      "empty_deps_warm": [
+        0.180196,
+        0.161921,
+        0.165255,
+        0.1887,
+        0.221575,
+        0.191551,
+        0.195536,
+        0.176226,
+        0.155816,
+        0.15831,
+        0.158966,
+        0.153737
+      ]
+    },
+    "candidate": {
+      "registry_fresh": [
+        291.596,
+        250.843,
+        276.704,
+        323.174,
+        375.698,
+        302.955,
+        310.73,
+        303.493,
+        238.825,
+        242.786,
+        249.106,
+        240.466
+      ],
+      "cli_run_fresh": [
+        420.056,
+        628.377,
+        652.69,
+        596.659,
+        470.091,
+        701.853,
+        498.276,
+        554.854,
+        454.253,
+        372.569,
+        440.789,
+        498.49
+      ],
+      "registry_warm": [
+        0.012,
+        0.011,
+        0.012,
+        0.011,
+        0.012,
+        0.013,
+        0.012,
+        0.012,
+        0.011,
+        0.011,
+        0.012,
+        0.012
+      ],
+      "cli_run_warm": [
+        40.276,
+        39.938,
+        35.749,
+        39.021,
+        41.699,
+        40.191,
+        43.965,
+        46.809,
+        45.123,
+        37.276,
+        37.45,
+        42.22
+      ],
+      "signed_registry_warm": [
+        2.684,
+        1.906,
+        2.228,
+        2.142,
+        2.453,
+        2.349,
+        2.611,
+        1.913,
+        2.064,
+        2.074,
+        1.963,
+        2.465
+      ],
+      "empty_deps_warm": [
+        0.000506,
+        0.000505,
+        0.000498,
+        0.000624,
+        0.000682,
+        0.000492,
+        0.000613,
+        0.000532,
+        0.000495,
+        0.000508,
+        0.00049,
+        0.000817
+      ]
+    }
+  },
+  "median_ms": {
+    "baseline": {
+      "registry_fresh": 307.3165,
+      "cli_run_fresh": 739.839,
+      "registry_warm": 0.011,
+      "cli_run_warm": 39.744,
+      "signed_registry_warm": 2.533,
+      "empty_deps_warm": 0.170741
+    },
+    "candidate": {
+      "registry_fresh": 284.15,
+      "cli_run_fresh": 498.383,
+      "registry_warm": 0.012,
+      "cli_run_warm": 40.2335,
+      "signed_registry_warm": 2.185,
+      "empty_deps_warm": 0.000507
+    }
+  }
+}
