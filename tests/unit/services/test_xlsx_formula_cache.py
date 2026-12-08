@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-openpyxl = pytest.importorskip("openpyxl")
-
 from omnicrawler.services.data_transform import transform_file
 from omnicrawler.services.table_io import READERS, WRITERS, _iter_xlsx
+
+openpyxl = pytest.importorskip("openpyxl")
 
 SAMPLE = Path(__file__).with_name("fixtures") / "xlsx_formula_cache_rows.xlsx"
 
