@@ -836,3 +836,9 @@ updates:
   revisit_completed: false
 ```
 
+
+
+### HTTP 引擎与登录前置
+配置了非空 `source.login` 时，选择 `http.engine: urllib`。`httpx_async` 不会执行此登录步骤，
+所以配置校验和创建异步抓取器都会在发出请求前拒绝此组合。响应的 `source.auth_check`
+判定属于另一阶段，不代替登录，也不依靠猜测登录 URL。

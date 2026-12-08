@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import httpx
 
+from ..core.auth_policy import login_transport_error
 from ..core.config import AppConfig
 from ..core.errors import PermanentFetchError, ResponseTooLargeError
 from ..core.models import CrawlRequest, FetchResult
@@ -100,6 +101,8 @@ class HTTPXAsyncFetcher:
         *,
         hooks: Any | None = None,
     ) -> None:
+        if error := login_transport_error("httpx_async", config.section("source").get("login")):
+            raise ValueError(error)
         self.config = config
         delay = float(config.section("http").get("delay_seconds", 1))
         # S2.5.48：单请求与批量请求共用同一限速器实例（按主机），
