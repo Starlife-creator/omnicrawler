@@ -349,7 +349,7 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         )
     if outputs.get("jsonl", True):
         path = output / "records.jsonl"
-        from ..services.table_io._common import atomic_output
+        from ..services.atomic_output import atomic_output
 
         with atomic_output(path, {}) as staged, staged.open("w", encoding="utf-8") as handle:
             for row, flat, data_value, evidence in zip(
