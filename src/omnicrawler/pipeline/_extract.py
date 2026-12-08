@@ -246,6 +246,9 @@ class _PipelineExtract(_PipelineBase):
                                               parent_id="fetch:" + result.request.fingerprint) as summary:
                     outcome = processor.process(result)
                     summary["records"] = len(outcome.records)
+                    confirmed_empty = getattr(outcome, "confirmed_empty", False) is True and not outcome.records
+                    if confirmed_empty:
+                        summary["collection_state"] = "confirmed_empty"
                     # ★ 2026-12-04 修：**插件返回的 `requests` 此前被直接丢弃**。
                     #   `docs/PLUGIN_CONTRACT.md` 明写 processor 的返回是
                     #   `{"records": [...], "requests": [...], "artifact_path": null}`，
@@ -372,7 +375,9 @@ class _PipelineExtract(_PipelineBase):
                     ignored_fields=set(self.config.section("updates").get("ignored_fields", ["fetched_at", "updated_at", "crawl_time", "timestamp"])),
                 )
                 self.metrics.increment("omnicrawler_semantic_changes_total", len(semantic_changes))
-                observation = self.template_monitor.observe(
+                # A recognized, legitimately empty list has no field samples.
+                # Do not overwrite a good drift baseline with its zero field count.
+                observation = None if confirmed_empty else self.template_monitor.observe(
                     result,
                     outcome.records,
                     fields if isinstance(fields, dict) else {},
