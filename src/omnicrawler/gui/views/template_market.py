@@ -548,6 +548,12 @@ class TemplateMarketView(WorkerOwnedWidget):
         if entry is None:
             ToastManager.instance().warning(_("目录中找不到所选模板"))
             return
+        from ...plugins.market_eligibility import catalog_compatibility
+
+        status, detail = catalog_compatibility(entry)
+        if status in {"incompatible", "blocked"}:
+            ToastManager.instance().warning(detail)
+            return
         try:
             source, trust, identity = selected_install_source(
                 self._catalog or {}, entry, _configured_sources(self._app_config),
@@ -680,18 +686,21 @@ class TemplateMarketView(WorkerOwnedWidget):
         tid = self._selected_id
         installed = self._is_installed(tid) if tid else False
         can_network = self._state == "ready"
-        self._install_btn.setEnabled(bool(tid and self._entry_of(tid)) and can_network)
+        from ...plugins.market_eligibility import catalog_compatibility
+
+        entry = self._entry_of(tid) if tid else None
+        status, detail = catalog_compatibility(entry or {})
+        blocked = status in {"incompatible", "blocked"}
+        self._install_btn.setEnabled(bool(entry) and can_network and not blocked)
+        self._install_btn.setToolTip(detail if blocked else "")
         self._install_btn.setText(_("安装所选版本") if installed else _("安装"))
         self._uninstall_btn.setEnabled(installed)
         self._verify_btn.setEnabled(installed)
         from ...services.market_template_trial import sample_present
-        from .plugin_market_logic import _compatibility
-
-        entry = self._entry_of(tid) if tid else None
         if not installed or not tid or not entry:
             notice = _("安装已签名的模板后可试用固定样本")
-        elif _compatibility(entry)[0] != "compatible":
-            notice = _compatibility(entry)[1]
+        elif status != "compatible":
+            notice = detail
         elif not sample_present(self._dest_root / tid):
             notice = _("没有固定样本，只能查看说明")
         else:

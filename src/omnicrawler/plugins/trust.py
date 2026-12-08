@@ -96,6 +96,8 @@ class TrustDecision:
     #: 信任根是否真正加载成功。为 False 时 MaintainerSigned 层级**根本没被评估**，
     #: 调用方若要求市场级签名，必须据此拒绝而不是默认放行（审查报告 S51）。
     trust_root_available: bool = False
+    # Public key that verified this entry, for checking signed package declarations.
+    maintainer_public_key: bytes | None = None
 
 
 TRUST_LIST_SCHEMA_VERSION = 3
@@ -358,6 +360,7 @@ def verify_plugin_trust(
                 "plugin.py.sig 通过信任根验签",
                 verified_bytes=plugin_bytes,
                 trust_root_available=root_ok,
+                maintainer_public_key=trust_root.public_bytes_raw(),
             )
         # B01-007：区分「签名不存在」vs「验签失败」——不静默落创作者轨
         if not sig_path.is_file():
@@ -388,6 +391,7 @@ def verify_plugin_trust(
                     f"plugin.py.sig 通过额外信任根验签（{extra_source}）",
                     verified_bytes=plugin_bytes,
                     trust_root_available=True,
+                    maintainer_public_key=extra_root.public_bytes_raw(),
                 )
 
     # 层级 2：创作者签名 + 信任列表（不依赖信任根）

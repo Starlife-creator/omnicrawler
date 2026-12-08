@@ -10,8 +10,8 @@ from typing import Any
 from ..core.config import AppConfig, validate_config
 from ..core.workspace_storage import DISK_SPACE_UNKNOWN, inspect_workspace_storage
 from ..plugins.plugin_dependency_check import (
+    active_plugin_dependency_issues,
     plugin_component_requirements,
-    plugin_dependency_requirements,
 )
 from ..runtime.resource_profiles import profile_for
 from ..security.security_audit import scan_config_file
@@ -117,21 +117,21 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
     #   （契约 2 子进程 `-I -S` 启动、不含 site-packages，缺依赖必然半途 ImportError）。
     #   预检不把 `ok` 判红，是因为预检跑在加载之前、且用户可以先装依赖再启动；
     #   但文案必须说清「不装就跑不起来」，不能让人以为是可选提示。
-    for plugin_id, candidates, install_hint in plugin_dependency_requirements(config):
+    for issue in active_plugin_dependency_issues(config):
+        plugin_id, candidates, install_hint = issue.plugin_id, issue.candidates, issue.hint
         checks.append(
             PreflightCheck(
                 f"plugin_dependency_{plugin_id}_{candidates[0]}",
                 "warning",
                 f"插件依赖：{plugin_id}",
-                f"声明的依赖 {candidates[0]} 未安装；{install_hint}。"
-                "未安装时该插件会在加载期被拒绝运行",
+                f"声明的依赖不满足：{install_hint}；契约 2 插件在加载期会拒绝运行。",
                 {
                     "action": "install",
                     "extra": install_hint,
-                    "requirement": candidates[0],
+                    "requirement": issue.requirement,
                     "dependency_class": "plugin",
                     "plugin_id": plugin_id,
-                },
+                } if issue.requirement else None,
             )
         )
     # ★ 2026-11-27：插件声明的**组件能力**需求（`requires_components`）也要预检。

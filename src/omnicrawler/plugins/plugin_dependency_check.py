@@ -45,6 +45,12 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
+from .plugin_dependency_versions import (
+    PythonDependency,
+    declared_dependencies,
+    distribution_version_issue,
+    import_root_of,
+)
 from .plugin_preflight import _decode_plugin_source, _static_plugin_metadata
 
 __all__ = [
@@ -74,18 +80,6 @@ def import_name_candidates(name: str) -> tuple[str, ...]:
     if raw.isupper() or any(char.isupper() for char in raw):
         candidates.append(raw.lower())
     return tuple(dict.fromkeys(item for item in candidates if item))
-
-
-def _normalized_dependency_names(dependencies: Any) -> list[str]:
-    """从 ``dependencies`` 声明里取出依赖名（兼容 dict 条目与纯字符串条目）。"""
-    if not isinstance(dependencies, (list, tuple)):
-        return []
-    names: list[str] = []
-    for item in dependencies:
-        value = item.get("name") if isinstance(item, dict) else item
-        if isinstance(value, str) and value.strip():
-            names.append(value.strip())
-    return names
 
 
 def _wanted_plugin_ids(config: Any) -> set[str]:
@@ -144,7 +138,7 @@ def _iter_plugin_dirs(root: Path, *, max_depth: int = _MAX_SCAN_DEPTH) -> Iterat
         stack.extend((child, depth + 1) for child in children if not child.name.startswith("."))
 
 
-def _declared_dependencies(plugin_dir: Path) -> tuple[str, list[str]] | None:
+def _declared_dependencies(plugin_dir: Path) -> tuple[str, list[PythonDependency]] | None:
     """读取插件声明：返回 ``(plugin_id, 依赖名列表)``；读不出则 ``None``。
 
     插件 id 取自 ``PLUGIN_METADATA["name"]``——与 ``plugin_loader`` 注册
@@ -161,44 +155,70 @@ def _declared_dependencies(plugin_dir: Path) -> tuple[str, list[str]] | None:
         return None
     if metadata is None:
         return None
-    return str(metadata.name), _normalized_dependency_names(metadata.dependencies)
+    return str(metadata.name), declared_dependencies(metadata.dependencies)
+
+
+@dataclass(frozen=True, slots=True)
+class DependencyIssue:
+    plugin_id: str
+    candidates: tuple[str, ...]
+    reason: str
+    requirement: str
+    version_issue: bool
+
+    @property
+    def hint(self) -> str:
+        suffix = f"；请为插件解释器提供相容的普通 Python 依赖（pip install '{self.requirement}'）" if self.requirement else ""
+        return f"{self.reason}{suffix}。安装市场组件不替代该依赖"
+
+
+def _dependency_issues(plugin_id: str, dependencies: list[PythonDependency]) -> Iterator[DependencyIssue]:
+    for dep in dependencies:
+        candidates = import_name_candidates(dep.name)
+        selected = None
+        for name in candidates:
+            # Market dependency names identify top-level imports. Do not import
+            # arbitrary parent packages by passing a dotted path to find_spec.
+            if not name.isidentifier():
+                continue
+            try:
+                selected = find_spec(name)
+            except (ImportError, AttributeError, OSError, ValueError):
+                continue
+            if selected is not None:
+                break
+        reason = f"未安装 {dep.name}"
+        if selected is not None:
+            try:
+                reason = distribution_version_issue(dep, import_root_of(selected))
+            except OSError:
+                reason = f"{dep.name}：无法确认实际导入根"
+            if not reason:
+                continue
+        try:
+            requirement = dep.requirement if all(c.isalnum() or c in "-._" for c in dep.name) and dep.name[0].isalnum() else ""
+        except ValueError:
+            requirement = ""
+        yield DependencyIssue(plugin_id, candidates, reason, requirement, selected is not None)
+
+
+def active_plugin_dependency_issues(config: Any) -> Iterator[DependencyIssue]:
+    """Non-mutating check of dependencies in the host interpreter used to supply workers."""
+    wanted = _wanted_plugin_ids(config)
+    seen: set[DependencyIssue] = set()
+    for plugin_dir in _iter_plugin_paths(config):
+        declared = _declared_dependencies(plugin_dir)
+        if declared is None or declared[0] not in wanted:
+            continue
+        for issue in _dependency_issues(*declared):
+            if issue not in seen:
+                seen.add(issue)
+                yield issue
 
 
 def plugin_dependency_requirements(config: Any) -> list[tuple[str, tuple[str, ...], str]]:
-    """本次 run 涉及插件中**缺失**的声明依赖。
-
-    Returns:
-        ``(插件 id, 模块名候选, 安装提示)`` 列表；无缺失时为空。
-    """
-    wanted = _wanted_plugin_ids(config)
-    if not wanted:
-        return []
-    findings: list[tuple[str, tuple[str, ...], str]] = []
-    seen: set[tuple[str, str]] = set()
-    for plugin_dir in _iter_plugin_paths(config):
-        declared = _declared_dependencies(plugin_dir)
-        if declared is None:
-            continue
-        plugin_id, names = declared
-        if plugin_id not in wanted:
-            continue
-        for name in names:
-            candidates = import_name_candidates(name)
-            if not candidates or any(find_spec(item) is not None for item in candidates):
-                continue
-            key = (plugin_id, name)
-            if key in seen:
-                continue
-            seen.add(key)
-            findings.append(
-                (
-                    plugin_id,
-                    candidates,
-                    f"pip install {name}；便携版请改用 Full 版（Standard 不含可选依赖）。"
-                    "契约 2 插件缺依赖会在加载期被拒绝（子进程 -I -S 不含 site-packages）",
-                )
-            )
-    return findings
+    """Backwards-compatible display view of the same version-aware preflight."""
+    return [(issue.plugin_id, issue.candidates, issue.hint) for issue in active_plugin_dependency_issues(config)]
 
 
 #: 已安装组件的清单（`installed.json`）相对工作区的路径。
@@ -394,7 +414,7 @@ def _iter_plugin_paths(config: Any) -> Iterable[Path]:
 def plugin_dependency_warnings(config: Any) -> list[str]:
     """把缺失依赖渲染成可直接展示的一句话（GUI/CLI 共用同一措辞）。"""
     return [
-        f"插件 {plugin_id} 声明的依赖未安装：{candidates[0]}（{hint}）；"
+        f"插件 {plugin_id} 声明的依赖不满足：{candidates[0]}（{hint}）；"
         "该插件在加载期会被拒绝运行"
         for plugin_id, candidates, hint in plugin_dependency_requirements(config)
     ]
@@ -412,6 +432,7 @@ class DependencyStatus:
     declared: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()
     requirements: tuple[str, ...] = field(default=())
+    details: tuple[str, ...] = ()
 
     @property
     def ready(self) -> bool:
@@ -429,20 +450,14 @@ def plugin_dependency_status_from_dir(plugin_dir: Path) -> DependencyStatus | No
     declared = _declared_dependencies(plugin_dir)
     if declared is None:
         return None
-    plugin_id, names = declared
-    missing: list[str] = []
-    requirements: list[str] = []
-    for name in names:
-        candidates = import_name_candidates(name)
-        if not candidates or any(find_spec(item) is not None for item in candidates):
-            continue
-        missing.append(candidates[0])
-        requirements.append(name)
+    plugin_id, dependencies = declared
+    issues = list(_dependency_issues(plugin_id, dependencies))
     return DependencyStatus(
         plugin_id=plugin_id,
-        declared=tuple(names),
-        missing=tuple(missing),
-        requirements=tuple(requirements),
+        declared=tuple(dep.name for dep in dependencies),
+        missing=tuple(issue.candidates[0] for issue in issues),
+        requirements=tuple(issue.requirement for issue in issues if issue.requirement),
+        details=tuple(issue.reason for issue in issues),
     )
 
 
