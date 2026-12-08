@@ -9,8 +9,11 @@ from typing import Any, Protocol
 from ..core.models import CrawlRequest, FetchResult
 
 
-class SourceReviewState(Protocol):
+class ArchiveQuery(Protocol):
     def rows(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]: ...
+
+
+class SourceReviewState(ArchiveQuery, Protocol):
     def checkpoint(self, run_id: str, stage: str, idempotency_key: str) -> dict[str, Any] | None: ...
     def add_audit_event(self, action: str, *, run_id: str | None = None, actor: str = "system", details: dict[str, Any] | None = None) -> None: ...
 
@@ -35,15 +38,19 @@ def archived_content_type(row: dict[str, Any]) -> str:
 
 
 def latest_source_archives(
-    state: SourceReviewState, run_id: str, fingerprint: str | None = None,
+    state: ArchiveQuery, run_id: str, fingerprint: str | None = None, *,
+    record_sources_only: bool = False, record_id: str | None = None, limit: int = -1,
 ) -> list[dict[str, Any]]:
-    """Return the latest observation per source, with a matching body path or None."""
+    """Return the latest observation per source, with a matching same-run body or None."""
     return state.rows(
         """
         WITH versions AS (
             SELECT request_fingerprint, content_sha256, MAX(id) AS seen_id,
                    MAX(CASE WHEN raw_path IS NOT NULL AND status_code<>304 THEN id END) AS body_id
             FROM responses WHERE run_id=? AND (? IS NULL OR request_fingerprint=?)
+              AND (NOT ? OR request_fingerprint IN (
+                  SELECT request_fingerprint FROM records WHERE run_id=? AND (? IS NULL OR record_id=?)
+              ))
             GROUP BY request_fingerprint, content_sha256
         ), ranked AS (
             SELECT seen_id, body_id,
@@ -52,12 +59,12 @@ def latest_source_archives(
         )
         SELECT seen.request_fingerprint, seen.url, seen.final_url, seen.content_sha256,
                CASE WHEN seen.status_code=304 THEN body.status_code ELSE seen.status_code END AS status_code,
-               seen.content_type, seen.charset, seen.elapsed_seconds, body.raw_path
+               seen.content_type, seen.charset, seen.size_bytes, seen.elapsed_seconds, body.raw_path
         FROM ranked JOIN responses AS seen ON seen.id=ranked.seen_id
         LEFT JOIN responses AS body ON body.id=ranked.body_id
-        WHERE ranked.position=1 ORDER BY seen.id
+        WHERE ranked.position=1 ORDER BY seen.id LIMIT ?
         """,
-        (run_id, fingerprint, fingerprint),
+        (run_id, fingerprint, fingerprint, record_sources_only, run_id, record_id, record_id, limit),
     )
 
 

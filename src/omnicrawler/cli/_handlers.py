@@ -1262,6 +1262,11 @@ def _run_delivery(args: argparse.Namespace) -> None:
         return
     config = load_config(args.config)
     privacy = delivery_privacy(config, sharing=True)
+    if args.delivery_action == "page-markdown":
+        from ..services.page_markdown_delivery import export_page_markdown
+
+        _json(export_page_markdown(config, Path(args.output), args.run_id, record_id=args.record_id, privacy=privacy))
+        return
     database = config.workspace / "state.sqlite3"
     view_dir = Path(args.view_dir) if args.view_dir else config.workspace / "delivery_views"
     view = load_view(view_dir, args.view) if args.view else None
