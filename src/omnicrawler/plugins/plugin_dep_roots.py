@@ -23,7 +23,7 @@
 
 ## 判据只留一处
 
-依赖名归一复用 `plugin_dependency_check._normalized_dependency_names` /
+依赖名与范围复用 `plugin_dependency_versions.declared_dependencies` /
 `import_name_candidates`，探测用 `importlib.util.find_spec`（不自己拼 site-packages 路径）。
 `finder` / `bases` 可注入，只为让「逃逸」这类无法用真实安装构造的场景可被单测钉住。
 """
