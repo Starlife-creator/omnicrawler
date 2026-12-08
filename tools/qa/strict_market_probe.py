@@ -101,7 +101,8 @@ def run(market: Path, trust: Path) -> dict:
                 report["stages"].append(stage)
                 stage = "artifact_roundtrip"
                 artifact = root / "result.json"
-                artifact.write_text(json.dumps(result.data, sort_keys=True), encoding="utf-8")
+                data = result.data if isinstance(result, ExtractedRecord) else result
+                artifact.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
                 actual = json.loads(artifact.read_text(encoding="utf-8"))
                 if actual != EXPECTED:
                     raise ValueError(f"expected {EXPECTED!r}, got {actual!r}")
