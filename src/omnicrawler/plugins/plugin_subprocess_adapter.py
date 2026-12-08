@@ -802,6 +802,10 @@ class SubprocessSourceAdapter:
             return []
         return [dict_to_request(item) for item in raw if isinstance(item, dict)]
 
+    def discover(self, _result: FetchResult) -> list[CrawlRequest]:
+        """Contract 2 sources seed only; processors may emit scoped follow-up requests."""
+        return []
+
     def close(self) -> None:
         self._host.close()
 
