@@ -20,6 +20,7 @@ from typing import Any, cast
 from ..core.config import AppConfig
 from ..core.errors import LoginFailedError, PermanentFetchError, ResponseTooLargeError
 from ..core.models import CrawlRequest, FetchResult
+from ..core.proxy_config import parse_proxy_endpoint
 from ..core.utils import human_bytes, user_agent
 from ..security.egress import EgressBroker, NetworkCapability
 from ..security.policy import HostRateLimiter, NetworkTargetPolicy
@@ -233,13 +234,12 @@ class ExplicitProxyHandler(urllib.request.ProxyHandler):
         bypass_environment = getattr(urllib.request, "proxy_bypass_environment", None)
         if req.host and bypass_environment is not None and bypass_environment(req.host):
             return None
-        parsed = urllib.parse.urlsplit(proxy)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            raise ValueError("Explicit proxy requires an HTTP(S) URL")
+        endpoint = parse_proxy_endpoint(proxy)
+        parsed = urllib.parse.urlsplit(endpoint.server)
         original_protocol = req.type
-        authority = parsed.netloc.rsplit("@", 1)[-1]
-        if parsed.username is not None and parsed.password is not None:
-            credentials = urllib.parse.unquote(parsed.username) + ":" + urllib.parse.unquote(parsed.password)
+        authority = parsed.netloc
+        if endpoint.username is not None and endpoint.password is not None:
+            credentials = endpoint.username + ":" + endpoint.password
             encoded = base64.b64encode(credentials.encode()).decode("ascii")
             req.add_header("Proxy-authorization", "Basic " + encoded)
         req.set_proxy(authority, parsed.scheme)
@@ -282,7 +282,7 @@ def build_safe_opener(
     )
     proxy = str(http.get("proxy", "")).strip()
     if proxy:
-        policy.require(proxy)
+        policy.require(parse_proxy_endpoint(proxy).server)
         handlers.append(ExplicitProxyHandler({"http": proxy, "https": proxy}))
     else:
         handlers.append(urllib.request.ProxyHandler({}))

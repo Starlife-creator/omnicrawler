@@ -15,6 +15,7 @@ from ..core.auth_policy import login_transport_error
 from ..core.config import AppConfig
 from ..core.errors import PermanentFetchError, ResponseTooLargeError
 from ..core.models import CrawlRequest, FetchResult
+from ..core.proxy_config import parse_proxy_endpoint
 from ..core.utils import human_bytes, user_agent
 from ..security.egress import EgressBroker
 from ..security.policy import HostRateLimiter, NetworkTargetPolicy
@@ -157,7 +158,7 @@ class HTTPXAsyncFetcher:
         raw_proxy = http.get("proxy")
         proxy = str(raw_proxy).strip() if raw_proxy else None
         if proxy:
-            self.target_policy.require(proxy)
+            self.target_policy.require(parse_proxy_endpoint(proxy).server)
         transport = httpx.AsyncHTTPTransport(
             verify=bool(http.get("verify_tls", True)),
             proxy=proxy,

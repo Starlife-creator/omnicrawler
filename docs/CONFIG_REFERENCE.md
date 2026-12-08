@@ -124,7 +124,7 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `auto_browser_fallback`：检测到空壳动态页面时升级到浏览器。
 - `engine`：`urllib` 或 `httpx_async`。
 - `headers/proxy`：全局请求头和单个授权代理。未填写 `proxy` 时不会继承环境代理变量；显式代理
-  被视为可信网络边界，OmniCrawler 验证并固定代理地址，但目标域名的最终解析由代理负责。
+  被视为可信网络边界，OmniCrawler 验证并固定代理地址，但目标域名的最终解析由代理负责。仅接受明确的 HTTP(S) 主机和端口，不接受路径、查询或片段。若需要认证，用户名、口令须同时提供，保留字符须按 URL 编码。验证错误不显示输入值；Playwright 的服务器地址与认证字段分开传递。
 
 ## browser
 
