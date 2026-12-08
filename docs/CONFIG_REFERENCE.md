@@ -242,7 +242,11 @@ outputs:
   exporter_options:
     warehouse: {table: records}
   ai_act_summary: false
+  privacy: null
 ```
+
+`outputs.privacy: {}` 使用应用 Profile 中的交付脱敏策略。`null` 保留既有任务的自动导出行为。
+任务可以覆盖启用状态、识别类型、处理方式和字段路径规则。参见 [交付脱敏](DATA_DELIVERY.md#交付脱敏)。
 
 主 exporter 失败会使任务失败；额外 exporter 是否失败开放由 `plugins.fail_open` 决定。
 
@@ -371,7 +375,11 @@ plugins:
       permissions: [network:scoped]
   fail_open: false
   hook_fail_open: false      # 对齐 DEFAULTS；示例中曾写 true
+  hook_options: {}
 ```
+
+`plugins.hook_options` 按插件 ID 保存传给 `before_export` 的任务选项。
+例如为 `validate-items` 设置 `required: [title]` 和 `key_field: id`。配置 `fail_on: [missing]` 后，遇到缺少必填字段的记录会阻断导出。
 
 ★ **`catalogs[].trust` 留空**不是"不校验"，而是**用官方内置信任根**；取数或验签失败的源会
 **带着原因出现在报告里**（不静默丢弃）。三级信任信号（官方策展 / 社区索引 / P2P 未审核）
