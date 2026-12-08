@@ -260,8 +260,11 @@ outputs:
   exporter_options:
     warehouse: {table: records}
   ai_act_summary: false
+  page_markdown: false
   privacy: null
 ```
+
+正文自动交付默认关闭；显式设 `outputs.page_markdown: true` 后只从本次归档生成，可与结构化格式共存。[产物、独立回执与离线重试](DATA_DELIVERY.md#把网页正文读成-markdown而不是导出结果表)。
 
 `outputs.privacy: {}` 使用应用 Profile 中的交付脱敏策略。`null` 保留既有任务的自动导出行为。
 任务可以覆盖启用状态、识别类型、处理方式和字段路径规则。参见 [交付脱敏](DATA_DELIVERY.md#交付脱敏)。

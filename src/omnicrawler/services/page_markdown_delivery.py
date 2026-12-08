@@ -14,7 +14,7 @@ from typing import Any
 from ..core.config import AppConfig
 from ..core.models import CrawlRequest, FetchResult
 from ..extraction.extractors import decode_body
-from ..extraction.page_markdown import render_page
+from ..extraction.page_markdown import PageMarkdownError, render_page
 from ..pipeline._reprocess_source import archived_content_type, latest_source_archives
 from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy
 from .delivery_bundle import _delivery_run
@@ -39,26 +39,26 @@ class _Snapshot:
 def _source(root: Path, workspace: Path, row: dict[str, Any], budget: int) -> FetchResult:
     fingerprint, digest = row["request_fingerprint"], row["content_sha256"]
     if not isinstance(fingerprint, str) or not _HEX.fullmatch(fingerprint) or not isinstance(digest, str) or not _HEX.fullmatch(digest):
-        raise ValueError("归档来源标识或摘要无效")
+        raise PageMarkdownError("归档来源标识或摘要无效")
     if not row["raw_path"]:
-        raise ValueError("所选 HTML 没有本次版本的本地归档；未重新下载，请检查 incremental.archive_raw")
+        raise PageMarkdownError("所选 HTML 没有本次版本的本地归档；未重新下载，请检查 incremental.archive_raw")
     path = Path(row["raw_path"])
     # Only the host's allowlisted raw/<request>_<hash> HTML object is eligible, never
     # another path supplied by SQLite (even one leading to an otherwise readable file).
     if (not root.is_relative_to(workspace) or root.resolve() != root or path.parent != root
             or path.stem != f"{fingerprint}_{digest[:12]}" or path.suffix.lower() not in {".htm", ".html", ".xht", ".xhtml"}
             or path.is_symlink() or getattr(path, "is_junction", lambda: False)() or not path.is_file()):
-        raise ValueError("HTML 归档路径无效、非普通文件或不在本工作区的原始响应目录")
+        raise PageMarkdownError("HTML 归档路径无效、非普通文件或不在本工作区的原始响应目录")
     with os.fdopen(
         os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
                 | getattr(os, "O_BINARY", 0)), "rb",
     ) as handle:
         file_stat = os.fstat(handle.fileno())
         if (not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size > budget or row["size_bytes"] > budget):
-            raise ValueError("HTML 来源超过读取限额；没有截断交付")
+            raise PageMarkdownError("HTML 来源超过读取限额；没有截断交付")
         data = handle.read(budget + 1)
     if len(data) != row["size_bytes"] or len(data) > budget or hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError("HTML 归档长度或 SHA-256 与该次来源回执不符")
+        raise PageMarkdownError("HTML 归档长度或 SHA-256 与该次来源回执不符")
     return FetchResult(CrawlRequest(str(row["url"])), str(row["final_url"]), int(row["status_code"]),
                        {"content-type": archived_content_type(row)}, data, 0.0)
 
@@ -69,12 +69,12 @@ def export_page_markdown(
 ) -> dict[str, Any]:
     """Write one readable .md for record-producing HTML sources in a single finished run."""
     if target.suffix.lower() != ".md":
-        raise ValueError("正文交付仅接受新的 .md 文件")
+        raise PageMarkdownError("正文交付仅接受新的 .md 文件")
     if target.exists() or target.is_symlink():
         raise FileExistsError(target)
     policy = privacy if privacy is not None else delivery_privacy(config, sharing=True)
     if policy.enabled and (policy.rules or policy.hints):
-        raise ValueError("整页正文无法保证逐字段脱敏规则，请使用选择字段的 delivery create")
+        raise PageMarkdownError("整页正文无法保证逐字段脱敏规则，请使用选择字段的 delivery create")
     workspace = config.workspace.resolve()
     settings = config.section("storage").get("objects", {})
     local_dir = settings.get("local_directory", ".") if isinstance(settings, dict) else "."
@@ -87,7 +87,7 @@ def export_page_markdown(
         rows = latest_source_archives(_Snapshot(connection), run_id, record_sources_only=True,
                                       record_id=record_id, limit=_MAX_SOURCES + 1)
         if len(rows) > _MAX_SOURCES:
-            raise ValueError("运行来源超过 Markdown 页数限额，请用 --record-id 选择单页")
+            raise PageMarkdownError("运行来源超过 Markdown 页数限额，请用 --record-id 选择单页")
         for row in rows:
             if row["content_type"] not in _HTML:
                 skipped["not_html"] += 1
@@ -107,11 +107,11 @@ def export_page_markdown(
             separator = "\n---\n\n" if sources else ""
             block = f"{separator}> 来源：`{identifier}` · 正文区域：`{scope}`\n\n{markdown}\n".encode()
             if len(payload) + len(block) > _MAX_WRITE:
-                raise ValueError("Markdown 超过合计输出限额；没有生成不完整文件")
+                raise PageMarkdownError("Markdown 超过合计输出限额；没有生成不完整文件")
             payload.extend(block)
             sources.append(source)
     if not sources:
-        raise ValueError("指定运行/记录没有可交付的 HTML 正文（需要有记录的页面及其本地归档）")
+        raise PageMarkdownError("指定运行/记录没有可交付的 HTML 正文（需要有记录的页面及其本地归档）")
     # Atomic no-clobber even when another task creates the chosen name concurrently.
     temporary: Path | None = None
     try:

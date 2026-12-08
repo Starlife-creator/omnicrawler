@@ -1261,11 +1261,27 @@ def _run_delivery(args: argparse.Namespace) -> None:
         _json(save_view(Path(args.view_dir), load_unique_json(definition)).to_dict())
         return
     config = load_config(args.config)
+    if args.delivery_action == "page-markdown" and args.retry_auto:
+        from ..services.page_markdown_stage import retry_auto_delivery
+        if args.record_id:
+            raise ValueError("--retry-auto 重试的是整次运行的交付，不能同时选择 --record-id")
+        receipt = retry_auto_delivery(config, args.run_id, Path(args.output))
+        _json(receipt)
+        if receipt["status"] != "succeeded" or receipt.get("receipt_saved") is False:
+            reason = "config_invalid" if receipt.get("error_type") in {"FileExistsError", "PageMarkdownError"} else "internal_error"
+            raise SystemExit(1) from command_exit(reason=reason)
+        return
     privacy = delivery_privacy(config, sharing=True)
     if args.delivery_action == "page-markdown":
+        from ..extraction.page_markdown import PageMarkdownError
         from ..services.page_markdown_delivery import export_page_markdown
 
-        _json(export_page_markdown(config, Path(args.output), args.run_id, record_id=args.record_id, privacy=privacy))
+        try:
+            receipt = export_page_markdown(config, Path(args.output), args.run_id, record_id=args.record_id, privacy=privacy)
+        except PageMarkdownError as exc:
+            # Keep the existing manual command's JSON error type and retry semantics.
+            raise ValueError(str(exc)) from exc
+        _json(receipt)
         return
     database = config.workspace / "state.sqlite3"
     view_dir = Path(args.view_dir) if args.view_dir else config.workspace / "delivery_views"

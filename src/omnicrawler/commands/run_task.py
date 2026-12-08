@@ -239,6 +239,15 @@ def _print_summary(result: dict[str, Any]) -> None:
             if isinstance(path, str) and path:
                 lines.append(f"   📄 {fmt}: {path}")
 
+    page = result.get("page_markdown")
+    if isinstance(page, dict):
+        if page.get("status") == "succeeded":
+            lines.append(f"   正文 Markdown: {page.get('output', '')}")
+        else:
+            lines.append(f"   正文 Markdown 未完成（不影响已交付记录）: {page.get('error', '请查看运行回执')}")
+        if page.get("receipt_saved") is False:
+            lines.append("   正文交付回执未确认入库，请核对产物后再重试。")
+
     workspace = result.get("workspace", "")
     if workspace:
         lines.append(f"\n   输出目录: {workspace}/output/")
