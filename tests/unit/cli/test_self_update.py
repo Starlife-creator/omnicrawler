@@ -286,6 +286,19 @@ def test_official_release_redirect_checks_every_destination(tmp_path, monkeypatc
     assert cmd_self_update._fetch(uf.DEFAULT_FEED_URL, "update.json", config) == b"manifest"
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_official_release_rejects_unsupported_tls_proxy_before_connecting(tmp_path, monkeypatch, explicit):
+    proxy = "https://test-user:test-password@proxy.example.org:443"
+    config = AppConfig(tmp_path, tmp_path, {"http": {"proxy": proxy if explicit else ""}}, tmp_path)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": proxy})
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _: False)
+    monkeypatch.setattr(urllib.request, "proxy_bypass_environment", lambda _: False)
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", lambda *_: pytest.fail("network opened"))
+    with pytest.raises(PolicyBlockedError, match="HTTP CONNECT") as caught:
+        cmd_self_update._fetch(uf.DEFAULT_FEED_URL, "update.json", config)
+    assert "test-password" not in str(caught.value)
+
+
 def test_custom_mirror_keeps_private_dns_guard(tmp_path, monkeypatch):
     config = AppConfig(tmp_path, tmp_path, {}, tmp_path)
     monkeypatch.setattr(NetworkTargetPolicy, "addresses", lambda *_: ("198.18.0.106",))

@@ -77,6 +77,24 @@ class _ReleaseRedirectHandler(SafeRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _ReleaseProxyHandler(ExplicitProxyHandler):
+    def __init__(self, configured_proxy: str) -> None:
+        self._explicit = bool(configured_proxy)
+        proxy = configured_proxy or urllib.request.getproxies().get("https", "")
+        super().__init__({"https": proxy} if proxy else {})
+
+    def proxy_open(self, req, proxy, protocol):
+        if not self._explicit and req.host and urllib.request.proxy_bypass(req.host):
+            return None
+        if "://" not in proxy:
+            proxy = f"http://{proxy}"
+        # urllib establishes CONNECT before wrapping TLS to the release host.
+        # Requiring an HTTP proxy URL prevents a silent downgrade of HTTPS-to-proxy.
+        if urlsplit(proxy).scheme != "http":
+            raise PolicyBlockedError("官方更新的代理入口须使用 HTTP CONNECT，请选择代理的 HTTP 端口")
+        return super().proxy_open(req, proxy, protocol)
+
+
 @contextmanager
 def open_official_release(base: str, name: str, config: AppConfig) -> Iterator[BinaryIO]:
     if not is_official_release_base(base) or _ASSET_NAME.fullmatch(name) is None:
@@ -87,9 +105,8 @@ def open_official_release(base: str, name: str, config: AppConfig) -> Iterator[B
     request = urllib.request.Request(f"{base.rstrip('/')}/{name}", headers={"User-Agent": user_agent()})
     with broker.request(request.full_url, purpose=_PURPOSE, headers=request.headers):
         proxy = str(http.get("proxy") or "").strip()
-        proxy_handler = ExplicitProxyHandler({"https": proxy}) if proxy else urllib.request.ProxyHandler()
         opener = urllib.request.build_opener(
-            proxy_handler,
+            _ReleaseProxyHandler(proxy),
             _ReleaseRedirectHandler(policy, int(http.get("max_redirects", 10)), broker, purpose=_PURPOSE),
             urllib.request.HTTPSHandler(context=ssl.create_default_context()),
         )
