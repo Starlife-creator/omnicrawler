@@ -1,0 +1,206 @@
+"""Opt-in projection of verified workbench outputs, never a PDF parser or writer."""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+from collections import Counter
+from collections.abc import Callable
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from ..core.config import AppConfig
+from ..core.models import CrawlRequest, ExtractedRecord
+from ..security.egress import redact_url_for_audit
+from ..security.paths import require_workspace_path
+from ..state import StateStore
+from .provenance import pdf_input_dir
+
+MODES = ("none", "pages", "documents", "pages_and_documents")
+_MAX_ROWS = 10000                 # per document and source; fail explicitly, never truncate
+_MAX_TEXT = 1_000_000
+_MAX_CHARS = 8_000_000
+
+
+class _InvalidDocumentError(ValueError):
+    """Only raise with fixed reason codes: reports must not contain document contents."""
+
+
+def _read_doc(db: sqlite3.Connection, digest: str, mode: str, url: str, fingerprint: str,
+              groups: bool) -> tuple[list[ExtractedRecord], Counter[str]]:
+    doc = db.execute("SELECT doc_id, page_count,status FROM documents WHERE sha256=?", (digest,)).fetchone()
+    if doc is None or doc["doc_id"] != digest or doc["status"] not in ("extracted", "extracted_no_data"):
+        raise _InvalidDocumentError("document_not_ready")
+    count = doc["page_count"]
+    if type(count) is not int or not 1 <= count <= _MAX_ROWS:
+        raise _InvalidDocumentError("page_count_invalid_or_over_limit")
+    evidence = {"pdf_sha256": digest, "request_fingerprint": fingerprint}
+    rows: list[ExtractedRecord] = []
+    gaps: Counter[str] = Counter()
+    used = 0
+    if mode in ("pages", "pages_and_documents"):
+        seen = set()
+        for page in db.execute(
+            "SELECT page_no,substr(final_text,1,?) AS text,parse_method,ocr_status FROM pages "
+            "WHERE doc_id=? ORDER BY page_no LIMIT ?", (_MAX_TEXT + 1, digest, _MAX_ROWS + 1),
+        ):
+            num, text = page["page_no"], page["text"]
+            if type(num) is not int or not 1 <= num <= count or num in seen:
+                raise _InvalidDocumentError("invalid_page_lineage")
+            seen.add(num)
+            if not isinstance(text, str) or not text.strip() or page["ocr_status"] == "failed":
+                gaps["empty_or_failed_page"] += 1
+                continue
+            used += len(text)
+            if len(text) > _MAX_TEXT or used > _MAX_CHARS:
+                raise _InvalidDocumentError("document_size_limit")
+            rows.append(ExtractedRecord(url, "pdf_page", {"pdf_sha256": digest, "page_no": num,
+                    "text": text, "parse_method": page["parse_method"], "ocr_status": page["ocr_status"]},
+                    {**evidence, "page_no": num}))
+        if len(seen) != count:
+            gaps["missing_page"] += count - len(seen)
+    if mode in ("documents", "pages_and_documents"):
+        group_cols = "g.group_index, g.first_page, g.last_page" if groups else "NULL,NULL,NULL"
+        group_join = " LEFT JOIN record_page_groups g ON g.record_id=r.record_id" if groups else ""
+        records = db.execute(
+            "SELECT r.record_id,r.record_index,r.review_status,r.validation_status," + group_cols +
+            " FROM records r" + group_join + " WHERE r.doc_id=? ORDER BY r.record_index LIMIT ?",
+            (digest, _MAX_ROWS + 1),
+        )
+        written = 0
+        for ix, row in enumerate(records):
+            rid, idx, review, validation, grp, first, last = row
+            if ix >= _MAX_ROWS or type(idx) is not int or not isinstance(rid, str) or not rid:
+                raise _InvalidDocumentError("record_count_or_identity_invalid")
+            if review == "human_rejected":
+                gaps["rejected_record"] += 1
+                continue
+            detail: dict[str, Any] = {}
+            provenance: dict[str, Any] = {}
+            missing = []
+            if grp is not None and not (type(grp) is int and type(first) is int and type(last) is int
+                                        and 1 <= first <= last <= count):
+                raise _InvalidDocumentError("invalid_record_group")
+            for n, field in enumerate(db.execute(
+                "SELECT field_name,substr(COALESCE(NULLIF(normalized_value,''),raw_value),1,?),page_no "
+                "FROM field_values WHERE record_id=? ORDER BY field_name LIMIT 1025", (_MAX_TEXT + 1, rid),
+            )):
+                name, val, page = field
+                if n >= 1024 or not isinstance(name, str) or not name or len(name) > 256:
+                    raise _InvalidDocumentError("field_count_or_name_invalid")
+                used += len(name)
+                if used > _MAX_CHARS:
+                    raise _InvalidDocumentError("document_size_limit")
+                if val is None or val == "":
+                    missing.append(name)
+                    continue
+                if not isinstance(val, str) or len(val) > _MAX_TEXT:
+                    raise _InvalidDocumentError("field_size_invalid")
+                if page is not None and (type(page) is not int or not 1 <= page <= count):
+                    raise _InvalidDocumentError("invalid_field_page")
+                if grp is not None and (page is None or not first <= page <= last):
+                    raise _InvalidDocumentError("field_outside_group")
+                used += len(val)
+                if used > _MAX_CHARS:
+                    raise _InvalidDocumentError("document_size_limit")
+                detail[name] = val
+                provenance[name] = page
+            if not detail:
+                gaps["record_without_fields"] += 1
+                continue
+            data = {"pdf_sha256": digest, "workbench_record_id": rid, "record_index": idx,
+                    "fields": detail, "field_pages": provenance, "missing_fields": missing,
+                    "review_status": review, "validation_status": validation}
+            if grp is not None:
+                data["page_group"] = {"index": grp, "first_page": first, "last_page": last}
+            rows.append(ExtractedRecord(url, "pdf_document", data,
+                        {**evidence, "workbench_record_id": rid, "field_pages": provenance}))
+            written += 1
+        if not written and not gaps["record_without_fields"] and not gaps["rejected_record"]:
+            gaps["no_extracted_fields"] += 1
+    return rows, gaps
+
+
+def promote_pdf_records(config: AppConfig, state: StateStore, run_id: str, summary: dict[str, Any],
+                        transform: Callable[[ExtractedRecord], ExtractedRecord]) -> dict[str, Any]:
+    """Use only artifacts from this run. This never imports an old output CSV or rewrites the workbench."""
+    from ..services.document_facade import document_project, load_pdf_config
+
+    mode = config.section("processors")["pdf"]["main_records"]
+    if mode not in MODES[1:]:
+        raise ValueError("PDF 主记录模式无效")
+    receipts = state.rows(
+        "SELECT DISTINCT sha256,source_url,request_fingerprint,local_path FROM artifacts WHERE run_id=? "
+        "AND lower(local_path) LIKE '%.pdf' ORDER BY sha256,source_url,request_fingerprint,local_path", (run_id,))
+    report: dict[str, Any] = {"mode": mode, "sources": len(receipts), "records": 0, "incomplete_sources": 0,
+                              "issues": {}, "status": "no_current_pdf" if not receipts else "complete"}
+    if not receipts:
+        return report
+    blocked = summary.get("main_record_preflight")
+    if blocked in {"independent_project_input", "independent_project_outputs"}:
+        return {**report, "incomplete_sources": len(receipts), "status": "failed", "issues": {blocked: len(receipts)}}
+    result = summary.get("result")
+    if (not isinstance(result, dict) or result.get("stopped")
+            or not isinstance(result.get("processing"), dict) or result["processing"].get("stopped")
+            or not isinstance(result.get("extract"), dict) or result["extract"].get("failed") is True
+            or not isinstance(result.get("export"), dict) or result["export"].get("failed")):
+        reason = "missing_verified_source" if not summary.get("documents", 0) else "stage_incomplete"
+        return {**report, "incomplete_sources": len(receipts), "status": "failed", "issues": {reason: len(receipts)}}
+    with document_project(config):
+        project = load_pdf_config(summary["project_config"])
+    if Path(project.input_dir).resolve() != pdf_input_dir(config).resolve():
+        return {**report, "incomplete_sources": len(receipts), "status": "failed", "issues": {"independent_project_input": len(receipts)}}
+    path = require_workspace_path(project.database, root=config.workspace, what="PDF 主记录数据库")
+    issues: Counter[str] = Counter()
+    seen = set()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        groups = bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_page_groups'").fetchone())
+        for receipt in receipts:
+            digest, raw, fp = receipt["sha256"], receipt["source_url"], receipt["request_fingerprint"]
+            if (digest, raw, fp) in seen:
+                continue
+            seen.add((digest, raw, fp))
+            try:
+                file = require_workspace_path(receipt["local_path"], root=config.workspace, what="PDF 文件")
+                if not file.is_relative_to(pdf_input_dir(config)) or not file.is_file():
+                    raise _InvalidDocumentError("missing_verified_source")
+                with file.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                        raise _InvalidDocumentError("source_changed")
+                # Keep local paths/credential-bearing query parameters out of ordinary deliveries.
+                url = (urlsplit(redact_url_for_audit(raw))._replace(query="", fragment="").geturl()
+                       if urlsplit(raw).scheme in {"http", "https"} else "urn:omnicrawler:pdf:" + digest)
+                records, gaps = _read_doc(db, digest, mode, url, fp, groups)
+            except OSError:
+                issues["source_unreadable"] += 1
+                report["incomplete_sources"] += 1
+                continue
+            except _InvalidDocumentError as exc:
+                issues[str(exc)] += 1
+                report["incomplete_sources"] += 1
+                continue
+            if gaps:
+                report["incomplete_sources"] += 1
+                issues.update(gaps)
+            request = CrawlRequest(url, _fingerprint_pin=fp)
+            # Distinct artifacts may share a crawl request. The default positional
+            # identity restarts at 1 per save; explicitly name this source and slot.
+            projected = []
+            for record in records:
+                slot = record.data.get("page_no") if record.record_type == "pdf_page" else record.data["workbench_record_id"]
+                key = hashlib.sha256(f"{fp}:{raw}:{digest}:{record.record_type}:{slot}".encode()).hexdigest()
+                value = transform(record)
+                value.data["pdf_record_key"] = key
+                projected.append(value)
+            report["records"] += state.save_records(run_id, request, projected, deduplicate_by=("pdf_record_key",))
+    report["sources"] = len(seen)
+    report["issues"] = dict(issues)
+    if report["incomplete_sources"]:
+        report["status"] = "partial" if report["records"] else "failed"
+    return report

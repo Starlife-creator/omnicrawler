@@ -502,6 +502,26 @@ class _PipelineRun(_PipelineBase):
                 metrics=self.metrics,
             )
 
+            if pdf_summary is not None and self.config.section("processors").get("pdf", {}).get("main_records", "none") != "none":
+                from ..pipeline_ops.pdf_records import promote_pdf_records
+                from ..plugins.plugin_runtime import transform_record
+
+                def transform_pdf(record):
+                    for transformer in self._transformers:
+                        record = transform_record(transformer, record)
+                    return record
+
+                report = promote_pdf_records(self.config, self.state, run_id, pdf_summary, transform_pdf)
+                pdf_summary["main_records"] = report
+                self.state.save_checkpoint(run_id, "pdf", "pdf", pdf_summary)
+                if report["status"] in {"failed", "partial"}:
+                    exc = ValueError(f"PDF 主记录有 {report['incomplete_sources']} 份来源未完整交付；请查看 PDF 检查点及工作台复核。")
+                    self.state.add_error(run_id, None, "pdf_records", exc, retryable=False)
+                    if report["status"] == "failed" and not self.state.stats(run_id).get("records", 0):
+                        raise exc  # No new main record: preserve previous good exports.
+                    if status == "succeeded":
+                        status = "partial_success"
+
             # === Stage: Export ===
             tracker.begin_stage("export")
             exported = self._stage_exports(run_id, status, processed, pdf_summary, callback)

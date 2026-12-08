@@ -104,6 +104,11 @@ def _run_project_pipeline(
     settings = config.section("processors").get("pdf", {})
     pdf_input = pdf_input_dir(config)
     manifest = write_configured_pdf_source_manifest(config, state, run_id=run_id)
+    main_records = settings.get("main_records", "none") != "none"
+    if main_records and not state.rows(
+        "SELECT 1 FROM artifacts WHERE run_id=? AND lower(local_path) LIKE '%.pdf' LIMIT 1", (run_id,)
+    ):
+        return {"enabled": True, "documents": 0, "source_manifest": manifest, "message": "本轮没有 PDF 附件"}
     documents = _document_count(pdf_input)
     if not documents:
         return {
@@ -121,6 +126,17 @@ def _run_project_pipeline(
         "project_created": created,
         "source_manifest": manifest,
     }
+    if main_records:
+        # Do not run an unrelated native project and then reject its outputs: it
+        # might rewrite someone else's database/sidecars before the rejection.
+        from ..services.document_facade import load_pdf_config
+
+        project = load_pdf_config(project_path)
+        if project_input.resolve() != pdf_input.resolve():
+            return {**summary, "main_record_preflight": "independent_project_input"}
+        if any(not Path(root).resolve().is_relative_to(config.workspace.resolve()) for root in
+               (project.database, project.work_dir, project.output_dir)):
+            return {**summary, "main_record_preflight": "independent_project_outputs"}
     if project_input != pdf_input:
         # An existing project is user-editable. Never rewrite its input or copy a
         # manifest over the user's documents; distinguish those from crawl output.
