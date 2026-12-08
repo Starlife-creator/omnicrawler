@@ -633,16 +633,6 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             )
             return
 
-        reply = QMessageBox.question(
-            self,
-            _("确认下载并安装"),
-            describe_for_confirm(entry),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-
         recipe_rel = entry.recipe_file
         if not recipe_rel:
             QMessageBox.warning(self, _("无法安装"), _("条目缺少 recipe 文件路径。"))
@@ -651,13 +641,28 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             QMessageBox.warning(self, _("无法安装"), _("缺少项目根目录，无法定位 recipe。"))
             return
 
+        # Market receipts belong to this project's component root, not its task
+        # workspace or the system-wide offline .ocp registry.
+        component_root = self._base / "components"
+        destination = _("安装通道：市场配方\n位置：{0}\n配方摘要：{1}").format(
+            component_root, entry.recipe_digest)
+        reply = QMessageBox.question(
+            self,
+            _("确认下载并安装"),
+            f"{describe_for_confirm(entry)}\n\n{destination}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
         self._run_worker("market_install", {
             "source": entry.source,
             "recipe_file": recipe_rel,
             "expected_digest": entry.recipe_digest,
             "expected_id": entry.id,
             "expected_version": entry.version,
-            "component_root": self._base / "components",
+            "component_root": component_root,
             "egress": _market_egress(self._base),
         })
 
