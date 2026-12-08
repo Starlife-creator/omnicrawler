@@ -88,7 +88,7 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `strip_extra_params`（默认 `[]`）：**按站点**补充"纯追踪"参数名（小写）。
   遇到"这个站点的 `X` 参数确实只是追踪"时在这里显式加 —— 让那条判断成为
   **有记录的站点知识**，而不是散落在源码里的特例。内置名单**只增不减**。
-- `focus_keywords`：根据 URL 与锚文本计分。
+- `focus_keywords`：根据 URL 与锚文本计分。 详情页优先可先尝试 `strategy: priority` 配合站点自己的详情路径关键词；`max_pages`、`max_depth` 和允许范围仍约束执行，不等于为详情分配硬配额。若想跟随页面中的 `source.follow_xpath`，应使用 `source.kind: crawl`，而不是 `static_html`。
 
 ## http
 

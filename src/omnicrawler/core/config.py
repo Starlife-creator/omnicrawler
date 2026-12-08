@@ -834,6 +834,10 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     if not isinstance(follow_xpath, str):
         errors.append("source.follow_xpath必须是XPath字符串")
     elif follow_xpath.strip():
+        if config.source_kind == "static_html":
+            warnings.append(
+                "source.kind=static_html 不会跟随页面链接，source.follow_xpath 不生效；要跟页请用 crawl"
+            )
         # ★ 2026-11-28：语法错误在这里报，不要留到链接发现阶段。
         #
         #   但 `core` 必须**import-safe**（`check_architecture` 门禁）：不能依赖

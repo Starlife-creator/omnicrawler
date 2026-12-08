@@ -246,3 +246,11 @@ def test_async_login_is_rejected_before_requests_without_echoing_the_form():
     assert "synthetic-private-marker" not in str(rejected.value)
     assert not any("source.login" in e for e in validate_config(_config(source=source))[0])
     assert not any("source.login" in e for e in validate_config(_config(http={"engine":"httpx_async"}))[0])
+
+
+@pytest.mark.parametrize(("kind", "warn"), [("static_html", True), ("crawl", False)])
+def test_follow_xpath_warns_when_static_source_cannot_follow(kind: str, warn: bool) -> None:
+    config = _config(source={"kind": kind, "seeds": ["https://example.invalid/"], "follow_xpath": "//a"})
+    errors, warnings = validate_config(config)
+    assert errors == []
+    assert any("source.follow_xpath 不生效" in warning for warning in warnings) is warn
