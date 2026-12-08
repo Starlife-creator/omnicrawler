@@ -258,7 +258,7 @@ def aggregate_catalogs(
                 labelled["_trust"] = trust_level(kind)
                 labelled["_kind"] = kind
                 labelled["_priority"] = priority
-                identity = (fingerprint,)
+                identity: tuple[str, ...] = (fingerprint,)
                 if package_type == "component":
                     # A shared publisher name is not identity. Old entries stay source-bound;
                     # a different recipe under the same id/signing key stays independently selectable.
