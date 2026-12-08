@@ -37,9 +37,14 @@ def test_managed_alias_candidates_deliver_no_conflict_raw_or_evidence(tmp_path, 
     if not market:
         pytest.skip("Set OMNI_TEST_MARKET_ROOT on a worker-capable Linux host")
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
     from omnicrawler.plugins import signing
     from omnicrawler.plugins.identity import UserIdentity
-    from omnicrawler.plugins.package_manifest import MAINTAINER_SIGNATURE_NAME, MANIFEST_NAME, sign_creator_package
+    from omnicrawler.plugins.package_manifest import (
+        MAINTAINER_SIGNATURE_NAME,
+        MANIFEST_NAME,
+        sign_creator_package,
+    )
     from omnicrawler.services.application_service import ApplicationService
     from omnicrawler.services.plugin_application import PluginApplicationService
 
