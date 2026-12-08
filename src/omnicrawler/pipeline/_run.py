@@ -29,6 +29,7 @@ from ..runtime.resources import ResourceLimitError
 from ..security.paths import require_workspace_path
 from ..security.policy import is_private_target
 from ..services.progress import ProgressTracker, StageSpec, TaskProgressEvent
+from ..state.state_store_queue import PaginationTurns
 from ._mixin_base import _PipelineBase
 from ._reprocess_source import archived_content_type, latest_source_archives
 
@@ -200,6 +201,8 @@ class _PipelineRun(_PipelineBase):
         pressure_checked = 0.0
         resource_pressure = False
         strategy = str(crawl.get("strategy", "bfs"))
+        rotation = crawl.get("priority_pagination", {})
+        pagination = PaginationTurns(rotation["after"]) if strategy == "priority" and rotation else None
         maximum_depth = int(crawl.get("max_depth", 3))
         attempts = int(self.config.section("http").get("retries", 3))
         max_requests = int(crawl.get("max_requests", limit * 5))
@@ -415,7 +418,7 @@ class _PipelineRun(_PipelineBase):
                         max_requests - attempted - len(inflight),
                     )
                     batch = self.state.claim(want, strategy, domain_scope=_resolve_scope,
-                                             domain_capacity=domain_capacity)
+                                             domain_capacity=domain_capacity, pagination=pagination)
                     if not batch:
                         # Domain slots can be occupied while pending work remains.
                         # A temporary admission gap must not end the crawl after

@@ -30,7 +30,7 @@ from ..core.models import CrawlRequest, FetchResult
 from ..core.pagination import body_location_payload_error
 from ..core.utils import canonicalize_url
 from ..extraction.extractors import decode_body, json_path
-from ..extraction.html_tools import canonical_link, discover_links, parse_html_shared
+from ..extraction.html_tools import canonical_link, discover_links, node_attr, parse_html_shared, select_nodes
 from ..fetching.http_client import encode_request_payload
 from ..security.robots_signals import signals_from_headers, signals_from_html
 
@@ -289,6 +289,21 @@ class GenericSource:
             #   **原始 href** 上（三个不同的 `?utm_source=` 是三个不同字符串），
             #   剥完它们才变成同一个地址。少了这一步，三个变体仍会各自入队 ——
             #   本用例第一版就是这么发现问题的（`Left contains 2 more items`）。
+            # Annotate only existing discoverable anchors. Neither a <link> in <head>
+            # nor a selector pointing outside follow_xpath grants a new target.
+            rotation = crawl_section.get("priority_pagination", {})
+            next_urls: set[str] = set()
+            if rotation and crawl_section.get("strategy") == "priority" and can_crawl:
+                selector = rotation.get("selector")
+                for node in select_nodes(document, selector or "a[rel]"):
+                    if (getattr(node, "name", None) or getattr(node, "tag", None)) != "a":
+                        continue
+                    if not selector and "next" not in (node_attr(node, "rel") or "").casefold().split():
+                        continue
+                    href = node_attr(node, "href")
+                    target = canonicalize_url(result.final_url, href) if href else None
+                    if target:
+                        next_urls.add(_strip_attribution(target, extra_strip) if strip_attribution else target)
             seen_targets: set[str] = set()
             for href, label, link_kind in discover_links(document):
                 url = canonicalize_url(result.final_url, href)
@@ -310,6 +325,8 @@ class GenericSource:
                 elif can_crawl and link_kind == "link":
                     child = self._child(result, url, "page", label)
                     if allowed_links is None or href.strip() in allowed_links:
+                        if url in next_urls:
+                            child.meta["_priority_next"] = True
                         discovered.append(child)
                     else:
                         result.meta["discovery_filtered_links"].append({
@@ -327,6 +344,10 @@ class GenericSource:
             discovered.extend(self._discover_api_next(result))
         elif _is_link_header_pagination(self.source.get("pagination", {})):
             discovered.extend(self._discover_api_next(result))
+        if self.config.section("crawl").get("priority_pagination"):
+            for child in discovered:
+                if child.meta.get("_api_pagination_generated"):
+                    child.meta["_priority_next"] = True
         return discovered
 
     def _child(self, result: FetchResult, url: str, kind: str, label: str) -> CrawlRequest:
