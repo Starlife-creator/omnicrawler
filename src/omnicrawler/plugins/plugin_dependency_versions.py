@@ -22,7 +22,7 @@ _MARKET_RANGE = re.compile(r"([~^])(\d+(?:\.\d+){0,2})(?:-([\w.-]+))?")
 
 def _specifier(text: str) -> str:
     """Translate market-only '^', '~' and bare pins into constrained Python specs."""
-    clauses = []
+    clauses: list[str] = []
     for part in text.split(","):
         part = part.strip()
         shorthand = _MARKET_RANGE.fullmatch(part)

@@ -74,6 +74,8 @@ def _dist(root: Path, name: str, version: str, module: bool) -> None:
 
 @pytest.mark.parametrize(("installed", "ready"), [("3.17.4", True), ("6.18.0", False)])
 def test_selected_import_distribution_checked_for_badge_and_worker(tmp_path, monkeypatch, installed, ready):
+    from omnicrawler.gui.views.plugin_market_logic import dependency_badge
+
     fixture = {"name": "fixturepkg", "version": ">=3,<4"}
     wrong = tmp_path / "other"
     selected = tmp_path / "selected"
@@ -91,10 +93,12 @@ def test_selected_import_distribution_checked_for_badge_and_worker(tmp_path, mon
     worker = resolve_dependency_roots([fixture], bases=(selected,))
     assert worker.ok == ready
     if not ready:
+        assert dependency_badge(badge) == "[依赖不匹配 1]"
         assert installed in worker.reason() and installed in badge.details[0]
         assert badge.requirements == ("fixturepkg>=3,<4",)
         assert not worker.roots
     else:
+        assert dependency_badge(badge) == ""
         assert worker.roots == (selected,)
 
 
@@ -119,7 +123,11 @@ def test_strict_loader_checks_installed_signed_package_on_current_host(tmp_path,
 
     from omnicrawler.core.config import DEFAULTS, AppConfig, deep_merge
     from omnicrawler.plugins.identity import UserIdentity
-    from omnicrawler.plugins.package_manifest import MAINTAINER_SIGNATURE_NAME, MANIFEST_NAME, sign_creator_package
+    from omnicrawler.plugins.package_manifest import (
+        MAINTAINER_SIGNATURE_NAME,
+        MANIFEST_NAME,
+        sign_creator_package,
+    )
     from omnicrawler.plugins.plugins import Registry, load_local_plugins
 
     root = tmp_path / "plugins_installed" / "fixture"
