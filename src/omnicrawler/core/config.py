@@ -16,6 +16,7 @@ from .builtin_references import (
     LEGACY_DEFAULT_PDF_TEMPLATE,
     resolve_builtin_pdf_reference,
 )
+from .collection_contract import collection_reference
 from .config_defaults import (
     DEFAULTS as DEFAULTS,
 )
@@ -823,6 +824,10 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     #   契约层立场一致：`validate_pagination({"type":"page","parameter":"p",
     #   "location":"body"})` 本就返回 `[]`（`tests/unit/core/test_pagination_contract.py`）。
     #   ⇒ 不在此处发明前置条件；**真实前置写在 GUI 字段标签与 `docs/CONFIG_REFERENCE.md` 里**。
+    try:
+        collection_reference(config.section("extract"))
+    except ValueError as exc:
+        errors.append(str(exc))
     fields = config.section("extract").get("fields", {})
     review_policy = config.section("extract").get("review_policy", "recall")
     if not isinstance(review_policy, str) or review_policy not in {"recall", "contract"}:

@@ -4,6 +4,7 @@ import logging
 import re
 from typing import Any
 
+from ..core.collection_contract import collection_reference
 from ..core.config import AppConfig
 
 #: 引擎**不支持**的 JSONPath 语法 —— 登记表与判定函数都在叶子模块里。
@@ -608,13 +609,24 @@ class HTMLProcessor:
         structured = _structured_metadata(document, result, text)
         extract = self.config.section("extract")
         item_selector = str(extract.get("item_selector", ""))
+        empty_selector = collection_reference(extract)
         # B-P2-1：坏 item_selector 不中断整页提取，回退整文档并留告警。
         try:
             items = select_nodes(document, item_selector) if item_selector else [document]
         except Exception as exc:  # noqa: BLE001 - 选择器语法异常按页面降级处理
+            if empty_selector is not None:
+                raise ValueError("列表记录选择器无法执行，不能确认空列表") from exc
             LOGGER.warning("item_selector 选择器执行失败，回退整文档提取: %s: %s",
                            type(exc).__name__, exc)
             items = [document]
+        if empty_selector is not None:
+            marked_empty = bool(select_nodes(document, empty_selector))
+            if not items and not marked_empty:
+                raise ValueError("没有匹配记录，也没有明确的空列表标记；不能把未知页面当作空列表")
+            if items and marked_empty:
+                raise ValueError("记录与空列表标记同时存在；不能确认列表结构")
+            if marked_empty:
+                return ProcessResult(confirmed_empty=True)
         fields = extract.get("fields", {})
         # ★ 2026-11-27：内嵌 SSR 数据的记录集合（__NEXT_DATA__ / __NUXT__ …）。
         #   DOM 里没有列表容器，记录来自 <script> 里的 JSON。见 `embedded_json` 模块。
@@ -796,7 +808,16 @@ class JSONProcessor:
             # S2.5.14：错误带上 URL 上下文，便于定位具体响应
             raise ValueError(f"响应体不是合法 JSON，无法按 JSON 模式提取（{result.final_url}）")
         extract = self.config.section("extract")
-        items = json_path(payload, str(extract.get("item_path", "$")))
+        array_path = collection_reference(extract)
+        if array_path is None:
+            items = json_path(payload, str(extract.get("item_path", "$")))
+        else:
+            parents = json_path(payload, array_path)
+            if len(parents) != 1 or not isinstance(parents[0], list) or not all(isinstance(item, dict) for item in parents[0]):
+                raise ValueError(f"声明的列表 {array_path} 不存在或不是一个对象数组；不能当作零条记录")
+            items = parents[0]
+            if not items:
+                return ProcessResult(confirmed_empty=True)
         columnar = extract.get("json_columnar", False)
         if not isinstance(columnar, bool):
             raise ValueError("extract.json_columnar 须为布尔值")

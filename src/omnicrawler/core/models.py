@@ -147,3 +147,5 @@ class ProcessResult:
     records: list[ExtractedRecord] = field(default_factory=list)
     requests: list[CrawlRequest] = field(default_factory=list)
     artifact_path: str | None = None
+    # Only an explicit response-shape contract can affirm a legitimate empty collection.
+    confirmed_empty: bool = False
