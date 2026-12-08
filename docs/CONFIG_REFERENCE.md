@@ -328,10 +328,17 @@ tuning:
 
 ## browser 的内核选择
 
-`browser.kernel_family`（`chromium` / `firefox` / `webkit`，空串＝auto）决定
-**同一驱动下的引擎**，与 `browser.engine`（驱动：`playwright` / `selenium`）是两件事。
-在「市场 → 组件 → 浏览器内核」页切换时，选择会写进**当前项目配置**并落盘 ——
-这样同一条命令在另一台机器上也能复现同一次抓取（写进本机偏好则不能）。
+优先级：显式运行参数 / 槽位首选项 → 项目的 `browser.provider_id` → 旧项目的
+`browser.engine`（驱动）和 `browser.kernel_family`（内核族）。例如
+`provider_id: selenium-firefox` 使用 Selenium + Firefox，不会静默启动 Chrome。
+需安装 Firefox 与 GeckoDriver（置于 PATH，或用 `OMNICRAWL_GECKODRIVER` 指定）。
+Selenium Firefox 仍须经过 BiDi 逐请求拦截，不支持 Chromium 的持久 profile。
+
+在「市场 → 组件 → 浏览器内核」确认后，选择会写入当前项目。已有且干净的项目
+立即保存；新建或有未保存编辑的项目只改内存，须手动保存。选定其他内核不会沿用
+上次的二进制路径或 channel。本机浏览器必须显式导入或设置 `provider_id: system-browser`、
+`kernel_family` 和 `executable_path`；其他机器需要提供自己的路径。
+「本机环境」只表示本机提供该运行时，不表示市场已签名，也不保证登录/录制支持 Selenium。
 
 ## egress（1.2.7统一网络出口）
 
@@ -352,12 +359,11 @@ egress:
   circuit_recovery_seconds: 30
   audit: true
   allow_unintercepted_selenium: false
-  experimental_selenium_bidi_guard: true   # 默认开；false = 显式降级且进审计
+  experimental_selenium_bidi_guard: true   # 默认开；false = 拒绝 Selenium 导航
 ```
 
-默认使用 Playwright 对浏览器每个子请求执行出口检查。Selenium 在当前兼容矩阵中不能稳定证明最终
-子请求拦截，因此默认拒绝启动；`allow_unintercepted_selenium` 是显式降级边界，会进入审计，
-不应在不可信目标上启用。用 `omnicrawler security-report -c <config>` 查看访问边界。
+Playwright 和 Selenium 均须对浏览器子请求执行出口检查。Selenium 未能建立 BiDi 拦截时拒绝导航；
+`allow_unintercepted_selenium` 已弃用，不会放行。用 `omnicrawler security-report -c <config>` 查看访问边界。
 
 ## plugins
 
@@ -683,7 +689,7 @@ browser:
   persist_profile: false         # 是否复用 user_data_dir（按 canonical 域名+账户+环境分配）
   channel: ""                    # 指定浏览器渠道（如 chrome / msedge）
   executable_path: ""            # 指定内核可执行文件
-  provider_id: ""                # 显式指定内核 provider（优先级：preferred_id > kernel_family > engine）
+  provider_id: ""                # 显式指定内核 provider（优先级：preferred_id > provider_id > kernel_family + engine）
 ```
 
 **crawl**

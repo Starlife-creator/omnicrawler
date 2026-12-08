@@ -117,7 +117,7 @@ def test_both_browser_paths_use_the_shared_helper() -> None:
     fetcher = (_SRC / "browser_fetcher.py").read_text(encoding="utf-8")
 
     for name, source in (("browser_pool.py", pool), ("browser_fetcher.py", fetcher)):
-        uses_shared = "build_launch_args(" in source or "launch_kwargs(" in source
+        uses_shared = "resolve_browser_runtime(" in source or "build_launch_args(" in source or "launch_kwargs(" in source
         assert uses_shared, f"{name} 未使用共享助手（build_launch_args / launch_kwargs）"
         # 规则本身不应再在调用点出现
         assert "禁止关闭 TLS 校验（--ignore-certificate-errors）" not in source, (

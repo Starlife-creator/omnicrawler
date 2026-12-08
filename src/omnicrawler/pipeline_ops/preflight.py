@@ -82,7 +82,8 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
         try:
             from ..services.component_runtime import leased_ocr_runtime
 
-            with leased_ocr_runtime(str(component_name), engine=str(ocr_settings.get("backend", "none"))) as runtime:
+            with leased_ocr_runtime(str(component_name), engine=str(ocr_settings.get("backend", "none")),
+                                    market_root=config.root / "components") as runtime:
                 checks.append(PreflightCheck("ocr_component", "ok", "OCR组件", f"受信版本 {runtime.version}，冻结运行仍须产物验收"))
         except Exception as exc:  # noqa: BLE001 - dependency/signature/platform failures must block before execution
             checks.append(PreflightCheck("ocr_component", "error", "OCR组件", str(exc) or type(exc).__name__))

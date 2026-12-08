@@ -31,6 +31,7 @@ def fallback_policy(config: AppConfig) -> dict[str, Any]:
 
 def probe(config: AppConfig) -> dict[str, Any]:
     from ..fetching.browser_fetcher import BrowserFetcher
+    from ..fetching.browser_launch import resolve_browser_runtime
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
@@ -49,13 +50,22 @@ def probe(config: AppConfig) -> dict[str, Any]:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             versions[name] = "missing"
-    report: dict[str, Any] = {"engine": config.section("browser").get("engine", "playwright"), "versions": versions,
-                             "fallback": fallback_policy(config), "scope": "owned_local_fixture_no_account_or_task_actions"}
-    if report["engine"] == "selenium":
-        driver = os.environ.get("OMNICRAWL_SELENIUM_DRIVER", "").strip() or shutil.which("chromedriver")
+    report: dict[str, Any] = {"versions": versions, "fallback": fallback_policy(config),
+                              "scope": "owned_local_fixture_no_account_or_task_actions"}
+    try:
+        spec = resolve_browser_runtime(config)
+    except ValueError:
+        return {**report, "status": "unavailable", "error_type": "InvalidBrowserConfig", "duration_seconds": 0,
+                "detail": "浏览器选择或启动参数无效，未启动渲染器。"}
+    report.update(engine=spec.driver_kind, kernel_family=spec.engine_family)
+    if spec.driver_kind == "selenium":
+        firefox = spec.engine_family == "firefox"
+        name, variable = (("geckodriver", "OMNICRAWL_GECKODRIVER") if firefox else
+                          ("chromedriver", "OMNICRAWL_SELENIUM_DRIVER"))
+        driver = os.environ.get(variable, "").strip() or shutil.which(name)
         if not driver or not Path(driver).is_file():
             return {**report, "status": "unavailable", "error_type": "LocalDriverMissing", "duration_seconds": 0,
-                    "detail": "未找到本机 ChromeDriver；请选择已安装驱动。兼容性检查不会自动下载组件。"}
+                    "detail": f"未找到本机 {name}；请选择已安装驱动。兼容性检查不会自动下载组件。"}
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -82,7 +92,7 @@ def probe(config: AppConfig) -> dict[str, Any]:
                 result = fetcher.fetch(CrawlRequest(raw["source"]["seeds"][0], render=True))
                 if b"omnicrawler-owned-renderer-probe" not in result.body:
                     raise ValueError("Renderer probe content did not match")
-                report.update(status="passed", actual_engine=report["engine"], detail="本机引擎完成了受控页面渲染与出口拦截；真实站点仍需试跑。")
+                report.update(status="passed", actual_engine=spec.driver_kind, actual_kernel_family=spec.engine_family, detail="本机引擎完成了受控页面渲染与出口拦截；真实站点仍需试跑。")
             finally:
                 values = getattr(fetcher, "runtime_versions", {})
                 if isinstance(values, dict):

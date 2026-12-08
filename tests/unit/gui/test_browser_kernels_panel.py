@@ -182,7 +182,7 @@ def test_trust_labels_cover_three_sources(qt_app: QApplication) -> None:
     """
     from omnicrawler.gui.views.browser_kernels import _TRUST_LABELS
 
-    assert set(_TRUST_LABELS) == {"builtin", "market", "local"}, (
+    assert set(_TRUST_LABELS) == {"builtin", "market", "system", "local"}, (
         f"来源标签不全：{sorted(_TRUST_LABELS)}"
     )
     # 标签必须是给人看的文字，不能是色值或空串

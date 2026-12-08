@@ -352,6 +352,7 @@ class CentralAreaBuilder(_BaseDelegate):
         mw._plugin_market = MarketView(
             project_root=mw._project_root,
             app_config=mw._market_app_config(),
+            on_kernel_selected=mw._config_delegate.select_browser_kernel,
         )
         mw._plugin_market.installation_completed.connect(mw._on_market_plugin_installed)
         mw._plugin_market.activation_requested.connect(mw._activate_market_plugin)

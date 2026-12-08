@@ -118,6 +118,11 @@ class PlaywrightPool:
                 # 条目 5：channel 由 browser_launch 单一来源提供——不再打包
                 # chromium_headless_shell，headless 必须靠它指向完整 Chromium。
                 runtime_spec = resolve_browser_runtime(self.config, headless=headless)
+                if runtime_spec.driver_kind != "playwright" and browser_config.get("selenium_fallback_engine") == "playwright":
+                    # BrowserFetcher has already checked the explicit public-task
+                    # fallback policy. Resolve the fallback driver deliberately.
+                    fallback = "playwright" if runtime_spec.engine_family == "chromium" else "playwright-" + runtime_spec.engine_family
+                    runtime_spec = resolve_browser_runtime(self.config, preferred_id=fallback, headless=headless)
                 if not runtime_spec.verify_tls:
                     LOGGER.warning("Playwright 路径 verify_tls=false：TLS 校验已关闭（仅限受控内网站点）")
                 # ★ 2026-11-29：这一段此前是 ``getattr(playwright, spec.engine_family,

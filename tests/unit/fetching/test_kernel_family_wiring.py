@@ -75,3 +75,32 @@ def test_kernel_family_does_not_change_driver_kind_by_accident() -> None:
     spec = _spec({"kernel_family": "firefox", "engine": "playwright"})
     assert spec.engine_family == "firefox"
     assert spec.driver_kind == "playwright"
+
+
+def test_provider_overrides_family_without_losing_selenium_driver() -> None:
+    spec = _spec({"engine": "playwright", "provider_id": "selenium-firefox", "kernel_family": "chromium"})
+    assert (spec.driver_kind, spec.engine_family) == ("selenium", "firefox")
+    legacy = _spec({"engine": "selenium", "kernel_family": "firefox"})
+    assert (legacy.driver_kind, legacy.engine_family) == ("selenium", "firefox")
+
+
+def test_family_override_cannot_inherit_another_providers_binary() -> None:
+    spec = _spec({"provider_id": "playwright", "executable_path": "old-chrome", "channel": "chrome"},
+                 preferred_id="playwright-firefox")
+    assert spec.executable_path is None and spec.channel is None
+
+
+def test_custom_local_firefox_requires_path_and_preserves_family() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="executable_path"):
+        _spec({"provider_id": "system-browser", "kernel_family": "firefox"})
+    spec = _spec({"provider_id": "system-browser", "kernel_family": "firefox", "executable_path": "local-ff"})
+    assert (spec.driver_kind, spec.engine_family, spec.executable_path) == ("playwright", "firefox", "local-ff")
+
+
+def test_explicit_provider_does_not_hide_invalid_configured_engine() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match=r"browser\.engine"):
+        _spec({"engine": "unknown", "provider_id": "selenium-firefox"})

@@ -191,6 +191,16 @@ def test_full_release_chain_ends_in_working_plugin(
 
     assert document_facade._plugin_dir() is not None, "三层布局未被发现"
 
+    # The sibling market checkout can still contain the signed 1.0.0 entry.
+    # Signing a draft does not waive the regular loader's static policy.
+    from omnicrawler.plugins.plugin_preflight import _preflight_forbidden_patterns
+
+    entry = target / "plugin.py"
+    if "os.unlink" in _preflight_forbidden_patterns(entry, entry.read_text("utf-8"), set())[1]:
+        with pytest.raises(RuntimeError, match=r"静态预检.*os\.unlink"):
+            document_facade.run_operation("pdf.selfcheck", {})
+        return
+
     # 插件能加载且功能可用
     report = document_facade.run_operation("pdf.selfcheck", {})
     assert report.get("ok") is True, f"selfcheck 失败: {report}"

@@ -76,73 +76,97 @@ def test_developer_mode_allows_unsigned(
     )
 
 
-def test_gate_uses_host_trust_verifier(
-    unsigned_plugin: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """闸门必须复用宿主的 `trust.verify_plugin_trust`，不自造判定。
+def test_gate_requires_verified_bytes(unsigned_plugin: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from omnicrawler.plugins import trust
 
-    做法：patch 掉 `verify_plugin_trust`，返回"维护者签名"，
-    则未签名插件也应被放行——证明闸门真的走了那个函数。
-    """
     monkeypatch.delenv("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", raising=False)
-
-    from omnicrawler.plugins import trust as trust_model
-
-    class _Decision:
-        level = trust_model.TrustLevel.MaintainerSigned
-        reason = "测试桩：假装维护者签名"
-
     monkeypatch.setattr(
-        trust_model, "verify_plugin_trust", lambda *a, **k: _Decision()
+        trust, "verify_plugin_trust",
+        lambda *a, **kw: trust.TrustDecision(trust.TrustLevel.MaintainerSigned, "missing bytes"),
     )
-
-    result = document_facade.run_operation("pdf.selfcheck", {})
-    assert result.get("marker") == "UNSIGNED_PLUGIN_EXECUTED", (
-        "闸门没有调用 trust.verify_plugin_trust（打桩后仍被拒绝）"
-    )
+    with pytest.raises(RuntimeError, match="未返回已校验的入口字节"):
+        document_facade._verify_plugin_signature_gate(unsigned_plugin / "plugin.py")
 
 
-def test_executes_verified_bytes_not_a_second_read(
+def test_strict_real_signed_workbench_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """必须执行**验签过的那份字节**，不能在执行时重新读盘。
+    """Exercise both real signatures with ephemeral TEST keys, never a developer exemption."""
+    from datetime import UTC, datetime
 
-    判据：在 `verify_plugin_trust` 返回之后、执行之前把 `plugin.py` 换掉。
-    如果加载器重新读盘，执行的就是被换过的新内容（TOCTOU）；
-    如果执行的是 verified_bytes，则仍是验签时那份。
-    """
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from omnicrawler.core import runtime_paths
+    from omnicrawler.plugins import trust
+    from omnicrawler.plugins.identity import UserIdentity
+    from omnicrawler.plugins.package_manifest import (
+        MAINTAINER_SIGNATURE_NAME,
+        MANIFEST_NAME,
+        sign_creator_package,
+    )
+
+    app = tmp_path / "app"
+    (app / "configs").mkdir(parents=True)
+    directory = tmp_path / "installed" / "document-workbench"
+    directory.mkdir(parents=True)
+    entry = directory / "plugin.py"
+    entry.write_bytes(b'def run_operation(operation, payload):\n    return {"ok": True}\n')
+    sidecar = directory / "sample.txt"
+    sidecar.write_text("fixture", encoding="utf-8")
+    creator = UserIdentity("test-creator", Ed25519PrivateKey.generate(), datetime.now(UTC))
+    publisher = Ed25519PrivateKey.generate()
+    sign_creator_package(directory, package_type="plugin", package_id="document-workbench",
+                         version="1.0.1", identity=creator, legacy_target="plugin.py")
+    (directory / MAINTAINER_SIGNATURE_NAME).write_bytes(
+        publisher.sign((directory / MANIFEST_NAME).read_bytes())
+    )
+    (directory / "plugin.py.sig").write_bytes(publisher.sign(entry.read_bytes()))
+    key = app / "configs" / "plugin_trust.pub.pem"
+    key.write_bytes(publisher.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ))
+    monkeypatch.setattr(runtime_paths, "application_dir", lambda: app)
+    monkeypatch.setattr(trust, "DEFAULT_TRUST_LIST", tmp_path / "empty-trust-list.json")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OMNICRAWL_PDF_PLUGIN_DIR", str(directory))
     monkeypatch.delenv("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", raising=False)
 
-    directory = tmp_path / "plugins_installed" / "document-workbench"
-    directory.mkdir(parents=True)
-    original = directory / "plugin.py"
-    original.write_text(_UNSIGNED_SOURCE, encoding="utf-8")
-    monkeypatch.setenv("OMNICRAWL_PDF_PLUGIN_DIR", str(directory))
-
-    import importlib
-
-    trust_model = importlib.import_module("omnicrawler.plugins.trust")
-
-    class _Decision:
-        level = trust_model.TrustLevel.MaintainerSigned
-        reason = "测试桩"
-        # 验签通过的字节 = 原始内容
-        verified_bytes = _UNSIGNED_SOURCE.encode("utf-8")
-
-    def _swap_then_approve(*args, **kwargs):
-        # 模拟验签后、执行前文件被替换（TOCTOU 窗口）
-        original.write_text(
-            'MARKER = "SWAPPED_AFTER_VERIFICATION"\n'
-            "def run_operation(operation, payload=None):\n"
-            '    return {"ok": True, "marker": MARKER}\n',
-            encoding="utf-8",
-        )
-        return _Decision()
-
-    monkeypatch.setattr(trust_model, "verify_plugin_trust", _swap_then_approve)
-
-    result = document_facade.run_operation("pdf.selfcheck", {})
-    assert result.get("marker") == "UNSIGNED_PLUGIN_EXECUTED", (
-        "执行了验签之后被替换的内容（TOCTOU）：应执行 verified_bytes，"
-        f"实际 marker={result.get('marker')!r}"
+    # Passive counters: the gate is called once; the host does not read plugin.py
+    # again between the return of verified bytes and running the benign fixture.
+    original_gate = document_facade._verify_plugin_signature_gate
+    original_read = Path.read_bytes
+    returns = []
+    def checked_gate(path):
+        data = original_gate(path)
+        returns.append(data)
+        return data
+    def observe_read(path):
+        assert not (returns and path == entry), "entry re-read after verification"
+        return original_read(path)
+    with monkeypatch.context() as probe:
+        probe.setattr(document_facade, "_verify_plugin_signature_gate", checked_gate)
+        probe.setattr(Path, "read_bytes", observe_read)
+        assert document_facade.run_operation("pdf.selfcheck") == {"ok": True}
+    assert returns == [entry.read_bytes()]
+    assert not trust.DEFAULT_TRUST_LIST.exists()
+    # A mismatched data file must fail through the normal call, even after an earlier success.
+    sidecar.write_text("different fixture", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="文件哈希不一致"):
+        document_facade.run_operation("pdf.selfcheck")
+    sidecar.write_text("fixture", encoding="utf-8")
+    # The installed file would pass with this key in a working directory; the
+    # dedicated command must use its application key, not the caller's CWD.
+    (tmp_path / "configs").mkdir()
+    key.rename(tmp_path / "configs" / key.name)
+    with pytest.raises(RuntimeError, match="拒绝"):
+        document_facade.run_operation("pdf.selfcheck")
+    (tmp_path / "configs" / key.name).rename(key)
+    # Other genuine, intact publisher packages do not become the PDF workbench.
+    sign_creator_package(directory, package_type="plugin", package_id="other-plugin",
+                         version="1.0.1", identity=creator, legacy_target="plugin.py")
+    (directory / MAINTAINER_SIGNATURE_NAME).write_bytes(
+        publisher.sign((directory / MANIFEST_NAME).read_bytes())
     )
+    with pytest.raises(RuntimeError, match="并非 document-workbench"):
+        document_facade.run_operation("pdf.selfcheck")

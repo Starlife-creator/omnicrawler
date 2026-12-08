@@ -201,7 +201,7 @@ def require_document(operation: str = "") -> Any:
 def _verify_plugin_signature_gate(entry: Any) -> bytes:
     """校验插件签名，返回**通过校验的那份字节**（供调用方直接执行）。
 
-    对齐 plugin_loader 的 strict 语义。
+    使用应用随附的维护者公钥，复核完整工作台包的身份、载荷和入口静态策略。
 
     只接受两种情形：
     * **维护者签名**——信任根验签通过，自动信任；
@@ -229,31 +229,54 @@ def _verify_plugin_signature_gate(entry: Any) -> bytes:
     if os.environ.get("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "").strip().lower() == "developer":
         return entry.read_bytes()
 
+    from ..core.runtime_paths import application_dir
+
     directory = entry.parent
-    # 不读 AppConfig：`services -> core.config` 这条边会把 services 拖进
-    # core 的导入环（实测让模块环预算从 39 涨到 45）。
-    # `verify_plugin_trust` 在 trust_source 为空时自己回落到
-    # `configs/plugin_trust.pub.pem`——与 plugin_loader 的默认取值一致。
-    trust_source = ""
+    # The dedicated PDF command has no AppConfig. Only use the public key shipped
+    # alongside the application, never one from the PDF project or plugin directory.
+    key_path = application_dir() / "configs" / "plugin_trust.pub.pem"
+    trust_source = str(key_path) if key_path.is_file() else ""
 
     try:
         decision = trust_model.verify_plugin_trust(
             directory, trust_source, trust_model.TrustedUserList()
         )
         level = decision.level
-    except Exception as exc:  # noqa: BLE001 - 验签过程异常按拒绝处理
+        maintainer = level == trust_model.TrustLevel.MaintainerSigned
+        installed = (directory / ".omnicrawler-install.json").is_file()
+        if maintainer or (level == trust_model.TrustLevel.CreatorTrusted and not installed):
+            verified = decision.verified_bytes
+            if not isinstance(verified, bytes):
+                raise ValueError("签名验证器未返回已校验的入口字节")
+
+            # The workbench is a multi-file, in-process extension. A signature on
+            # one entry cannot identify its package or authorize imported modules.
+            manifest = importlib.import_module("omnicrawler.plugins.package_manifest")
+            identity = importlib.import_module("omnicrawler.plugins.identity")
+            key = identity.public_key_bytes_from_pem(trust_source) if trust_source else None
+            package = manifest.verify_package(
+                directory, maintainer_public_key=key, require_maintainer=maintainer or installed
+            )
+            if (package.package_type, package.package_id) != ("plugin", _PLUGIN_ID):
+                raise ValueError("签名包并非 document-workbench 插件")
+            if not maintainer and (
+                decision.creator is None or package.creator.public_key != decision.creator.public_key
+            ):
+                raise ValueError("入口与整包的签名创作者不一致")
+
+            preflight = importlib.import_module("omnicrawler.plugins.plugin_preflight")
+            defense = importlib.import_module("omnicrawler.plugins.plugin_defense")
+            source = preflight._decode_plugin_source(entry, verified)
+            network, dangerous = preflight._preflight_forbidden_patterns(entry, source, allowed=set())
+            findings = [*sorted(network | dangerous), *defense.validate_entry_ast(source)]
+            if findings:
+                raise ValueError("入口未通过宿主静态预检：" + "；".join(findings))
+            return verified
+    except Exception as exc:  # noqa: BLE001 - both integrity and preflight failures are closed
         raise RuntimeError(
-            f"文档工作台插件验签失败，拒绝加载：{entry}（{exc}）。"
+            f"文档工作台插件未通过签名或静态校验，拒绝 in_process 加载：{entry}（{exc}）。"
             "请在「OmniCrawler 市场」重新安装已签名的插件。"
         ) from exc
-
-    allowed = {
-        trust_model.TrustLevel.MaintainerSigned,
-        trust_model.TrustLevel.CreatorTrusted,
-    }
-    if level in allowed:
-        verified = getattr(decision, "verified_bytes", None)
-        return verified if verified else entry.read_bytes()
 
     raise RuntimeError(
         f"文档工作台插件未通过签名校验，拒绝加载：{entry}\n"
@@ -270,6 +293,7 @@ def _plugin_handle() -> Any:
     模块名带插件 id 前缀，避免与 `plugin_loader` 加载其它插件时的
     同名 `plugin` 模块冲突（多个插件都叫 `plugin.py`）。
     """
+    import hashlib
     import sys
     import types
     import uuid
@@ -281,32 +305,15 @@ def _plugin_handle() -> Any:
             "请在「OmniCrawler 市场」中安装后重试。"
         )
 
-    module_name = f"_pdf_workbench_{uuid.uuid5(uuid.NAMESPACE_URL, str(directory)).hex[:8]}"
+    entry = directory / "plugin.py"
+    # Verify once per invocation, before consulting the cache. Never fall back to
+    # re-reading different bytes when the verifier returned no payload.
+    verified_bytes = _verify_plugin_signature_gate(entry)
+
+    digest = hashlib.sha256(verified_bytes).hexdigest()
+    module_name = f"_pdf_workbench_{uuid.uuid5(uuid.NAMESPACE_URL, str(directory)).hex}_{digest}"
     if module_name in sys.modules:
         return sys.modules[module_name]
-
-    entry = directory / "plugin.py"
-
-    # ── 签名闸门（2026-11-17 安全修复）────────────────────────────────
-    #
-    # `plugin_loader` 对插件默认 `signature_policy=strict`：无有效签名一律拒载。
-    # 而本函数此前直接 `spec_from_file_location` + `exec_module`，
-    # **完全跳过验签**——实测一个零签名的 plugin.py 会被执行。
-    #
-    # in_process 契约意味着插件代码与宿主**同进程**，权限等于宿主自己。
-    # 对这类代码跳过验签不是"少一道检查"，而是把宿主完全交出去。
-    #
-    # 因此这里补上与 plugin_loader 一致的判定：只接受
-    # ① 维护者签名（信任根验签通过）或 ② 已在本机信任列表的创作者签名。
-    # 开发期需要放行时，用 `OMNICRAWL_PLUGIN_SIGNATURE_POLICY=developer`。
-    _verify_plugin_signature_gate(entry)
-
-    # 执行**验签过的那份字节**，而不是重新读盘。
-    #
-    # 这与 `plugin_loader` 的做法一致（它用 `decision.verified_bytes`）。
-    # 若验签与执行各读一次盘，中间就有 TOCTOU 窗口：验签时文件是 A，
-    # 执行时已被换成 B——验签形同虚设。两个仓库的加载器都不该有这道缝。
-    verified_bytes = _verify_plugin_signature_gate(entry)
 
     module = types.ModuleType(module_name)
     module.__file__ = str(entry)

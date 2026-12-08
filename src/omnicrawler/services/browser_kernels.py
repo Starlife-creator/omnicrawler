@@ -40,6 +40,7 @@ _TRUST_LABEL = {
     "builtin": "内置（构建时签名）",
     "market": "市场（签名 + 哈希）",
     "local": "本地导入（未验证）",
+    "system": "本机运行环境（未验证来源）",
 }
 
 
@@ -58,6 +59,7 @@ class KernelOption:
     #: 组件 id（市场侧）。内置与市场来源会有；纯槽位 provider 可能没有。
     component_id: str | None = None
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    executable_path: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -72,6 +74,7 @@ class KernelOption:
             "description": self.description,
             "component_id": self.component_id,
             "warnings": list(self.warnings),
+            "executable_path": self.executable_path,
         }
 
 
@@ -108,7 +111,7 @@ def _match_component(
     所以要求 provider_id 里出现的实现名（playwright/selenium）
     与组件 id 的语义相符 —— 组件 id 里没有实现名时，默认归给 playwright。
     """
-    if not engine:
+    if not engine or provider_id == "system-browser":
         return None
     component = index.get(f"browser.{engine}")
     if component is None:
@@ -170,19 +173,9 @@ def list_kernels(
         # 或 provider 的 driver_kind 与该组件的 protocol 一致。
         component = _match_component(component_index, engine, provider_id=str(provider.provider_id))
 
-        # **来源以组件为准，槽位 metadata 只作兜底**。
-        #
-        # `metadata["bundled"]` 说的是「这个 provider 的内核是否随包」，
-        # 不是「字节从哪来」。用它直接当 source 会把 `selenium` 标成「内置」
-        # 并挂上 Chromium 的大小（实测踩到）——
-        # 因为 selenium 的 metadata 里也有 engine_family=chromium，
-        # 于是匹配到了 chromium-builtin 组件。
-        #
-        # 正确判据：**只有在能力名精确匹配某个组件的 provides，且该组件
-        # 确实全内置时**，才是 builtin；否则一律 market（可下载）。
-        source = "market"
-        if component is not None:
-            source = _artifact_source(component)
+        # A registered adapter or installed Python package does not prove that
+        # the browser bytes came from a signed market component.
+        source = _artifact_source(component) if component is not None else "system"
 
         warnings: list[str] = []
         size = None
@@ -198,7 +191,11 @@ def list_kernels(
             available = False
             warnings.append("可用性探测异常，已按不可用处理")
 
-        if not available:
+        if provider.provider_id == "system-browser":
+            # This is a placeholder for an explicit local binary, not a browser.
+            available = False
+            warnings.append("请先导入本机浏览器可执行文件")
+        elif not available:
             warnings.append("内核文件缺失或未安装")
 
         options.append(
@@ -221,24 +218,28 @@ def list_kernels(
         path_text = str(entry.get("path") or "")
         exists = bool(path_text) and Path(path_text).is_file()
         warnings = ["未验证来源，仅本机使用"]
+        family = str(entry.get("engine_family") or "")
         if not exists:
             warnings.append("文件不存在")
+        elif family not in {"chromium", "firefox", "webkit"}:
+            warnings.append("无法识别浏览器内核族")
         options.append(
             KernelOption(
                 provider_id=f"local:{entry.get('id') or Path(path_text).name or 'kernel'}",
                 display_name=str(entry.get("label") or Path(path_text).name or "本地内核"),
-                engine_family=str(entry.get("engine_family") or ""),
+                engine_family=family,
                 source="local",
-                available=exists,
+                available=exists and family in {"chromium", "firefox", "webkit"},
                 trust="local",
                 size_bytes=None,
                 description="用户本地导入的浏览器内核",
+                executable_path=path_text,
                 component_id=None,
                 warnings=tuple(warnings),
             )
         )
 
-    _source_rank = {"builtin": 0, "market": 1, "local": 2}
+    _source_rank = {"builtin": 0, "market": 1, "system": 2, "local": 3}
     options.sort(
         key=lambda option: (
             0 if option.available else 1,
@@ -247,6 +248,27 @@ def list_kernels(
         )
     )
     return options
+
+
+def selected_browser_settings(current: dict[str, Any], option: KernelOption) -> dict[str, Any]:
+    """Preserve independent project settings, not a previous provider's executable."""
+    if not option.available or option.engine_family not in {"chromium", "firefox", "webkit"}:
+        raise ValueError("所选内核不可用或引擎族未知")
+    selected = dict(current)
+    # Choosing a listed provider explicitly opts out of a previous binary/channel
+    # override, even when both providers belong to the same engine family.
+    selected.pop("executable_path", None)
+    selected.pop("channel", None)
+    if option.source == "local":
+        if not option.executable_path or not Path(option.executable_path).is_file():
+            raise ValueError("本机浏览器可执行文件不存在")
+        selected["provider_id"] = "system-browser"
+        selected["executable_path"] = option.executable_path
+    else:
+        selected["provider_id"] = option.provider_id
+    selected["kernel_family"] = option.engine_family
+    selected["engine"] = "selenium" if option.provider_id.startswith("selenium") else "playwright"
+    return selected
 
 
 def describe_kernels(options: list[KernelOption]) -> str:

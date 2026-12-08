@@ -455,36 +455,14 @@ class BrokerComponentOcrMixin:
                 f"PNG 超过上限：{len(png)} > {self._OCR_MAX_PNG_BYTES} 字节",
             )
 
-        # 只有声明了 component:ocr 的插件才会走到这里（权限在路由层已校验）。
-        #
-        # 注意 `leased_ocr_runtime` 只返回**路径与版本**（OCRRuntime 是 dataclass），
-        # 真正调用组件可执行文件的是 `ComponentOCRBackend`——它内部再走一次
-        # 租赁、校验版本、裁剪环境变量、限制 PNG 输入。这里不重复那套逻辑，
-        # 避免出现"两份组件调用实现"（那正是最难保持一致的那种重复）。
-        #
-        # **经宿主 facade 取后端**而不是直接 import `pdfx`：PDF 工作台正在被
-        # 迁成插件，`plugins`（支柱②）不该硬依赖它（边界由
-        # `tests/unit/tools/test_pillar_boundary.py` 钉住）。
-        from ..services.document_facade import ocr_backend_class
+        # This is the host end of the capability: calling the plugin-side OCR client
+        # here would send the same request straight back to the broker.
+        from ..services.component_ocr_execution import recognize_component_png
 
         try:
-            backend = ocr_backend_class()(
-                {"component": component, "backend": engine,
-                 "lang": str(payload.get("lang", "ch"))}
-            )
-            result = backend.recognize_rich(png)
+            return recognize_component_png(component, engine, png, str(payload.get("lang", "ch")))
         except ValueError as exc:
-            # 缺信任根 / 组件未安装 / 验签失败 / 版本已变 —— 都是**可解释**的失败
             raise CapabilityError(E_RESOURCE, str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001 - 组件崩溃不能让宿主进程倒下
+        except Exception as exc:  # noqa: BLE001 - keep failures in the component boundary
             LOGGER.warning("组件 OCR 调用失败: component=%s engine=%s", component, engine)
-            raise CapabilityError(E_INTERNAL, f"组件 OCR 调用失败: {exc}") from exc
-
-        text = str(getattr(result, "text", "") or "")
-        confidence = getattr(result, "confidence", None)
-        return {
-            "text": text,
-            "confidence": confidence,
-            "engine": engine,
-            "component": component,
-        }
+            raise CapabilityError(E_INTERNAL, "组件 OCR 调用失败，请检查签名和离线运行时") from exc

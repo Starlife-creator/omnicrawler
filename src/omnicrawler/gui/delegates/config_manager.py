@@ -34,6 +34,7 @@ from ..widgets.toast import ToastManager
 from ._base import _BaseDelegate
 
 if TYPE_CHECKING:
+    from ...services.browser_kernels import KernelOption
     from ..core.config_model import CrawlConfig
 
 
@@ -202,6 +203,32 @@ class ConfigManager(_BaseDelegate):
         except Exception as e:
             QMessageBox.critical(mw, _("加载失败"), str(e))
             return False
+
+    def select_browser_kernel(self, option: KernelOption) -> None:
+        """Apply to the current document, never write the market's runtime snapshot."""
+        from ...services.browser_kernels import selected_browser_settings
+
+        mw = self._mw
+        can_save = mw._config_path is not None and not self.has_unsaved_changes()
+        if not self._flush_editor():
+            return
+        current = mw._config.passthrough.get("browser", {})
+        try:
+            if not isinstance(current, dict):
+                raise ValueError(_("browser 配置必须是对象"))
+            updated = selected_browser_settings(current, option)
+        except ValueError as exc:
+            ToastManager.instance().warning(str(exc))
+            return
+        mw._config.passthrough["browser"] = updated
+        editor = getattr(mw, "_yaml_editor", None)
+        if editor is not None:
+            editor.set_config(mw._config)
+        if can_save and self.save_config():
+            return
+        # Never save unrelated user edits as a side effect of switching drivers.
+        self.schedule_draft()
+        ToastManager.instance().info(_("浏览器已在当前项目中切换，保存项目后持久化"))
 
     def save_config(self) -> bool:
         mw = self._mw

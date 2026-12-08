@@ -96,7 +96,7 @@ def test_local_kernels_appear_with_unverified_trust() -> None:
     options = list_kernels(
         catalog=_catalog_with_builtin_chromium(),
         local_kernels=[
-            {"label": "我的 Chrome", "path": __file__},  # 用真实存在的文件
+            {"label": "我的 Chrome", "path": __file__, "engine_family": "chromium"},  # 用真实存在的文件
             {"label": "缺失的", "path": "/definitely/not/here.exe"},
         ],
     )
@@ -229,3 +229,24 @@ def test_generator_supports_release_layout(tmp_path: Path) -> None:
         f"产物布局下生成失败：{(completed.stderr or '')[-400:]}"
     )
     assert (out / "files.lock.json").is_file(), "没有生成清单"
+
+
+def test_absent_market_component_is_not_a_signature_or_an_available_system_binary() -> None:
+    options = list_kernels(catalog={"components": []})
+    assert options and all(o.source == "system" and o.component_id is None for o in options)
+    system = next(o for o in options if o.provider_id == "system-browser")
+    assert not system.available and "未验证" in system.as_dict()["trust_label"]
+
+
+def test_local_executable_preserved_only_for_its_explicit_selection(tmp_path: Path) -> None:
+    from omnicrawler.services.browser_kernels import selected_browser_settings
+
+    binary = tmp_path / "firefox.exe"
+    binary.touch()
+    local = next(o for o in list_kernels(local_kernels=[{"path": str(binary), "engine_family": "firefox"}])
+                 if o.source == "local")
+    chosen = selected_browser_settings({"actions": [{"kind": "wait"}], "channel": "chrome"}, local)
+    assert chosen["provider_id"] == "system-browser" and chosen["executable_path"] == str(binary)
+    assert chosen["actions"] == [{"kind": "wait"}] and "channel" not in chosen
+    known = KernelOption("playwright", "Chromium", "chromium", "system", True, "system")
+    assert "executable_path" not in selected_browser_settings(chosen, known)
