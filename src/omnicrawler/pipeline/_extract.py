@@ -670,6 +670,7 @@ class _PipelineExtract(_PipelineBase):
                 records,
                 fields=fields if isinstance(fields, dict) else None,
                 policy=policy_from_config(norm_cfg),
+                identity_fields=tuple(self.config.section("updates").get("identity_fields", ())),
             )
             if report.total_changed:
                 LOGGER.debug(

@@ -36,6 +36,9 @@ TypeKind = Literal["text", "integer", "float", "percent", "money", "date", "url"
 
 _TYPE_KINDS: tuple[TypeKind, ...] = ("integer", "float", "percent", "money", "date", "url", "text")
 
+# Exact column names only: e.g. "liquidity" and "sku_price" are ordinary measurements.
+_OPAQUE_IDENTIFIERS = frozenset({"id", "sku", "identifier", "uuid", "doi", "编号", "货号"})
+
 _INT_RE = re.compile(r"^[+-]?\d+$")
 _FLOAT_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
 _PADDED_NUMBER_RE = re.compile(r"^[+-]?0\d")
@@ -511,6 +514,7 @@ def normalize_records(
     *,
     fields: dict[str, Any] | None = None,
     policy: NormalizePolicy | None = None,
+    identity_fields: tuple[str, ...] = (),
 ) -> NormalizeReport:
     """对一组 ExtractedRecord 做列级值清洗（原地修改 data 与 evidence）。
 
@@ -519,6 +523,8 @@ def normalize_records(
         fields: extract.fields 规则映射（取其键作为清洗范围）；None 时清洗
             data 中全部字符串键。
         policy: 清洗策略；None 用默认（L1+L2 on，L3 off）。
+        identity_fields: 配置的业务主键字段。标识符的数字外观、正号及全半角属于原文；
+            只有 quality.normalize.types 显式指定非文本转换时才对它执行该规则。
 
     Returns:
         NormalizeReport（含各列画像与变更统计；上游可据此日志/监控）。
@@ -540,13 +546,18 @@ def normalize_records(
     stats: list[FieldNormalizeStats] = []
     originals: dict[str, list[tuple[Any, str]]] = {}
     protected = _protected_display_fields(records)
+    identifiers = frozenset(identity_fields)
     total_changed = 0
     for field_name in sorted(scope):
+        explicit = policy.types.get(field_name)
+        is_identifier = field_name in identifiers or field_name.casefold() in _OPAQUE_IDENTIFIERS
+        if is_identifier and (explicit not in _TYPE_KINDS or explicit == "text"):
+            # Bypass even text normalization: e.g. Ａ－００７ and Ａ-007 can be distinct source keys.
+            continue
         values = [
             record.data.get(field_name) for record in records
             if isinstance(getattr(record, "data", None), dict)
         ]
-        explicit = policy.types.get(field_name)
         field_rule = (fields or {}).get(field_name)
         # An explicitly declared text observation (e.g. a displayed price) must
         # not silently lose its currency to inference. An explicit cleaning

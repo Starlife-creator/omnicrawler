@@ -669,7 +669,9 @@ quality:
 
 明确需要数值而不要伴随列时，用 `quality.normalize.types: {price: money}`；只要显示值时，提取规则可声明 `type: text`。未声明 date 的两位年份（如 31/12/99）没有世纪依据，按原文交付；显式 date 延用既有年份转换约定。
 
-JSON 抽取默认沿用历史行为；当数据源用 null 表示“观察到空值”时，声明 `extract.fields.value: {path: value, preserve_null: true}` 即可保留显式 null。缺失路径仍不产生字段，0 仍是 0。
+所选字段值若是明确的 JSON null，默认交付为 null；路径缺失时不捏造字段。0、false 和空串仍为真实值。使用 `preserve_null: false` 可恢复省略空值的旧字段契约。依赖列结构稳定的旧任务升级前，应按样本核对新旧 JSONL 结构。CSV 的空单元格不能可靠区分 null、缺字段与空串。
+
+`updates.identity_fields` 中的业务主键，以及精确命名为 `id`、`sku`、`identifier`、`uuid`、`doi`、`编号` 或 `货号` 的字段，默认保留字符串原样，不把 `1E3`、`+17` 或全角编号改写成另一个值。需要故意转换时可用本节的 `quality.normalize.types` 指定非文本类型；原始值仍在归一证据中可追查。变化只针对业务字段语义，不取消导出阶段的电子表格公式防护。
 
 ## regression
 

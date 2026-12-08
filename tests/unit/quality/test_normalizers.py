@@ -37,7 +37,8 @@ def test_infer_integer_column() -> None:
 def test_infer_padded_codes_beyond_the_numeric_sample() -> None:
     records = _records({"sku": "7"}, {"sku": "00007"}, {"sku": "００８"})
     normalize_records(records)
-    assert [record.data["sku"] for record in records] == ["7", "00007", "008"]
+    # Identifiers are opaque, including the original width of their digits.
+    assert [record.data["sku"] for record in records] == ["7", "00007", "００８"]
     assert infer_column_type(["7"] * 500 + ["00007"]).kind == "text"
 
 

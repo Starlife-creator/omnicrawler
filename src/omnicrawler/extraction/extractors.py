@@ -772,22 +772,42 @@ def json_path(value: Any, path: str) -> list[Any]:
     return current
 
 
-def json_field_values(item: Any, name: Any, rule: Any) -> tuple[str, list[Any]]:
-    """按 JSONProcessor 的候选路径顺序返回首个有值的字段匹配。"""
+def _json_field_selection(item: Any, name: Any, rule: Any) -> tuple[str, list[Any], bool]:
+    """Select the first matching path; track a present, empty array for all:true."""
     candidates = rule.get("paths") if isinstance(rule, dict) else None
     paths = (
         [str(value) for value in candidates]
         if isinstance(candidates, list) and candidates
         else [str(rule.get("path", name)) if isinstance(rule, dict) else str(rule)]
     )
-    selected = paths[0]
-    values: list[Any] = []
+    many = isinstance(rule, dict) and rule.get("all") is True
+    empty_array_path = None
+    nullable_match: tuple[str, list[Any], bool] | None = None
     for candidate in paths:
         values = json_path(item, candidate)
         if values:
-            selected = candidate
-            break
-    return selected, values
+            if many or values[0] is not None or len(paths) == 1:
+                return candidate, values, True
+            # For a scalar with declared aliases, prefer the first usable alias.
+            # Remember an explicit null only if none of the alternatives has a value.
+            if nullable_match is None:
+                nullable_match = (candidate, values, True)
+            continue
+        if many and empty_array_path is None and candidate.endswith("[*]"):
+            parents = json_path(item, candidate[:-3] or "$")
+            if parents and all(isinstance(parent, list) and not parent for parent in parents):
+                empty_array_path = candidate
+    if nullable_match is not None:
+        return nullable_match
+    if empty_array_path is not None:
+        return empty_array_path, [], True
+    return paths[0], [], False
+
+
+def json_field_values(item: Any, name: Any, rule: Any) -> tuple[str, list[Any]]:
+    """Return the selected path and its matches (also used by config verification)."""
+    path, values, _ = _json_field_selection(item, name, rule)
+    return path, values
 
 
 def _columnar_json_items(items: list[Any]) -> list[dict[str, Any]]:
@@ -829,11 +849,15 @@ class JSONProcessor:
         fields = extract.get("fields", {})
         records: list[ExtractedRecord] = []
         for index, item in enumerate(items, 1):
+            if item is None:
+                # Null elements are not rows with a field whose value is null.
+                # They never certify a collection as empty.
+                continue
             if fields:
                 data: dict[str, Any] = {}
                 evidence: dict[str, Any] = {}
                 for name, rule in fields.items():
-                    path, values = json_field_values(item, name, rule)
+                    path, values, present = _json_field_selection(item, name, rule)
                     value: Any = values if isinstance(rule, dict) and rule.get("all") else (values[0] if values else None)
                     entry = {
                         "source_url": result.final_url,
@@ -852,10 +876,11 @@ class JSONProcessor:
                         kind=_address_rule_kind(rule, key_path=path),
                         base_url=result.final_url,
                     )
-                    # An explicit JSON null is data; an unmatched path is not.
-                    keep_null = isinstance(rule, dict) and rule.get("preserve_null") is True
-                    emit = bool(values) if keep_null else value is not None
-                    if emit:
+                    # Preserve a matched scalar null by default. Setting
+                    # preserve_null:false restores omission of that scalar; it
+                    # does not remove/null-shift elements of a selected array.
+                    keep_null = not isinstance(rule, dict) or rule.get("preserve_null", True)
+                    if present and (value is not None or keep_null):
                         data[str(name)] = value
                     evidence[str(name)] = entry
             else:

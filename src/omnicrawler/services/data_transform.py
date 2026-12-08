@@ -424,6 +424,8 @@ def transform_file(
         "written": written,
         "rejected_records": read_stats["rejected_records"] if read_stats["complete"] else None,
         "rejection_samples": read_stats["rejection_samples"],
+        **({name: read_stats[name] for name in ("xlsx_missing_formula_cache_cells", "xlsx_missing_formula_cache_samples")}
+           if "xlsx_missing_formula_cache_cells" in read_stats else {}),
         "preview": preview,
         "post_processing": post.to_dict(),
         "post_processed": post.post_processed,
