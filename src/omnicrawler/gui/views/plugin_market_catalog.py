@@ -206,7 +206,7 @@ class MarketCatalogMixin(_Base):
         if not self._dest_root.is_dir():
             self._dependency_status = {}
             return
-        worker = _DependencyScanWorker(self._dest_root, parent=self)
+        worker = _DependencyScanWorker(self._dest_root, parent=self, config=getattr(self, "_app_config", None))
         worker.succeeded.connect(self._on_dependency_scanned)
         worker.finished.connect(worker.deleteLater)
         self._dependency_worker = worker
