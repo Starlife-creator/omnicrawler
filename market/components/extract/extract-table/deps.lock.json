@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "7cae441de938f2d47984a6b57e06bb6b05ae8156798c9bb717e234d92b2e88e2",
+  "recipe_digest": "5ab5d65c0b111de0b8fc9c4eab5dd9f9ad6c7ebe1fd05bc01c41582f503a415b",
   "python_version": "3.13",
   "packages": [
     "beautifulsoup4",

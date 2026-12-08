@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "pypdf",
   "name": "pypdf",
-  "version": "1.0.0",
-  "description": "PDF 文本与元数据抽取（纯 Python，无外部二进制）",
+  "version": "1.0.1",
+  "description": "在隔离组件里读取 PDF 文本层；不是 OCR，也不替代插件的普通 Python 依赖。",
   "kind": "wheel-pack",
   "provides": [
     "extract.pdf-text"

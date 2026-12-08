@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "ocr-easyocr",
   "name": "ocr-easyocr",
-  "version": "1.0.2",
-  "description": "EasyOCR：基于 PyTorch（CPU 版），80+ 语言",
+  "version": "1.0.3",
+  "description": "安装 EasyOCR/PyTorch 库；模型须事先就绪，离线首跑不自动补齐。",
   "kind": "wheel-pack",
   "provides": [
     "ocr.easyocr"

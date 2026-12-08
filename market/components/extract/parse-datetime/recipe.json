@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "parse-datetime",
   "name": "parse-datetime",
-  "version": "1.0.0",
-  "description": "多语言日期解析归一",
+  "version": "1.0.1",
+  "description": "用 dateparser 解析日期；需固定相对时间基准及不完整日期策略。",
   "kind": "wheel-pack",
   "provides": [
     "parse.datetime"

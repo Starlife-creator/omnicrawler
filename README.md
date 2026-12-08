@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# OmniCrawler 1.3.0 — 桌面专业数据采集平台
+# OmniCrawler 1.3.1 — 桌面专业数据采集平台
 
 > 可配置 · 可恢复 · 可扩展 · 可审计
 
@@ -21,18 +21,10 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 > 需要在「OmniCrawler 市场」安装后才可用；未安装时对应命令会**明确报错并告知去哪装**，
 > 而不是失效或崩溃。爬虫与 AI 主流程不受影响。
 
-**v1.3.0** 是一致性版本：修的全是「同一件事在多个地方各写一遍、而只修了眼前那一处」。
-这一类缺陷不会让任何测试失败，也不阻断启动。具体：
-
-- **凭据脱敏同一形态十三处各漏一次**（日志正文 / 异常文本 / 错误对话框 /
-  导出日志 / `errors.csv` 的 `url` 与 `message` / 市场源报告 / plan 输出 / JSON 日志字段 /
-  研究包 / 登录快照 / 诊断报告）；
-- **导出交付物的 URL 列从来没脱敏过** —— `records.csv` / `records.jsonl` / `records.parquet` /
-  `analytics.duckdb` 的 `source_url`、`responses.csv` 的 `final_url`、`error_center.json` 与 `.html`；
-- **「哪些参数名算凭据」曾有四份实现**，实测 10 处不一致且方向相反，现合成一份；
-- **GUI 与 CLI 对同一配置项有两个默认值**：勾上「下载附件」却一个都不下、
-  不改设置保存也会把任务从 100 页降到 10 页；
-- **`run` 与 `status` 完全不提配置问题** —— 拼错段名后静默跑默认值。
+**v1.3.1** 支持在工作台确认多页 PDF 的单据分组，并将核验后的页和单据交付为主记录。
+已经归档的网页可以导出正文 Markdown。任务运行、恢复和导出保留各自的工作区和记录边界，
+管理型脱敏覆盖交付预览、导出和插件记录接口。优先采集新增详情页与下一页轮换，
+离线市场目录同步本轮签名更新。[完整变更](CHANGELOG.md)
 
 ---
 
@@ -40,7 +32,7 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 
 ### Windows 便携版（零依赖）
 
-1. 解压当前构建生成的 `OmniCrawler-1.3.0-Windows-Portable.zip` 到可写目录（建议 `D:\OmniCrawler`）
+1. 解压当前构建生成的 `OmniCrawler-1.3.1-Windows-Portable.zip` 到可写目录（建议 `D:\OmniCrawler`）
 2. 双击 `OmniCrawler.exe`；若没有窗口出现（例如 exe 被杀软首次扫描拦下，或文件缺失），再双击 `OmniCrawler-Launcher.bat` 查看中文报错
 3. 在任务工作台确认自动草稿 → 试跑 3 页 → 正式运行
 
@@ -489,7 +481,7 @@ run_windows.bat                       # 启动 CLI
 # 离线复用本地缓存（不访问网络，browser 走本地缓存）
 .\build_windows.ps1 -Edition Standard -Offline -BuilderPythonPath .venv\Scripts\python.exe
 # 显式产物目录（默认写入 release/，建议写进 artifacts/）
-.\build_windows.ps1 -Edition Standard -ReleaseOutputPath .\artifacts\release\1.3.0
+.\build_windows.ps1 -Edition Standard -ReleaseOutputPath .\artifacts\release\1.3.1
 ```
 
 > ★ 2026-12-04：**Full Edition 构建路径已删除**。它从 v1.2.0 起从未发布过（所有 Release
@@ -516,7 +508,7 @@ pre-commit run --all-files
 完整文档索引见 **[docs/README.md](docs/README.md)**——架构、配置协议 v5、插件契约、打包发布、
 ADR 与质量报告都从那里进入。`docs/archive/` 是历史归档，描述过去状态，不作为当前行为依据。
 
-### 项目结构（v1.3.0）
+### 项目结构（v1.3.1）
 
 ```
 src/omnicrawler/

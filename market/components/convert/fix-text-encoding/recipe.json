@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "fix-text-encoding",
   "name": "fix-text-encoding",
-  "version": "1.0.0",
-  "description": "修复乱码文本（mojibake/双重编码/错误码页）",
+  "version": "1.0.1",
+  "description": "尝试还原可逆乱码；替换字符和已经丢失的原始字节不能可靠重建。",
   "kind": "wheel-pack",
   "provides": [
     "text.fix-encoding"

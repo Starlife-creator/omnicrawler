@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-08T10:13:15+00:00",
-  "sequence": 1791080350,
+  "generated_at": "2026-12-08T12:21:26+00:00",
+  "sequence": 1791080382,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -12,7 +12,7 @@
     {
       "id": "academic-paper-downloader",
       "name": "academic-paper-downloader",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "publisher": "starlife",
       "category": "utility",
       "plugin_types": [
@@ -20,10 +20,10 @@
         "processor",
         "hook"
       ],
-      "summary": "多来源解析 DOI（WoS/RIS/BibTeX/CSV/Excel/JSON）→ Crossref/Unpaywall/OpenAlex 探测 → OA 直连下载",
-      "description_file": "plugins/academic-paper-downloader/versions/0.9.0/listing.md",
-      "plugin_file": "plugins/academic-paper-downloader/versions/0.9.0/plugin.py",
-      "signature_file": "plugins/academic-paper-downloader/versions/0.9.0/plugin.py.sig",
+      "summary": "从 Web of Science 导出文件批量下载论文 PDF，全优化版",
+      "description_file": "plugins/academic-paper-downloader/versions/0.9.1/listing.md",
+      "plugin_file": "plugins/academic-paper-downloader/versions/0.9.1/plugin.py",
+      "signature_file": "plugins/academic-paper-downloader/versions/0.9.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [
         "network:scoped",
@@ -32,7 +32,8 @@
         "state:write",
         "secrets:read",
         "files:read",
-        "artifacts:write"
+        "artifacts:write",
+        "temp:write"
       ],
       "compatible_core": ">=0.11.2",
       "license": "MIT",
@@ -46,9 +47,9 @@
         "openalex",
         "batch-download"
       ],
-      "updated_at": "2026-11-04",
-      "creator_signature_file": "plugins/academic-paper-downloader/versions/0.9.0/creator.sig",
-      "creator_identity_file": "plugins/academic-paper-downloader/versions/0.9.0/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/academic-paper-downloader/versions/0.9.1/creator.sig",
+      "creator_identity_file": "plugins/academic-paper-downloader/versions/0.9.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [
         "api.crossref.org",
@@ -103,14 +104,14 @@
           "license": "BSD-3-Clause"
         }
       ],
-      "package_manifest_file": "plugins/academic-paper-downloader/versions/0.9.0/package.manifest.json",
-      "creator_package_signature_file": "plugins/academic-paper-downloader/versions/0.9.0/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/academic-paper-downloader/versions/0.9.0/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "ba2ee4f6c3df0733a909fa9d7b8018638a910743776ed8789b81076ef3e90222",
+      "package_manifest_file": "plugins/academic-paper-downloader/versions/0.9.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/academic-paper-downloader/versions/0.9.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/academic-paper-downloader/versions/0.9.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "1c7422112651fa080045330f3d2fc6595a334df0d08bb4eb5883864e4838555f",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "0.9.0": {
-          "sha256": "d8205bb95d103c2f21f4857c2132628616c99935b244b8a4c2d31321528038b3"
+        "0.9.1": {
+          "sha256": "5a12018eae7271d74f62e1d4b96951fa8e15c2bef57ddb0dfba9d6b89b98db0f"
         }
       }
     },
@@ -220,7 +221,7 @@
     {
       "id": "csv-io",
       "name": "csv-io",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "publisher": "starlife",
       "category": "utility",
       "plugin_types": [
@@ -228,53 +229,59 @@
         "processor"
       ],
       "summary": "导出/导入 CSV，UTF-8 BOM 兼容 Excel，并防公式注入",
-      "description_file": "plugins/csv-io/listing.md",
-      "plugin_file": "plugins/csv-io/plugin.py",
-      "signature_file": "plugins/csv-io/plugin.py.sig",
+      "description_file": "plugins/csv-io/versions/1.1.1/listing.md",
+      "plugin_file": "plugins/csv-io/versions/1.1.1/plugin.py",
+      "signature_file": "plugins/csv-io/versions/1.1.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
-      "permissions": [],
-      "compatible_core": ">=0.7.0",
+      "permissions": [
+        "records:read",
+        "artifacts:write"
+      ],
+      "compatible_core": ">=1.3.1",
       "license": "MIT",
       "tags": [
         "exporter",
-        "csv",
-        "excel",
-        "privacy",
-        "security"
+        "processor"
       ],
-      "updated_at": "2026-11-27",
-      "creator_signature_file": "plugins/csv-io/creator.sig",
-      "creator_identity_file": "plugins/csv-io/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/csv-io/versions/1.1.1/creator.sig",
+      "creator_identity_file": "plugins/csv-io/versions/1.1.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
-      "required_capabilities": {},
+      "required_capabilities": {
+        "records.page": ">=1",
+        "artifact.stream.open": ">=1",
+        "artifact.stream.write": ">=1",
+        "artifact.stream.commit": ">=1",
+        "artifact.stream.abort": ">=1"
+      },
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/csv-io/package.manifest.json",
-      "creator_package_signature_file": "plugins/csv-io/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/csv-io/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "88739e8ec0ef97c38503dbe9c1fe5d9e0e0d2eb9466cbde9e17fc3c496cc510f",
+      "package_manifest_file": "plugins/csv-io/versions/1.1.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/csv-io/versions/1.1.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/csv-io/versions/1.1.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "c7cf84f4558ede217ded8ae9e54a9b90f2adb3dd9593e87c3beb6f1ce5a79954",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.1.0": {
-          "sha256": "24290f05d8779b6b8d97772e99ab61978161626ed4e6a873cf9a2c85ec73e208"
+        "1.1.1": {
+          "sha256": "f896922c4fd21313d6deff28b14af300dd11e05950e3f4c515e8cceae3529eff"
         }
       }
     },
     {
       "id": "csv-to-records",
       "name": "CSV 转记录",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "publisher": "starlife",
       "category": "processor",
       "plugin_types": [
         "processor"
       ],
-      "summary": "稳健解析 CSV/TSV（引号内换行、BOM、分隔符嗅探），转成记录并给出逐行问题清单。",
-      "description_file": "plugins/csv-to-records/versions/1.0.2/listing.md",
-      "plugin_file": "plugins/csv-to-records/versions/1.0.2/plugin.py",
-      "signature_file": "plugins/csv-to-records/versions/1.0.2/plugin.py.sig",
+      "summary": "稳健解析 CSV/TSV（BOM/引号内换行/分隔符嗅探），并报告逐行问题",
+      "description_file": "plugins/csv-to-records/versions/1.0.3/listing.md",
+      "plugin_file": "plugins/csv-to-records/versions/1.0.3/plugin.py",
+      "signature_file": "plugins/csv-to-records/versions/1.0.3/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=1.2.7",
@@ -286,23 +293,23 @@
         "parsing",
         "ingestion"
       ],
-      "updated_at": "2026-12-07",
-      "creator_signature_file": "plugins/csv-to-records/versions/1.0.2/creator.sig",
-      "creator_identity_file": "plugins/csv-to-records/versions/1.0.2/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/csv-to-records/versions/1.0.3/creator.sig",
+      "creator_identity_file": "plugins/csv-to-records/versions/1.0.3/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/csv-to-records/versions/1.0.2/package.manifest.json",
-      "creator_package_signature_file": "plugins/csv-to-records/versions/1.0.2/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/csv-to-records/versions/1.0.2/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "741b26061a2ee1e9d1c4d5593ea9bcf2e77968e8964ab40c9b1b05de7b256598",
+      "package_manifest_file": "plugins/csv-to-records/versions/1.0.3/package.manifest.json",
+      "creator_package_signature_file": "plugins/csv-to-records/versions/1.0.3/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/csv-to-records/versions/1.0.3/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "1e6f2fce329567161ce85fe91512fe89f1fc7974dfe1d4752ce4c390837ba399",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.2": {
-          "sha256": "f4abb5c06e37a68e5e3c1c898c12ba50c9d59a61e0e25dbca30358353cd16965"
+        "1.0.3": {
+          "sha256": "65d4f961350a2f63729390d21f072117ea36137a26784a2bec1592dc7a9a3fce"
         }
       }
     },
@@ -353,63 +360,61 @@
     {
       "id": "diff-report",
       "name": "diff-report",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "publisher": "starlife",
       "category": "utility",
       "plugin_types": [
-        "processor",
-        "transformer"
+        "processor"
       ],
       "summary": "对比两次采集结果，产出新增/删除/修改三类差异摘要",
-      "description_file": "plugins/diff-report/listing.md",
-      "plugin_file": "plugins/diff-report/plugin.py",
-      "signature_file": "plugins/diff-report/plugin.py.sig",
+      "description_file": "plugins/diff-report/versions/1.1.1/listing.md",
+      "plugin_file": "plugins/diff-report/versions/1.1.1/plugin.py",
+      "signature_file": "plugins/diff-report/versions/1.1.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
-        "processor",
-        "diff",
-        "change-tracking",
-        "report"
+        "processor"
       ],
-      "updated_at": "2026-11-27",
-      "creator_signature_file": "plugins/diff-report/creator.sig",
-      "creator_identity_file": "plugins/diff-report/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/diff-report/versions/1.1.1/creator.sig",
+      "creator_identity_file": "plugins/diff-report/versions/1.1.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/diff-report/package.manifest.json",
-      "creator_package_signature_file": "plugins/diff-report/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/diff-report/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "b95d86e03052f58b08d55b0d84ec72eb3480b736fd99ad13b219ec3d42898f04",
+      "package_manifest_file": "plugins/diff-report/versions/1.1.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/diff-report/versions/1.1.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/diff-report/versions/1.1.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "87ebc0272d964dde781a4e210c35eb45f0c026be5268231e90efaa61be3f20c0",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.1.0": {
-          "sha256": "f99905506e05e95c1800dfd3d96368fd3240d54594a63f1a25e87cfee1609474"
+        "1.1.1": {
+          "sha256": "95f9e6261223f66c88c589de0580d1c8601758520ddceb05cf58089862388c60"
         }
       }
     },
     {
       "id": "document-workbench",
-      "name": "document-workbench",
-      "version": "1.0.0",
+      "name": "文档工作台",
+      "version": "1.0.2",
       "publisher": "starlife",
       "category": "utility",
       "plugin_types": [
         "processor",
         "exporter"
       ],
-      "summary": "统一文档工作台——PDF/Office/EPUB/HTML 解析、OCR、字段抽取、复核与五表导出、任意格式互转",
-      "description_file": "plugins/document-workbench/listing.md",
-      "plugin_file": "plugins/document-workbench/plugin.py",
-      "signature_file": "plugins/document-workbench/plugin.py.sig",
+      "summary": "十万级 PDF 结构化数据抽取工作台——摄取、解析、OCR、字段抽取、复核与五表导出",
+      "description_file": "plugins/document-workbench/versions/1.0.2/listing.md",
+      "plugin_file": "plugins/document-workbench/versions/1.0.2/plugin.py",
+      "signature_file": "plugins/document-workbench/versions/1.0.2/plugin.py.sig",
       "signature_algorithm": "ed25519",
-      "permissions": [],
+      "permissions": [
+        "component:ocr"
+      ],
       "compatible_core": ">=1.0.2",
       "license": "Apache-2.0",
       "tags": [
@@ -417,14 +422,11 @@
         "ocr",
         "extraction",
         "table",
-        "workbench",
-        "docx",
-        "epub",
-        "conversion"
+        "workbench"
       ],
-      "updated_at": "2026-11-17",
-      "creator_signature_file": "plugins/document-workbench/creator.sig",
-      "creator_identity_file": "plugins/document-workbench/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/document-workbench/versions/1.0.2/creator.sig",
+      "creator_identity_file": "plugins/document-workbench/versions/1.0.2/creator.identity",
       "execution_mode": "in_process",
       "domains": [],
       "input_files": [],
@@ -442,14 +444,14 @@
           "license": "MIT"
         }
       ],
-      "package_manifest_file": "plugins/document-workbench/package.manifest.json",
-      "creator_package_signature_file": "plugins/document-workbench/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/document-workbench/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "499df32ae50d8bddd1d729053b6bd71022117466cd3b2c87649f1c1b4c1ef979",
+      "package_manifest_file": "plugins/document-workbench/versions/1.0.2/package.manifest.json",
+      "creator_package_signature_file": "plugins/document-workbench/versions/1.0.2/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/document-workbench/versions/1.0.2/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "95bcd39d246a025ddc96e603134562433710c017b2222a357776917f1087676c",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "07e1179cd0b4dbbe651cfee0a0f98bef0c808dbc86e346832debb6e440b05853"
+        "1.0.2": {
+          "sha256": "e1861f345dc09536028f18a453c9e43535277fb7d4cd97e7164682a2a5a7e2aa"
         }
       }
     },
@@ -500,19 +502,22 @@
     {
       "id": "export-jsonl",
       "name": "export-jsonl",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "publisher": "starlife",
       "category": "utility",
       "plugin_types": [
         "exporter"
       ],
       "summary": "把采集结果导出为 JSON Lines（每行一条独立 JSON）",
-      "description_file": "plugins/export-jsonl/listing.md",
-      "plugin_file": "plugins/export-jsonl/plugin.py",
-      "signature_file": "plugins/export-jsonl/plugin.py.sig",
+      "description_file": "plugins/export-jsonl/versions/1.2.0/listing.md",
+      "plugin_file": "plugins/export-jsonl/versions/1.2.0/plugin.py",
+      "signature_file": "plugins/export-jsonl/versions/1.2.0/plugin.py.sig",
       "signature_algorithm": "ed25519",
-      "permissions": [],
-      "compatible_core": ">=0.7.0",
+      "permissions": [
+        "records:read",
+        "artifacts:write"
+      ],
+      "compatible_core": ">=1.3.0",
       "license": "MIT",
       "tags": [
         "exporter",
@@ -521,30 +526,36 @@
         "streaming",
         "integration"
       ],
-      "updated_at": "2026-11-27",
-      "creator_signature_file": "plugins/export-jsonl/creator.sig",
-      "creator_identity_file": "plugins/export-jsonl/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/export-jsonl/versions/1.2.0/creator.sig",
+      "creator_identity_file": "plugins/export-jsonl/versions/1.2.0/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
-      "required_capabilities": {},
+      "required_capabilities": {
+        "records.page": 1,
+        "artifact.stream.open": 1,
+        "artifact.stream.write": 1,
+        "artifact.stream.commit": 1,
+        "artifact.stream.abort": 1
+      },
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/export-jsonl/package.manifest.json",
-      "creator_package_signature_file": "plugins/export-jsonl/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/export-jsonl/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "063e5efcd8210439fd932f3fabb19f87f4b026780c06f83de0400e15b07570a6",
+      "package_manifest_file": "plugins/export-jsonl/versions/1.2.0/package.manifest.json",
+      "creator_package_signature_file": "plugins/export-jsonl/versions/1.2.0/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/export-jsonl/versions/1.2.0/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "d59f6bbcf1ccf4385294561e727ac1c9e56b76227d9819d7bdb05d656a59c7bd",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.1.0": {
-          "sha256": "0dce1e8b17808e86c27b6e43e8ad52ff3aca33254523c7e135cd0696a0f89122"
+        "1.2.0": {
+          "sha256": "1d0e8a0d23fe287a1d6922e5fe02eb2b4a384f1563dad7b92096b36ff97575ab"
         }
       }
     },
     {
       "id": "feed-builder",
       "name": "feed-builder",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "publisher": "starlife",
       "category": "export",
       "plugin_types": [
@@ -552,9 +563,9 @@
         "processor"
       ],
       "summary": "把记录构建成 RSS 2.0 / Atom / JSON Feed（必填项校验、时间按各自 RFC）",
-      "description_file": "plugins/feed-builder/versions/1.0.1/listing.md",
-      "plugin_file": "plugins/feed-builder/versions/1.0.1/plugin.py",
-      "signature_file": "plugins/feed-builder/versions/1.0.1/plugin.py.sig",
+      "description_file": "plugins/feed-builder/versions/1.0.2/listing.md",
+      "plugin_file": "plugins/feed-builder/versions/1.0.2/plugin.py",
+      "signature_file": "plugins/feed-builder/versions/1.0.2/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [
         "records:read",
@@ -568,73 +579,70 @@
         "atom",
         "jsonfeed"
       ],
-      "updated_at": "2026-12-07",
-      "creator_signature_file": "plugins/feed-builder/versions/1.0.1/creator.sig",
-      "creator_identity_file": "plugins/feed-builder/versions/1.0.1/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/feed-builder/versions/1.0.2/creator.sig",
+      "creator_identity_file": "plugins/feed-builder/versions/1.0.2/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/feed-builder/versions/1.0.1/package.manifest.json",
-      "creator_package_signature_file": "plugins/feed-builder/versions/1.0.1/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/feed-builder/versions/1.0.1/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "f3235bcdca29f548abe0b17bafd5aa523ec3dde3ff8a4d9ba77073f6e1f564fe",
+      "package_manifest_file": "plugins/feed-builder/versions/1.0.2/package.manifest.json",
+      "creator_package_signature_file": "plugins/feed-builder/versions/1.0.2/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/feed-builder/versions/1.0.2/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "5c40484f9154518d0b6d3ba8640372f2f3527945f8596535c187540809223b56",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.1": {
-          "sha256": "825700e5095293f08053522fa475fdb60ff8f62fe058d0bf2a5e0ee39364306e"
+        "1.0.2": {
+          "sha256": "c959eb5014d2c61c8f88999ec59e6962f0db551f03b75d712da8c19e1a54a178"
         }
       }
     },
     {
       "id": "field-alias",
       "name": "field-alias",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "publisher": "starlife",
       "category": "utility",
       "plugin_types": [
         "transformer"
       ],
       "summary": "按别名表把同义列合并成一列，冲突逐行如实回报",
-      "description_file": "plugins/field-alias/versions/1.1.0/listing.md",
-      "plugin_file": "plugins/field-alias/versions/1.1.0/plugin.py",
-      "signature_file": "plugins/field-alias/versions/1.1.0/plugin.py.sig",
+      "description_file": "plugins/field-alias/versions/1.1.1/listing.md",
+      "plugin_file": "plugins/field-alias/versions/1.1.1/plugin.py",
+      "signature_file": "plugins/field-alias/versions/1.1.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.12.0",
       "license": "MIT",
       "tags": [
-        "transformer",
-        "schema",
-        "field-mapping",
-        "data-cleaning"
+        "transformer"
       ],
-      "updated_at": "2026-12-06",
-      "creator_signature_file": "plugins/field-alias/versions/1.1.0/creator.sig",
-      "creator_identity_file": "plugins/field-alias/versions/1.1.0/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/field-alias/versions/1.1.1/creator.sig",
+      "creator_identity_file": "plugins/field-alias/versions/1.1.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/field-alias/versions/1.1.0/package.manifest.json",
-      "creator_package_signature_file": "plugins/field-alias/versions/1.1.0/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/field-alias/versions/1.1.0/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "c0fcb60b3deaec76f1f499a6d1ea8fb8736a531545f5b75a46eaf7574651b2f3",
+      "package_manifest_file": "plugins/field-alias/versions/1.1.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/field-alias/versions/1.1.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/field-alias/versions/1.1.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "49aa9d2d110c36ebfe6dc0bf22b5d2c5c1aef43718ee74773e2a378bc434c5b3",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.1.0": {
-          "sha256": "ed587fcb03014befc09ae999fe4d348a627f6979d0edc6ca62f92709b20a5d5f"
+        "1.1.1": {
+          "sha256": "bf406f5a4b17942ae819e14b5c70b46328f68d4abec185f66bf31c573c6a76bd"
         }
       }
     },
     {
       "id": "har-extract",
       "name": "har-extract",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "debugging",
       "plugin_types": [
@@ -642,28 +650,34 @@
         "parser"
       ],
       "summary": "从 HAR 中提取数据型请求（XHR/Fetch、剔预检与静态资源、标注缺失响应体）",
-      "description_file": "plugins/har-extract/listing.md",
-      "plugin_file": "plugins/har-extract/plugin.py",
-      "signature_file": "plugins/har-extract/plugin.py.sig",
+      "description_file": "plugins/har-extract/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/har-extract/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/har-extract/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
         "processor",
-        "har",
-        "debugging",
-        "xhr"
+        "parser"
       ],
-      "updated_at": "2026-11-30",
-      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/har-extract",
-      "creator_signature_file": "plugins/har-extract/creator.sig",
-      "creator_identity_file": "plugins/har-extract/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/har-extract/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/har-extract/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/har-extract/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/har-extract/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/har-extract/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "8d8ff7ab0c5c8d355ea6a7fba63277a145f1b0f27aa1a104a24b3d8c045b1ebd",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "29bc86dbb7f174e85fcc56835656479f355fb79b1af0d1e1928da6a1d96c641c"
+        "1.0.1": {
+          "sha256": "7406ccbeda9e5158a574aa1f2c41d9a46edc35871f4cd2a29db94b777dffad31"
         }
       }
     },
@@ -711,17 +725,17 @@
     {
       "id": "html-to-text",
       "name": "HTML 转纯文本",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "publisher": "starlife",
       "category": "processor",
       "plugin_types": [
         "processor",
         "transformer"
       ],
-      "summary": "把 HTML 片段转成可读纯文本：去脚本/样式、保留段落与列表结构、解码实体、压缩空白。",
-      "description_file": "plugins/html-to-text/versions/1.0.1/listing.md",
-      "plugin_file": "plugins/html-to-text/versions/1.0.1/plugin.py",
-      "signature_file": "plugins/html-to-text/versions/1.0.1/plugin.py.sig",
+      "summary": "HTML 转可读纯文本（去脚本样式、保留段落、解码实体）",
+      "description_file": "plugins/html-to-text/versions/1.0.2/listing.md",
+      "plugin_file": "plugins/html-to-text/versions/1.0.2/plugin.py",
+      "signature_file": "plugins/html-to-text/versions/1.0.2/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=1.2.7",
@@ -732,23 +746,23 @@
         "text",
         "cleanup"
       ],
-      "updated_at": "2026-12-06",
-      "creator_signature_file": "plugins/html-to-text/versions/1.0.1/creator.sig",
-      "creator_identity_file": "plugins/html-to-text/versions/1.0.1/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/html-to-text/versions/1.0.2/creator.sig",
+      "creator_identity_file": "plugins/html-to-text/versions/1.0.2/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/html-to-text/versions/1.0.1/package.manifest.json",
-      "creator_package_signature_file": "plugins/html-to-text/versions/1.0.1/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/html-to-text/versions/1.0.1/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "35302060a524c266254b3e665f9edeb06e49845bb73f29d7b7caa48bcf20d804",
+      "package_manifest_file": "plugins/html-to-text/versions/1.0.2/package.manifest.json",
+      "creator_package_signature_file": "plugins/html-to-text/versions/1.0.2/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/html-to-text/versions/1.0.2/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "57dfdb273d648283226aa8eac9c55839fdd383c6767cefe74dd6a13f95f72e44",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.1": {
-          "sha256": "010f9850e5266db50772fe6e8faa9a859a2b0caaa8c03df4f45fbe75fee4646d"
+        "1.0.2": {
+          "sha256": "248a4259f7341a6c5ebb45173767df22f8a8b38530e44dff5e21f5d2fe858363"
         }
       }
     },
@@ -808,36 +822,40 @@
     {
       "id": "json-schema-lite",
       "name": "json-schema-lite",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "validation",
       "plugin_types": [
-        "processor",
-        "hook"
+        "processor"
       ],
       "summary": "用 JSON-Schema 子集校验记录，失败不丢数据只附路径级错误",
-      "description_file": "plugins/json-schema-lite/listing.md",
-      "plugin_file": "plugins/json-schema-lite/plugin.py",
-      "signature_file": "plugins/json-schema-lite/plugin.py.sig",
+      "description_file": "plugins/json-schema-lite/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/json-schema-lite/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/json-schema-lite/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
-        "processor",
-        "validation",
-        "schema",
-        "quality"
+        "processor"
       ],
-      "updated_at": "2026-11-30",
-      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/json-schema-lite",
-      "creator_signature_file": "plugins/json-schema-lite/creator.sig",
-      "creator_identity_file": "plugins/json-schema-lite/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/json-schema-lite/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/json-schema-lite/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/json-schema-lite/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/json-schema-lite/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/json-schema-lite/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "2fa9a48bcdce7a138f88a89bd81dab064fe8f8092de7393f3f4cfb904ce4b472",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "a34da7ea7fef691a89e00f2c465d3792e6037f889129b508bcceaad2f6367f25"
+        "1.0.1": {
+          "sha256": "d8a4bf8b5793a004855e2c2a9a78a6f684cbcfae95f820edbede2ef21dfbb90a"
         }
       }
     },
@@ -903,30 +921,28 @@
     {
       "id": "mask-sensitive",
       "name": "mask-sensitive",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "publisher": "starlife",
       "category": "processor",
       "plugin_types": [
         "processor",
         "transformer"
       ],
-      "summary": "复用宿主交付脱敏。支持独立处理 JSON 对象，并保留来源证据。",
-      "description_file": "plugins/mask-sensitive/versions/1.2.0/listing.md",
-      "plugin_file": "plugins/mask-sensitive/versions/1.2.0/plugin.py",
-      "signature_file": "plugins/mask-sensitive/versions/1.2.0/plugin.py.sig",
+      "summary": "导出前脱敏邮箱/手机/身份证/银行卡/IP/API Key，输出命中统计",
+      "description_file": "plugins/mask-sensitive/versions/1.2.1/listing.md",
+      "plugin_file": "plugins/mask-sensitive/versions/1.2.1/plugin.py",
+      "signature_file": "plugins/mask-sensitive/versions/1.2.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=1.3.1",
       "license": "MIT",
       "tags": [
-        "privacy",
-        "pii",
         "processor",
         "transformer"
       ],
       "updated_at": "2026-12-08",
-      "creator_signature_file": "plugins/mask-sensitive/versions/1.2.0/creator.sig",
-      "creator_identity_file": "plugins/mask-sensitive/versions/1.2.0/creator.identity",
+      "creator_signature_file": "plugins/mask-sensitive/versions/1.2.1/creator.sig",
+      "creator_identity_file": "plugins/mask-sensitive/versions/1.2.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
@@ -935,21 +951,21 @@
       },
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/mask-sensitive/versions/1.2.0/package.manifest.json",
-      "creator_package_signature_file": "plugins/mask-sensitive/versions/1.2.0/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/mask-sensitive/versions/1.2.0/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "7137e91a9b4d3cef3df73107ffcf0b07a5f86be3c3fae08f60a51b3ebb4b2682",
+      "package_manifest_file": "plugins/mask-sensitive/versions/1.2.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/mask-sensitive/versions/1.2.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/mask-sensitive/versions/1.2.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "6468f7c9246dc62567434553f8f111d660a51271ae4834dc59353de8e25eeb46",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.2.0": {
-          "sha256": "60cd2c45b834451446bf9bec438506c2dd8ce0e80ee040e13a376d2e3f7a47bc"
+        "1.2.1": {
+          "sha256": "5483ccb9c748b50f7de35f3175bf0384a2a1b83fb8c33342989d9bbf057348bb"
         }
       }
     },
     {
       "id": "microdata-to-records",
       "name": "microdata-to-records",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "utility",
       "plugin_types": [
@@ -957,9 +973,9 @@
         "parser"
       ],
       "summary": "schema.org microdata（itemscope/itemprop）转结构化记录，按规范解析属性取值",
-      "description_file": "plugins/microdata-to-records/listing.md",
-      "plugin_file": "plugins/microdata-to-records/plugin.py",
-      "signature_file": "plugins/microdata-to-records/plugin.py.sig",
+      "description_file": "plugins/microdata-to-records/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/microdata-to-records/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/microdata-to-records/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
@@ -971,118 +987,121 @@
         "schema.org",
         "structured-data"
       ],
-      "updated_at": "2026-12-04",
-      "creator_signature_file": "plugins/microdata-to-records/creator.sig",
-      "creator_identity_file": "plugins/microdata-to-records/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/microdata-to-records/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/microdata-to-records/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/microdata-to-records/package.manifest.json",
-      "creator_package_signature_file": "plugins/microdata-to-records/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/microdata-to-records/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "5d6039a46bc691fc8daf7d0751887bbd48629e6722d8b631d25f6db0c31f16c4",
+      "package_manifest_file": "plugins/microdata-to-records/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/microdata-to-records/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/microdata-to-records/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "6f6362ca3b1bc93b5499f03d66b75443fccf60dab2cd7b6c8d279a123c31b818",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "3aecd3497fd7af582dffd2dbb51565943b22a9516b65d58fa6ba2313f63da434"
+        "1.0.1": {
+          "sha256": "2a16ec0cc9dde6f1e748df4994a4e0290715eb1e745bcc2507dfe84ee3e8a830"
         }
       }
     },
     {
       "id": "natural-sort",
       "name": "natural-sort",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "ordering",
       "plugin_types": [
-        "processor",
-        "transformer"
+        "processor"
       ],
       "summary": "自然排序（数字段按数值比较，支持多列与升降序）",
-      "description_file": "plugins/natural-sort/listing.md",
-      "plugin_file": "plugins/natural-sort/plugin.py",
-      "signature_file": "plugins/natural-sort/plugin.py.sig",
+      "description_file": "plugins/natural-sort/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/natural-sort/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/natural-sort/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
-        "processor",
-        "sort",
-        "unicode"
+        "processor"
       ],
-      "updated_at": "2026-11-30",
-      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/natural-sort",
-      "creator_signature_file": "plugins/natural-sort/creator.sig",
-      "creator_identity_file": "plugins/natural-sort/creator.identity",
-      "execution_mode": "subprocess",
-      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
-      "versions": {
-        "1.0.0": {
-          "sha256": "1742a46437bd53c7591061463cdca4485d4a17a1a9003b9014e076c410fcebd1"
-        }
-      }
-    },
-    {
-      "id": "notify-webhook",
-      "name": "notify-webhook",
-      "version": "1.1.0",
-      "publisher": "starlife",
-      "category": "utility",
-      "plugin_types": [
-        "hook"
-      ],
-      "summary": "任务结束时向配置的 Webhook 推送终态摘要（成功/失败/计数）",
-      "description_file": "plugins/notify-webhook/listing.md",
-      "plugin_file": "plugins/notify-webhook/plugin.py",
-      "signature_file": "plugins/notify-webhook/plugin.py.sig",
-      "signature_algorithm": "ed25519",
-      "permissions": [],
-      "compatible_core": ">=0.7.0",
-      "license": "MIT",
-      "tags": [
-        "hook",
-        "notify",
-        "webhook",
-        "integration"
-      ],
-      "updated_at": "2026-11-27",
-      "creator_signature_file": "plugins/notify-webhook/creator.sig",
-      "creator_identity_file": "plugins/notify-webhook/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/natural-sort/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/natural-sort/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/notify-webhook/package.manifest.json",
-      "creator_package_signature_file": "plugins/notify-webhook/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/notify-webhook/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "fd8646cebac5863eaa727231fb7abad5d2d0076478a9a0d4962e69879c93be5d",
+      "package_manifest_file": "plugins/natural-sort/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/natural-sort/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/natural-sort/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "fa561a369e47eb7aca7c2e42c53b3ee47cc1e0736a4ba25937b96eed84ab3bac",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.1.0": {
-          "sha256": "051dab3a400310325a77f5efa70a5fd699d63572b3ca23416658d31e7a6cc0bc"
+        "1.0.1": {
+          "sha256": "ab7458dcfa6c706d0a79d7c3b2ff0e1de5be4aa2e13e25676a87e6577b12087a"
+        }
+      }
+    },
+    {
+      "id": "notify-webhook",
+      "name": "本地终态通知预览",
+      "version": "1.1.1",
+      "publisher": "starlife",
+      "category": "utility",
+      "plugin_types": [
+        "processor"
+      ],
+      "summary": "根据显式终态事件生成本地通知预览，零权限，不发送 Webhook。",
+      "description_file": "plugins/notify-webhook/versions/1.1.1/listing.md",
+      "plugin_file": "plugins/notify-webhook/versions/1.1.1/plugin.py",
+      "signature_file": "plugins/notify-webhook/versions/1.1.1/plugin.py.sig",
+      "signature_algorithm": "ed25519",
+      "permissions": [],
+      "compatible_core": ">=0.7.0",
+      "license": "MIT",
+      "tags": [
+        "processor",
+        "notification",
+        "preview"
+      ],
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/notify-webhook/versions/1.1.1/creator.sig",
+      "creator_identity_file": "plugins/notify-webhook/versions/1.1.1/creator.identity",
+      "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/notify-webhook/versions/1.1.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/notify-webhook/versions/1.1.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/notify-webhook/versions/1.1.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "a47aa10cce41002375d40716c492275ca8aa23eafa09c6af5dcd86a16a4e4877",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
+      "versions": {
+        "1.1.1": {
+          "sha256": "5bca0c977b20807f3fee1ccae8ce5121ec751311f72cb2d564cb9f64450ca963"
         }
       }
     },
     {
       "id": "record-merge",
       "name": "record-merge",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "publisher": "starlife",
       "category": "merging",
       "plugin_types": [
-        "processor",
-        "transformer"
+        "processor"
       ],
       "summary": "多来源记录合并（字段级信任优先、冲突可见、空值不覆盖好数据）",
-      "description_file": "plugins/record-merge/listing.md",
-      "plugin_file": "plugins/record-merge/plugin.py",
-      "signature_file": "plugins/record-merge/plugin.py.sig",
+      "description_file": "plugins/record-merge/versions/1.1.0/listing.md",
+      "plugin_file": "plugins/record-merge/versions/1.1.0/plugin.py",
+      "signature_file": "plugins/record-merge/versions/1.1.0/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
@@ -1092,66 +1111,79 @@
         "merge",
         "provenance"
       ],
-      "updated_at": "2026-11-30",
-      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/record-merge",
-      "creator_signature_file": "plugins/record-merge/creator.sig",
-      "creator_identity_file": "plugins/record-merge/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/record-merge/versions/1.1.0/creator.sig",
+      "creator_identity_file": "plugins/record-merge/versions/1.1.0/creator.identity",
       "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/record-merge/versions/1.1.0/package.manifest.json",
+      "creator_package_signature_file": "plugins/record-merge/versions/1.1.0/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/record-merge/versions/1.1.0/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "5e68f22a1ba04302fc44b7bff2c595923aae8d372272c0c97e3a384d3df8ad11",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "0d4c3da96a2ecb9982a9188098f6894ad64ae946f65bb0e6ac72de747f9ab0a2"
+        "1.1.0": {
+          "sha256": "caa5e93c40033de8d6959589fcbb15ab39496b9f015aa7db6bfb22468013438e"
         }
       }
     },
     {
       "id": "retry-budget",
       "name": "retry-budget",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "reliability",
       "plugin_types": [
-        "processor",
-        "hook"
+        "processor"
       ],
       "summary": "重试策略（不可恢复错误立即放弃、指数退避+抖动、尊重 Retry-After）",
-      "description_file": "plugins/retry-budget/listing.md",
-      "plugin_file": "plugins/retry-budget/plugin.py",
-      "signature_file": "plugins/retry-budget/plugin.py.sig",
+      "description_file": "plugins/retry-budget/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/retry-budget/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/retry-budget/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
-        "hook",
-        "retry",
-        "reliability"
+        "processor"
       ],
-      "updated_at": "2026-11-30",
-      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/retry-budget",
-      "creator_signature_file": "plugins/retry-budget/creator.sig",
-      "creator_identity_file": "plugins/retry-budget/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/retry-budget/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/retry-budget/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/retry-budget/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/retry-budget/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/retry-budget/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "c3ba5233dece6703abac5c5273686b6b59bc665e26b96f570ea615bac0a6c45a",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "7530390a69f5442ebe0aa3ee0c609cf9a28d9b76b0e62ed333b78f4d2221ce87"
+        "1.0.1": {
+          "sha256": "4f78bed8293197c3e7f0065fbf72360afe82f4dbc82b5efcb442197e9920c575"
         }
       }
     },
     {
       "id": "robots-preflight",
       "name": "robots 预检",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "publisher": "starlife",
       "category": "processor",
       "plugin_types": [
         "processor"
       ],
-      "summary": "在批量抓取前批量核对 robots.txt 的 Allow/Disallow 与 Crawl-delay，逐条给出可抓/禁抓及依据。",
-      "description_file": "plugins/robots-preflight/versions/1.0.1/listing.md",
-      "plugin_file": "plugins/robots-preflight/versions/1.0.1/plugin.py",
-      "signature_file": "plugins/robots-preflight/versions/1.0.1/plugin.py.sig",
+      "summary": "批量核对 robots.txt 的 Allow/Disallow，逐条给出依据",
+      "description_file": "plugins/robots-preflight/versions/1.0.2/listing.md",
+      "plugin_file": "plugins/robots-preflight/versions/1.0.2/plugin.py",
+      "signature_file": "plugins/robots-preflight/versions/1.0.2/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=1.2.7",
@@ -1162,23 +1194,23 @@
         "compliance",
         "preflight"
       ],
-      "updated_at": "2026-12-06",
-      "creator_signature_file": "plugins/robots-preflight/versions/1.0.1/creator.sig",
-      "creator_identity_file": "plugins/robots-preflight/versions/1.0.1/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/robots-preflight/versions/1.0.2/creator.sig",
+      "creator_identity_file": "plugins/robots-preflight/versions/1.0.2/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/robots-preflight/versions/1.0.1/package.manifest.json",
-      "creator_package_signature_file": "plugins/robots-preflight/versions/1.0.1/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/robots-preflight/versions/1.0.1/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "2e33efd2610eb10413c10b2ff333ad7656f08d883a5a812da65812a4796c902d",
+      "package_manifest_file": "plugins/robots-preflight/versions/1.0.2/package.manifest.json",
+      "creator_package_signature_file": "plugins/robots-preflight/versions/1.0.2/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/robots-preflight/versions/1.0.2/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "d221779312b102a78b9c60a7b2aea291211ca1a88ff9637bb3220f89329695a6",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.1": {
-          "sha256": "9565a1424f07dc4613c115e09ecb477ae4ea68345c0f688a01d0d54755676655"
+        "1.0.2": {
+          "sha256": "d3c99d1b138142969433bdc5ebfd1dce11d25faf60fbefcff1705a541be57644"
         }
       }
     },
@@ -1229,7 +1261,7 @@
     {
       "id": "sitemap-splitter",
       "name": "sitemap-splitter",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "discovery",
       "plugin_types": [
@@ -1237,79 +1269,90 @@
         "parser"
       ],
       "summary": "解析 sitemap 索引并展开为 URL 清单（递归上限/相对路径/优先级过滤）",
-      "description_file": "plugins/sitemap-splitter/listing.md",
-      "plugin_file": "plugins/sitemap-splitter/plugin.py",
-      "signature_file": "plugins/sitemap-splitter/plugin.py.sig",
+      "description_file": "plugins/sitemap-splitter/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/sitemap-splitter/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/sitemap-splitter/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
         "processor",
-        "sitemap",
-        "discovery",
-        "xml"
+        "parser"
       ],
-      "updated_at": "2026-11-30",
-      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/sitemap-splitter",
-      "creator_signature_file": "plugins/sitemap-splitter/creator.sig",
-      "creator_identity_file": "plugins/sitemap-splitter/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/sitemap-splitter/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/sitemap-splitter/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/sitemap-splitter/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/sitemap-splitter/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/sitemap-splitter/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "bf71def8dfac3cb996a680d9eb43e0742c7ef0f408eab104fb7e90a10e82a10d",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "73f13c60902fdad52d099a6ebd42e9bf23d5f1a9418146e9dd01deeb164e36ce"
+        "1.0.1": {
+          "sha256": "deed578f1306752e57e7ad89142667ba8085e894edcc83233250da7eca98744b"
         }
       }
     },
     {
       "id": "text-chunk",
       "name": "text-chunk",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "content-processing",
       "plugin_types": [
-        "processor",
-        "transformer"
+        "processor"
       ],
       "summary": "长正文分块（语义边界优先、不切坏代码围栏、可配重叠）",
-      "description_file": "plugins/text-chunk/listing.md",
-      "plugin_file": "plugins/text-chunk/plugin.py",
-      "signature_file": "plugins/text-chunk/plugin.py.sig",
+      "description_file": "plugins/text-chunk/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/text-chunk/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/text-chunk/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
-        "processor",
-        "chunking",
-        "markdown"
+        "processor"
       ],
-      "updated_at": "2026-11-30",
-      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/text-chunk",
-      "creator_signature_file": "plugins/text-chunk/creator.sig",
-      "creator_identity_file": "plugins/text-chunk/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/text-chunk/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/text-chunk/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/text-chunk/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/text-chunk/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/text-chunk/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "3f425e0f800c16e6e9d15b84119f037d3829f59448f343c290726682c2869516",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "a75eecc09e5cc2e105980c4c4bdf313e5ce0bb83d093a85fadde3acc7d3d7476"
+        "1.0.1": {
+          "sha256": "0f810d105760384d81e93184fcb62c0800e28ef67432c2352d5403ed57e31ac5"
         }
       }
     },
     {
       "id": "text-dedupe",
       "name": "文本近似去重",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "publisher": "starlife",
       "category": "processor",
       "plugin_types": [
         "processor"
       ],
-      "summary": "按 SimHash 指纹找出近似重复记录（转载/镜像/带水印），保留首条并把重复去向写清。",
-      "description_file": "plugins/text-dedupe/versions/1.0.1/listing.md",
-      "plugin_file": "plugins/text-dedupe/versions/1.0.1/plugin.py",
-      "signature_file": "plugins/text-dedupe/versions/1.0.1/plugin.py.sig",
+      "summary": "SimHash 近似去重（转载/镜像），保留首条并标注重复去向",
+      "description_file": "plugins/text-dedupe/versions/1.0.2/listing.md",
+      "plugin_file": "plugins/text-dedupe/versions/1.0.2/plugin.py",
+      "signature_file": "plugins/text-dedupe/versions/1.0.2/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=1.2.7",
@@ -1321,103 +1364,103 @@
         "similarity",
         "news"
       ],
-      "updated_at": "2026-12-06",
-      "creator_signature_file": "plugins/text-dedupe/versions/1.0.1/creator.sig",
-      "creator_identity_file": "plugins/text-dedupe/versions/1.0.1/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/text-dedupe/versions/1.0.2/creator.sig",
+      "creator_identity_file": "plugins/text-dedupe/versions/1.0.2/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/text-dedupe/versions/1.0.1/package.manifest.json",
-      "creator_package_signature_file": "plugins/text-dedupe/versions/1.0.1/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/text-dedupe/versions/1.0.1/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "cdb7deeb598d7f56b23c82905de99670138a6ddcf4dd3112b16403a65c159418",
+      "package_manifest_file": "plugins/text-dedupe/versions/1.0.2/package.manifest.json",
+      "creator_package_signature_file": "plugins/text-dedupe/versions/1.0.2/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/text-dedupe/versions/1.0.2/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "6309bc0fbf86543e49d1c9794b6663348b84988144eee7e1da8af05c19235855",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.1": {
-          "sha256": "174a483e38911069b3da04bae01eeb1bd4e74727d7d886562a45d25ec30b7b49"
+        "1.0.2": {
+          "sha256": "d0ae679fba17f4e99139f88e5b34b7881dc7bdc416b79d848c658652a8bc83b9"
         }
       }
     },
     {
       "id": "text-similarity",
       "name": "text-similarity",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "publisher": "starlife",
       "category": "utility",
       "plugin_types": [
-        "processor",
-        "transformer"
+        "processor"
       ],
       "summary": "比较两次采集的文本相似度，区分「相同/微调/实质变更」三档",
-      "description_file": "plugins/text-similarity/listing.md",
-      "plugin_file": "plugins/text-similarity/plugin.py",
-      "signature_file": "plugins/text-similarity/plugin.py.sig",
+      "description_file": "plugins/text-similarity/versions/1.1.1/listing.md",
+      "plugin_file": "plugins/text-similarity/versions/1.1.1/plugin.py",
+      "signature_file": "plugins/text-similarity/versions/1.1.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
-        "processor",
-        "similarity",
-        "diff",
-        "change-detection",
-        "incremental"
+        "processor"
       ],
-      "updated_at": "2026-11-27",
-      "creator_signature_file": "plugins/text-similarity/creator.sig",
-      "creator_identity_file": "plugins/text-similarity/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/text-similarity/versions/1.1.1/creator.sig",
+      "creator_identity_file": "plugins/text-similarity/versions/1.1.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/text-similarity/package.manifest.json",
-      "creator_package_signature_file": "plugins/text-similarity/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/text-similarity/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "35bff2b4a7b3047ed0b662088e1f1c9c88ed46be4b4d87349465598845b9960b",
+      "package_manifest_file": "plugins/text-similarity/versions/1.1.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/text-similarity/versions/1.1.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/text-similarity/versions/1.1.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "0bfa00dfe67132d0b312716bd2c64bc9b551c26e3187d5637f8fe398534be495",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.1.0": {
-          "sha256": "e05ab8f8f154845bee3570cfba2fbb6d0d39afac0ec1b3ef9f42b37fa645ef7c"
+        "1.1.1": {
+          "sha256": "65202c341813e929f69751364bb000d228216c77f0f9b1ca09521caa2c3e913d"
         }
       }
     },
     {
       "id": "text-stats",
       "name": "text-stats",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "content-processing",
       "plugin_types": [
-        "processor",
         "transformer"
       ],
       "summary": "文本统计（字符/词/段/句、CJK 与西文双口径、阅读时长标注口径）",
-      "description_file": "plugins/text-stats/listing.md",
-      "plugin_file": "plugins/text-stats/plugin.py",
-      "signature_file": "plugins/text-stats/plugin.py.sig",
+      "description_file": "plugins/text-stats/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/text-stats/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/text-stats/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
-        "processor",
-        "statistics",
-        "unicode"
+        "transformer"
       ],
-      "updated_at": "2026-11-30",
-      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/text-stats",
-      "creator_signature_file": "plugins/text-stats/creator.sig",
-      "creator_identity_file": "plugins/text-stats/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/text-stats/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/text-stats/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/text-stats/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/text-stats/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/text-stats/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "891e041a2c63766d59b262cbb45f486a3da2530d603d4ce0c35102577e274949",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "5fe445bd5d08b8794dd89dc6561e377ecf227a5a4322e4f69fd0927e12d47c20"
+        "1.0.1": {
+          "sha256": "c4152e1e0df690fc7b6a9401cfd8b74f7aa84ab1b69a58981af184d0399d9276"
         }
       }
     },
@@ -1575,16 +1618,16 @@
     {
       "id": "url-canonicalizer",
       "name": "URL 规范化",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "publisher": "starlife",
       "category": "processor",
       "plugin_types": [
         "transformer"
       ],
-      "summary": "把同一页面的不同 URL 写法归一（去 fragment/排序 query/统一大小写/去默认端口），产出稳定去重键。",
-      "description_file": "plugins/url-canonicalizer/versions/1.0.1/listing.md",
-      "plugin_file": "plugins/url-canonicalizer/versions/1.0.1/plugin.py",
-      "signature_file": "plugins/url-canonicalizer/versions/1.0.1/plugin.py.sig",
+      "summary": "URL 确定性归一（去 fragment/排序 query/去默认端口/去跟踪参数）",
+      "description_file": "plugins/url-canonicalizer/versions/1.0.2/listing.md",
+      "plugin_file": "plugins/url-canonicalizer/versions/1.0.2/plugin.py",
+      "signature_file": "plugins/url-canonicalizer/versions/1.0.2/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=1.2.7",
@@ -1595,76 +1638,80 @@
         "dedup",
         "canonicalization"
       ],
-      "updated_at": "2026-12-06",
-      "creator_signature_file": "plugins/url-canonicalizer/versions/1.0.1/creator.sig",
-      "creator_identity_file": "plugins/url-canonicalizer/versions/1.0.1/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/url-canonicalizer/versions/1.0.2/creator.sig",
+      "creator_identity_file": "plugins/url-canonicalizer/versions/1.0.2/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/url-canonicalizer/versions/1.0.1/package.manifest.json",
-      "creator_package_signature_file": "plugins/url-canonicalizer/versions/1.0.1/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/url-canonicalizer/versions/1.0.1/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "f90eb121edb093713d5764158a80edb684835a7ce06cd3f1eb89664d0d135635",
+      "package_manifest_file": "plugins/url-canonicalizer/versions/1.0.2/package.manifest.json",
+      "creator_package_signature_file": "plugins/url-canonicalizer/versions/1.0.2/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/url-canonicalizer/versions/1.0.2/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "c43c82398fa583ffbac13311cdf0f2656522b962810f5fa303c2d0b56d33ed8e",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.1": {
-          "sha256": "86554f9846139970745bf55d770c95ecbf0ee9a98eccfa23df68b6537599f2d9"
+        "1.0.2": {
+          "sha256": "f06752cdd532e80f9c7f0213745685bcd36991796c3cb32429c491ba8a530429"
         }
       }
     },
     {
       "id": "url-rules",
       "name": "url-rules",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "normalization",
       "plugin_types": [
-        "processor",
         "transformer"
       ],
       "summary": "声明式 URL 改写规则表（顺序执行/可短路/逐条追踪命中规则）",
-      "description_file": "plugins/url-rules/listing.md",
-      "plugin_file": "plugins/url-rules/plugin.py",
-      "signature_file": "plugins/url-rules/plugin.py.sig",
+      "description_file": "plugins/url-rules/versions/1.0.1/listing.md",
+      "plugin_file": "plugins/url-rules/versions/1.0.1/plugin.py",
+      "signature_file": "plugins/url-rules/versions/1.0.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
       "license": "MIT",
       "tags": [
-        "processor",
-        "url",
-        "rules",
-        "rewrite"
+        "transformer"
       ],
-      "updated_at": "2026-11-30",
-      "homepage": "https://github.com/Starlife-creator/OmniCrawler-market/tree/main/plugins/url-rules",
-      "creator_signature_file": "plugins/url-rules/creator.sig",
-      "creator_identity_file": "plugins/url-rules/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/url-rules/versions/1.0.1/creator.sig",
+      "creator_identity_file": "plugins/url-rules/versions/1.0.1/creator.identity",
       "execution_mode": "subprocess",
+      "domains": [],
+      "input_files": [],
+      "required_capabilities": {},
+      "state_schema_version": 1,
+      "dependencies": [],
+      "package_manifest_file": "plugins/url-rules/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/url-rules/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/url-rules/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "602b95ec3f726194aa0df057d57a31ea483c5fe315529802ced841d1a0eef09f",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.0": {
-          "sha256": "b2e8140d804a4aa923b8834f858f1c1d97aed5824197f5abb510b7956ed1c447"
+        "1.0.1": {
+          "sha256": "c09208e490fe69224a522ddf3f3ac510e50fc211770fd0791c4e02f71b09df1c"
         }
       }
     },
     {
       "id": "validate-items",
       "name": "validate-items",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "publisher": "starlife",
       "category": "utility",
       "plugin_types": [
         "processor",
         "hook"
       ],
-      "summary": "分页检查本次运行的必填字段、重复键和异常内容，按任务策略报告或阻止交付。",
-      "description_file": "plugins/validate-items/versions/1.2.0/listing.md",
-      "plugin_file": "plugins/validate-items/versions/1.2.0/plugin.py",
-      "signature_file": "plugins/validate-items/versions/1.2.0/plugin.py.sig",
+      "summary": "导出前校验条目质量：必填缺失、键重复、明显异常值",
+      "description_file": "plugins/validate-items/versions/1.2.1/listing.md",
+      "plugin_file": "plugins/validate-items/versions/1.2.1/plugin.py",
+      "signature_file": "plugins/validate-items/versions/1.2.1/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [
         "records:read"
@@ -1677,8 +1724,8 @@
         "hook"
       ],
       "updated_at": "2026-12-08",
-      "creator_signature_file": "plugins/validate-items/versions/1.2.0/creator.sig",
-      "creator_identity_file": "plugins/validate-items/versions/1.2.0/creator.identity",
+      "creator_signature_file": "plugins/validate-items/versions/1.2.1/creator.sig",
+      "creator_identity_file": "plugins/validate-items/versions/1.2.1/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
@@ -1687,21 +1734,21 @@
       },
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/validate-items/versions/1.2.0/package.manifest.json",
-      "creator_package_signature_file": "plugins/validate-items/versions/1.2.0/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/validate-items/versions/1.2.0/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "efc8cb5c4d1e5221331dea0d62f2264630b0a9cbd3ed8ffa5d25533d4a2e27f4",
+      "package_manifest_file": "plugins/validate-items/versions/1.2.1/package.manifest.json",
+      "creator_package_signature_file": "plugins/validate-items/versions/1.2.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/validate-items/versions/1.2.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "3383b8a96a54cfeb07538a77642b293252cb0931fddcbb5f0991d0eb30683ea9",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.2.0": {
-          "sha256": "d85f0b7054a18fcfcc1de47a3ddac5a69a9883fab8fe73e530ba7a7e22e5c335"
+        "1.2.1": {
+          "sha256": "bdcab3408ae88d5554b3425cb06a27fcbf58540f6681cf40f61a8617625817d0"
         }
       }
     },
     {
       "id": "xml-to-records",
       "name": "xml-to-records",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "publisher": "starlife",
       "category": "parsing",
       "plugin_types": [
@@ -1709,9 +1756,9 @@
         "parser"
       ],
       "summary": "XML 摊平成记录（命名空间剥离、属性 @前缀、重复子节点自动成数组）",
-      "description_file": "plugins/xml-to-records/versions/1.0.1/listing.md",
-      "plugin_file": "plugins/xml-to-records/versions/1.0.1/plugin.py",
-      "signature_file": "plugins/xml-to-records/versions/1.0.1/plugin.py.sig",
+      "description_file": "plugins/xml-to-records/versions/1.0.2/listing.md",
+      "plugin_file": "plugins/xml-to-records/versions/1.0.2/plugin.py",
+      "signature_file": "plugins/xml-to-records/versions/1.0.2/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=0.7.0",
@@ -1721,23 +1768,23 @@
         "parser",
         "xml"
       ],
-      "updated_at": "2026-12-07",
-      "creator_signature_file": "plugins/xml-to-records/versions/1.0.1/creator.sig",
-      "creator_identity_file": "plugins/xml-to-records/versions/1.0.1/creator.identity",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "plugins/xml-to-records/versions/1.0.2/creator.sig",
+      "creator_identity_file": "plugins/xml-to-records/versions/1.0.2/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/xml-to-records/versions/1.0.1/package.manifest.json",
-      "creator_package_signature_file": "plugins/xml-to-records/versions/1.0.1/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/xml-to-records/versions/1.0.1/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "fcbc088b90c2e91fde5f8d0fe8065e02662c0ae245b96d5a3119aae4e11cfa94",
+      "package_manifest_file": "plugins/xml-to-records/versions/1.0.2/package.manifest.json",
+      "creator_package_signature_file": "plugins/xml-to-records/versions/1.0.2/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/xml-to-records/versions/1.0.2/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "83b12d620ca35c8e374f331f1c0220ad5f4c7de6c0ff9dd09fa0de62c7cb7bbc",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.1": {
-          "sha256": "1a6b7566f701510c23a32114674b4e3cf7da4223660a74d94d2cfe2e1b9cec1c"
+        "1.0.2": {
+          "sha256": "6017260f254f34cfc3fe10d80b8cb44cf64ad8c0b8e60b00c31fdd4f02e058d9"
         }
       }
     }
@@ -1802,13 +1849,13 @@
     {
       "id": "cms/market/drupal-jsonapi",
       "name": "Drupal JSON:API 内容",
-      "version": "1.1.0",
+      "version": "2.0.0",
       "publisher": "starlife",
       "category": "cms/drupal",
       "summary": "使用 Drupal 核心 JSON:API 采集公开内容，并处理 links.next 分页",
-      "description_file": "templates/cms--market--drupal-jsonapi/versions/1.1.0/listing.md",
-      "template_file": "templates/cms--market--drupal-jsonapi/versions/1.1.0/template.yaml",
-      "signature_file": "templates/cms--market--drupal-jsonapi/versions/1.1.0/template.yaml.sig",
+      "description_file": "templates/cms--market--drupal-jsonapi/versions/2.0.0/listing.md",
+      "template_file": "templates/cms--market--drupal-jsonapi/versions/2.0.0/template.yaml",
+      "signature_file": "templates/cms--market--drupal-jsonapi/versions/2.0.0/template.yaml.sig",
       "signature_algorithm": "ed25519",
       "compatible_core": ">=0.11.1",
       "license": "OmniCrawler-MIT; API 行为依据 Drupal 官方文档",
@@ -1817,13 +1864,13 @@
         "CMS",
         "JSONAPI"
       ],
-      "updated_at": "2026-12-07",
-      "creator_signature_file": "templates/cms--market--drupal-jsonapi/versions/1.1.0/creator.sig",
-      "creator_identity_file": "templates/cms--market--drupal-jsonapi/versions/1.1.0/creator.identity",
-      "package_manifest_file": "templates/cms--market--drupal-jsonapi/versions/1.1.0/package.manifest.json",
-      "creator_package_signature_file": "templates/cms--market--drupal-jsonapi/versions/1.1.0/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "templates/cms--market--drupal-jsonapi/versions/1.1.0/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "808152a565eb6392826e468e9debfe1ea93aa4f6652fc995df34b10681bf0bf7",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "templates/cms--market--drupal-jsonapi/versions/2.0.0/creator.sig",
+      "creator_identity_file": "templates/cms--market--drupal-jsonapi/versions/2.0.0/creator.identity",
+      "package_manifest_file": "templates/cms--market--drupal-jsonapi/versions/2.0.0/package.manifest.json",
+      "creator_package_signature_file": "templates/cms--market--drupal-jsonapi/versions/2.0.0/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/cms--market--drupal-jsonapi/versions/2.0.0/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "cba0bb06dbeeca51a9f828f2f94d9956936b838b495245280f8e49884dec68ae",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -1884,13 +1931,13 @@
     {
       "id": "cms/market/wordpress-rest",
       "name": "WordPress 公开文章 REST API",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "publisher": "starlife",
       "category": "cms/wordpress",
       "summary": "使用 WordPress REST API 按页采集公开文章，默认每页 100 条",
-      "description_file": "templates/cms--market--wordpress-rest/versions/1.1.0/listing.md",
-      "template_file": "templates/cms--market--wordpress-rest/versions/1.1.0/template.yaml",
-      "signature_file": "templates/cms--market--wordpress-rest/versions/1.1.0/template.yaml.sig",
+      "description_file": "templates/cms--market--wordpress-rest/versions/1.2.0/listing.md",
+      "template_file": "templates/cms--market--wordpress-rest/versions/1.2.0/template.yaml",
+      "signature_file": "templates/cms--market--wordpress-rest/versions/1.2.0/template.yaml.sig",
       "signature_algorithm": "ed25519",
       "compatible_core": ">=0.11.1",
       "license": "OmniCrawler-MIT; API 行为依据 WordPress 官方文档",
@@ -1900,13 +1947,13 @@
         "REST",
         "文章"
       ],
-      "updated_at": "2026-12-07",
-      "creator_signature_file": "templates/cms--market--wordpress-rest/versions/1.1.0/creator.sig",
-      "creator_identity_file": "templates/cms--market--wordpress-rest/versions/1.1.0/creator.identity",
-      "package_manifest_file": "templates/cms--market--wordpress-rest/versions/1.1.0/package.manifest.json",
-      "creator_package_signature_file": "templates/cms--market--wordpress-rest/versions/1.1.0/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "templates/cms--market--wordpress-rest/versions/1.1.0/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "e9e7e078152935368617029942f3613665f9aa41c76a566ed0b780d90b4dd36f",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "templates/cms--market--wordpress-rest/versions/1.2.0/creator.sig",
+      "creator_identity_file": "templates/cms--market--wordpress-rest/versions/1.2.0/creator.identity",
+      "package_manifest_file": "templates/cms--market--wordpress-rest/versions/1.2.0/package.manifest.json",
+      "creator_package_signature_file": "templates/cms--market--wordpress-rest/versions/1.2.0/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/cms--market--wordpress-rest/versions/1.2.0/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "906740ca0987794b2a32c9907bd848dafee1aae2c3d274b334797dbcbf11ff42",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -2331,13 +2378,13 @@
     {
       "id": "sites/market/dblp-publications",
       "name": "DBLP 论文检索",
-      "version": "1.0.1",
+      "version": "2.0.0",
       "publisher": "starlife",
       "category": "sites/academic",
       "summary": "使用 DBLP 公开检索 API 按关键词采集计算机领域论文（标题、作者、会议、年份、DOI）",
-      "description_file": "templates/sites--market--dblp-publications/versions/1.0.1/listing.md",
-      "template_file": "templates/sites--market--dblp-publications/versions/1.0.1/template.yaml",
-      "signature_file": "templates/sites--market--dblp-publications/versions/1.0.1/template.yaml.sig",
+      "description_file": "templates/sites--market--dblp-publications/versions/2.0.0/listing.md",
+      "template_file": "templates/sites--market--dblp-publications/versions/2.0.0/template.yaml",
+      "signature_file": "templates/sites--market--dblp-publications/versions/2.0.0/template.yaml.sig",
       "signature_algorithm": "ed25519",
       "compatible_core": ">=0.15.0",
       "license": "OmniCrawler-MIT; API 行为依据 DBLP 文档; 书目数据以 CC0 为主",
@@ -2348,13 +2395,13 @@
         "API",
         "公开数据"
       ],
-      "updated_at": "2026-12-07",
-      "creator_signature_file": "templates/sites--market--dblp-publications/versions/1.0.1/creator.sig",
-      "creator_identity_file": "templates/sites--market--dblp-publications/versions/1.0.1/creator.identity",
-      "package_manifest_file": "templates/sites--market--dblp-publications/versions/1.0.1/package.manifest.json",
-      "creator_package_signature_file": "templates/sites--market--dblp-publications/versions/1.0.1/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "templates/sites--market--dblp-publications/versions/1.0.1/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "b2fa879556dbe9b5bb5ecd82a138b4b095e67f2c474cda14a5b9c2960ac4a0cd",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "templates/sites--market--dblp-publications/versions/2.0.0/creator.sig",
+      "creator_identity_file": "templates/sites--market--dblp-publications/versions/2.0.0/creator.identity",
+      "package_manifest_file": "templates/sites--market--dblp-publications/versions/2.0.0/package.manifest.json",
+      "creator_package_signature_file": "templates/sites--market--dblp-publications/versions/2.0.0/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/sites--market--dblp-publications/versions/2.0.0/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "c33154113944620eb24a1c329efd599fb916ecfef8aee3f76bce635ab39a4ac4",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -2502,13 +2549,13 @@
     {
       "id": "sites/market/npm-registry",
       "name": "npm 包元数据",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "sites/developer",
       "summary": "使用 npm Registry 公开 API 采集包的版本、依赖、许可证、维护者与发布时间",
-      "description_file": "templates/sites--market--npm-registry/listing.md",
-      "template_file": "templates/sites--market--npm-registry/template.yaml",
-      "signature_file": "templates/sites--market--npm-registry/template.yaml.sig",
+      "description_file": "templates/sites--market--npm-registry/versions/1.0.1/listing.md",
+      "template_file": "templates/sites--market--npm-registry/versions/1.0.1/template.yaml",
+      "signature_file": "templates/sites--market--npm-registry/versions/1.0.1/template.yaml.sig",
       "signature_algorithm": "ed25519",
       "compatible_core": ">=0.15.0",
       "license": "OmniCrawler-MIT; API 行为依据 npm Registry 文档; 包元数据版权归各自作者",
@@ -2519,8 +2566,13 @@
         "依赖",
         "公开数据"
       ],
-      "updated_at": "2026-11-30",
-      "package_manifest_sha256": "e59f73643c22b2b64c142755d84a588f309fec03f1d715d7e9ab0166c030d5ca",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "templates/sites--market--npm-registry/versions/1.0.1/creator.sig",
+      "creator_identity_file": "templates/sites--market--npm-registry/versions/1.0.1/creator.identity",
+      "package_manifest_file": "templates/sites--market--npm-registry/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "templates/sites--market--npm-registry/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/sites--market--npm-registry/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "82b0ba7acc8ae0ddc65a50fde4a0f47604cc2409e4498634a80eda95ffcdb2f3",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -2583,13 +2635,13 @@
     {
       "id": "sites/market/pypi-packages",
       "name": "PyPI 包元数据",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "publisher": "starlife",
       "category": "sites/developer",
       "summary": "使用 PyPI JSON API 采集包的版本、依赖、许可证、作者与发布历史",
-      "description_file": "templates/sites--market--pypi-packages/listing.md",
-      "template_file": "templates/sites--market--pypi-packages/template.yaml",
-      "signature_file": "templates/sites--market--pypi-packages/template.yaml.sig",
+      "description_file": "templates/sites--market--pypi-packages/versions/1.0.1/listing.md",
+      "template_file": "templates/sites--market--pypi-packages/versions/1.0.1/template.yaml",
+      "signature_file": "templates/sites--market--pypi-packages/versions/1.0.1/template.yaml.sig",
       "signature_algorithm": "ed25519",
       "compatible_core": ">=0.15.0",
       "license": "OmniCrawler-MIT; API 行为依据 PyPI JSON API 文档; 包元数据版权归各自作者",
@@ -2600,8 +2652,13 @@
         "依赖",
         "公开数据"
       ],
-      "updated_at": "2026-11-30",
-      "package_manifest_sha256": "34f5e5948876ac20747b12210bcfd6b71fcf04d0c9ffa92e2690f67b09dc7e46",
+      "updated_at": "2026-12-08",
+      "creator_signature_file": "templates/sites--market--pypi-packages/versions/1.0.1/creator.sig",
+      "creator_identity_file": "templates/sites--market--pypi-packages/versions/1.0.1/creator.identity",
+      "package_manifest_file": "templates/sites--market--pypi-packages/versions/1.0.1/package.manifest.json",
+      "creator_package_signature_file": "templates/sites--market--pypi-packages/versions/1.0.1/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/sites--market--pypi-packages/versions/1.0.1/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "95c90bf4e769dc6d6eeb6d54ae93ac30f641770548a6ee1a1ecbdc5e75978d3c",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -3035,11 +3092,11 @@
     },
     {
       "id": "convert-markdown",
-      "name": "HTML 转 Markdown（正文交付形态）",
-      "version": "1.0.0",
+      "name": "提供 markdownify 依赖；不是自动启用的主程序导出格式。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/convert/convert-markdown/recipe.json",
-      "recipe_digest": "775e34f02ecf5df656a08c770696a805e5a324e8d59b08ed442423a53cbedeb3",
+      "recipe_digest": "cad5279b856119987229fd38c5be3e09ac976ad9f3996d453f6f4a1e728fd6c1",
       "platforms": [
         "windows",
         "linux",
@@ -3092,7 +3149,7 @@
       ],
       "declared_total_bytes": 231139,
       "description_file": "components/convert/convert-markdown/listing.md",
-      "summary": "把 HTML 片段转成 Markdown，保留标题层级、列表、链接与代码块。",
+      "summary": "提供 markdownify 依赖；不是自动启用的主程序导出格式。",
       "category": "convert",
       "package_manifest_file": "components/convert/convert-markdown/package.manifest.json",
       "creator_package_signature_file": "components/convert/convert-markdown/package.manifest.creator.sig",
@@ -3101,11 +3158,11 @@
     },
     {
       "id": "dedup-simhash",
-      "name": "近重复内容检测",
-      "version": "1.0.0",
+      "name": "提供 datasketch 的 MinHash 库；不是 64 位 SimHash 或海明距离。",
+      "version": "2.0.0",
       "publisher": "starlife",
       "recipe_file": "components/extract/dedup-simhash/recipe.json",
-      "recipe_digest": "a8edb91f0990a9953a575c857e6d00e18f13cb3dc6103cd736e1c90ac074067d",
+      "recipe_digest": "99842e503b61807517e5037c6024c0c655a8818cc4fac13d4f4efce4cb3414bd",
       "platforms": [
         "windows",
         "linux",
@@ -3120,7 +3177,7 @@
       ],
       "kind": "wheel-pack",
       "provides": [
-        "dedupe.simhash"
+        "dedupe.minhash"
       ],
       "platform_architectures": {},
       "entry": {
@@ -3200,7 +3257,7 @@
       ],
       "declared_total_bytes": 234902929,
       "description_file": "components/extract/dedup-simhash/listing.md",
-      "summary": "用 SimHash 指纹 + 海明距离找出近似重复记录（转载、镜像、带水印改写）。",
+      "summary": "提供 datasketch 的 MinHash 库；不是 64 位 SimHash 或海明距离。",
       "category": "extract",
       "package_manifest_file": "components/extract/dedup-simhash/package.manifest.json",
       "creator_package_signature_file": "components/extract/dedup-simhash/package.manifest.creator.sig",
@@ -3209,11 +3266,11 @@
     },
     {
       "id": "deepdiff",
-      "name": "结构化数据差异（dict/list 深度对比，给路径级变更）",
-      "version": "1.0.0",
+      "name": "提取结构化数据中变化字段的路径、旧值与新值。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/diff/deepdiff/recipe.json",
-      "recipe_digest": "1abf02c7156b120d2e95c7ab095c9497e6a67b7c043b0d43ab9107075cbd4862",
+      "recipe_digest": "3b791bff11558da05425e2245a0449e6e43f7706347fb19d1f39451f4c7fa593",
       "platforms": [
         "windows",
         "linux"
@@ -3271,7 +3328,7 @@
       ],
       "declared_total_bytes": 1623265,
       "description_file": "components/diff/deepdiff/listing.md",
-      "summary": "深度对比两个结构化对象，给出路径级增删改。",
+      "summary": "提取结构化数据中变化字段的路径、旧值与新值。",
       "category": "diff",
       "package_manifest_file": "components/diff/deepdiff/package.manifest.json",
       "creator_package_signature_file": "components/diff/deepdiff/package.manifest.creator.sig",
@@ -3411,11 +3468,11 @@
     },
     {
       "id": "export-xlsx-stream",
-      "name": "流式写 Excel（XlsxWriter，大结果集低内存）",
-      "version": "1.0.0",
+      "name": "用 XlsxWriter 按行写入 xlsx；不是主程序 XLSX 导出的安装前置。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/export/export-xlsx-stream/recipe.json",
-      "recipe_digest": "41320fe26f169f02ae665d0ef45b151bf1fa6effc354d8304bd7ec5766f12d4a",
+      "recipe_digest": "c61ce5f0905199076619099970d8f1254ea0d32d4221bacb2458c109575ce5f0",
       "platforms": [
         "windows",
         "linux",
@@ -3450,7 +3507,7 @@
       ],
       "declared_total_bytes": 192178,
       "description_file": "components/export/export-xlsx-stream/listing.md",
-      "summary": "用 XlsxWriter 的流式模式写 .xlsx，内存占用与记录数无关。",
+      "summary": "用 XlsxWriter 按行写入 xlsx；不是主程序 XLSX 导出的安装前置。",
       "category": "export",
       "package_manifest_file": "components/export/export-xlsx-stream/package.manifest.json",
       "creator_package_signature_file": "components/export/export-xlsx-stream/package.manifest.creator.sig",
@@ -3459,11 +3516,11 @@
     },
     {
       "id": "extract-article",
-      "name": "正文抽取（去导航/广告，爬虫最核心痛点）",
-      "version": "1.0.0",
+      "name": "提供 trafilatura 正文提取库；安装不会自动改变所有页面的主程序抽取结果。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/extract/extract-article/recipe.json",
-      "recipe_digest": "8eebdc5cccc3ec9b6227454c314bed9ff0cddc30cb3c49f12ee0aeef0b7868d0",
+      "recipe_digest": "3e1f7a3e7308bcec10024b0e281b15c824196f0d3f68d5c4701a949acff01e8c",
       "platforms": [
         "windows",
         "linux"
@@ -3604,7 +3661,7 @@
       ],
       "declared_total_bytes": 13345750,
       "description_file": "components/extract/extract-article/listing.md",
-      "summary": "从整页 HTML 里剥出正文（去导航、广告、侧栏、评论区）。",
+      "summary": "提供 trafilatura 正文提取库；安装不会自动改变所有页面的主程序抽取结果。",
       "category": "extract",
       "package_manifest_file": "components/extract/extract-article/package.manifest.json",
       "creator_package_signature_file": "components/extract/extract-article/package.manifest.creator.sig",
@@ -3613,11 +3670,11 @@
     },
     {
       "id": "extract-table",
-      "name": "HTML 表格抽取（含 colspan/rowspan 归一，容错残缺 HTML）",
-      "version": "1.0.0",
+      "name": "提供 Beautiful Soup 的 HTML DOM 访问；结构化表格交付使用宿主已有的表格模板。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/extract/extract-table/recipe.json",
-      "recipe_digest": "7cae441de938f2d47984a6b57e06bb6b05ae8156798c9bb717e234d92b2e88e2",
+      "recipe_digest": "5ab5d65c0b111de0b8fc9c4eab5dd9f9ad6c7ebe1fd05bc01c41582f503a415b",
       "platforms": [
         "windows",
         "linux",
@@ -3664,7 +3721,7 @@
       ],
       "declared_total_bytes": 215287,
       "description_file": "components/extract/extract-table/listing.md",
-      "summary": "把 HTML 表格还原成结构化行，正确处理 colspan/rowspan。",
+      "summary": "提供 Beautiful Soup 的 HTML DOM 访问；结构化表格交付使用宿主已有的表格模板。",
       "category": "extract",
       "package_manifest_file": "components/extract/extract-table/package.manifest.json",
       "creator_package_signature_file": "components/extract/extract-table/package.manifest.creator.sig",
@@ -3721,11 +3778,11 @@
     },
     {
       "id": "fix-text-encoding",
-      "name": "修复乱码文本（mojibake/双重编码/错误码页）",
-      "version": "1.0.0",
+      "name": "尝试还原可逆乱码；替换字符和已经丢失的原始字节不能可靠重建。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/convert/fix-text-encoding/recipe.json",
-      "recipe_digest": "43af3bb99524d5ede5e23c34267b65386713024a4c9d3ead890e748abfb3a3c5",
+      "recipe_digest": "5583c00163b0151e6980400592d8be18af075ee74eb85080b3814e3de99f879c",
       "platforms": [
         "windows",
         "linux",
@@ -3796,7 +3853,7 @@
       ],
       "declared_total_bytes": 3919025,
       "description_file": "components/convert/fix-text-encoding/listing.md",
-      "summary": "对已经变成 mojibake 的文本做还原（UTF-8 被按 GBK 解码、或双重编码）。",
+      "summary": "尝试还原可逆乱码；替换字符和已经丢失的原始字节不能可靠重建。",
       "category": "convert",
       "package_manifest_file": "components/convert/fix-text-encoding/package.manifest.json",
       "creator_package_signature_file": "components/convert/fix-text-encoding/package.manifest.creator.sig",
@@ -3913,11 +3970,11 @@
     },
     {
       "id": "humanize",
-      "name": "人可读的量：文件大小、时长、相对时间、数字",
-      "version": "1.0.0",
+      "name": "格式化文件大小、间隔和相对日期；自带简体中文本地化。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/convert/humanize/recipe.json",
-      "recipe_digest": "93e01b114c3d707b762691d788dedbd6ebcad0e3a3bd63f5d17659383b789771",
+      "recipe_digest": "89b9a22fe07469e0943a3aff63fa4f5bf5d5cee60d9bb433da576d097d960c95",
       "platforms": [
         "linux",
         "macos",
@@ -3952,7 +4009,7 @@
       ],
       "declared_total_bytes": 133715,
       "description_file": "components/convert/humanize/listing.md",
-      "summary": "文件大小、时长、相对时间、大数字转人可读文本。",
+      "summary": "格式化文件大小、间隔和相对日期；自带简体中文本地化。",
       "category": "convert",
       "package_manifest_file": "components/convert/humanize/package.manifest.json",
       "creator_package_signature_file": "components/convert/humanize/package.manifest.creator.sig",
@@ -3961,11 +4018,11 @@
     },
     {
       "id": "isodate",
-      "name": "ISO 8601 时长/日期解析",
-      "version": "1.0.0",
+      "name": "解析固定及日历时长；含月或年的值需要明确日期锚点才能折算秒数。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/extract/isodate/recipe.json",
-      "recipe_digest": "3091c97dc757a551192d03077fd627e272c5d4215d9e05c46bf4dd611dc1a875",
+      "recipe_digest": "6c515f232cf9f1f6c7856be88b6dbfe844b18dc93d55838c108668cc9b3c5efd",
       "platforms": [
         "linux",
         "macos",
@@ -4000,7 +4057,7 @@
       ],
       "declared_total_bytes": 22320,
       "description_file": "components/extract/isodate/listing.md",
-      "summary": "解析 ISO 8601 的时长（P1Y2M3DT4H5M6S）与日期格式，转成可计算的值。",
+      "summary": "解析固定及日历时长；含月或年的值需要明确日期锚点才能折算秒数。",
       "category": "extract",
       "package_manifest_file": "components/extract/isodate/package.manifest.json",
       "creator_package_signature_file": "components/extract/isodate/package.manifest.creator.sig",
@@ -4105,11 +4162,11 @@
     },
     {
       "id": "markdownify",
-      "name": "HTML 转 Markdown（保留结构）",
-      "version": "1.0.0",
+      "name": "提供 markdownify 依赖；与 convert-markdown 的当前配方使用同一实现。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/convert/markdownify/recipe.json",
-      "recipe_digest": "de63389e3caf39379b939b2de20306b2a88683f400f302aff63fa4485cc2b174",
+      "recipe_digest": "e7f6c931cc4cf87408f5d4e0022d2c898996ca5e1363086da24e856ee2605a0c",
       "platforms": [
         "linux",
         "macos",
@@ -4162,7 +4219,7 @@
       ],
       "declared_total_bytes": 231139,
       "description_file": "components/convert/markdownify/listing.md",
-      "summary": "与 convert-markdown 同一用途，走 Markdownify 这个实现，两者可互为对照。",
+      "summary": "提供 markdownify 依赖；与 convert-markdown 的当前配方使用同一实现。",
       "category": "convert",
       "package_manifest_file": "components/convert/markdownify/package.manifest.json",
       "creator_package_signature_file": "components/convert/markdownify/package.manifest.creator.sig",
@@ -4171,11 +4228,11 @@
     },
     {
       "id": "ocr-doctr",
-      "name": "docTR：Mindee 深度学习 OCR（PyTorch CPU 版）",
-      "version": "1.0.2",
+      "name": "PyTorch/docTR 运行库；预训练权重需另行准备，不承诺空缓存离线识别。",
+      "version": "1.0.3",
       "publisher": "starlife",
       "recipe_file": "components/ocr/ocr-doctr/recipe.json",
-      "recipe_digest": "6d21191b34055cdf9970dee9379700f6168c6cb958eebbcea583388f9ea90ac1",
+      "recipe_digest": "c3b2d8b8b2b6d257bc781ef1ec8a6eb906bd5a56da21a9c354af0b00c575641a",
       "platforms": [
         "windows",
         "linux"
@@ -4568,7 +4625,7 @@
       ],
       "declared_total_bytes": 643130911,
       "description_file": "components/ocr/ocr-doctr/listing.md",
-      "summary": "基于深度学习的文档 OCR（docTR / Mindee，PyTorch CPU 版），适合整页文档结构识别。",
+      "summary": "PyTorch/docTR 运行库；预训练权重需另行准备，不承诺空缓存离线识别。",
       "category": "ocr",
       "package_manifest_file": "components/ocr/ocr-doctr/package.manifest.json",
       "creator_package_signature_file": "components/ocr/ocr-doctr/package.manifest.creator.sig",
@@ -4577,11 +4634,11 @@
     },
     {
       "id": "ocr-easyocr",
-      "name": "EasyOCR：基于 PyTorch（CPU 版），80+ 语言",
-      "version": "1.0.2",
+      "name": "安装 EasyOCR/PyTorch 库；模型须事先就绪，离线首跑不自动补齐。",
+      "version": "1.0.3",
       "publisher": "starlife",
       "recipe_file": "components/ocr/ocr-easyocr/recipe.json",
-      "recipe_digest": "92a45faa1af49355fa8640b16b6adb138263c0112301e9404efe38b2f3664df1",
+      "recipe_digest": "7a0de132941421b7530c63ee51a8895ae3b252dbe3088059aa917158f01e2d79",
       "platforms": [
         "windows",
         "linux"
@@ -4842,7 +4899,7 @@
       ],
       "declared_total_bytes": 606246630,
       "description_file": "components/ocr/ocr-easyocr/listing.md",
-      "summary": "支持 80+ 语言的 OCR（EasyOCR，PyTorch CPU 版），中文场景常用备选。",
+      "summary": "安装 EasyOCR/PyTorch 库；模型须事先就绪，离线首跑不自动补齐。",
       "category": "ocr",
       "package_manifest_file": "components/ocr/ocr-easyocr/package.manifest.json",
       "creator_package_signature_file": "components/ocr/ocr-easyocr/package.manifest.creator.sig",
@@ -4851,11 +4908,11 @@
     },
     {
       "id": "ocr-paddle",
-      "name": "PaddleOCR 重型运行时（Wheel-Pack）——wheel 从上游拉，模型另行直拉，本仓只托管配方",
-      "version": "1.0.0",
+      "name": "安装 Paddle/PaddleOCR 框架，不等于安装所有 OCR 模型；空缓存离线识别未就绪。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/ocr/ocr-paddle/recipe.json",
-      "recipe_digest": "6d7db2fd159a799e15f5f443aaf04db62ef18fb6b14e13d02387d0ab1c0b7d99",
+      "recipe_digest": "aa764032254c6d5cb50c3b35cc5760686fbcbbaa4abeb7e622f5c8c004debfe7",
       "platforms": [
         "windows",
         "linux"
@@ -5459,7 +5516,7 @@
       ],
       "declared_total_bytes": 540710488,
       "description_file": "components/ocr/ocr-paddle/listing.md",
-      "summary": "PaddleOCR 推理运行时（Wheel-Pack）：自带 wheel 与推理模型，无需单独安装 Paddle。",
+      "summary": "安装 Paddle/PaddleOCR 框架，不等于安装所有 OCR 模型；空缓存离线识别未就绪。",
       "category": "ocr",
       "package_manifest_file": "components/ocr/ocr-paddle/package.manifest.json",
       "creator_package_signature_file": "components/ocr/ocr-paddle/package.manifest.creator.sig",
@@ -5468,11 +5525,11 @@
     },
     {
       "id": "ocr-rapidocr",
-      "name": "RapidOCR（ONNX Runtime 后端，跨平台轻量 OCR）",
-      "version": "1.0.2",
+      "name": "RapidOCR 库及其随包 ONNX 模型。本配方声明 Windows/Linux，不据此声明 macOS。",
+      "version": "1.0.3",
       "publisher": "starlife",
       "recipe_file": "components/ocr/ocr-rapidocr/recipe.json",
-      "recipe_digest": "a0315687101be17873c8b216421db90527505676ffc37d74865ba19a0f3be95b",
+      "recipe_digest": "9cb7acdc59aa9cb08a258ab18de77791bd698f8aad8fbca638eb2fb2f660ce69",
       "platforms": [
         "windows",
         "linux"
@@ -5686,7 +5743,7 @@
       ],
       "declared_total_bytes": 328997393,
       "description_file": "components/ocr/ocr-rapidocr/listing.md",
-      "summary": "RapidOCR（ONNX Runtime 后端）的跨平台 OCR，不依赖 PyTorch / Paddle。",
+      "summary": "RapidOCR 库及其随包 ONNX 模型。本配方声明 Windows/Linux，不据此声明 macOS。",
       "category": "ocr",
       "package_manifest_file": "components/ocr/ocr-rapidocr/package.manifest.json",
       "creator_package_signature_file": "components/ocr/ocr-rapidocr/package.manifest.creator.sig",
@@ -5695,11 +5752,11 @@
     },
     {
       "id": "parse-datetime",
-      "name": "多语言日期解析归一",
-      "version": "1.0.0",
+      "name": "用 dateparser 解析日期；需固定相对时间基准及不完整日期策略。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/extract/parse-datetime/recipe.json",
-      "recipe_digest": "16b36495cc397c1262955a382587e0d061fdd8992dfee08a28fb3f05d56e10c7",
+      "recipe_digest": "16574d59649701522163270a840129dce26b8f8f672e8122ff50d7fdf742d95b",
       "platforms": [
         "windows",
         "linux",
@@ -5788,7 +5845,7 @@
       ],
       "declared_total_bytes": 3832056,
       "description_file": "components/extract/parse-datetime/listing.md",
-      "summary": "把「2026年11月30日」「3 小时前」「昨天」这类文本解析成结构化日期。",
+      "summary": "用 dateparser 解析日期；需固定相对时间基准及不完整日期策略。",
       "category": "extract",
       "package_manifest_file": "components/extract/parse-datetime/package.manifest.json",
       "creator_package_signature_file": "components/extract/parse-datetime/package.manifest.creator.sig",
@@ -5797,11 +5854,11 @@
     },
     {
       "id": "parse-feed",
-      "name": "RSS/Atom/JSON Feed 解析（订阅源采集基础能力）",
-      "version": "1.0.0",
+      "name": "读取 RSS/Atom 的源字段；JSON Feed 使用宿主 JSON 提取，不由 feedparser 解析。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/extract/parse-feed/recipe.json",
-      "recipe_digest": "0e6e873cbb0cb1ecbd53b41eb7678a0f7d81e1d71746d7a9bece0798b135f1fc",
+      "recipe_digest": "9d2c96078ae9207a613aac3ff0ce9517ee3ad9635dc71a98cc41db201327153b",
       "platforms": [
         "windows",
         "linux",
@@ -5842,7 +5899,7 @@
       ],
       "declared_total_bytes": 92320,
       "description_file": "components/extract/parse-feed/listing.md",
-      "summary": "统一点解析 RSS 2.0、Atom 与 JSON Feed 三种订阅格式。",
+      "summary": "读取 RSS/Atom 的源字段；JSON Feed 使用宿主 JSON 提取，不由 feedparser 解析。",
       "category": "extract",
       "package_manifest_file": "components/extract/parse-feed/package.manifest.json",
       "creator_package_signature_file": "components/extract/parse-feed/package.manifest.creator.sig",
@@ -5899,11 +5956,11 @@
     },
     {
       "id": "pypdf",
-      "name": "PDF 文本与元数据抽取（纯 Python，无外部二进制）",
-      "version": "1.0.0",
+      "name": "在隔离组件里读取 PDF 文本层；不是 OCR，也不替代插件的普通 Python 依赖。",
+      "version": "1.0.1",
       "publisher": "starlife",
       "recipe_file": "components/extract/pypdf/recipe.json",
-      "recipe_digest": "fae942e992176da613c1ca09136242f8032756207522ea50ef5b10ebe9bcf2cf",
+      "recipe_digest": "ceb6af760d816c825feaf5e540bf26674a8ecca09bb292a21f3ee6ad5ff6f3c7",
       "platforms": [
         "linux",
         "macos",
@@ -5944,7 +6001,7 @@
       ],
       "declared_total_bytes": 474020,
       "description_file": "components/extract/pypdf/listing.md",
-      "summary": "纯 Python 抽取 PDF 文本与元数据（无外部二进制依赖）。",
+      "summary": "在隔离组件里读取 PDF 文本层；不是 OCR，也不替代插件的普通 Python 依赖。",
       "category": "extract",
       "package_manifest_file": "components/extract/pypdf/package.manifest.json",
       "creator_package_signature_file": "components/extract/pypdf/package.manifest.creator.sig",

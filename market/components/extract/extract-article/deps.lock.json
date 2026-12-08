@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "8eebdc5cccc3ec9b6227454c314bed9ff0cddc30cb3c49f12ee0aeef0b7868d0",
+  "recipe_digest": "3e1f7a3e7308bcec10024b0e281b15c824196f0d3f68d5c4701a949acff01e8c",
   "python_version": "3.13",
   "packages": [
     "backports-functools-lru-cache",

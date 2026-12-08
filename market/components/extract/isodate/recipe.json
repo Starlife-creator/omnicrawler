@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "isodate",
   "name": "isodate",
-  "version": "1.0.0",
-  "description": "ISO 8601 时长/日期解析",
+  "version": "1.0.1",
+  "description": "解析固定及日历时长；含月或年的值需要明确日期锚点才能折算秒数。",
   "kind": "wheel-pack",
   "provides": [
     "parse.isodate"

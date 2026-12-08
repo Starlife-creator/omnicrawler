@@ -1,41 +1,15 @@
-# 人可读的量
+# 可读量与相对日期（humanize）
 
-文件大小、时长、相对时间、大数字转人可读文本。
+格式化文件大小、间隔和相对日期；自带简体中文本地化。
 
-## 这是什么
+**能力声明：** `convert.humanize`。**配方平台：** linux, macos, windows（不代表各架构都已原生实跑）。
 
-| 项 | 值 |
-|---|---|
-| 能力名 | `convert.humanize` |
-| 引擎 | `generic` |
-| 上游依赖 | humanize |
-| 构件数 | 1 |
-| 构件总大小 | 约 130.6 KB |
-| 平台 | windows, linux |
-| 包类型 | `wheel-pack` |
+## 用法与边界
 
-报告里写「1597231 字节」「3600 秒」读者没法立刻理解，业务方会反复问。
+相对时间取决于参考时刻，导出的长期证据应同时保存绝对日期或原始数值。二进制格式 `naturalsize(2048, binary=True)` 显示 2.0 KiB。需要中文的调用者可在自己的进程中用 `humanize.i18n.activate("zh_CN")` 再调用 `humanize.naturalday(date.today())`，结果为「今天」；完成后用 deactivate() 或恢复原语言。无需手写中文词表。
 
-## 判据与边界
+这是隔离的组件库，不会自动加入插件的 Python 环境。库调用示例不代表 generic 组件探针返回同样的业务产物。
 
-**相对时间需要基准**（`now`），否则同一份数据不同时刻跑结果不同；
-`humanize` 的英文单复数规则是内置的，中文需自己映射 —— 本组件不内置中文词表。
+## 项目使用
 
-## 安装
-
-```bash
-# 只读预览：拉到哪些 URL、多大、什么哈希（不下载）
-omnicrawler components inspect-recipe --recipe recipe.json
-
-# 真正下载并装配
-omnicrawler components install-recipe --recipe recipe.json --download
-```
-
-不带 `--download` 时**一个字节都不下载**，只做声明校验并打印计划。
-
-## 安全说明
-
-- recipe 是**数据，不是程序**：含 `post_install` 之类可执行钩子会被直接拒绝；
-- 所有路径经规范化，`..` 穿越会被拒；
-- 每个构件必须带 sha256，缺一条就拒绝整份 recipe（不做部分信任）；
-- 装配两阶段：先全部校验，再原子替换 —— 失败不留半成品。
+在项目对应的市场入口安装，以项目根目录的 components 回执为准；不要将别处的同名目录视为这个项目的安装。安装、库加载、业务样例与上层工作流是不同的检查。

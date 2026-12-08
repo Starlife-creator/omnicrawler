@@ -1,44 +1,15 @@
-# HTML 表格抽取
+# HTML 表格 DOM 读取（Beautiful Soup）
 
-把 HTML 表格还原成结构化行，正确处理 colspan/rowspan。
+提供 Beautiful Soup 的 HTML DOM 访问；结构化表格交付使用宿主已有的表格模板。
 
-## 这是什么
+**能力声明：** `extract.table`。**配方平台：** windows, linux, macos（不代表各架构都已原生实跑）。
 
-| 项 | 值 |
-|---|---|
-| 能力名 | `extract.table` |
-| 引擎 | `generic` |
-| 上游依赖 | beautifulsoup4 |
-| 构件数 | 3 |
-| 构件总大小 | 约 210.2 KB |
-| 平台 | windows, linux, macos |
-| 包类型 | `wheel-pack` |
+## 用法与边界
 
-直接手写 tr/td 遍历，遇到合并单元格就会**错列** ——
-后续按列名取值全错，而且错得很隐蔽（看起来有值）。
+Beautiful Soup 可读取 tr、td、rowspan 与 colspan；安装这份 wheel-pack 不会自动展开网格，generic worker 不返回记录。要导出结构化行，请使用宿主内置 `generic/html-table` 模板（table 模式），不需要为了该模板重复安装此组件。示例中 Group 的 A 跨两行、N 列为 1 和 2，宿主输出 (A,1) 和 (空,2)，第二行记录覆盖列 Group，不保证在后续行复制 A。
 
-这个组件提供 `extract.table`：展开合并单元格后再产出，列数恒定。
+这是隔离的组件库，不会自动加入插件的 Python 环境。库调用示例不代表 generic 组件探针返回同样的业务产物。
 
-## 判据与边界
+## 项目使用
 
-合并单元格展开后**同一值会重复**（这是正确行为，但去重时要留意）。
-嵌套表格只取最外层。
-
-## 安装
-
-```bash
-# 只读预览：拉到哪些 URL、多大、什么哈希（不下载）
-omnicrawler components inspect-recipe --recipe recipe.json
-
-# 真正下载并装配
-omnicrawler components install-recipe --recipe recipe.json --download
-```
-
-不带 `--download` 时**一个字节都不下载**，只做声明校验并打印计划。
-
-## 安全说明
-
-- recipe 是**数据，不是程序**：含 `post_install` 之类可执行钩子会被直接拒绝；
-- 所有路径经规范化，`..` 穿越会被拒；
-- 每个构件必须带 sha256，缺一条就拒绝整份 recipe（不做部分信任）；
-- 装配两阶段：先全部校验，再原子替换 —— 失败不留半成品。
+在项目对应的市场入口安装，以项目根目录的 components 回执为准；不要将别处的同名目录视为这个项目的安装。安装、库加载、业务样例与上层工作流是不同的检查。

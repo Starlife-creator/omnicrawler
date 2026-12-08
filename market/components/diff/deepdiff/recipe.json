@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "deepdiff",
   "name": "deepdiff",
-  "version": "1.0.0",
-  "description": "结构化数据差异（dict/list 深度对比，给路径级变更）",
+  "version": "1.0.1",
+  "description": "提取结构化数据中变化字段的路径、旧值与新值。",
   "kind": "wheel-pack",
   "provides": [
     "diff.structured"

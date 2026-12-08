@@ -1,4 +1,4 @@
-# OmniCrawler 1.3.0 — 全能采集平台
+# OmniCrawler 1.3.1 — 全能采集平台
 
 > 从全类型网站采集、PDF 解析/OCR 到结构化导出和人工复核的模块化工作台。
 > 支持可视化点选、零配置智能分析、AI 驱动提取。
@@ -75,7 +75,7 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 
 ### 方式一：Windows 便携版（推荐）
 
-1. 下载当前构建生成的 `OmniCrawler-1.3.0-Windows-Portable.zip`
+1. 下载当前构建生成的 `OmniCrawler-1.3.1-Windows-Portable.zip`
 2. 解压到普通可写目录（如 `D:\OmniCrawler`）
 3. 双击 `OmniCrawler.exe`；若没有窗口出现（例如 exe 被杀软首次扫描拦下，或文件缺失），再双击 `OmniCrawler-Launcher.bat` 查看中文报错
 

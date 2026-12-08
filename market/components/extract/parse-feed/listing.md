@@ -1,45 +1,29 @@
-# RSS/Atom/JSON Feed 解析
+# RSS 与 Atom 解析（feedparser 库）
 
-统一点解析 RSS 2.0、Atom 与 JSON Feed 三种订阅格式。
+读取 RSS/Atom 的源字段；JSON Feed 使用宿主 JSON 提取，不由 feedparser 解析。
 
-## 这是什么
+**能力声明：** `parse.feed`。**配方平台：** windows, linux, macos（不代表各架构都已原生实跑）。
 
-| 项 | 值 |
-|---|---|
-| 能力名 | `parse.feed` |
-| 引擎 | `generic` |
-| 上游依赖 | feedparser |
-| 构件数 | 2 |
-| 构件总大小 | 约 90.2 KB |
-| 平台 | windows, linux, macos |
-| 包类型 | `wheel-pack` |
+## 用法与边界
 
-订阅源有三种主流格式，字段名各不相同（RSS 的 `pubDate` vs Atom 的 `updated`）。
-自己写分支判断容易漏。
+**输入为 XML 字节时**，feedparser 6.0.14 能读取 RSS 和 Atom。请将已取得的字节交给库，不要把 URL 传给解析函数。对同一条内容，RSS 的 `published` 可以是 RFC 822 原文，Atom 的 `updated` 可以是带偏移的 ISO 8601。保留原文字段；如需 UTC，可从对应的 `published_parsed` / `updated_parsed` 按 UTC 转换，返回 None 时保留缺值，不补运行时钟。该库不会把所有源时间字符串原地改成 ISO 8601。
 
-这个组件提供 `parse.feed`：统一产出 {title, link, published, summary, author}，
-调用方不用关心原始格式。
+**JSON Feed 1.1 是 JSON，不要交给 feedparser。** 将其作为 JSON 输入给宿主已有 JSON 提取器；若来源类型未知，先检查版本和 items 数组，否则按格式不符诊断，不将零条当成有效解析。每条保留 id、title、date_published 的原值。配置片段：
 
-## 判据与边界
-
-只解析标准格式；「伪 RSS」（返回 HTML 的接口）会被当成 HTML，需要先用
-html 类抽取器。时间字段统一转成 ISO 8601，时区按源里声明的处理。
-
-## 安装
-
-```bash
-# 只读预览：拉到哪些 URL、多大、什么哈希（不下载）
-omnicrawler components inspect-recipe --recipe recipe.json
-
-# 真正下载并装配
-omnicrawler components install-recipe --recipe recipe.json --download
+```yaml
+extract:
+  mode: json
+  item_path: "$.items[*]"
+  fields:
+    id: "$.id"
+    title: "$.title"
+    published_raw: "$.date_published"
 ```
 
-不带 `--download` 时**一个字节都不下载**，只做声明校验并打印计划。
+真正的空 items 是合法的零条；RSS/Atom 的合法空订阅同理。市场的 `components run` 是库加载探针，不是统一的三格式订阅处理器。
 
-## 安全说明
+这是隔离的组件库，不会自动加入插件的 Python 环境。库调用示例不代表 generic 组件探针返回同样的业务产物。
 
-- recipe 是**数据，不是程序**：含 `post_install` 之类可执行钩子会被直接拒绝；
-- 所有路径经规范化，`..` 穿越会被拒；
-- 每个构件必须带 sha256，缺一条就拒绝整份 recipe（不做部分信任）；
-- 装配两阶段：先全部校验，再原子替换 —— 失败不留半成品。
+## 项目使用
+
+在项目对应的市场入口安装，以项目根目录的 components 回执为准；不要将别处的同名目录视为这个项目的安装。安装、库加载、业务样例与上层工作流是不同的检查。

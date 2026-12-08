@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "extract-article",
   "name": "extract-article",
-  "version": "1.0.0",
-  "description": "正文抽取（去导航/广告，爬虫最核心痛点）",
+  "version": "1.0.1",
+  "description": "提供 trafilatura 正文提取库；安装不会自动改变所有页面的主程序抽取结果。",
   "kind": "wheel-pack",
   "provides": [
     "extract.article"

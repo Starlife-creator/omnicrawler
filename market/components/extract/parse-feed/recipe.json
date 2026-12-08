@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "parse-feed",
   "name": "parse-feed",
-  "version": "1.0.0",
-  "description": "RSS/Atom/JSON Feed 解析（订阅源采集基础能力）",
+  "version": "1.0.1",
+  "description": "读取 RSS/Atom 的源字段；JSON Feed 使用宿主 JSON 提取，不由 feedparser 解析。",
   "kind": "wheel-pack",
   "provides": [
     "parse.feed"

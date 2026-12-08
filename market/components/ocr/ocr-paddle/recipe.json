@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "name": "ocr-paddle",
-  "version": "1.0.0",
-  "description": "PaddleOCR 重型运行时（Wheel-Pack）——wheel 从上游拉，模型另行直拉，本仓只托管配方",
+  "version": "1.0.1",
+  "description": "安装 Paddle/PaddleOCR 框架，不等于安装所有 OCR 模型；空缓存离线识别未就绪。",
   "platforms": [
     "windows",
     "linux"

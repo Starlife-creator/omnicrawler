@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "ocr-rapidocr",
   "name": "ocr-rapidocr",
-  "version": "1.0.2",
-  "description": "RapidOCR（ONNX Runtime 后端，跨平台轻量 OCR）",
+  "version": "1.0.3",
+  "description": "RapidOCR 库及其随包 ONNX 模型。本配方声明 Windows/Linux，不据此声明 macOS。",
   "kind": "wheel-pack",
   "provides": [
     "ocr.rapidocr"

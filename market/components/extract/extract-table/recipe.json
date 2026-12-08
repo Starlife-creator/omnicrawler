@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "extract-table",
   "name": "extract-table",
-  "version": "1.0.0",
-  "description": "HTML 表格抽取（含 colspan/rowspan 归一，容错残缺 HTML）",
+  "version": "1.0.1",
+  "description": "提供 Beautiful Soup 的 HTML DOM 访问；结构化表格交付使用宿主已有的表格模板。",
   "kind": "wheel-pack",
   "provides": [
     "extract.table"

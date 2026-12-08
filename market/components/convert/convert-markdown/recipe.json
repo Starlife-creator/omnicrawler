@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "convert-markdown",
   "name": "convert-markdown",
-  "version": "1.0.0",
-  "description": "HTML 转 Markdown（正文交付形态）",
+  "version": "1.0.1",
+  "description": "提供 markdownify 依赖；不是自动启用的主程序导出格式。",
   "kind": "wheel-pack",
   "provides": [
     "convert.markdown"

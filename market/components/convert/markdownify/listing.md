@@ -1,45 +1,15 @@
-# HTML 转 Markdown（markdownify 库）
+# HTML 转 Markdown 的库（markdownify）
 
-与 convert-markdown 同一用途，走 Markdownify 这个实现，两者可互为对照。
+提供 markdownify 依赖；与 convert-markdown 的当前配方使用同一实现。
 
-## 这是什么
+**能力声明：** `convert.html-to-markdown`。**配方平台：** linux, macos, windows（不代表各架构都已原生实跑）。
 
-| 项 | 值 |
-|---|---|
-| 能力名 | `convert.html-to-markdown` |
-| 引擎 | `generic` |
-| 上游依赖 | Markdownify |
-| 构件数 | 4 |
-| 构件总大小 | 约 225.7 KB |
-| 平台 | windows, linux |
-| 包类型 | `wheel-pack` |
+## 用法与边界
 
-HTML→Markdown 有两个主流实现（markdownify / html2text），对同一段 HTML 的**输出
-会有差异**（尤其嵌套列表与表格）。
+markdownify 1.2.4 将 HTML 的粗体、标题与链接映射为 Markdown。与市场的 convert-markdown 组件锁定同一份 markdownify wheel，不能把两者当成不同的算法基准。能力标签、安装平台和依赖闭包仍以各自配方为准；不要无条件替换已有任务的组件。不会判断浏览器计算后的可见性，不负责抽取正文，也不会自动修改任务的落盘格式。
 
-保留两个组件是为了让用户能按实际输出挑选，而不是被锁死在一个实现上。
-这个提供 `convert.html-to-markdown`。
+这是隔离的组件库，不会自动加入插件的 Python 环境。库调用示例不代表 generic 组件探针返回同样的业务产物。
 
-## 判据与边界
+## 项目使用
 
-不做 CSS 隐藏元素判断。两个实现的输出**不完全兼容** —— 换实现会让既有归档的
-格式轻微变化，切换前先小样本对比。
-
-## 安装
-
-```bash
-# 只读预览：拉到哪些 URL、多大、什么哈希（不下载）
-omnicrawler components inspect-recipe --recipe recipe.json
-
-# 真正下载并装配
-omnicrawler components install-recipe --recipe recipe.json --download
-```
-
-不带 `--download` 时**一个字节都不下载**，只做声明校验并打印计划。
-
-## 安全说明
-
-- recipe 是**数据，不是程序**：含 `post_install` 之类可执行钩子会被直接拒绝；
-- 所有路径经规范化，`..` 穿越会被拒；
-- 每个构件必须带 sha256，缺一条就拒绝整份 recipe（不做部分信任）；
-- 装配两阶段：先全部校验，再原子替换 —— 失败不留半成品。
+在项目对应的市场入口安装，以项目根目录的 components 回执为准；不要将别处的同名目录视为这个项目的安装。安装、库加载、业务样例与上层工作流是不同的检查。

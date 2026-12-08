@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "41320fe26f169f02ae665d0ef45b151bf1fa6effc354d8304bd7ec5766f12d4a",
+  "recipe_digest": "c61ce5f0905199076619099970d8f1254ea0d32d4221bacb2458c109575ce5f0",
   "python_version": "3.13",
   "packages": [
     "xlsxwriter"

@@ -1,45 +1,15 @@
-# PaddleOCR 中文识别
+# PaddleOCR 框架（推理模型另备）
 
-PaddleOCR 推理运行时（Wheel-Pack）：自带 wheel 与推理模型，无需单独安装 Paddle。
+安装 Paddle/PaddleOCR 框架，不等于安装所有 OCR 模型；空缓存离线识别未就绪。
 
-## 这是什么
+**能力声明：** `ocr.paddle`。**配方平台：** windows, linux（不代表各架构都已原生实跑）。
 
-| 项 | 值 |
-|---|---|
-| 能力名 | `ocr.paddle` |
-| 引擎 | `paddle` |
-| 上游依赖 | 无（纯标准库） |
-| 构件数 | 95 |
-| 构件总大小 | 约 515.7 MB |
-| 平台 | windows, linux |
-| 包类型 | `wheel-pack` |
+## 用法与边界
 
-中文场景下 PaddleOCR 的识别质量通常优于 Tesseract，但它的安装链路复杂
-（Paddle 框架 + 模型权重 + 平台差异）。
+配方的 smoke 可证明 PaddleOCR 导入与 Paddle 后端加载，不能证明推理权重齐备。本次默认推理在干净、禁联网的模型缓存里缺 PP-OCRv6_medium_det 等权重，不能完成识别。不要把配方 wheel 的固定哈希当作独立模型文件的哈希。模型须在单独获准的准备阶段核对版本、许可、大小及哈希；就绪后用已知文字图像验证。
 
-这个组件提供 `ocr.paddle`：把 wheel 与推理模型打包声明，一次装配到位。
+当前组件是 wheel-pack，不是文档工作台可租用的已签名原生 .ocp 引擎。语言数据也须由兼容的实际引擎消费。
 
-## 判据与边界
+## 项目使用
 
-**体积最大**（模型权重 GB 级）。本项目**不托管也不伪造模型哈希** ——
-完整性由上游负责，装机时按声明的 sha256 校验。
-平台支持有限（见 recipe 的 platforms 字段）。
-
-## 安装
-
-```bash
-# 只读预览：拉到哪些 URL、多大、什么哈希（不下载）
-omnicrawler components inspect-recipe --recipe recipe.json
-
-# 真正下载并装配
-omnicrawler components install-recipe --recipe recipe.json --download
-```
-
-不带 `--download` 时**一个字节都不下载**，只做声明校验并打印计划。
-
-## 安全说明
-
-- recipe 是**数据，不是程序**：含 `post_install` 之类可执行钩子会被直接拒绝；
-- 所有路径经规范化，`..` 穿越会被拒；
-- 每个构件必须带 sha256，缺一条就拒绝整份 recipe（不做部分信任）；
-- 装配两阶段：先全部校验，再原子替换 —— 失败不留半成品。
+在项目对应的市场入口安装，以项目根目录的 components 回执为准；不要将别处的同名目录视为这个项目的安装。安装、库加载、业务样例与上层工作流是不同的检查。

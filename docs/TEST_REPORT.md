@@ -1,8 +1,8 @@
 # OmniCrawler 测试报告
 
-> 适用版本：1.3.0 · 配置协议：v5 · 维护状态：现行
+> 适用版本：1.3.1 · 配置协议：v5 · 维护状态：现行
 
-> 这里保留历史测试记录。1.3.0 的验收结果见 [1.3.0 发布报告](releases/RELEASE_REPORT_1.3.0.md) 和对应 GitHub Actions 记录。
+> 这里保留历史测试记录。1.3.1 的验收结果见 [1.3.1 发布报告](releases/RELEASE_REPORT_1.3.1.md) 和对应 GitHub Actions 记录。
 
 ## 2026-12-07 十轮源码验收
 

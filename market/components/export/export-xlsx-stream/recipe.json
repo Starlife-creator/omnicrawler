@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "export-xlsx-stream",
   "name": "export-xlsx-stream",
-  "version": "1.0.0",
-  "description": "流式写 Excel（XlsxWriter，大结果集低内存）",
+  "version": "1.0.1",
+  "description": "用 XlsxWriter 按行写入 xlsx；不是主程序 XLSX 导出的安装前置。",
   "kind": "wheel-pack",
   "provides": [
     "doc.xlsx"

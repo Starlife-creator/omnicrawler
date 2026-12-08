@@ -1,44 +1,15 @@
-# 正文抽取
+# HTML 正文提取库（trafilatura）
 
-从整页 HTML 里剥出正文（去导航、广告、侧栏、评论区）。
+提供 trafilatura 正文提取库；安装不会自动改变所有页面的主程序抽取结果。
 
-## 这是什么
+**能力声明：** `extract.article`。**配方平台：** windows, linux（不代表各架构都已原生实跑）。
 
-| 项 | 值 |
-|---|---|
-| 能力名 | `extract.article` |
-| 引擎 | `generic` |
-| 上游依赖 | trafilatura |
-| 构件数 | 19 |
-| 构件总大小 | 约 12.7 MB |
-| 平台 | windows, linux |
-| 包类型 | `wheel-pack` |
+## 用法与边界
 
-这是爬虫最核心的痛点之一：抓到的 HTML 里真正想要的正文可能只占 5%，
-其余是导航、推荐、广告。自己写 `div.content` 选择器对每个站点都要改一次。
+在已取得的本地 HTML 中，trafilatura.extract 可从测试文章保留正文而排除独立的导航文字。这是启发式正文选择，不保证所有站点、评论、短文和侧栏都能被正确分离。内置 HTML 抽取仍按任务中选择的提取器和配置运行。该组件的 generic 入口是库探针；在当前证据基线上没有找到通过该能力名自动把所有页面送给该库的正式宿主流程。只有消费者明确选择、能核对产物时才声明已接入。
 
-这个组件提供 `extract.article`：走 trafilatura 的通用正文识别。
+这是隔离的组件库，不会自动加入插件的 Python 环境。库调用示例不代表 generic 组件探针返回同样的业务产物。
 
-## 判据与边界
+## 项目使用
 
-对**强模板化**的页面（老式企业站、iframe 嵌正文）效果一般。
-不做 PDF 正文抽取（那是 pdf 组件的职责）。
-
-## 安装
-
-```bash
-# 只读预览：拉到哪些 URL、多大、什么哈希（不下载）
-omnicrawler components inspect-recipe --recipe recipe.json
-
-# 真正下载并装配
-omnicrawler components install-recipe --recipe recipe.json --download
-```
-
-不带 `--download` 时**一个字节都不下载**，只做声明校验并打印计划。
-
-## 安全说明
-
-- recipe 是**数据，不是程序**：含 `post_install` 之类可执行钩子会被直接拒绝；
-- 所有路径经规范化，`..` 穿越会被拒；
-- 每个构件必须带 sha256，缺一条就拒绝整份 recipe（不做部分信任）；
-- 装配两阶段：先全部校验，再原子替换 —— 失败不留半成品。
+在项目对应的市场入口安装，以项目根目录的 components 回执为准；不要将别处的同名目录视为这个项目的安装。安装、库加载、业务样例与上层工作流是不同的检查。

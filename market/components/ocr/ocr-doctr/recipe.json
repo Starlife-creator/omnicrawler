@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "ocr-doctr",
   "name": "ocr-doctr",
-  "version": "1.0.2",
-  "description": "docTR：Mindee 深度学习 OCR（PyTorch CPU 版）",
+  "version": "1.0.3",
+  "description": "PyTorch/docTR 运行库；预训练权重需另行准备，不承诺空缓存离线识别。",
   "kind": "wheel-pack",
   "provides": [
     "ocr.doctr"

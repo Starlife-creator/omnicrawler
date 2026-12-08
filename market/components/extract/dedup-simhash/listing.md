@@ -1,44 +1,17 @@
-# SimHash 近似去重
+# MinHash 集合相似度（datasketch）
 
-用 SimHash 指纹 + 海明距离找出近似重复记录（转载、镜像、带水印改写）。
+提供 datasketch 的 MinHash 库；不是 64 位 SimHash 或海明距离。
 
-## 这是什么
+**能力声明：** `dedupe.minhash`。**配方平台：** windows, linux, macos（不代表各架构都已原生实跑）。
 
-| 项 | 值 |
-|---|---|
-| 能力名 | `dedupe.simhash` |
-| 引擎 | `generic` |
-| 上游依赖 | datasketch |
-| 构件数 | 11 |
-| 构件总大小 | 约 224.0 MB |
-| 平台 | windows, linux, macos |
-| 包类型 | `wheel-pack` |
+## 用法与边界
 
-精确哈希抓不到「同一篇稿子被十几家站点转载、只改了标题和版权行」的情况。
+**为什么保留旧 ID：** `dedup-simhash` 是已有的组件标识，不代表此版本提供同名算法。此候选在新主版本仅声明 `dedupe.minhash`，不会满足旧的 `dedupe.simhash` 能力要求。请勿把旧 SimHash 指纹、海明阈值或索引移入 MinHash 流程。
 
-这个组件提供 `dedupe.simhash`：64 位 SimHash，常量空间、线性时间，
-不需要两两比较正文。
+datasketch 的 MinHash 估计 token 集合的 Jaccard 相似度。例如两个用相同种子、相同 num_perm 和相同 UTF-8 字节集合更新的 MinHash，jaccard() 得到 1.0。部分匹配值是估计值；不要把它解释为 64 位海明距离。需要 SimHash 的已有任务应保留宿主该算法或已验证的 text-dedupe 路径。此包的 generic worker 只报告库加载信息，不返回整批记录或指纹。
 
-## 判据与边界
+这是隔离的组件库，不会自动加入插件的 Python 环境。库调用示例不代表 generic 组件探针返回同样的业务产物。
 
-对**大幅改写**（同义替换、段落重排）无效 —— 那需要语义相似度。
-短文本（<120 字符）的指纹不稳定，强行去重会误合并不同通知。
+## 项目使用
 
-## 安装
-
-```bash
-# 只读预览：拉到哪些 URL、多大、什么哈希（不下载）
-omnicrawler components inspect-recipe --recipe recipe.json
-
-# 真正下载并装配
-omnicrawler components install-recipe --recipe recipe.json --download
-```
-
-不带 `--download` 时**一个字节都不下载**，只做声明校验并打印计划。
-
-## 安全说明
-
-- recipe 是**数据，不是程序**：含 `post_install` 之类可执行钩子会被直接拒绝；
-- 所有路径经规范化，`..` 穿越会被拒；
-- 每个构件必须带 sha256，缺一条就拒绝整份 recipe（不做部分信任）；
-- 装配两阶段：先全部校验，再原子替换 —— 失败不留半成品。
+在项目对应的市场入口安装，以项目根目录的 components 回执为准；不要将别处的同名目录视为这个项目的安装。安装、库加载、业务样例与上层工作流是不同的检查。

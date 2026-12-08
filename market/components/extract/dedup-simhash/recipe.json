@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "dedup-simhash",
   "name": "dedup-simhash",
-  "version": "1.0.0",
-  "description": "近重复内容检测",
+  "version": "2.0.0",
+  "description": "提供 datasketch 的 MinHash 库；不是 64 位 SimHash 或海明距离。",
   "kind": "wheel-pack",
   "provides": [
-    "dedupe.simhash"
+    "dedupe.minhash"
   ],
   "platforms": [
     "windows",

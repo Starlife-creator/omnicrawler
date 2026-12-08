@@ -1,42 +1,15 @@
-# 流式导出 Excel
+# 流式写入 Excel（XlsxWriter 库）
 
-用 XlsxWriter 的流式模式写 .xlsx，内存占用与记录数无关。
+用 XlsxWriter 按行写入 xlsx；不是主程序 XLSX 导出的安装前置。
 
-## 这是什么
+**能力声明：** `doc.xlsx`。**配方平台：** windows, linux, macos（不代表各架构都已原生实跑）。
 
-| 项 | 值 |
-|---|---|
-| 能力名 | `doc.xlsx` |
-| 引擎 | `generic` |
-| 上游依赖 | XlsxWriter |
-| 构件数 | 1 |
-| 构件总大小 | 约 187.7 KB |
-| 平台 | windows, linux, macos |
-| 包类型 | `wheel-pack` |
+## 用法与边界
 
-常规的 openpyxl 写法会把整个工作簿放在内存里 —— 十万条记录就能吃掉几个 GB。
-这个组件提供 `doc.xlsx`：XlsxWriter 的 constant_memory 模式边写边落盘。
+调用者可使用 Workbook 的 constant_memory 模式从前到后写行；已经刷新到磁盘的行不能回写。可在末尾追加新的汇总行，不要把“不能回写”理解为不能追加。在宿主当前已验证的常规导出路径中，实际 writer 是 openpyxl，安装本组件不会自动替换引擎。请对真实 xlsx 回读单元格验证，不用 import 成功替代交付。
 
-## 判据与边界
+这是隔离的组件库，不会自动加入插件的 Python 环境。库调用示例不代表 generic 组件探针返回同样的业务产物。
 
-流式模式下**不能回改已写的行**（不能最后再补汇总行）。
-需要汇总时先算完再写，或写两个 sheet。
+## 项目使用
 
-## 安装
-
-```bash
-# 只读预览：拉到哪些 URL、多大、什么哈希（不下载）
-omnicrawler components inspect-recipe --recipe recipe.json
-
-# 真正下载并装配
-omnicrawler components install-recipe --recipe recipe.json --download
-```
-
-不带 `--download` 时**一个字节都不下载**，只做声明校验并打印计划。
-
-## 安全说明
-
-- recipe 是**数据，不是程序**：含 `post_install` 之类可执行钩子会被直接拒绝；
-- 所有路径经规范化，`..` 穿越会被拒；
-- 每个构件必须带 sha256，缺一条就拒绝整份 recipe（不做部分信任）；
-- 装配两阶段：先全部校验，再原子替换 —— 失败不留半成品。
+在项目对应的市场入口安装，以项目根目录的 components 回执为准；不要将别处的同名目录视为这个项目的安装。安装、库加载、业务样例与上层工作流是不同的检查。

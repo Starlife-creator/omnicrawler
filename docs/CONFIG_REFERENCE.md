@@ -1,6 +1,6 @@
 # OmniCrawler 配置参考
 
-> 适用版本：1.3.0 · 配置协议：v5 · 维护状态：现行
+> 适用版本：1.3.1 · 配置协议：v5 · 维护状态：现行
 
 ## 用户设置和任务配置
 
@@ -78,7 +78,7 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 ## crawl
 
 - `strategy`：`bfs`、`dfs`、`priority` 或 `random`。
-- `max_pages/max_depth/concurrency`：任务硬上限。
+- `max_pages/max_depth/concurrency`：任务硬上限。`max_pages` 默认 100，`max_depth` 默认 3。
 - `same_host/allow_domains/allow_patterns/deny_patterns`：范围控制。
 - `dedupe_tracking_params`（默认 `true`）：链接发现时剥掉**纯归因**查询参数
   （`utm_*` / `gclid` / `fbclid` / `msclkid` / `yclid` 等）再按最终 URL 去重。
@@ -96,8 +96,6 @@ outputs: {jsonl: true, csv: true, xlsx: true}
     strategy: priority
     focus_keywords: ["/detail/"]
     priority_pagination: {after: 2, selector: ".pager a.next"}
-    max_pages: 60
-    max_depth: 3
   ```
   `after` 为 1–1000 的整数。种子不计；认领 N 个普通请求后，如有可认领的 Next，给它下一次机会；同域多个等待中的 Next 在轮换槽按先入队先认领。未发现 Next 或该域暂无并发名额时照常认领，不预留空名额。默认识别已有 `a[rel~=next]`；可选 CSS 选择器用来**替代** HTML 标识，须选中实际 `a[href]`，只认已有允许链接。按当前配置生成的 API 游标/Link 头下一页也可参与。不会猜页码、将普通菜单自动当分页、争抢已执行的请求，或补抓被 `follow_xpath` / 范围 / robots 拦截的页面。
   默认 BFS（无关键词/额外分值）按浅层、后按入队顺序；已有关键词计分在 BFS 与 priority 中均先按分数，再按浅层、入队次序，域名并发仍独立约束。并发时这保证的是**认领机会**，不是响应完成顺序或记录产量。可用预算不足以走到下一次轮换时不能保证翻页；恢复/新运行重新计数并沿用既有去重。核对最终交付和 pending 数，不能把预算触顶当作抓全。

@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "markdownify",
   "name": "markdownify",
-  "version": "1.0.0",
-  "description": "HTML 转 Markdown（保留结构）",
+  "version": "1.0.1",
+  "description": "提供 markdownify 依赖；与 convert-markdown 的当前配方使用同一实现。",
   "kind": "wheel-pack",
   "provides": [
     "convert.html-to-markdown"

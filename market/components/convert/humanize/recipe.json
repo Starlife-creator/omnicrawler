@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "humanize",
   "name": "humanize",
-  "version": "1.0.0",
-  "description": "人可读的量：文件大小、时长、相对时间、数字",
+  "version": "1.0.1",
+  "description": "格式化文件大小、间隔和相对日期；自带简体中文本地化。",
   "kind": "wheel-pack",
   "provides": [
     "convert.humanize"
