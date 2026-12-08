@@ -44,6 +44,12 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     template_recommend.add_argument("--json-file", help="页面 JSON 响应样本文件路径")
     template_recommend.add_argument("--limit", type=int, default=5, help="最多返回几条推荐（默认 5）")
 
+    template_install = templates_sub.add_parser("install", help="从已签名市场安装模板到项目 templates_installed")
+    template_install.add_argument("template_id", help="市场模板的完整 ID")
+    template_install.add_argument("--config", "-c", help="项目配置；使用其市场源、信任设置与出口策略")
+    template_install.add_argument("--catalog", default="", help="已配置的市场地址，或本地签名目录；多源时必填")
+    template_install.add_argument("--expect-version", default="", help="可选：版本须与当前签名目录条目相同")
+
     template_render = templates_sub.add_parser("render", help="填充模板变量并生成可运行配置")
     template_render.add_argument("template_id", help="模板 id（见 templates list）")
     template_render.add_argument(

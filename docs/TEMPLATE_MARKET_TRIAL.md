@@ -17,3 +17,14 @@
     omnicrawler templates verify-fixture TEMPLATE_ID --url https://example.invalid/sample --body-file sample/body.txt --expected sample/expected.json
 
 先用同一组固定样本连续验证两次，再修改预期文件的副本验证负例。失败时返回非零退出码，并给出第一处不匹配的字段路径、类型或数量。回执不保存原始字段值。
+
+## 从 CLI 安装市场模板
+
+`templates install` 与 GUI 模板市场使用同一个验签安装服务。运行目录是项目根；若传入 `--config`，则使用该配置解析的项目根、市场信任设置、代理与出口策略。模板落在该项目的 `templates_installed/`，之后从项目根执行 `templates list`、`templates render`。这不是导入普通 YAML 或模板包的命令。
+
+```text
+omnicrawler templates install cms/market/wordpress-rest --config configs/task.yaml
+omnicrawler templates install cms/market/wordpress-rest --catalog /path/to/signed-market --expect-version 1.1.0
+```
+
+默认选择唯一已启用的配置源；多源请明确选择一个已启用的来源。显式本地目录可离线读取，但其签名必须由已配置或随程序附带的公钥验证，不从所给目录自动信任公钥。指定版本不符、校验失败或项目已存在同名模板时拒绝安装。CLI 不会覆盖现有模板，也不会改信任设置；请在模板市场核对后更新。运行成功只证明模板安装并复验，不代表样本或业务交付验收完成。
