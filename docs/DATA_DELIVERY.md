@@ -11,6 +11,23 @@
 
 收件人可将 ZIP 移到其他目录离线验证：核对成员、SHA-256、行数、字段类型，并区分缺失与 JSON null。运行已失败、取消，或可见信息表明范围未跑完时标为 partial；其余标为 not_asserted，并未声称覆盖全部来源。验证通过只表示文件与清单一致，不是发行者认证，也不能防止整份 ZIP 与清单一并被替换。当前版本每包仅一个表，最多 256 MiB；单行最多 4 MiB。
 
+## 同时交付原始标价和数额
+
+做金额比较时可以把同一输入取两次，而不必在计算方便和原貌之间二选一：
+
+```yaml
+extract:
+  mode: html
+  fields:
+    price_raw: {selector: .price, type: text}
+    amount: {selector: .price}
+quality:
+  normalize:
+    types: {amount: money}
+```
+
+输入 `£51.77` 时，原始标价字段保留 `£51.77`，数额字段为 `51.77`。宿主不把 `$` 推定为 USD，也不做汇率换算。原始标价是抽取的显示文本（不是原始 HTML 字节）。`type: string` 与 `type: text` 都能阻止类型推断覆盖文本；如果显式在 `quality.normalize.types` 将同一字段配置为 `money`，则以这条清洗配置为准。没有声明文本契约的旧字段仍按原规则推断。内置的电商价格追踪模板已同时提供 `price` 和 `price_raw`；不因此给其他任务的 CSV 添加列。
+
 ## 命名视图
 
 在 JSON 文件中保存字段顺序及可选质量状态，例如：

@@ -4,7 +4,7 @@ template:
   id: recipes/ecommerce-price-tracker
   name: 电商价格追踪
   category: recipes
-  version: 1.1.0
+  version: 1.2.0
   description: 每日抓取商品列表与详情，只追踪价格字段的变动并保留同址历史版本
   tags: [recipe, ecommerce, price, browser, change-tracking]
   capabilities: [browser, render, change-tracking, versioning, scheduling]
@@ -14,11 +14,11 @@ template:
   workflow:
     - 填写商品列表页地址
     - 按实际 DOM 调整 .product-name / .price 等选择器
-    - 首次运行后核对 price 列是否被识别为数值
+    - 首次运行时对照 price 数额和 price_raw 原始标价；没有独立币种字段时不猜币种
   placeholders:
     seed_url: {label: 商品列表页网址, required: true}
   verified_at: '2026-11-30'
-  limitations: 只验证自造样本；选择器需按目标站点调整。会触发风控的站点应进一步降并发/加延时，本模板不保证不被封。价格不自动做货币换算。
+  limitations: 只验证自造样本；选择器需按目标站点调整。会触发风控的站点应进一步降并发/加延时，本模板不保证不被封。price_raw 保留页面标价（含原符号），price 供数额比较，不做汇率换算。不同写法也可能触发原始标价的变化提示。
 
 project: {name: price_tracker, workspace: work/price_tracker}
 source: {kind: browser, seeds: ['{{seed_url}}']}
@@ -47,13 +47,15 @@ extract:
     name: {selector: .product-name}
     price: {selector: .price, attribute: text}
     old_price: {selector: .old-price, attribute: text}
+    price_raw: {selector: .price, attribute: text, type: text}
+    old_price_raw: {selector: .old-price, attribute: text, type: text}
     currency: {selector: .price-currency}
     link: {selector: a.product-link, attribute: href}
 updates:
   enabled: true
   detect_same_url_changes: true
   keep_versions: true
-  fields_to_track: [price]
+  fields_to_track: [price, price_raw]
 outputs: {jsonl: true, csv: true, xlsx: true}
 schedule:
   enabled: true
