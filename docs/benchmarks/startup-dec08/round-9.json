@@ -1,0 +1,161 @@
+{
+  "profile": "local HTML to JSONL (no plugins); separate strict registry with one signed zero-dependency fixture; no network input",
+  "comparison": "alternating matched fresh processes (interpreter and code cold, OS cache not controlled); alternating warm blocks of up to 3 per interpreter (each with 1 discarded warm-up); fresh workspaces",
+  "metric": "wall milliseconds through successful command exit, outputs read and asserted for every trial",
+  "non_claims": [
+    "first-record latency",
+    "frozen startup",
+    "browser throughput",
+    "external product ranking"
+  ],
+  "python": "3.13.5",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "repetitions": 9,
+  "registry_warm_batch_size": 200,
+  "source_sha256": {
+    "baseline": {
+      "src/omnicrawler/pipeline/__init__.py": "d53acfc61377501cf16abb171d65a41616810449c556e24b350a2aad72986594",
+      "src/omnicrawler/pipeline/exporters.py": "9f0cb26cf7e98673b1c363b145e0545bfa16c8b6c24308d4bc8f48e42fa6c63f",
+      "src/omnicrawler/plugins/plugin_dep_roots.py": "f62777eaac3ba4da37f723fd59a8f51b965f6da64fd04f5bfad5a0e98a5ec92f"
+    },
+    "candidate": {
+      "src/omnicrawler/pipeline/__init__.py": "e6063a92c37ee22e5a097a111f6ed18de7d2c77a20660f13479ba66d72117c60",
+      "src/omnicrawler/pipeline/exporters.py": "415dc0008be7a304abb0733609883c98fff2fef4a5ecb6172f406d19c7a97676",
+      "src/omnicrawler/plugins/plugin_dep_roots.py": "d3d5786bb9659db7e920c629d6e2f0f14d30a36d80fd93061eec4fa1efb80e87"
+    }
+  },
+  "input_sha256": "363969e7d898945b40d06b9025dfa87f5952371a86d4bd19bb88b82d9dd1d0b6",
+  "config_sha256": "48c7ca8500b1b547135b39a9706d0876db45385b9163f6fc343c5dbf98391617",
+  "raw_ms": {
+    "baseline": {
+      "registry_fresh": [
+        331.051,
+        241.979,
+        341.362,
+        339.016,
+        339.346,
+        350.369,
+        434.744,
+        313.042,
+        437.509
+      ],
+      "cli_run_fresh": [
+        675.605,
+        534.606,
+        554.025,
+        829.411,
+        1001.147,
+        612.43,
+        648.572,
+        854.527,
+        870.214
+      ],
+      "registry_warm": [
+        0.013,
+        0.013,
+        0.01,
+        0.019,
+        0.026,
+        0.018,
+        0.014,
+        0.011,
+        0.011
+      ],
+      "cli_run_warm": [
+        42.699,
+        35.557,
+        38.913,
+        81.344,
+        82.986,
+        106.64,
+        45.135,
+        40.853,
+        38.664
+      ],
+      "signed_registry_warm": [
+        2.677,
+        2.669,
+        2.566,
+        4.218,
+        7.546,
+        4.686,
+        12.498,
+        2.193,
+        2.056
+      ]
+    },
+    "candidate": {
+      "registry_fresh": [
+        229.52,
+        228.19,
+        280.216,
+        223.913,
+        295.996,
+        341.281,
+        417.752,
+        356.66,
+        270.057
+      ],
+      "cli_run_fresh": [
+        516.185,
+        524.568,
+        478.978,
+        429.728,
+        420.993,
+        445.441,
+        566.071,
+        732.648,
+        455.932
+      ],
+      "registry_warm": [
+        0.021,
+        0.022,
+        0.02,
+        0.024,
+        0.021,
+        0.027,
+        0.026,
+        0.02,
+        0.022
+      ],
+      "cli_run_warm": [
+        57.946,
+        56.118,
+        59.465,
+        66.414,
+        68.215,
+        152.275,
+        60.35,
+        57.5,
+        60.933
+      ],
+      "signed_registry_warm": [
+        3.762,
+        3.115,
+        3.025,
+        5.025,
+        3.151,
+        3.105,
+        3.937,
+        3.181,
+        3.698
+      ]
+    }
+  },
+  "median_ms": {
+    "baseline": {
+      "registry_fresh": 339.346,
+      "cli_run_fresh": 675.605,
+      "registry_warm": 0.013,
+      "cli_run_warm": 42.699,
+      "signed_registry_warm": 2.677
+    },
+    "candidate": {
+      "registry_fresh": 280.216,
+      "cli_run_fresh": 478.978,
+      "registry_warm": 0.022,
+      "cli_run_warm": 60.35,
+      "signed_registry_warm": 3.181
+    }
+  }
+}
