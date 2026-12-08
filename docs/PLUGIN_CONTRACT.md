@@ -185,6 +185,12 @@ v2 背景表面是语义化底层槽位：插件可以选择 `application/worksp
   走**同一套**裁决：`crawl.same_host` / 域名白名单 / `allow_patterns` / `crawl.max_depth`
   全部生效；重复项按 `duplicate` 计数，越界项按 `scope_rejected` 计入 discover 摘要。
   返回非 `CrawlRequest` 项会被当作**契约违反**判错，不会被静默忽略。
+- 对明确选择的 extractor/parser，零记录、零派生请求且无产物，不能证明先前记录已删除。旧插件返回空数组时，运行摘要以
+  `extraction_no_match.unspecified_empty` 计页。内置列表的显式空列表契约不受影响。
+  extractor 输入可带 `extraction_diagnostic_version: 1`；插件可在空结果同时返回
+  `{"extraction_diagnostic":{"reason":"below_density_threshold","candidate_blocks":2,"accepted_blocks":0}}`。
+  reason 仅允许 `empty_response / no_candidate_blocks / all_candidates_noise / below_density_threshold / unspecified_empty`；
+  两个计数可选，不接收任意文字、HTML、地址或候选块详情。输入非法应报错。诊断记到 extract 步骤和运行摘要，而不是写入业务记录。
 - `exporter.export` 接收 `{"run_id": "...", "options": {...}}` 并返回 JSON 对象。需要读取记录
   时声明并审批 `records:read`，优先通过 `omnicrawler_sdk.call("records.page", ...)` 分页获取；宿主不会
   把 StateStore 或工作区路径直接传入插件进程。

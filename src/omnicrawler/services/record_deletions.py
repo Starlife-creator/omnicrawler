@@ -35,6 +35,8 @@ def finalize_removed(
         previous = state.conn.execute(
             "SELECT r.run_id FROM runs r JOIN run_identities i ON i.run_id=r.run_id "
             "WHERE i.task_key=? AND r.rowid<(SELECT rowid FROM runs WHERE run_id=?) "
+            "AND NOT EXISTS (SELECT 1 FROM stage_checkpoints m WHERE m.run_id=r.run_id "
+            "AND m.stage='record_observation' AND m.status='unverified') "
             "AND (r.status IN ('succeeded','completed') OR EXISTS ("
             "SELECT 1 FROM stage_checkpoints c WHERE c.run_id=r.run_id "
             "AND c.stage='record_removal' AND c.idempotency_key='finalize' AND c.status='succeeded' "

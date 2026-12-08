@@ -95,7 +95,7 @@ class RecordsMixin:
             ).fetchone()
             task_key, _scope = self._observation_context(run_id)
             row = self.conn.execute(
-                "SELECT c.run_id, c.payload_json FROM stage_checkpoints c "
+                "SELECT c.run_id, c.status, c.payload_json FROM stage_checkpoints c "
                 "JOIN runs u ON u.run_id=c.run_id LEFT JOIN run_identities i ON i.run_id=c.run_id "
                 "JOIN stage_checkpoints s ON s.run_id=c.run_id AND s.stage='setup' AND s.idempotency_key='setup' "
                 "WHERE c.stage='record_observation' AND c.idempotency_key=? AND c.run_id<>? "
@@ -104,7 +104,7 @@ class RecordsMixin:
                 "ORDER BY c.updated_at DESC, c.rowid DESC LIMIT 1",
                 (result.request.fingerprint, run_id, task_key, scope),
             ).fetchone()
-        if row is None:
+        if row is None or row["status"] != "succeeded":
             return False
         previous_setup = (self.checkpoint(row["run_id"], "setup", "setup") or {}).get("payload", {})
         payload = json.loads(row["payload_json"])

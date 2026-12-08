@@ -12,6 +12,7 @@ import heapq
 import json
 from typing import TYPE_CHECKING, Any
 
+from ..core.extraction_diagnostic import NO_MATCH_REASONS
 from ..core.models import CrawlRequest
 from ..core.utils import json_text, utcnow
 
@@ -248,4 +249,13 @@ class QualityMixin:
         }
         if run_id:
             result["quality"] = self.quality_stats(run_id)
+            counts = self.rows(
+                "SELECT json_extract(payload_json, '$.reason') AS reason, COUNT(*) AS n "
+                "FROM stage_checkpoints WHERE run_id=? AND stage='record_observation' AND status='unverified' "
+                "GROUP BY reason", (run_id,),
+            )
+            if counts:
+                result["extraction_no_match"] = {
+                    str(row["reason"]): row["n"] for row in counts if row["reason"] in NO_MATCH_REASONS
+                }
         return result

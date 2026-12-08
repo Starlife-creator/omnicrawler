@@ -149,3 +149,5 @@ class ProcessResult:
     artifact_path: str | None = None
     # Only an explicit response-shape contract can affirm a legitimate empty collection.
     confirmed_empty: bool = False
+    # Optional, bounded machine-readable explanation, never an extra user record.
+    extraction_diagnostic: dict[str, str | int] | None = None
