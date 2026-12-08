@@ -87,3 +87,48 @@ def test_application_export_205_uses_strict_candidate_and_preserves_last_good_de
         ApplicationService(task).export(run_id)
     assert duplicates not in str(exc.value)
     assert [p.read_bytes() for p in files] == previous
+
+
+def test_application_local_json_alias_then_mask_uses_two_signed_transformers(tmp_path):
+    root = os.environ.get("OMNI_TEST_MARKET_ROOT")
+    if not root:
+        pytest.skip("Set OMNI_TEST_MARKET_ROOT to run the signed source-candidate cross-repository gate")
+    private, public = signing.generate_keypair()
+    trust = tmp_path / "fixture-key.pub.pem"
+    trust.write_bytes(public)
+    ids = {"field-alias": "1.1.1", "mask-sensitive": "1.2.1"}
+    for name, version in ids.items():
+        plugin = tmp_path / "plugins_installed" / name / "plugin.py"
+        plugin.parent.mkdir(parents=True)
+        plugin.write_bytes((Path(root) / "candidates" / "plugins" / name / version / "plugin.py").read_bytes())
+        signing.sign_file(plugin, private)
+    address = "fixture.person@example.invalid"
+    rows = [{"id": "one", "name": "keep", "label": "other", "email": address},
+            {"id": "two", "name": "same", "label": "same", "email": address},
+            {"id": "three", "label": "fresh", "email": address}]
+    (tmp_path / "source.json").write_text(json.dumps(rows), encoding="utf-8")
+    config = {
+        "project": {"name": "strict-transformers", "workspace": "work"},
+        "source": {"kind": "file", "local_files": ["source.json"]},
+        "extract": {"mode": "json", "item_path": "$[*]",
+                    "fields": {field: {"path": field} for field in ("id", "name", "label", "email")}},
+        "plugins": {"signature_policy": "strict", "paths": ["plugins_installed"],
+                    "trust_public_key": str(trust), "enabled_market_plugins": list(ids)},
+        "transformers": [{"name": "field-alias", "options": {"aliases": {"name": ["label"]}, "drop_source": True}},
+                         {"name": "mask-sensitive", "options": {"engine": "standalone", "keep": 0}}],
+        "outputs": {"jsonl": True, "csv": True, "xlsx": False},
+        "egress": {"enabled": False},
+    }
+    task = tmp_path / "task.json"
+    task.write_text(json.dumps(config), encoding="utf-8")
+    app = ApplicationService(task)
+    outcome = app.run()
+    assert (outcome["status"], outcome["records"]) == ("succeeded", 3)
+    output = tmp_path / "work" / "output"
+    records = [json.loads(line) for line in (output / "records.jsonl").read_text(encoding="utf-8").splitlines()]
+    lookup = {row["data"]["id"]: row for row in records}
+    assert {key: row["data"]["name"] for key, row in lookup.items()} == {"one": "keep", "two": "same", "three": "fresh"}
+    assert all("label" not in row["data"] and row["data"]["email"] == "*" * len(address) for row in records)
+    assert lookup["one"]["evidence"]["_field_alias_conflicts"][0]["values"] == {"name": "keep", "label": "other"}
+    assert "_field_alias_conflicts" not in lookup["two"]["evidence"]
+    assert address not in json.dumps(records) and address not in (output / "records.csv").read_text(encoding="utf-8-sig")
