@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from ..state.record_alias_evidence import ALIAS_EVIDENCE_SQL
 from .plugin_broker_contracts import E_CONTRACT, E_INTERNAL, E_QUOTA, E_RESOURCE, CapabilityError
 
 if TYPE_CHECKING:
@@ -49,9 +50,19 @@ class BrokerRecordsMixin:
         data, evidence = policy.record(payload["data"], evidence, counts)
         return {"data": data, "evidence": evidence, "counts": dict(counts), "enabled": policy.enabled}
 
+    def _alias_projection_column(self) -> str:
+        if self._delivery_view is None or not self._delivery_view.enabled:
+            return ""
+        return ", " + ALIAS_EVIDENCE_SQL + " AS alias_evidence"
+
     def _record_projection(self, row: Any, data: Any) -> dict[str, Any]:
         source_url = row["source_url"]
         if self._delivery_view is not None:
+            # Conflicting alternative fields may be selected without their
+            # canonical field. Read only the provenance needed to apply policy;
+            # never expose evidence itself to the plugin.
+            evidence = row.get("alias_evidence")
+            data = self._delivery_view.prepare_aliases_for_projection(data, json.loads(evidence) if evidence else None)
             data = self._delivery_view.sanitize(data)
             source_url = self._delivery_view.sanitize(source_url)
         return {"record_id": row["record_id"], "source_url": source_url, "data": data}
@@ -63,7 +74,7 @@ class BrokerRecordsMixin:
         # 固定 SQL 模板：不向子进程暴露 rows() 任意 SQL（state_store.py:868
         # 仅宿主内部使用）。source_url 过滤可选。
         sql = (
-            "SELECT record_id, source_url, data_json FROM records WHERE run_id=?"
+            "SELECT record_id, source_url, data_json" + self._alias_projection_column() + " FROM records WHERE run_id=?"
         )
         params: tuple[Any, ...] = (self._run_id,)
         if payload.get("source_url"):
@@ -103,8 +114,8 @@ class BrokerRecordsMixin:
             source_url = str(payload.get("source_url", "")).strip()
             last_rowid = 0
         sql = (
-            "SELECT rowid, record_id, source_url, data_json FROM records "
-            "WHERE run_id=? AND rowid>?"
+            "SELECT rowid, record_id, source_url, data_json" + self._alias_projection_column() +
+            " FROM records WHERE run_id=? AND rowid>?"
         )
         params: tuple[Any, ...] = (self._run_id, last_rowid)
         if source_url:

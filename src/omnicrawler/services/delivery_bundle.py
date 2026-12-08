@@ -19,6 +19,7 @@ from zipfile import ZIP_STORED, ZipFile
 from ..core.run_state import TERMINAL_RUN_STATES
 from ..core.utils import json_text
 from ..quality.delivery_privacy import DeliveryPrivacy
+from ..state.record_alias_evidence import ALIAS_EVIDENCE_SQL
 from .delivery_views import (
     _MISSING,
     DeliveryView,
@@ -124,9 +125,10 @@ def _projected_rows(
         raise ValueError("交付字段名称包含敏感信息")
     row_budget = min(_MAX_SOURCE_ROW_BYTES, _MAX_PREVIEW_SCAN_BYTES) if preview else _MAX_SOURCE_ROW_BYTES
     cursor = conn.execute(
-        """
+        f"""
         WITH source AS (
-            SELECT data_json, CASE WHEN ? THEN evidence_json END AS evidence, created_at, record_id
+            SELECT data_json, CASE WHEN ? THEN evidence_json WHEN ? THEN {ALIAS_EVIDENCE_SQL} END AS evidence,
+                   created_at, record_id
             FROM records WHERE run_id=?
         ), sized AS (
             SELECT *, length(CAST(data_json AS BLOB)) + coalesce(length(CAST(evidence AS BLOB)), 0) AS bytes
@@ -136,7 +138,7 @@ def _projected_rows(
         SELECT CASE WHEN bytes <= ? THEN data_json END, CASE WHEN bytes <= ? THEN evidence END, bytes
         FROM sized ORDER BY created_at, record_id LIMIT ?
         """,
-        (bool(quality), run_id, row_budget, row_budget, _MAX_PREVIEW_SCAN_ROWS + 1 if preview else -1),
+        (bool(quality), privacy.enabled, run_id, row_budget, row_budget, _MAX_PREVIEW_SCAN_ROWS + 1 if preview else -1),
     )
     statuses = set(quality)
     used = 0
@@ -151,7 +153,8 @@ def _projected_rows(
                 raise ValueError("原始交付记录或质量证据超过读取限额")
             if statuses and classify_record_quality(evidence) not in statuses:
                 continue
-            selected = privacy.sanitize(project_fields(_row(data), selection), counts=redactions)
+            source = privacy.prepare_aliases_for_projection(_row(data), _row(evidence) if evidence and privacy.enabled else None)
+            selected = privacy.sanitize(project_fields(source, selection), counts=redactions)
             line = (json.dumps(selected, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
             if len(line) > _MAX_ROW:
                 if preview:

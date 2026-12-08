@@ -129,6 +129,14 @@ class DeliveryPrivacy:
         clean_evidence = self._transform(evidence, (), counts, originals, is_evidence=True)
         return clean_data, clean_evidence
 
+    def prepare_aliases_for_projection(self, data: Any, evidence: Any) -> Any:
+        """Constrain retained aliases *before* selecting fields for external delivery."""
+        if not self.enabled or not evidence:
+            return data
+        # Only the selected record fields reach the delivery and its counters;
+        # provenance is an internal constraint, never an extra exported field.
+        return self._protect_conflict_values(data, evidence, Counter(), {})
+
     def _protect_conflict_values(
         self, data: Any, evidence: Any, counts: Counter[str], originals: dict[str, str],
     ) -> Any:
