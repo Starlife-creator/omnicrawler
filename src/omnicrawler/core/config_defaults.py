@@ -360,7 +360,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "outputs": {
         "jsonl": True, "csv": True, "xlsx": True, "parquet": False, "duckdb": False,
-        "exporter": "default", "plugin_exporters": [], "ai_act_summary": False, "privacy": None,
+        "exporter": "default", "plugin_exporters": [], "optional_plugin_exporters": [],
+        "ai_act_summary": False, "privacy": None,
     },
     "storage": {
         "records_fts_enabled": False,

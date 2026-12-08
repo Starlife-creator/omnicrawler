@@ -241,6 +241,16 @@ class RunsMixin:
             if cursor.rowcount > 0:
                 return True
             if force:
+                # A failed refresh must not destroy the last successful receipt. Keep one bounded
+                # history slot (not a claim that its artifact is still current/on disk).
+                self.conn.execute(
+                    "INSERT INTO stage_checkpoints(run_id,stage,idempotency_key,status,payload_json,updated_at) "
+                    "SELECT run_id,'previous_export_success',idempotency_key,status,result_json,updated_at "
+                    "FROM export_commits WHERE idempotency_key=? AND run_id=? AND exporter=? AND status='succeeded' "
+                    "ON CONFLICT(run_id,stage,idempotency_key) DO UPDATE SET "
+                    "payload_json=excluded.payload_json,updated_at=excluded.updated_at",
+                    (idempotency_key, run_id, exporter),
+                )
                 # S2.5.2：reprocess 强制刷新——已成功的提交也降回 running 重新导出
                 cursor = self.conn.execute(
                     "UPDATE export_commits SET status='running', updated_at=? "
@@ -335,13 +345,18 @@ class RunsMixin:
             ).fetchone()
         if row is None:
             return None
-        return {
+        result = {
             "run_id": row["run_id"],
             "exporter": row["exporter"],
             "status": row["status"],
             "result": json.loads(row["result_json"]),
             "updated_at": row["updated_at"],
         }
+        if row["status"] == "failed":
+            good = self.checkpoint(row["run_id"], "previous_export_success", idempotency_key)
+            if good is not None:
+                result["previous_success"] = good["payload"]
+        return result
 
     def latest_run(self) -> dict[str, Any] | None:
         with self._lock:

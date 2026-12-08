@@ -257,6 +257,7 @@ outputs:
   duckdb: false
   exporter: default
   plugin_exporters: [warehouse]
+  optional_plugin_exporters: []
   exporter_options:
     warehouse: {table: records}
   ai_act_summary: false
@@ -266,7 +267,15 @@ outputs:
 `outputs.privacy: {}` 使用应用 Profile 中的交付脱敏策略。`null` 保留既有任务的自动导出行为。
 任务可以覆盖启用状态、识别类型、处理方式和字段路径规则。参见 [交付脱敏](DATA_DELIVERY.md#交付脱敏)。
 
-主 exporter 失败会使任务失败；额外 exporter 是否失败开放由 `plugins.fail_open` 决定。
+主导出器始终必需。附加项默认也必需；例如给 `outputs.plugin_exporters: [feed-builder]`
+配置 `outputs.optional_plugin_exporters: [feed-builder]` 后，Feed 内容校验失败不会中断其余交付。
+此时显示「部分成功」，`export.delivery_outcome.exporters` 分项列出结果，`run --strict` 不返回成功。
+旧的 `plugins.fail_open: true` 仍允许附加导出器失败后继续，但不会把漏交的项标成全部成功。
+配置错误、主导出失败和交付前的质量门禁依旧会阻断操作。
+
+修正该项配置后，使用 `omnicrawler export -c task.yaml --run-id RUN --retry-exporter feed-builder`；
+只读取指定运行现存的记录，保留已成功的文件，不重复采集或重跑全部导出器。补导不改写历史采集终态，
+补导回执只代表本次尝试。同名工件不会被覆盖；若同名已有旧件，要保留它并在配置中选新文件名。
 
 `ai_act_summary` 额外产出 `output/ai_act_training_summary.json`——EU AI Act
 Art. 53(1)(d) 要求的「训练内容公开摘要」，按委员会 2025-07-24 发布的模板三节结构
