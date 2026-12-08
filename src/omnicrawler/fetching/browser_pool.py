@@ -21,6 +21,7 @@ from typing import Any
 from ..core.config import AppConfig
 from ..core.errors import EgressBudgetExceededError, ResponseTooLargeError
 from ..core.models import CrawlRequest, FetchResult
+from ..core.proxy_config import parse_proxy_endpoint
 from ..core.safe_data import safe_json_loads
 from ..core.utils import canonicalize_url, human_bytes
 from ..security.egress import EgressBroker
@@ -355,8 +356,9 @@ class PlaywrightPool:
         # 需要时在 http 段显式开启 allow_private_network: true（三引擎通用开关）。
         proxy = str(request.meta.get("proxy") or self.config.section("http").get("proxy", ""))
         if proxy:
-            self.target_policy.require(proxy)
-            options["proxy"] = {"server": proxy}
+            endpoint = parse_proxy_endpoint(proxy)
+            self.target_policy.require(endpoint.server)
+            options["proxy"] = endpoint.browser_options()
         context = browser.new_context(**options)
         # -- 呈现层修正（2026-12-05 收敛）：只让无头浏览器呈现为正常有头浏览器 --
         # 注入 vendored stealth.min.js（puppeteer-extra extract-stealth-evasions，MIT）

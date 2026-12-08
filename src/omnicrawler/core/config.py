@@ -715,6 +715,13 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             except re.error as exc:
                 errors.append(f"crawl.{pattern_key} 正则非法 {str(pattern)!r}: {exc}")
     http = config.section("http")
+    if http.get("proxy") not in ("", None):
+        from .proxy_config import parse_proxy_endpoint
+
+        try:
+            parse_proxy_endpoint(http["proxy"])
+        except ValueError as exc:
+            errors.append(str(exc))
     try:
         if float(http.get("delay_seconds", 1)) < 0:
             errors.append("http.delay_seconds不能为负数")

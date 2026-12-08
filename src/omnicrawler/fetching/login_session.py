@@ -59,6 +59,7 @@ from urllib.parse import urlsplit
 
 from ..core.config import AppConfig
 from ..core.errors import OmniCrawlError
+from ..core.proxy_config import parse_proxy_endpoint
 from ..security.policy import NetworkTargetPolicy
 from ..security.redaction import redact_log_text
 from . import session_crypto, session_state
@@ -228,7 +229,7 @@ class PlaywrightLoginLauncher:
                 # U5（§11.8）：与爬取加载同一入口 —— 信封解密 / 旧明文一次性迁移。
                 options["storage_state"] = session_crypto.load_storage_state(storage_state_path)
             if proxy:
-                options["proxy"] = {"server": proxy}
+                options["proxy"] = parse_proxy_endpoint(proxy).browser_options()
             context = browser.new_context(**options)
             page = context.new_page()
             timeout_ms = int(float(self._config.section("http").get("timeout_seconds", 25)) * 1000)
@@ -526,7 +527,7 @@ class LoginSessionManager:
         self._policy.require(candidate)
         if proxy:
             # ★ 登录窗口与任务代理**同源**（§11.6 风险表第 2 行）：同一把策略尺子。
-            self._policy.require(proxy)
+            self._policy.require(parse_proxy_endpoint(proxy).server)
         return candidate
 
 

@@ -46,7 +46,7 @@ def test_new_context_uses_config_proxy(tmp_path: Path) -> None:
 
     request = CrawlRequest("https://example.org/")
     pool._new_context(_Browser(), pool._context_key(request), request)
-    assert calls["proxy"] == {"server": "http://user:pass@proxy.example:8080"}
+    assert calls["proxy"] == {"server": "http://proxy.example:8080", "username": "user", "password": "pass"}
 
 
 def test_new_context_preserves_declared_viewport(tmp_path: Path) -> None:
