@@ -168,3 +168,37 @@ def test_automatic_delivery_refuses_field_rules_without_exposing_prose(tmp_path,
     rejected = retry_auto_delivery(cfg, result["run_id"], tmp_path / "weaker.md")
     assert rejected["status"] == "failed" and "已改变" in rejected["error"]
     assert not (tmp_path / "weaker.md").exists()
+
+
+def test_optional_export_failure_preserves_automatic_markdown_and_both_receipts(tmp_path, monkeypatch):
+    from omnicrawler.commands import run_task
+    from omnicrawler.pipeline import core
+
+    monkeypatch.setattr("omnicrawler.quality.delivery_privacy.profile_path", lambda: tmp_path / "profile.json")
+    path = _task(tmp_path, True)
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["outputs"].update(plugin_exporters=["feed-fixture"], optional_plugin_exporters=["feed-fixture"])
+    path.write_text(json.dumps(config), encoding="utf-8")
+    original_registry = core.build_registry
+
+    def build_registry(*args, **kwargs):
+        registry = original_registry(*args, **kwargs)
+
+        def exporter(*_args, **_kwargs):
+            raise ValueError("fixture has no Feed channel title")
+
+        registry.register_exporter("feed-fixture", exporter)
+        return registry
+
+    monkeypatch.setattr(core, "build_registry", build_registry)
+    result = run_task.execute(str(path), "run", strict=True)
+    rid = result["run_id"]
+    assert result["status"] == "partial_success"
+    assert result["export"]["delivery_outcome"]["exporters"]["feed-fixture"]["status"] == "failed"
+    assert result["page_markdown"]["status"] == "succeeded"
+    assert result["page_markdown"]["run"]["id"] == rid
+    assert Path(result["page_markdown"]["output"]).is_file()
+    state, _, saved = _db(tmp_path, rid)
+    assert state == "partial_success"
+    assert saved["page_markdown"] == result["page_markdown"]
+    assert saved["export"]["delivery_outcome"] == result["export"]["delivery_outcome"]
