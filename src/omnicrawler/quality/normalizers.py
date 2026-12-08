@@ -503,6 +503,13 @@ def normalize_records(
             if isinstance(getattr(record, "data", None), dict)
         ]
         explicit = policy.types.get(field_name)
+        field_rule = (fields or {}).get(field_name)
+        # An explicitly declared text observation (e.g. a displayed price) must
+        # not silently lose its currency to inference. An explicit cleaning
+        # policy still wins. Merely extracting HTML text is not a type contract.
+        if (explicit not in _TYPE_KINDS and isinstance(field_rule, dict)
+                and str(field_rule.get("type", "")).strip().casefold() in {"text", "string"}):
+            explicit = "text"
         if explicit in _TYPE_KINDS:
             profile = ColumnProfile(
                 name=field_name, kind=explicit, confidence=1.0, uniform=True,
