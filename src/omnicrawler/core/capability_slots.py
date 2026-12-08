@@ -648,8 +648,10 @@ def build_builtin_slot_registry() -> CapabilitySlotRegistry:
             source="builtin",
             display_name="本机自有浏览器 (可执行路径)",
             priority=75,
-            availability_check=_spec_available("playwright"),
-            description="连接用户本机已安装的 Edge / Chrome / Firefox 可执行文件",
+            # A context-free registry has no path to a local executable. The
+            # GUI registers individual imports; an SDK alone is not a browser.
+            availability_check=lambda: False,
+            description="需要显式指定本机浏览器的可执行文件",
             metadata={"engine_family": "custom", "bundled": False},
         )
     )

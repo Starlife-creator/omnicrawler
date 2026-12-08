@@ -130,43 +130,53 @@ def resolve_browser_runtime(
         if bslot is not None and getattr(bslot, "preferred_id", None):
             active_preferred = str(bslot.preferred_id)
 
-    # ★ 2026-11-29：``browser.kernel_family`` 此前**零读取点**。
-    #
-    # 它在 ``config_defaults`` 里被注释成「用户选的『当前内核』持久化在这里」，
-    # 而 GUI 的「浏览器内核」页把选择写进 **QSettings**（``browser/kernel_family``）
-    # 并 ``emit kernel_selected`` —— 但那个信号**没有任何最终消费者**，
-    # 而本函数（真正决定 launch 哪个引擎的地方）只看 ``provider_id`` / ``engine``。
-    #
-    # 结果：用户在界面上「换了内核」，没有任何一次抓取会用它。
-    #
-    # 这里把 ``kernel_family`` 接进**优先级链**（显式 preferred_id 最高，
-    # 其次配置的 kernel_family，最后 engine）。空串 = auto，行为与修前一致。
-    _kernel_family = str(browser_sec.get("kernel_family") or "").strip().lower()
-    target_id = (
-        active_preferred
-        or _kernel_family
-        or str(browser_sec.get("provider_id") or browser_sec.get("engine") or "playwright")
-    ).strip().lower()
-
-    if "firefox" in target_id or "gecko" in target_id:
-        engine_family = "firefox"
-        driver_kind = "selenium" if "selenium" in target_id else "playwright"
-    elif "webkit" in target_id or "safari" in target_id:
-        engine_family = "webkit"
-        driver_kind = "playwright"
-    elif "selenium" in target_id:
-        engine_family = "chromium"
-        driver_kind = "selenium"
+    configured = str(browser_sec.get("provider_id") or "").strip().lower()
+    family = str(browser_sec.get("kernel_family") or "").strip().lower()
+    engine = str(browser_sec.get("engine") or "playwright").strip().lower()
+    target = str(active_preferred or configured or "").strip().lower()
+    # A provider selects *both* its driver and family. Legacy configurations
+    # specified these separately and must not lose their explicit driver.
+    providers = {
+        "browser-chromium": ("playwright", "chromium"),
+        "browser-firefox": ("playwright", "firefox"),
+        "browser-webkit": ("playwright", "webkit"),
+        "playwright": ("playwright", "chromium"),
+        "playwright-chromium": ("playwright", "chromium"),
+        "playwright-firefox": ("playwright", "firefox"),
+        "playwright-webkit": ("playwright", "webkit"),
+        "selenium": ("selenium", "chromium"),
+        "selenium-firefox": ("selenium", "firefox"),
+    }
+    families = {"chromium": "chromium", "firefox": "firefox", "gecko": "firefox",
+                "webkit": "webkit", "safari": "webkit"}
+    if target in providers:
+        driver_kind, engine_family = providers[target]
+    elif target == "system-browser":
+        driver_kind, engine_family = "playwright", families.get(family or "chromium", "")
+    elif target in families or not target:
+        driver_kind = engine
+        engine_family = families.get(target or family or "chromium", "")
     else:
-        engine_family = "chromium"
-        driver_kind = "playwright"
-
+        raise ValueError(f"未知浏览器 provider_id: {target}")
+    if driver_kind not in {"playwright", "selenium"} or not engine_family:
+        raise ValueError("浏览器 driver 或 kernel_family 无效")
+    if driver_kind == "selenium" and engine_family == "webkit":
+        raise ValueError("Selenium 不支持 WebKit，请选择 Playwright WebKit")
     raw_exec = str(browser_sec.get("executable_path") or "").strip()
-    executable_path = raw_exec if raw_exec else None
+    # A runtime override may not inherit another driver's or family's binary.
+    configured_pair = providers.get(
+        configured, ("playwright" if configured == "system-browser" else engine, families.get(family or "chromium", ""))
+    )
+    explicit_override = bool(active_preferred) and (
+        (driver_kind, engine_family) != configured_pair or (configured == "system-browser" and target != configured)
+    )
+    executable_path = raw_exec if raw_exec and not explicit_override else None
+    if target == "system-browser" and not executable_path:
+        raise ValueError("system-browser 需要显式配置 browser.executable_path")
 
     # channel 仅在 Playwright Chromium 未指定自定义可执行路径时生效
     if driver_kind == "playwright" and engine_family == "chromium" and not executable_path:
-        configured_channel = str(browser_sec.get("channel") or "").strip()
+        configured_channel = "" if explicit_override else str(browser_sec.get("channel") or "").strip()
         channel = configured_channel if configured_channel else PLAYWRIGHT_CHROMIUM_CHANNEL
     else:
         channel = None
@@ -227,7 +237,9 @@ def launch_playwright_browser(
     headless: bool | None = None,
 ) -> Any:
     """按 BrowserRuntimeSpec 拉起对应内核的 Playwright 浏览器实例。"""
-    launcher = getattr(playwright, spec.engine_family, playwright.chromium)
+    if spec.driver_kind != "playwright":
+        raise ValueError(f"此操作使用 Playwright，不能以它替代 {spec.driver_kind}")
+    launcher = getattr(playwright, spec.engine_family)
     return launcher.launch(**launch_kwargs(spec, headless=headless))
 
 

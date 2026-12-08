@@ -37,7 +37,7 @@ from .browser_guards import _Watchdog
 from .browser_guards import (
     strip_cross_origin_credentials as strip_cross_origin_credentials,
 )
-from .browser_launch import build_launch_args
+from .browser_launch import resolve_browser_runtime
 from .browser_pool import PlaywrightPool
 from .browser_pool import (
     _PoolTask as _PoolTask,
@@ -109,7 +109,7 @@ class BrowserFetcher:
                 count_request=False,
             ):
                 self.limiter.wait(request.url)
-                engine = str(self.config.section("browser").get("engine", "playwright")).lower()
+                engine = resolve_browser_runtime(self.config).driver_kind
                 if engine == "playwright":
                     result = self._playwright(request)
                 elif engine == "selenium":
@@ -162,7 +162,17 @@ class BrowserFetcher:
             from selenium.webdriver.chrome.service import Service
         except ImportError as exc:
             raise RuntimeError("缺少Selenium，请安装 omnicrawler[selenium]") from exc
-        options = webdriver.ChromeOptions()
+        spec = resolve_browser_runtime(self.config)
+        firefox = spec.engine_family == "firefox"
+        if firefox and self.config.section("browser").get("persist_profile"):
+            raise RuntimeError("Selenium Firefox 不支持此 Chromium 持久配置，不会改用空白会话")
+        options: webdriver.FirefoxOptions | webdriver.ChromeOptions
+        if firefox:
+            firefox_options = webdriver.FirefoxOptions()
+            options = firefox_options
+        else:
+            chrome_options = webdriver.ChromeOptions()
+            options = chrome_options
         # Request a WebDriver BiDi endpoint before the session starts; the
         # egress guard must be installed before the first navigation.
         options.enable_bidi = True
@@ -170,8 +180,9 @@ class BrowserFetcher:
         # BiDi WebSocket 事件，导致拦截事件流静默挂起（v0.9.1 macOS CI 实测，
         # Linux 无此行为故此前未暴露）。--enable-bidi 对应 ChromeDriver 129+
         # 的 BiDi 握手要求。
-        options.add_argument("--enable-bidi")
-        options.add_argument("--disable-background-timer-throttling")
+        if not firefox:
+            options.add_argument("--enable-bidi")
+            options.add_argument("--disable-background-timer-throttling")
         # Classic commands must not wait for a navigation paused by our BiDi
         # intercept. Navigate through BiDi below and await document readiness
         # before issuing classic element/page-source commands.
@@ -192,46 +203,33 @@ class BrowserFetcher:
                 profile = registry.acquire(host, account=account)
                 profile_dir = profile.ensure()
                 options.add_argument(f"--user-data-dir={profile_dir}")
-        chrome_binary = os.environ.get("OMNICRAWL_CHROME_BINARY", "").strip()
-        if chrome_binary:
-            options.binary_location = chrome_binary
-        headless = bool(self.config.section("browser").get("headless", True))
-        if headless:
-            options.add_argument("--headless=new")
-            # macOS 无头模式下 GPU 进程可能挂起渲染（selenium+Chrome 151 arm64 CI 实测
-            # 'Timed out receiving message from renderer'），headless 下显式禁用 GPU 安全。
-            options.add_argument("--disable-gpu")
-        # B03-006：浏览器路径显式尊重 verify_tls；且拒绝 launch_args 关闭 TLS 校验
-        # （把唯一的 TLS 放松点从"可审计的配置项"变成 launch_args 黑魔法是 MITM 面）。
-        # 启动参数（含无头"保真"参数）统一由 browser_launch.build_launch_args 生成，
-        # 不再与 Playwright 路径各存一份同样的规则。
-        verify_tls = bool(self.config.section("http").get("verify_tls", True))
-        for argument in build_launch_args(
-            self.config.section("browser").get("launch_args", []),
-            headless=headless,
-            verify_tls=verify_tls,
-        ):
+        binary = spec.executable_path or ("" if firefox else os.environ.get("OMNICRAWL_CHROME_BINARY", "").strip())
+        if binary:
+            options.binary_location = binary
+        if spec.headless:
+            options.add_argument("-headless" if firefox else "--headless=new")
+            if not firefox:
+                options.add_argument("--disable-gpu")
+        verify_tls = spec.verify_tls
+        if firefox:
+            options.accept_insecure_certs = not verify_tls
+        for argument in spec.launch_args:
             options.add_argument(argument)
         if not verify_tls:
             LOGGER.warning("浏览器路径 verify_tls=false：TLS 校验已关闭（仅限受控内网站点）")
         started = time.monotonic()
-        driver_path = os.environ.get("OMNICRAWL_SELENIUM_DRIVER", "").strip() or shutil.which("chromedriver") or ""
-        if not driver_path:
-            from ..core.runtime_paths import application_dir, is_frozen
-
-            if is_frozen():
-                expected = application_dir() / "runtime" / "selenium" / "chromedriver.exe"
-                if not expected.is_file():
-                    # F38：标称离线自包含便携包缺内置驱动时，绝不触发 Selenium Manager 联网下载
-                    raise RuntimeError(
-                        f"未找到内置 ChromeDriver（{expected}）。请重新解压完整便携包，"
-                        "或设置 OMNICRAWL_SELENIUM_DRIVER 指向可用驱动。"
-                    )
-                # F38：冻结模式只用内置驱动，绝不落到 Service() 的联网回退
-                driver_path = str(expected)
-        service = Service(executable_path=driver_path) if driver_path else Service()
+        driver: webdriver.Chrome | webdriver.Firefox
         try:
-            driver = webdriver.Chrome(service=service, options=options)
+            if firefox:
+                from selenium.webdriver.firefox.service import Service as FirefoxService
+
+                geckodriver = os.environ.get("OMNICRAWL_GECKODRIVER", "").strip() or shutil.which("geckodriver")
+                if not geckodriver:
+                    raise RuntimeError("Selenium Firefox 需要本机 GeckoDriver，未启动其他浏览器")
+                driver = webdriver.Firefox(service=FirefoxService(executable_path=geckodriver), options=firefox_options)
+            else:
+                driver_path = os.environ.get("OMNICRAWL_SELENIUM_DRIVER", "").strip() or shutil.which("chromedriver") or ""
+                driver = webdriver.Chrome(service=self._chrome_service(Service, driver_path), options=chrome_options)
         except Exception as exc:
             if profile_dir is not None:
                 raise RuntimeError("持久化浏览器启动失败，请关闭占用此任务会话的窗口、检查驱动，再重新登录后恢复；未切换到空白会话") from exc
@@ -240,8 +238,9 @@ class BrowserFetcher:
         capabilities = getattr(driver, "capabilities", {})
         if isinstance(capabilities, dict):
             chrome = capabilities.get("chrome", {})
-            values = {"browser": capabilities.get("browserVersion"),
-                      "driver": chrome.get("chromedriverVersion") if isinstance(chrome, dict) else None}
+            driver_version = (capabilities.get("moz:geckodriverVersion") if firefox else
+                              chrome.get("chromedriverVersion") if isinstance(chrome, dict) else None)
+            values = {"browser": capabilities.get("browserVersion"), "driver": driver_version}
             for name, value in values.items():
                 version = value.split()[0] if isinstance(value, str) and value.strip() else ""
                 if len(version) <= 64 and version.replace(".", "").isdigit():
@@ -334,6 +333,23 @@ class BrowserFetcher:
         self.egress.record_response(len(body), url=final_url)
         return FetchResult(request, final_url, 200, {"content-type": "text/html; charset=utf-8"}, body, time.monotonic() - started,
                            {"data_readiness": readiness, "collection": collection_status})
+
+    @staticmethod
+    def _chrome_service(service_cls: Any, driver_path: str) -> Any:
+        if not driver_path:
+            from ..core.runtime_paths import application_dir, is_frozen
+
+            if is_frozen():
+                expected = application_dir() / "runtime" / "selenium" / "chromedriver.exe"
+                if not expected.is_file():
+                    # F38：标称离线自包含便携包缺内置驱动时，绝不触发 Selenium Manager 联网下载
+                    raise RuntimeError(
+                        f"未找到内置 ChromeDriver（{expected}）。请重新解压完整便携包，"
+                        "或设置 OMNICRAWL_SELENIUM_DRIVER 指向可用驱动。"
+                    )
+                # F38：冻结模式只用内置驱动，绝不落到 Service() 的联网回退
+                driver_path = str(expected)
+        return service_cls(executable_path=driver_path) if driver_path else service_cls()
 
     def _install_selenium_guard(self, driver: Any, *, failure: threading.Event | None = None, stop_driver: Any = None) -> None:
         """Use WebDriver BiDi interception so Selenium subrequests cannot bypass policy."""

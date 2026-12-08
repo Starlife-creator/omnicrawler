@@ -189,11 +189,7 @@ DEFAULTS: dict[str, Any] = {
         # `kernel_family` 是同一驱动下的引擎（chromium / firefox / webkit）。
         # 混用会让「换内核」变成「换驱动」，那是两件事。
         #
-        # ★ 2026-11-29 接线：此前这个键**零读取点** —— ``resolve_browser_runtime()``
-        #   只看 provider_id / engine，而 GUI 内核页把选择写进 QSettings 并
-        #   ``emit kernel_selected``，那个信号**没有任何最终消费者**。
-        #   于是用户在界面上「换了内核」，没有任何一次抓取会用它。
-        #   现在它进了优先级链：preferred_id > kernel_family > engine。
+        # A concrete provider selects driver+family; family/engine remain valid for older projects.
         "kernel_family": "",
         "selenium_fallback_engine": "none",
         "capture_api_responses": True, "max_api_response_bytes": 1_000_000,

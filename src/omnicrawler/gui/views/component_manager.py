@@ -141,8 +141,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
     关闭/删除时请求中断并等 ``finished``，**不阻塞 GUI 线程**。
     """
 
-    #: 用户在「浏览器内核」里切换了内核族（空串＝auto）。
-    kernel_selected = Signal(str)
+    #: Forward the selected KernelOption, including driver identity and local path.
+    kernel_selected = Signal(object)
 
     def __init__(
         self,

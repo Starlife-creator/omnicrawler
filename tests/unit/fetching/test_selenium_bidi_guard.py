@@ -52,7 +52,8 @@ def test_bidi_guard_installed_by_default(tmp_path: Path, monkeypatch) -> None:
     assert network.handler is not None
 
 
-def test_navigation_completes_through_bidi_before_classic_reads(tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider", ["selenium", "selenium-firefox"])
+def test_navigation_completes_through_bidi_before_classic_reads(tmp_path, monkeypatch, provider):
     webdriver = pytest.importorskip("selenium.webdriver")
     from omnicrawler.core.models import CrawlRequest
 
@@ -94,8 +95,20 @@ def test_navigation_completes_through_bidi_before_classic_reads(tmp_path, monkey
         def quit(self):
             events.append("closed")
 
-    monkeypatch.setattr(webdriver, "Chrome", lambda **_kwargs: Driver())
+    firefox = provider == "selenium-firefox"
+    def selected(**kwargs):
+        options = kwargs["options"]
+        assert options.enable_bidi
+        if firefox:
+            assert options.accept_insecure_certs is False
+            assert "--enable-bidi" not in options.arguments
+        return Driver()
+    monkeypatch.setattr(webdriver, "Firefox" if firefox else "Chrome", selected)
+    monkeypatch.setattr(webdriver, "Chrome" if firefox else "Firefox",
+                        lambda **kw: pytest.fail("silently used another browser"))
+    monkeypatch.setenv("OMNICRAWL_GECKODRIVER", str(tmp_path / "fixture-geckodriver"))
     config = load_config(_config(tmp_path))
+    config.raw["browser"]["provider_id"] = provider
     config.raw["http"].update(timeout_seconds=5, selenium_watchdog_seconds=10)
     fetcher = BrowserFetcher(config)
     fetcher.egress = SimpleNamespace(authorize=lambda *_a, **_k: None, record_response=lambda *_a, **_k: None)
@@ -212,9 +225,23 @@ def test_optional_fallback_requires_public_task_and_records_effective_renderer(t
     request = CrawlRequest("https://example.org/x", render=True)
     monkeypatch.setattr(fetcher, "_selenium", lambda _request: (_ for _ in ()).throw(SeleniumRuntimeUnavailableError("test")))
     monkeypatch.setattr(fetcher, "_playwright", lambda req: FetchResult(req, req.url, 200, {}, b"verified", 0.1))
-    monkeypatch.setattr(fetcher.egress.policy, "require", lambda *_args, **_kwargs: None)
+    # This is a dispatch test, not a DNS test; do not depend on public DNS.
+    monkeypatch.setattr(fetcher.egress.policy, "addresses", lambda *_args: ("93.184.216.34",))
     result = fetcher.fetch(request)
     assert result.meta["renderer_fallback"]["effective"] == "playwright"
     config.raw["session"]["persist_cookies"] = True
     with pytest.raises(SeleniumRuntimeUnavailableError):
         fetcher.fetch(request)
+
+
+def test_fetch_dispatch_uses_provider_even_with_playwright_engine_default(tmp_path, monkeypatch):
+    from omnicrawler.core.models import CrawlRequest, FetchResult
+
+    config = load_config(_config(tmp_path))
+    config.raw["browser"].update(engine="playwright", provider_id="selenium-firefox", kernel_family="firefox")
+    fetcher = BrowserFetcher(config)
+    monkeypatch.setattr(fetcher.egress.policy, "addresses", lambda *_: ("93.184.216.34",))
+    monkeypatch.setattr(fetcher, "_playwright", lambda _: pytest.fail("driver substituted"))
+    monkeypatch.setattr(fetcher, "_selenium", lambda req: FetchResult(req, req.url, 200, {}, b"selected", 0.1))
+    result = fetcher.fetch(CrawlRequest("https://example.org/", render=True))
+    assert result.body == b"selected" and "renderer_fallback" not in result.meta
