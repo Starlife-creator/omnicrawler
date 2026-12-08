@@ -141,3 +141,38 @@ def test_inspect_failure_is_surfaced_not_swallowed(panel) -> None:
     text = panel._status.text()
     assert "失败" in text
     assert "受信签名" in text
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_recipe_confirmation_displays_the_exact_root_passed_to_install(panel, tmp_path, monkeypatch, approve) -> None:
+    from omnicrawler.gui.views import component_manager as view
+    from omnicrawler.gui.views.component_market_logic import ComponentArtifact, ComponentEntry
+
+    root = tmp_path / "current project"
+    artifact = ComponentArtifact("https://example.invalid/source.whl", "b" * 64, 1,
+                                 "example.invalid", "unknown", "")
+    entry = ComponentEntry("sample", "sample", "1.0", "fixture", "listing.md",
+                           "recipe.json", "a" * 64, 1, [artifact], "fixture")
+    monkeypatch.setattr(panel, "_base", root)
+    monkeypatch.setattr(panel, "_selected_entry", lambda: entry)
+    monkeypatch.setattr(view, "_market_egress", lambda _: None)
+    calls = []
+    monkeypatch.setattr(panel, "_run_worker", lambda op, args: calls.append((op, args)))
+    prompts = []
+    def question(_widget, _title, text, _buttons, default):
+        prompts.append(text)
+        assert default == view.QMessageBox.StandardButton.No
+        return view.QMessageBox.StandardButton.Yes if approve else default
+    monkeypatch.setattr(view.QMessageBox, "question", question)
+    panel._install_from_market()
+    assert len(prompts) == 1
+    assert str(root / "components") in prompts[0]
+    assert entry.recipe_digest in prompts[0]
+    if approve:
+        assert len(calls) == 1
+        assert calls[0][0] == "market_install"
+        assert calls[0][1]["component_root"] == root / "components"
+        assert calls[0][1]["expected_digest"] == entry.recipe_digest
+    else:
+        assert not calls
+    assert not root.exists()  # confirmation alone does not create a receipt
