@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -30,6 +31,14 @@ def test_managed_field_policy_covers_all_alias_collision_values_and_copied_evide
     assert "synthetic-owner" not in json.dumps(audit)
     assert audit["_field_alias_conflicts"] == {"unrelated": "leave evidence"}
     assert evidence["alternate"]["raw_value"] == data["alternate"]  # inputs untouched
+
+
+
+def test_previous_export_receipt_is_invalidated_by_stronger_evidence_protection():
+    policy = DeliveryPrivacy(enabled=True, rules={("customer_code",): "remove"})
+    previous = json.dumps([1, True, sorted(policy.kinds), policy.action,
+                           [[["customer_code"], "remove"]], []], ensure_ascii=False, separators=(",", ":")).encode()
+    assert policy.fingerprint() != hashlib.sha256(previous).hexdigest()
 
 
 def test_managed_alias_candidates_deliver_no_conflict_raw_or_evidence(tmp_path, caplog):

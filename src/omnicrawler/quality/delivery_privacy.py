@@ -94,7 +94,9 @@ class DeliveryPrivacy:
 
     def fingerprint(self) -> str:
         rules = [[list(path), action] for path, action in sorted(self.rules.items())]
-        body = json.dumps([1, self.enabled, sorted(self.kinds), self.action, rules, sorted(self.hints.items())],
+        # Revision 2 also protects rejected field-alias observations. An old
+        # successful export may still contain them: invalidate that checkpoint.
+        body = json.dumps([2, self.enabled, sorted(self.kinds), self.action, rules, sorted(self.hints.items())],
                           ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if self.alias_key:
             return hmac.new(self.alias_key, self.scope.encode("utf-8") + b"\0" + body, hashlib.sha256).hexdigest()
