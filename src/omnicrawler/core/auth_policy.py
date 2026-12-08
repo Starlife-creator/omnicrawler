@@ -24,3 +24,10 @@ def validate_auth_check(value: Any) -> list[str]:
     ):
         errors.append("source.auth_check.redirect_paths 须为精确登录路径列表")
     return errors
+
+
+def login_transport_error(engine: str, login: Any) -> str | None:
+    """Reject an unsupported combination before any request or credential use."""
+    if engine.lower() == "httpx_async" and login:
+        return "http.engine=httpx_async 尚不支持 source.login；需要登录步骤时请使用 urllib"
+    return None

@@ -229,3 +229,20 @@ def test_builtin_source_kind_still_requires_seeds() -> None:
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_async_login_is_rejected_before_requests_without_echoing_the_form():
+    from omnicrawler.fetching.async_fetcher import HTTPXAsyncFetcher
+
+    source = {"kind": "crawl", "seeds": ["https://example.invalid"], "login": {
+        "url": "https://example.invalid/session", "fields": {"sample": "synthetic-private-marker"}
+    }}
+    incompatible = _config(source=source, http={"engine": "httpx_async"})
+    errors, _ = validate_config(incompatible)
+    assert any("source.login" in e and "urllib" in e for e in errors)
+    assert "synthetic-private-marker" not in str(errors)
+    with pytest.raises(ValueError, match="source.login") as rejected:
+        HTTPXAsyncFetcher(incompatible)
+    assert "synthetic-private-marker" not in str(rejected.value)
+    assert not any("source.login" in e for e in validate_config(_config(source=source))[0])
+    assert not any("source.login" in e for e in validate_config(_config(http={"engine":"httpx_async"}))[0])

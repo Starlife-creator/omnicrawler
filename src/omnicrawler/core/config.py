@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..security import tls_scope
-from .auth_policy import validate_auth_check
+from .auth_policy import login_transport_error, validate_auth_check
 from .builtin_references import (
     DEFAULT_PDF_TEMPLATE,
     LEGACY_DEFAULT_PDF_TEMPLATE,
@@ -770,6 +770,8 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         errors.append("HTTP数值配置无效")
     if not http.get("respect_robots", True):
         warnings.append("robots.txt检查已关闭；请确认你拥有明确授权")
+    if error := login_transport_error(str(http.get("engine", "urllib")), config.section("source").get("login")):
+        errors.append(error)
     if str(http.get("engine", "urllib")).lower() not in {"urllib", "httpx_async"}:
         errors.append("http.engine只能是urllib或httpx_async")
     if "change-me@" in str(http.get("user_agent", "")):
