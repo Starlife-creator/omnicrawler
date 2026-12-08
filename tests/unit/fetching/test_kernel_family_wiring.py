@@ -97,3 +97,10 @@ def test_custom_local_firefox_requires_path_and_preserves_family() -> None:
         _spec({"provider_id": "system-browser", "kernel_family": "firefox"})
     spec = _spec({"provider_id": "system-browser", "kernel_family": "firefox", "executable_path": "local-ff"})
     assert (spec.driver_kind, spec.engine_family, spec.executable_path) == ("playwright", "firefox", "local-ff")
+
+
+def test_explicit_provider_does_not_hide_invalid_configured_engine() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match=r"browser\.engine"):
+        _spec({"engine": "unknown", "provider_id": "selenium-firefox"})

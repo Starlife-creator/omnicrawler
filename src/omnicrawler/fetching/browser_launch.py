@@ -133,6 +133,8 @@ def resolve_browser_runtime(
     configured = str(browser_sec.get("provider_id") or "").strip().lower()
     family = str(browser_sec.get("kernel_family") or "").strip().lower()
     engine = str(browser_sec.get("engine") or "playwright").strip().lower()
+    if engine not in {"playwright", "selenium"}:
+        raise ValueError("browser.engine只能是playwright或selenium")
     target = str(active_preferred or configured or "").strip().lower()
     # A provider selects *both* its driver and family. Legacy configurations
     # specified these separately and must not lose their explicit driver.
@@ -158,8 +160,8 @@ def resolve_browser_runtime(
         engine_family = families.get(target or family or "chromium", "")
     else:
         raise ValueError(f"未知浏览器 provider_id: {target}")
-    if driver_kind not in {"playwright", "selenium"} or not engine_family:
-        raise ValueError("浏览器 driver 或 kernel_family 无效")
+    if not engine_family:
+        raise ValueError("browser.kernel_family无效")
     if driver_kind == "selenium" and engine_family == "webkit":
         raise ValueError("Selenium 不支持 WebKit，请选择 Playwright WebKit")
     raw_exec = str(browser_sec.get("executable_path") or "").strip()
