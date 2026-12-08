@@ -127,13 +127,18 @@ def resolve_dependency_roots(
     Returns:
         :class:`DependencyRoots`。`ok` 为假时调用方必须拒载。
     """
+    declared = declared_dependencies(dependencies)
+    if not declared:
+        # No dependency means no capability to grant. Do not stat the entire
+        # interpreter path for every installed zero-dependency contract-2 plugin.
+        return DependencyRoots()
     base_roots = tuple(bases) if bases is not None else allowed_bases()
     locate = finder if finder is not None else find_spec
     roots: list[Path] = []
     missing: list[str] = []
     rejected: list[str] = []
     incompatible: list[str] = []
-    for dep in declared_dependencies(dependencies):
+    for dep in declared:
         name = dep.name
         candidates = [item for item in import_name_candidates(name) if _MODULE_NAME_RE.fullmatch(item)]
         if not candidates:
