@@ -126,7 +126,10 @@ class PlaywrightAdapter:
         loc = self._locator(action)
         if loc is None:
             raise ValueError("wait_for requires selector or role")
-        loc.wait_for(timeout=action.timeout_ms)
+        # Readiness is existential, unlike click/fill which require one target.
+        loc.and_(self._page.locator(":visible")).first.wait_for(
+            state="visible", timeout=action.timeout_ms,
+        )
 
     def wait_for_url(self, action: BrowserAction) -> None:
         self._page.wait_for_url(str(action.value or "**/*"), timeout=action.timeout_ms)

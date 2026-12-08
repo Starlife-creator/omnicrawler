@@ -54,6 +54,15 @@ class _Locator:
     def count(self):
         return self._count
 
+    def and_(self, other):
+        self.calls.append(("intersection", other))
+        return self
+
+    @property
+    def first(self):
+        self.calls.append(("first", None))
+        return self
+
     def wait_for(self, **kwargs):
         self.calls.append(("wait_for", kwargs))
 
@@ -113,6 +122,8 @@ def test_playwright_action_contract_all_actions_optional_and_errors() -> None:
         {"action": "unknown", "optional": True},
     ]
     BrowserFetcher._run_actions(page, actions)
+    assert ("intersection", page.locators[":visible"]) in page.locators["#ok"].calls
+    assert ("wait_for", {"state": "visible", "timeout": 20}) in page.locators["#ok"].calls
     assert ("click", {"timeout": 10000}) in page.locators["#fallback"].calls
     assert ("fill", "policy") in page.locators["#ok"].calls
     assert len([item for item in page.calls if item[0] == "evaluate"]) == 4

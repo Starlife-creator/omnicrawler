@@ -131,7 +131,7 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `engine`：`playwright` 或 `selenium`。
 - `headless/pool_size/wait_until`。
 - `selenium_fallback_engine`：默认 `none`；显式 `playwright` 允许 Selenium 受保护运行时不可用时使用相同出口策略的 Playwright，并保存 `renderer_fallback` 原因。只适用于公开任务；持久会话、浏览器持久配置或 `source.auth_check` 存在时拒绝回退，避免丢失登录状态。
-- `actions`：`wait_for`、`click`、`fill`、`press`、`scroll_bottom`、`wait_ms`。
+- `actions`：`wait_for`、`click`、`fill`、`press`、`scroll_bottom`、`wait_ms`。 Playwright 的 `wait_for` 在选择器命中的任一元素可见时完成，适用于等待列表；`click`、`fill` 等仍需要明确的操作目标。
 - `capture_api_responses`：捕获 XHR/fetch JSON。
 - `max_api_response_bytes/max_api_capture_bytes`：单响应与单页面总捕获上限。
 
