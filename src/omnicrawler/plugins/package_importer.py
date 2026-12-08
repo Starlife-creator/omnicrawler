@@ -136,6 +136,26 @@ def import_package_folder(
             source_path = package_dir / name
             if source_path.is_file():
                 shutil.copyfile(source_path, staging / name)
+        # The native workbench also verifies its publisher-signed entry bytes.
+        # This optional detached signature is deliberately outside the manifest;
+        # preserve it only after independently verifying it against the STAGED entry.
+        entry_sig = package_dir / "plugin.py.sig"
+        if source == "market" and inspection.package_type == "plugin" and entry_sig.is_file():
+            from cryptography.exceptions import InvalidSignature
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+            if maintainer_public_key is None or entry_sig.is_symlink() or entry_sig.is_junction():
+                raise PackageImportError("市场插件入口签名不是受信的普通文件")
+            with entry_sig.open("rb") as stream:
+                signature = stream.read(65)
+            if len(signature) != 64:
+                raise PackageImportError("市场插件入口签名长度无效")
+            try:
+                Ed25519PublicKey.from_public_bytes(maintainer_public_key).verify(
+                    signature, (staging / "plugin.py").read_bytes())
+            except (InvalidSignature, ValueError, OSError) as exc:
+                raise PackageImportError("市场插件入口签名与已导入载荷不符") from exc
+            (staging / "plugin.py.sig").write_bytes(signature)
         # Close the verify/copy race: the bytes in staging are independently
         # verified before the atomic move, rather than trusting source paths.
         inspect_package(

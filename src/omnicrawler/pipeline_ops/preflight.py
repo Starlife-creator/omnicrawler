@@ -72,9 +72,10 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
         project_path = config.resolve(configured_project) if configured_project else config.workspace / "pdf/project.yaml"
         if project_path.is_file():
             try:
-                from ..services.document_facade import load_pdf_config
+                from ..services.document_facade import document_project, load_pdf_config
 
-                ocr_settings = dict(load_pdf_config(project_path).ocr)
+                with document_project(config):
+                    ocr_settings = dict(load_pdf_config(project_path).ocr)
             except Exception as exc:  # noqa: BLE001 - invalid existing PDF projects must not pass preflight
                 checks.append(PreflightCheck("pdf_project", "error", "PDF项目配置", str(exc) or type(exc).__name__))
     component_name = ocr_settings.get("component") if pdf_settings.get("enabled") and not pdf_settings.get("skip_ocr") else None

@@ -74,3 +74,21 @@ def test_market_import_requires_maintainer_signature(tmp_path: Path) -> None:
     package = _package(tmp_path)
     with pytest.raises(Exception, match="维护者签名"):
         inspect_package(package, source="market")
+
+
+def test_market_import_preserves_verified_detached_entry_only(tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from omnicrawler.plugins.package_manifest import MANIFEST_NAME, MAINTAINER_SIGNATURE_NAME
+    package = _package(tmp_path)
+    signer = Ed25519PrivateKey.generate()
+    (package / MAINTAINER_SIGNATURE_NAME).write_bytes(signer.sign((package / MANIFEST_NAME).read_bytes()))
+    sig = package / "plugin.py.sig"
+    sig.write_bytes(signer.sign(b"other entry"))
+    opts = {"source":"market", "approved_permissions":{"network:scoped"},
+            "maintainer_public_key":signer.public_key().public_bytes_raw()}
+    with pytest.raises(PackageImportError,match="入口签名"):
+        import_package_folder(package,tmp_path/"dest",**opts)
+    signature=signer.sign((package/"plugin.py").read_bytes())
+    sig.write_bytes(signature)
+    dest,_ = import_package_folder(package,tmp_path/"dest",**opts)
+    assert (dest/sig.name).read_bytes()==signature
