@@ -3,12 +3,12 @@
 目标（对齐 Helios L3 配套策略）：移除导航/广告/脚本等噪声，只保留语义内容，
 将输入 LLM 的 token 量降低 60-80%，同时保留标题层级用于语义分块。
 
-依赖：stdlib（html.parser）。lxml/bs4 存在时自动用于更强健的标签处理，
-缺失时退化为轻量实现，不阻塞主流程。
+原有 LLM 降维入口只依赖 stdlib。正常交付的净化与区块选择见 page_markdown。
 """
 
 from __future__ import annotations
 
+import html as html_entities
 import re
 from html.parser import HTMLParser
 
@@ -30,8 +30,13 @@ _LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 class _ReducerParser(HTMLParser):
     """把 HTML 转换为近似 GitHub-Flavored Markdown 的文本流。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, delivery: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self.delivery = delivery
+        self._literal: str | None = None
+        self._literal_parts: list[str] = []
+        self._first_row = self._row_header = False
+        self._row_cells = 0
         self.out: list[str] = []
         self._skip_depth = 0
         self._list_stack: list[str] = []
@@ -42,7 +47,8 @@ class _ReducerParser(HTMLParser):
 
     def _flush_newline(self) -> None:
         if self._pending_newline:
-            self.out.append("\n")
+            if not self.delivery or not self.out or not self.out[-1].endswith("\n\n"):
+                self.out.append("\n\n" if self.delivery else "\n")
             self._pending_newline = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -54,6 +60,25 @@ class _ReducerParser(HTMLParser):
         if tag in _SKIP_TAGS:
             self._skip_depth = 1
             return
+        if self.delivery:
+            if self._literal or self._td_cells:
+                return
+            if tag in {"code", "pre"}:
+                if tag == "pre":
+                    self._pending_newline = True
+                self._flush_newline()
+                self._literal = tag
+                self._literal_parts = []
+                return
+            if tag == "table":
+                self._first_row = True
+            if tag == "tr":
+                self._row_header, self._row_cells = False, 0
+            if tag in {"th", "td"}:
+                self._row_header |= tag == "th"
+                self._row_cells += 1
+            if tag in {"a", "strong", "b", "em", "i"}:
+                self._flush_newline()
         if tag == "pre":
             self._in_pre = True
             self._flush_newline()
@@ -73,8 +98,8 @@ class _ReducerParser(HTMLParser):
             self._flush_newline()
             prefix = self._list_stack[-1] if self._list_stack else "- "
             self.out.append(prefix)
-            if self._list_stack and self._list_stack[-1].startswith(("1.", "2.")):
-                self._list_stack[-1] = f"{int(self._list_stack[-1].rstrip('. ')) + 1}. "
+            if self._list_stack and (prefix.startswith(("1.", "2.")) or self.delivery and prefix[0].isdigit()):
+                self._list_stack[-1] = f"{int(prefix.rstrip('. ')) + 1}. "
             return
         if tag == "a":
             # B-P3-4：锚点 href 在结束标签回填，避免链接地址丢失。
@@ -125,6 +150,21 @@ class _ReducerParser(HTMLParser):
             if tag in _SKIP_TAGS:
                 self._skip_depth -= 1
             return
+        if self.delivery and self._literal:
+            if tag == self._literal:
+                value = "".join(self._literal_parts)
+                longest = max((len(run) for run in re.findall(r"`+", value)), default=0)
+                if tag == "pre":
+                    fence = "`" * max(3, longest + 1)
+                    self.out.append(f"{fence}\n{value.rstrip(chr(10))}\n{fence}\n\n")
+                elif value:
+                    ticks = "`" * max(1, longest + 1)
+                    self.out.append(f"{ticks} {value} {ticks}" if longest else f"{ticks}{value}{ticks}")
+                self._literal = None
+                self._literal_parts = []
+            return
+        if self.delivery and self._td_cells and tag not in {"th", "td"}:
+            return
         if tag == "pre":
             self.out.append("\n```\n")
             self._in_pre = False
@@ -157,6 +197,9 @@ class _ReducerParser(HTMLParser):
         if tag == "tr":
             # B-P3-4：行尾补闭合竖线，形成完整 GFM 表格行。
             self.out.append("|\n")
+            if self.delivery and self._first_row and self._row_header:
+                self.out.append("|" + " --- |" * self._row_cells + "\n")
+            self._first_row = False
             return
         if tag in _BLOCK_TAGS:
             self._pending_newline = True
@@ -164,6 +207,19 @@ class _ReducerParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
             return
+        if self.delivery:
+            if self._literal:
+                self._literal_parts.append(data)
+                return
+            # Page text is data, not Markdown or HTML supplied by its author.
+            data = re.sub(r"\s+", " ", data)
+            if not data.strip() and (self._pending_newline or not self.out):
+                return
+            if not self._td_cells:
+                self._flush_newline()
+            data = html_entities.escape(data, quote=False).replace('\\', '\\\\')
+            data = re.sub(r"([\`*_{}\[\]#!|~+-])", r"\\\1", data)
+            data = re.sub(r"(?<=\d)\.(?=\s|$)", r"\\.", data)
         if self._in_pre:
             self.out.append(data)
             return
@@ -175,6 +231,8 @@ class _ReducerParser(HTMLParser):
 
     def text(self) -> str:
         raw = "".join(self.out)
+        if self.delivery:
+            return raw.strip()
         lines: list[str] = []
         for line in raw.splitlines():
             stripped = line.strip()
