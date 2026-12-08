@@ -140,15 +140,16 @@ class _DependencyScanWorker(BackgroundWorker):
     不执行插件代码、不联网、不安装（安装由用户点击触发，见 dependency_dialog）。
     """
 
-    def __init__(self, plugins_root: Path, parent: QWidget | None = None) -> None:
+    def __init__(self, plugins_root: Path, parent: QWidget | None = None, *, config: Any = None) -> None:
         super().__init__(parent)
         self._plugins_root = plugins_root
+        self._config = config
 
     def work(self) -> dict[str, Any]:
         from ...plugins.plugin_dependency_check import plugin_dependency_status_for_root
 
         # 返回 {plugin_id: DependencyStatus}；dataclass 跨线程传递安全（不可变）
-        return plugin_dependency_status_for_root(self._plugins_root)
+        return plugin_dependency_status_for_root(self._plugins_root, config=self._config)
 
 
 class InstallError(Exception):

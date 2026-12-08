@@ -39,6 +39,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from importlib.util import find_spec
@@ -165,16 +167,80 @@ class DependencyIssue:
     reason: str
     requirement: str
     version_issue: bool
+    bundled: bool = False
 
     @property
     def hint(self) -> str:
+        if self.bundled:
+            return self.reason
         suffix = f"；请为插件解释器提供相容的普通 Python 依赖（pip install '{self.requirement}'）" if self.requirement else ""
         return f"{self.reason}{suffix}。安装市场组件不替代该依赖"
 
 
-def _dependency_issues(plugin_id: str, dependencies: list[PythonDependency]) -> Iterator[DependencyIssue]:
+def _bundled_module_evidence(
+    plugin_dir: Path, plugin_id: str, dependencies: list[PythonDependency], config: Any,
+) -> dict[str, bool]:
+    """Only signed Python payloads are confirmed bundled. Neither state grants a worker root."""
+    local = {
+        dep.name for dep in dependencies if dep.name.isidentifier()
+        and ((plugin_dir / f"{dep.name}.py").is_file() or (plugin_dir / dep.name).is_dir())
+    }
+    if not local:
+        return {}
+    from .package_manifest import MANIFEST_NAME, verify_package
+    from .signing import load_public_key
+
+    # A same-name local module with unverifiable provenance is still not a safe
+    # reason to offer a PyPI installation. Keep it explicitly unresolved.
+    findings = dict.fromkeys(local, False)
+    if not (plugin_dir / MANIFEST_NAME).is_file():
+        return findings
+    try:
+        # Display-only lookup. Verify the complete signed manifest, including
+        # its hashes of plugin.py and bundled Python files. Do not read roots
+        # from the package and never add the package directory to sys.path.
+        sources = [getattr(config, "plugin_trust_public_key", "")]
+        extra = config.section("plugins").get("trust_roots", []) if hasattr(config, "section") else []
+        if isinstance(extra, list):
+            sources.extend(extra)
+        for source in sources:
+            if not isinstance(source, str) or not source.strip():
+                continue
+            try:
+                selected = source if "-----BEGIN" in source else str(config.resolve(source))
+                key = load_public_key(selected).public_bytes_raw()
+                verified = verify_package(plugin_dir, maintainer_public_key=key, require_maintainer=True)
+            except (OSError, ValueError, TypeError):
+                continue
+            break
+        else:
+            return findings
+        manifest_bytes = (plugin_dir / MANIFEST_NAME).read_bytes()
+        if verified.package_type != "plugin" or verified.package_id != plugin_id or (
+            hashlib.sha256(manifest_bytes).hexdigest() != verified.manifest_sha256
+        ):
+            return findings
+        files = json.loads(manifest_bytes)["files"]
+        for name in local:
+            findings[name] = any(
+                path == name + ".py" or path.startswith(name + "/") and path.endswith(".py") for path in files
+            )
+    except (OSError, ValueError, TypeError):
+        pass
+    return findings
+
+
+def _dependency_issues(
+    plugin_id: str, dependencies: list[PythonDependency], plugin_dir: Path, config: Any,
+) -> Iterator[DependencyIssue]:
+    bundled = _bundled_module_evidence(plugin_dir, plugin_id, dependencies, config)
     for dep in dependencies:
         candidates = import_name_candidates(dep.name)
+        if dep.name in bundled:
+            origin = "包内模块已按维护者签名清单验证" if bundled[dep.name] else "包内存在同名路径，未能按维护者签名确认"
+            reason = f"{dep.name}：{origin}；不能据此确认独立发行版本或运行能力。请核对该插件的入口，不安装同名 PyPI 包"
+            yield DependencyIssue(plugin_id, candidates, reason, "", False, bundled=True)
+            continue
         selected = None
         for name in candidates:
             # Market dependency names identify top-level imports. Do not import
@@ -212,7 +278,7 @@ def active_plugin_dependency_issues(config: Any) -> Iterator[DependencyIssue]:
         declared = _declared_dependencies(plugin_dir)
         if declared is None or declared[0] not in wanted:
             continue
-        for issue in _dependency_issues(*declared):
+        for issue in _dependency_issues(*declared, plugin_dir, config):
             if issue not in seen:
                 seen.add(issue)
                 yield issue
@@ -436,6 +502,7 @@ class DependencyStatus:
     requirements: tuple[str, ...] = field(default=())
     details: tuple[str, ...] = ()
     version_issues: tuple[str, ...] = ()
+    bundled_issues: tuple[str, ...] = ()
 
     @property
     def ready(self) -> bool:
@@ -443,7 +510,7 @@ class DependencyStatus:
         return not self.missing
 
 
-def plugin_dependency_status_from_dir(plugin_dir: Path) -> DependencyStatus | None:
+def plugin_dependency_status_from_dir(plugin_dir: Path, *, config: Any = None) -> DependencyStatus | None:
     """对**单个**插件目录做只读依赖探测；读不出声明时返回 ``None``。
 
     与 ``plugin_dependency_requirements`` 共用同一套探测口径（``import_name_candidates``
@@ -454,7 +521,7 @@ def plugin_dependency_status_from_dir(plugin_dir: Path) -> DependencyStatus | No
     if declared is None:
         return None
     plugin_id, dependencies = declared
-    issues = list(_dependency_issues(plugin_id, dependencies))
+    issues = list(_dependency_issues(plugin_id, dependencies, plugin_dir, config))
     return DependencyStatus(
         plugin_id=plugin_id,
         declared=tuple(dep.name for dep in dependencies),
@@ -462,6 +529,7 @@ def plugin_dependency_status_from_dir(plugin_dir: Path) -> DependencyStatus | No
         requirements=tuple(issue.requirement for issue in issues if issue.requirement),
         details=tuple(issue.reason for issue in issues),
         version_issues=tuple(issue.candidates[0] for issue in issues if issue.version_issue),
+        bundled_issues=tuple(issue.candidates[0] for issue in issues if issue.bundled),
     )
 
 
@@ -473,7 +541,7 @@ def plugin_dependency_status(config: Any) -> dict[str, DependencyStatus]:
     """
     result: dict[str, DependencyStatus] = {}
     for plugin_dir in _iter_plugin_paths(config):
-        status = plugin_dependency_status_from_dir(plugin_dir)
+        status = plugin_dependency_status_from_dir(plugin_dir, config=config)
         if status is None:
             continue
         # 同一 id 多次出现（多路径）时保留信息更全的一条（missing 更多者优先）
@@ -483,7 +551,7 @@ def plugin_dependency_status(config: Any) -> dict[str, DependencyStatus]:
     return result
 
 
-def plugin_dependency_status_for_root(plugins_root: Path) -> dict[str, DependencyStatus]:
+def plugin_dependency_status_for_root(plugins_root: Path, *, config: Any = None) -> dict[str, DependencyStatus]:
     """按**目录**（而非 AppConfig）扫描依赖状态——GUI 市场页只有安装根目录。
 
     与 ``plugin_dependency_status`` 同口径，只是把"路径枚举"换成显式根目录，
@@ -493,7 +561,7 @@ def plugin_dependency_status_for_root(plugins_root: Path) -> dict[str, Dependenc
     if not plugins_root.is_dir():
         return result
     for plugin_dir in _iter_plugin_dirs(plugins_root):
-        status = plugin_dependency_status_from_dir(plugin_dir)
+        status = plugin_dependency_status_from_dir(plugin_dir, config=config)
         if status is None:
             continue
         existing = result.get(status.plugin_id)

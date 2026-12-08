@@ -323,6 +323,8 @@ def dependency_badge(status: Any) -> str:
     missing = tuple(getattr(status, "missing", ()) or ())
     if not missing:
         return ""
+    if getattr(status, "bundled_issues", ()):
+        return _("[依赖待核对 {0}]").format(len(missing))
     if getattr(status, "version_issues", ()):
         return _("[依赖不匹配 {0}]").format(len(missing))
     return _("[缺依赖 {0}]").format(len(missing))
@@ -345,6 +347,8 @@ def plugin_needs_dependency_install(status: Any) -> bool:
     """该插件是否存在**缺失**依赖（供 GUI 决定是否画徽标/是否给出安装入口）。"""
     if status is None:
         return False
+    if getattr(status, "bundled_issues", ()):
+        return bool(getattr(status, "requirements", ()))
     return bool(getattr(status, "missing", ()) or ())
 
 

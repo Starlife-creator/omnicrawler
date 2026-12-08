@@ -155,3 +155,50 @@ def test_strict_loader_checks_installed_signed_package_on_current_host(tmp_path,
         with pytest.raises(ValueError, match="999.0.0"):
             load_local_plugins(*args, **kw)
         assert "fixture" not in registry.sources
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_bundled_module_never_becomes_ambient_or_auto_install(tmp_path, valid):
+    from datetime import UTC, datetime
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from omnicrawler.core.config import DEFAULTS, AppConfig, deep_merge
+    from omnicrawler.gui.views.plugin_market_logic import dependency_badge, plugin_needs_dependency_install
+    from omnicrawler.plugins.identity import UserIdentity
+    from omnicrawler.plugins.package_manifest import (
+        MAINTAINER_SIGNATURE_NAME,
+        MANIFEST_NAME,
+        sign_creator_package,
+    )
+    from omnicrawler.plugins.plugin_dependency_check import active_plugin_dependency_issues
+
+    root = tmp_path / "plugins_installed" / "fixture"
+    group = root / "fixture_embedded" / "reader"
+    group.mkdir(parents=True)
+    module = group / "parser.py"  # a PEP 420 namespace, like document-workbench
+    module.write_text("raise AssertionError('metadata inspection imported bundled code')\n")
+    dep = {"name": "fixture_embedded", "version": "1.0.0"}
+    entry = root / "plugin.py"
+    entry.write_text(f'PLUGIN_METADATA={{"name":"fixture","version":"1.0.0","dependencies":[{dep!r}]}}\n')
+    author = UserIdentity("fixture", Ed25519PrivateKey.generate(), datetime.now(UTC))
+    sign_creator_package(root, package_type="plugin", package_id="fixture", version="1.0.0",
+                         identity=author, legacy_target="plugin.py")
+    private, public = generate_keypair()
+    (root / MAINTAINER_SIGNATURE_NAME).write_bytes(sign_bytes((root / MANIFEST_NAME).read_bytes(), private))
+    (root / "plugin.py.sig").write_bytes(sign_bytes(entry.read_bytes(), private))
+    if not valid:
+        module.write_text("data = 1\n")
+    config = AppConfig(tmp_path / "task.yaml", tmp_path, deep_merge(dict(DEFAULTS), {
+        "plugins": {"trust_public_key": public.decode(), "enabled_market_plugins": ["fixture"]},
+    }), tmp_path / "work")
+    status = plugin_dependency_status_from_dir(root, config=config)
+    assert status and not status.ready and not status.requirements and "[依赖待核对 1]" == dependency_badge(status)
+    assert not plugin_needs_dependency_install(status) and status.bundled_issues == ("fixture_embedded",)
+    (issue,) = list(active_plugin_dependency_issues(config))
+    assert ("已按维护者签名清单验证" in issue.reason) == valid
+    assert ("未能按维护者签名确认" in issue.reason) != valid
+    assert issue.bundled and not issue.requirement and "pip install" not in issue.hint
+    # Display evidence never adds the signed package or arbitrary private roots to the worker.
+    worker = resolve_dependency_roots([dep])
+    assert not worker.ok and worker.missing == ("fixture_embedded",)

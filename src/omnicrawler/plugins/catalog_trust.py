@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import signing
+from .signing import verify_bytes
 
 LOGGER = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ def sha256_hex(data: bytes) -> str:
 
 def verify_catalog_signature(catalog_bytes: bytes, sig_bytes: bytes, trust_source: str) -> bool:
     """G1：验签 catalog.json（先验签再信任其 sha256 清单）。"""
-    return signing.verify_bytes(catalog_bytes, sig_bytes, trust_source)
+    return verify_bytes(catalog_bytes, sig_bytes, trust_source)
 
 
 def check_download_hash(
