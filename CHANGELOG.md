@@ -18,6 +18,13 @@
 - 减少离线任务冷启动时加载的模块。离线市场目录更新至已签名的正式更新批次。
 - 构建工具锁更新至 coverage.py 7.18.0 和 uv 0.13.12。
 
+### English
+
+- Group multi-page PDFs in the document workbench and export verified pages or documents as records with source-page references.
+- Export clean Markdown from verified HTML archives. Managed redaction now covers previews, delivery bundles and the host's plugin records interface.
+- Give eligible pagination links a turn during priority crawls. Report OCR failures and unexpected list responses explicitly.
+- Check for application updates from an empty workspace. The bundled marketplace index includes the latest signed package updates.
+
 ## 1.3.0 - 2026-12-06
 
 ### 破坏性变更（升级前必读）
