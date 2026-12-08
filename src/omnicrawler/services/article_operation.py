@@ -5,10 +5,7 @@ import hashlib
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from .component_runner import WheelPackSpec
+from typing import Any
 
 OPERATION = "extract.article/v1"
 MAX_HTML = 2 * 1024 * 1024
@@ -16,10 +13,11 @@ MAX_TEXT = 1024 * 1024
 
 
 def article_invocation(
-    spec: WheelPackSpec, command: list[str], env: dict[str, str],
+    command: list[str], env: dict[str, str], *, name: str, engine: str, component_root: Path,
+    site_packages: Path, entry: Path,
 ) -> tuple[list[str], dict[str, str]]:
-    if (spec.name != "extract-article" or spec.engine != "generic"
-            or spec.entry != spec.site_packages / "trafilatura" / "__init__.py"):
+    if (name != "extract-article" or engine != "generic"
+            or entry != site_packages / "trafilatura" / "__init__.py"):
         raise ValueError("正文业务调用与已装配的组件入口不匹配")
     # No credentials, proxies, ambient Python search paths, or caller-controlled CWD.
     keep = ("SystemRoot", "WINDIR", "SYSTEMROOT", "LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
@@ -27,8 +25,8 @@ def article_invocation(
             "OMNICRAWL_COMPONENT_ENGINE")
     child = {k: env[k] for k in keep if k in env}
     child.update(OMNICRAWL_COMPONENT_OPERATION=OPERATION, PYTHONIOENCODING="utf-8", PYTHONUTF8="1",
-                 PYTHONDONTWRITEBYTECODE="1", HOME=str(spec.component_root), TMP=str(spec.component_root),
-                 TEMP=str(spec.component_root))
+                 PYTHONDONTWRITEBYTECODE="1", HOME=str(component_root), TMP=str(component_root),
+                 TEMP=str(component_root))
     if len(command) == 3 and command[1] == "-m":
         # Same trusted worker, same JSON transport, but no user/system site or CWD.
         # A frozen launcher continues through its registered internal worker command.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from functools import partial
 from typing import Any
 
 from ..core.collection_contract import collection_reference
@@ -1351,7 +1352,7 @@ def register(registry) -> None:
     from .article_component import ArticleComponentExtractor
     from .oai_pmh import OaiPmhProcessor
 
-    registry.register_extractor("component-article", ArticleComponentExtractor)
+    registry.register_extractor("component-article", partial(ArticleComponentExtractor, decode_body=decode_body))
     registry.register_processor("html", HTMLProcessor)
     registry.register_processor("json", JSONProcessor)
     registry.register_processor("oai-pmh", OaiPmhProcessor)

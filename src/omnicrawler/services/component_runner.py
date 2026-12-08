@@ -358,7 +358,10 @@ def run_component(
     if article_operation:
         from .article_operation import article_invocation
 
-        command, env = article_invocation(spec, command, env)
+        command, env = article_invocation(
+            command, env, name=spec.name, engine=spec.engine, component_root=spec.component_root,
+            site_packages=spec.site_packages, entry=spec.entry,
+        )
     try:
         completed = subprocess.run(  # noqa: S603 - 命令由本模块构造，非用户输入
             command,
