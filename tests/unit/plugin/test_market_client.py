@@ -173,7 +173,7 @@ def test_download_template_and_verify(tmp_path: Path) -> None:
                         "signature_file": "templates/demo/template/template.yaml.sig",
                         "description_file": "templates/demo/template/listing.md",
                         "signature_algorithm": "ed25519",
-                        "compatible_core": ">=2.7.0",
+                        "compatible_core": ">=0.7.0",
                     }
                 ],
             }

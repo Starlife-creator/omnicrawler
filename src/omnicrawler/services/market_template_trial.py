@@ -9,6 +9,7 @@ from uuid import uuid4
 import yaml
 
 from ..plugins.identity import public_key_bytes_from_pem
+from ..plugins.market_eligibility import require_catalog_compatibility
 from ..plugins.package_manifest import verify_package
 from ..templates.template_catalog import TemplateCatalog, TemplateRecord
 from ..templates.verification import VerificationStore
@@ -40,6 +41,7 @@ def preview_sample(root: Path, entry: dict[str, Any], trust: str) -> tuple[Templ
         != (entry.get("id"), entry.get("version"), entry.get("package_manifest_sha256"))
     ):
         raise ValueError("已安装样本与所选目录版本不一致")
+    require_catalog_compatibility(entry)
     descriptor = json.loads(_read_bounded(root / SAMPLE_FILES[0]))
     if not isinstance(descriptor, dict) or not isinstance(descriptor.get("url"), str):
         raise ValueError("样本描述缺少 URL")

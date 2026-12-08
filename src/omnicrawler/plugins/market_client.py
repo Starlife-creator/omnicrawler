@@ -698,6 +698,9 @@ def download_and_verify(
         )
     if revocation_reason:
         LOGGER.warning("插件 %s: %s", plugin_id, revocation_reason)
+    from .market_eligibility import require_catalog_compatibility
+
+    require_catalog_compatibility(entry)
     # ★ 索引可以只背书、不搬运：条目用 `source_base` 指向创作者自己的仓库。
     #   清单与包都从**这个**基址取；下面三条判据（创作者签名 / 固化 sha256 / egress 策略）
     #   一个都不因此放松 —— 索引能决定"去哪儿取"，决定不了"算不算数"。
@@ -864,6 +867,9 @@ def download_template_and_verify(
         raise PermissionError(f"模板 {template_id} 拒绝安装: {revocation_reason}（fail-closed 拒装）")
     if revocation_reason:
         LOGGER.warning("模板 %s: %s", template_id, revocation_reason)
+    from .market_eligibility import require_catalog_compatibility
+
+    require_catalog_compatibility(entry)
     if entry.get("package_manifest_file"):
         return _download_manifest_package(
             entry,

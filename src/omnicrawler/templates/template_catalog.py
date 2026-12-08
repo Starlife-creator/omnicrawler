@@ -389,6 +389,11 @@ class TemplateCatalog:
         record = self.get(template) if isinstance(template, str) else template
         if record is None:
             raise KeyError(f"Unknown template: {template}")
+        # A cached/offline template may have been installed on a newer host.
+        # Browse/discovery stay readable; refuse converting it to an executable task.
+        from ..plugins.market_eligibility import require_catalog_compatibility
+
+        require_catalog_compatibility({"compatible_core": f">={record.metadata.min_core_version}"})
         data = copy.deepcopy(dict(record.config))
         declared = record.metadata.placeholders
         merged_values = validate_parameters(declared, values, strict=strict)

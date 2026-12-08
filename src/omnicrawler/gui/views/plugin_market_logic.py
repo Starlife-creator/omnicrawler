@@ -95,44 +95,10 @@ def _version_tuple(value: str) -> tuple[int, ...]:
 
 
 def _compatibility(entry: dict[str, Any], current: str = __version__) -> tuple[str, str]:
-    """覆盖市场现用的简单版本约束；无法判断时明确显示未知而不误拦截。"""
-    from ...plugins.plugin_broker import validate_required_capabilities
+    """Use the same version/capability decision as the verified installer."""
+    from ...plugins.market_eligibility import catalog_compatibility
 
-    required_capabilities = entry.get("required_capabilities", {})
-    if not isinstance(required_capabilities, dict):
-        return "blocked", _("能力版本声明无效")
-    try:
-        validate_required_capabilities(required_capabilities)
-    except ValueError as exc:
-        return "blocked", _("宿主能力不兼容：") + str(exc)
-    constraint = str(entry.get("compatible_core") or "").strip()
-    if not constraint:
-        return "unknown", _("兼容性未知")
-    current_version = _version_tuple(current)
-    if not current_version:
-        return "unknown", _("兼容性未知")
-    for clause in (item.strip() for item in constraint.split(",")):
-        matched = False
-        for operator in (">=", "<=", "==", ">", "<"):
-            if not clause.startswith(operator):
-                continue
-            target = _version_tuple(clause[len(operator):].strip())
-            if not target:
-                return "unknown", _("兼容性未知")
-            comparisons = {
-                ">=": current_version >= target,
-                "<=": current_version <= target,
-                "==": current_version == target,
-                ">": current_version > target,
-                "<": current_version < target,
-            }
-            if not comparisons[operator]:
-                return "incompatible", _("不兼容当前版本")
-            matched = True
-            break
-        if not matched:
-            return "unknown", _("兼容性未知")
-    return "compatible", _("兼容")
+    return catalog_compatibility(entry, current)
 
 
 def _reviewed(entry: dict[str, Any]) -> bool:
@@ -367,6 +333,9 @@ def dependency_badge_tooltip(status: Any) -> str:
     missing = tuple(getattr(status, "missing", ()) or ())
     if not missing:
         return ""
+    details = tuple(getattr(status, "details", ()) or ())
+    if details:
+        return _("插件依赖不满足：{0}").format("；".join(details))
     return _("该插件声明的依赖未安装：{0}").format("、".join(missing))
 
 

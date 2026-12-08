@@ -37,7 +37,8 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-from .plugin_dependency_check import _normalized_dependency_names, import_name_candidates
+from .plugin_dependency_check import import_name_candidates
+from .plugin_dependency_versions import declared_dependencies, distribution_version_issue
 
 __all__ = ["DependencyRoots", "allowed_bases", "resolve_dependency_roots"]
 
@@ -54,11 +55,12 @@ class DependencyRoots:
     roots: tuple[Path, ...] = ()
     missing: tuple[str, ...] = ()
     rejected: tuple[str, ...] = ()
+    incompatible: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
         """可放行 ⇒ 依赖齐全且无逃逸/非法项。**空集合不判红**：没声明依赖是正常形态。"""
-        return not self.missing and not self.rejected
+        return not self.missing and not self.rejected and not self.incompatible
 
     def reason(self) -> str:
         """拒载原因（可直接进错误台账）。"""
@@ -67,6 +69,8 @@ class DependencyRoots:
             parts.append("未安装: " + ", ".join(self.missing))
         if self.rejected:
             parts.append("依赖名非法或解析后逃逸允许目录: " + ", ".join(self.rejected))
+        if self.incompatible:
+            parts.append("版本不满足: " + "；".join(self.incompatible))
         return "；".join(parts)
 
 
@@ -128,7 +132,9 @@ def resolve_dependency_roots(
     roots: list[Path] = []
     missing: list[str] = []
     rejected: list[str] = []
-    for name in _normalized_dependency_names(dependencies):
+    incompatible: list[str] = []
+    for dep in declared_dependencies(dependencies):
+        name = dep.name
         candidates = [item for item in import_name_candidates(name) if _MODULE_NAME_RE.fullmatch(item)]
         if not candidates:
             # 形如 ".." / "a/b" / 含控制字符：连探测都不允许做，直接拒。
@@ -147,6 +153,8 @@ def resolve_dependency_roots(
             continue
         entry = _entry_path(located)
         if entry is None:
+            if issue := distribution_version_issue(dep, None):
+                incompatible.append(issue)
             continue  # 内建/冻结模块：宿主解释器自带，不需要额外读根
         try:
             resolved_entry = entry.resolve()
@@ -159,6 +167,9 @@ def resolve_dependency_roots(
         if not root.is_dir() or not _within(resolved_entry, base_roots) or not _within(root, base_roots):
             rejected.append(name)
             continue
+        if issue := distribution_version_issue(dep, root):
+            incompatible.append(issue)
+            continue
         if root not in roots:
             roots.append(root)
-    return DependencyRoots(tuple(roots), tuple(missing), tuple(rejected))
+    return DependencyRoots(tuple(roots), tuple(missing), tuple(rejected), tuple(incompatible))

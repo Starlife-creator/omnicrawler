@@ -346,6 +346,14 @@ def _load_local_plugin(
         is_market=is_market,
     )
 
+    if is_market:
+        from .market_eligibility import require_installed_plugin_compatibility
+
+        require_installed_plugin_compatibility(
+            path.parent, package_id=plugin_id, version=version, entry_bytes=plugin_bytes,
+            maintainer_key=getattr(decision, "maintainer_public_key", None),
+        )
+
     # ---- Phase 2a B4：运行模式路由分流（验签后、执行前）----
     # 契约 2（handle）+ subprocess 模式 → 注册子进程适配器工厂，不在主进程 exec。
     # 契约 1（register）无法 subprocess（无宿主注册面）→ 走既有 in_process 路径。
@@ -374,6 +382,12 @@ def _load_local_plugin(
     #   旧实现一律填 `"subprocess"`，导致 `decide_route` 直接返回 subprocess 分支，
     #   批准矩阵从未对契约 1 求值过 —— 这正是审批门「有代码没接线」的起点。
     if static_meta is not None:
+        from .market_eligibility import require_catalog_compatibility
+
+        limits = [f">={static_meta.min_core_version}"]
+        if static_meta.max_core_version:
+            limits.append(f"<={static_meta.max_core_version}")
+        require_catalog_compatibility({"compatible_core": ",".join(limits)})
         execution_mode = static_meta.execution_mode
     elif contract_shape == 1:
         execution_mode = "in_process"
@@ -616,7 +630,7 @@ def _load_local_plugin(
         if not dep_roots.ok:
             raise RuntimeError(
                 f"插件 {plugin_id} 声明的依赖无法提供（{dep_roots.reason()}）；"
-                "契约 2 子进程以 -I -S 启动、不含 site-packages，缺依赖必然半途 ImportError，"
+                "契约 2 子进程只可使用宿主验证过的普通 Python 依赖，"
                 f"故加载期拒绝: file={path}"
             )
 
