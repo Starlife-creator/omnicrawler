@@ -142,7 +142,9 @@ def test_real_pdf_records_and_default_sidecars(tmp_path, signed_workbench):
         csv_rows = list(csv.DictReader(f))
     assert "QA-2026-0019" in str(csv_rows) and "fresh.reader@example.invalid" not in str(csv_rows)
     sidecars = {p:p.read_bytes() for p in (output / "pdf/results.csv", output / "pdf/pages.jsonl")}
-    ApplicationService(task).export(second["run_id"])
+    from omnicrawler.cli._main import main
+
+    main(["export", "-c", str(task)])
     assert all(p.read_bytes() == content for p,content in sidecars.items())
 
 
@@ -240,7 +242,13 @@ def test_real_explicit_groups_reach_each_workbench_record(tmp_path, signed_workb
     settings = yaml.safe_load(native.read_text())
     settings["extraction"] = {"record_grouping":{"mode":"page_groups","documents":{sha:[[1,2],[3,3]]}}}
     native.write_text(yaml.safe_dump(settings),encoding="utf-8")
-    result = ApplicationService(task).run()
+    from omnicrawler.cli._main import main
+
+    with pytest.raises(SystemExit) as exit_status:
+        main(["run", "-c", str(task)])
+    assert exit_status.value.code == 0
+    with sqlite3.connect(work/"state.sqlite3") as state:
+        result = json.loads(state.execute("SELECT summary_json FROM runs").fetchone()[0])
     assert result["status"] == "succeeded", result
     rows = [json.loads(line) for line in (work/"output/records.jsonl").read_text(encoding="utf-8").splitlines()]
     docs = [r["data"] for r in rows if r["record_type"] == "pdf_document"]
