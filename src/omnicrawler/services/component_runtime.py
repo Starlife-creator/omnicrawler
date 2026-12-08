@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..core.runtime_paths import portable_data_root
+from ..core.runtime_paths import application_dir, portable_data_root
 from .component_compatibility import check_registry
 from .component_manager import ComponentManager, _safe_component_path, _verify_ed25519
 from .component_registry import (
@@ -44,7 +44,8 @@ def default_component_manager() -> ComponentManager:
 
 
 @contextmanager
-def leased_ocr_runtime(name: str, *, engine: str, manager: ComponentManager | None = None) -> Iterator[OCRRuntime]:
+def leased_ocr_runtime(name: str, *, engine: str, manager: ComponentManager | None = None,
+                       market_root: Path | None = None) -> Iterator[OCRRuntime]:
     safe_identifier(name)
     manager = manager or default_component_manager()
     if manager.trusted_public_key is None:
@@ -54,6 +55,13 @@ def leased_ocr_runtime(name: str, *, engine: str, manager: ComponentManager | No
         installed = manager._installed()
         entry = installed.get(name)
         if entry is None:
+            from .component_market_inventory import market_receipts
+
+            roots = ((market_root,) if market_root is not None else ()) + (application_dir() / "components",)
+            if any(receipt["id"] == name for receipt in market_receipts(roots)):
+                raise ValueError(f"市场组件 {name} 已有安装凭据，但不是可租用的原生 OCR 运行时；"
+                                 "语言数据和 Wheel-Pack 不等同于引擎入口。请离线导入具有对应引擎、"
+                                 "模型及 ocr-file-v1 运行协议的受信 .ocp 组件。")
             raise ValueError(f"OCR组件未安装: {name}；请离线导入匹配组件")
         check_registry(installed)
         manifest_path = contained_path(manager.root, f".manifests/{name}/{entry['version']}.json")

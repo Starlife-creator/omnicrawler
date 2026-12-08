@@ -226,9 +226,13 @@ def plugin_component_requirements(
     Returns:
         ``(插件 id, 缺失能力, 安装提示)`` 列表；无缺失时为空。
     """
-    from ..services.component_capability import (
-        install_hint,
-        resolve,
+    from ..core.runtime_paths import application_dir
+    from ..services.component_capability import resolve
+    from ..services.component_market_inventory import (
+        language_data_configured,
+        local_market_components,
+        market_receipts,
+        verified_language_data,
     )
 
     wanted = _wanted_plugin_ids(config)
@@ -248,13 +252,56 @@ def plugin_component_requirements(
         return []
 
     components = _installed_components(config)
-    report = resolve(plugins, components)
-    findings: list[tuple[str, tuple[str, ...], str]] = []
-    for check in report.checks:
-        if check.ok:
+    # Legacy workspace inventory is declaration-based preflight only, never an
+    # execution grant. The signed-snapshot checks below apply to market receipts.
+    if resolve(plugins, components).ok:
+        return []
+    catalog = local_market_components()
+    roots = (Path(config.root) / "components", application_dir() / "components")
+    receipts = market_receipts(roots)
+    verified_language = False
+    for entry in catalog:
+        if entry.get("id") != "tesseract-chi-sim":
             continue
-        findings.append((check.plugin_id, tuple(check.missing), install_hint(check, components)))
+        for receipt in receipts:
+            if not verified_language_data(receipt, entry):
+                continue
+            verified_language = True
+            if language_data_configured(receipt):
+                # Only this exact, visible language is provided; never the engine.
+                components.append({"id": entry["id"], "kind": "data",
+                                   "provides": ["text.ocr-language-chi-sim"]})
+                break
+    findings: list[tuple[str, tuple[str, ...], str]] = []
+    for check in resolve(plugins, components).checks:
+        if not check.ok:
+            findings.append((check.plugin_id, tuple(check.missing), _market_missing_hint(check, catalog, receipts, verified_language)))
     return findings
+
+
+def _market_missing_hint(check: Any, catalog: list[dict[str, Any]], receipts: list[dict[str, Any]],
+                         verified_language: bool) -> str:
+    from ..services.component_capability import component_provisions
+    from ..services.component_market_inventory import matches_catalog
+
+    providers = component_provisions(catalog)
+    hints = []
+    for capability in check.missing:
+        owners = providers.get(capability, [])
+        installed = [entry for entry in catalog if entry.get("id") in owners
+                     and any(matches_catalog(receipt, entry) for receipt in receipts)]
+        if capability == "text.ocr-language-chi-sim" and verified_language:
+            hints.append(f"{capability}：中文语言文件已按签名快照校验，但 TESSDATA_PREFIX 未指向该数据目录；"
+                         "请为本次 Tesseract 进程配置相应 tessdata（多语言需同时备齐），无需重装或改变全局环境。")
+        elif installed:
+            ids = ", ".join(str(entry["id"]) for entry in installed)
+            hints.append(f"{capability}：已有匹配市场配方的安装凭据（{ids}），"
+                         "但当前插件入口未验证可用；安装不等于模型或运行协议已就绪，请勿重复安装。")
+        elif owners:
+            hints.append(f"{capability}：本地已验签目录列出 {', '.join(owners)}，请在组件市场核对版本与运行条件。")
+        else:
+            hints.append(f"{capability}：未在本地已验签的目录快照找到；请刷新组件市场再核对。")
+    return "\n".join(hints)
 
 
 def _installed_components(config: Any) -> list[dict[str, Any]]:
@@ -284,7 +331,8 @@ def _installed_components(config: Any) -> list[dict[str, Any]]:
             continue
         provides = entry.get("provides")
         entries.append(
-            {"id": str(entry.get("name") or name), "provides": list(provides) if isinstance(provides, (list, tuple)) else []}
+            {"id": str(entry.get("name") or name), "kind": entry.get("kind"),
+             "provides": list(provides) if isinstance(provides, (list, tuple)) else []}
         )
     return entries
 
