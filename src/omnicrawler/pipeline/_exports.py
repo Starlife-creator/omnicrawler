@@ -29,6 +29,15 @@ def _as_int(value: object) -> int:
         return 0
 
 
+def _export_error_code(exc: Exception) -> str:
+    """Do not echo arbitrary plugin text, record values, paths or credentials in receipts."""
+    code = str(exc).partition(":")[0]
+    if code in {"E_CONTRACT", "E_PERMISSION", "E_QUOTA", "E_RESOURCE", "E_INTERNAL", "E_EGRESS_BLOCKED",
+                "E_UNSUPPORTED_ENV"}:
+        return code
+    return "invalid_input" if isinstance(exc, ValueError) else "exporter_failed"
+
+
 class _PipelineExports(_PipelineBase):
     def _run_exports(self, run_id: str, *, force: bool = False, retry_exporter: str | None = None) -> dict[str, Any]:
         privacy = delivery_privacy(self.config)
@@ -63,7 +72,8 @@ class _PipelineExports(_PipelineBase):
             if not previous or previous["status"] not in {"failed", "retrying"}:
                 raise ValueError("只允许补导指定运行中先前失败的导出项")
             selected, force = [target], False
-        attempts = {name: {"required": name not in optional, "status": "not_attempted"} for name in selected}
+        attempts: dict[str, dict[str, Any]] = {
+            name: {"required": name not in optional, "status": "not_attempted"} for name in selected}
 
         for name in selected:
             if name not in self.registry.exporters:
@@ -160,8 +170,9 @@ class _PipelineExports(_PipelineBase):
             except Exception as exc:
                 # Never downgrade custody/privacy/integrity or ledger failures.
                 tolerated = exporter_raised and name in optional and retry_exporter is None
-                attempts[name]["status"] = "failed"
-                self.state.fail_export(idempotency_key, "附加导出器未能完成交付" if tolerated else str(exc))
+                code = _export_error_code(exc)
+                attempts[name].update(status="failed", reason=code)
+                self.state.fail_export(idempotency_key, f"{code}: 附加导出器未能完成交付" if tolerated else str(exc))
                 if not tolerated:
                     saved: dict[str, Any] = {"delivery_outcome": {"status": "failed", "primary": primary,
                                                                    "exporters": attempts}}
@@ -176,6 +187,8 @@ class _PipelineExports(_PipelineBase):
             primary_result = {"result": primary_result}
         else:
             primary_result = dict(primary_result)
+        # Reserved host metadata, never a plugin's self-reported success/failure.
+        primary_result.pop("delivery_outcome", None)
         primary_result["plugin_exporters"] = {
             name: value for name, value in results.items() if name != primary
         }

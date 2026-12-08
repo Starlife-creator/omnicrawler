@@ -235,11 +235,9 @@ def _print_summary(result: dict[str, Any]) -> None:
 
     export = result.get("export", {})
     if isinstance(export, dict):
-        outcome = export.get("delivery_outcome", {})
-        if isinstance(outcome, dict):
-            for name, attempt in outcome.get("exporters", {}).items():
-                if attempt.get("status") == "failed":
-                    lines.append(f"   ⚠ 导出器 {name} 交付失败；其他项见导出明细")
+        from ..core.export_policy import failed_exporter_names
+        for name in failed_exporter_names(export):
+            lines.append(f"   ⚠ 导出器 {name} 交付失败；其他项见导出明细")
         for fmt, path in export.items():
             if isinstance(path, str) and path:
                 lines.append(f"   📄 {fmt}: {path}")

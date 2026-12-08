@@ -47,7 +47,7 @@ _STATE_LABELS: dict[str, str] = {
     "stopping": _("正在安全停止"),
     "retrying": _("重试中"),
     "succeeded": _("已完成"),
-    "partial_success": _("部分成功（存在错误记录）"),
+    "partial_success": _("部分成功"),
     "failed": _("运行失败"),
     "cancelled": _("已取消"),
 }
