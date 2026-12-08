@@ -70,6 +70,7 @@ def execute(template: str, output: str, name: str) -> dict[str, Any]:
         raise FileExistsError(f"目标已存在，不会覆盖: {target}")
     data.setdefault("project", {})["name"] = name
     data["project"]["workspace"] = f"work/{project_id}"
+    data.setdefault("outputs", {})["privacy"] = {}
     if project_id != name:
         data["project"]["task_id"] = project_id
     atomic_write_text(target, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))

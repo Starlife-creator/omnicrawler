@@ -227,6 +227,27 @@ class ApplicationService:
             raise FileNotFoundError(
                 f"断点数据库不存在: {database}。请先运行采集任务（omnicrawler run -c <配置>）再导出。"
             )
+        outputs = config.section("outputs")
+        plugins = config.section("plugins")
+        configured_delivery = (
+            outputs.get("exporter", "default") != "default" or outputs.get("plugin_exporters")
+            or plugins.get("hook_options") or "validate-items" in (plugins.get("enabled_market_plugins") or ())
+        )
+        if configured_delivery:
+            with _lazy("Pipeline")(config) as pipeline:
+                latest = pipeline.state.latest_run() if run_id is None else None
+                selected = run_id if run_id is not None else (latest or {}).get("run_id")
+                if not selected:
+                    raise ValueError("交付需要有记录的运行；请先运行采集任务或选择运行")
+                delivery = None
+                if config.section("download").get("verified_pdf_manifest", False):
+                    from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
+
+                    delivery = write_configured_pdf_source_manifest(config, pipeline.state, run_id=selected)
+                result = pipeline._run_exports(selected, force=True)
+                if delivery is not None:
+                    result["pdf_delivery"] = delivery
+                return result
         with _lazy("session_lease")(config.workspace), StateStore(database) as state:
             delivery = None
             if config.section("download").get("verified_pdf_manifest", False):

@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import struct
+from collections import Counter
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
 from itertools import islice
@@ -17,6 +18,7 @@ from zipfile import ZIP_STORED, ZipFile
 
 from ..core.run_state import TERMINAL_RUN_STATES
 from ..core.utils import json_text
+from ..quality.delivery_privacy import DeliveryPrivacy
 from .delivery_views import (
     _MISSING,
     DeliveryView,
@@ -116,8 +118,10 @@ class _PreviewScanLimitError(Exception):
 
 def _projected_rows(
     conn: sqlite3.Connection, run_id: str, selection: tuple[tuple[str, ...], ...], quality: tuple[str, ...], *,
-    preview: bool = False,
+    privacy: DeliveryPrivacy, preview: bool = False, redactions: Counter[str] | None = None,
 ) -> Generator[tuple[dict[str, Any], bytes], None, None]:
+    if any(privacy.sensitive_key(part) for path in selection for part in path):
+        raise ValueError("交付字段名称包含敏感信息")
     row_budget = min(_MAX_SOURCE_ROW_BYTES, _MAX_PREVIEW_SCAN_BYTES) if preview else _MAX_SOURCE_ROW_BYTES
     cursor = conn.execute(
         """
@@ -147,7 +151,7 @@ def _projected_rows(
                 raise ValueError("原始交付记录或质量证据超过读取限额")
             if statuses and classify_record_quality(evidence) not in statuses:
                 continue
-            selected = project_fields(_row(data), selection)
+            selected = privacy.sanitize(project_fields(_row(data), selection), counts=redactions)
             line = (json.dumps(selected, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
             if len(line) > _MAX_ROW:
                 if preview:
@@ -158,6 +162,7 @@ def _projected_rows(
 
 def preview_bundle(
     database: Path, run_id: str, view: DeliveryView, *, limit: int = 20, offset: int = 0,
+    privacy: DeliveryPrivacy | None = None,
 ) -> dict[str, Any]:
     """Preview a bounded prefix after applying exactly the same filter as delivery."""
     if type(limit) is not int or not 1 <= limit <= _MAX_PREVIEW_LIMIT or type(offset) is not int or offset < 0:
@@ -165,7 +170,8 @@ def preview_bundle(
     rows: list[dict[str, Any]] = []
     reason: str | None = None
     with _delivery_run(database, run_id) as (conn, receipt):
-        projected = _projected_rows(conn, run_id, view.selection, view.quality, preview=True)
+        projected = _projected_rows(conn, run_id, view.selection, view.quality,
+                                    privacy=privacy or DeliveryPrivacy(), preview=True)
         with closing(projected):
             try:
                 for row, _ in islice(projected, min(offset, _MAX_PREVIEW_SCAN_ROWS), None):
@@ -181,7 +187,7 @@ def preview_bundle(
 
 def create_bundle(
     database: Path, target: Path, run_id: str, fields: Iterable[str] | None = None, *,
-    view: DeliveryView | None = None,
+    view: DeliveryView | None = None, privacy: DeliveryPrivacy | None = None,
 ) -> dict[str, Any]:
     """Read a consistent SQLite snapshot and publish without replacing user files."""
     if (fields is None) == (view is None):
@@ -189,6 +195,10 @@ def create_bundle(
     selection = view.selection if view is not None else tuple((field,) for field in field_names(fields or ()))
     profile = "omnicrawler-delivery-v2" if view is not None and view.field_paths else "omnicrawler-delivery-v1"
     quality = view.quality if view is not None else ()
+    policy = privacy or DeliveryPrivacy()
+    redactions: Counter[str] = Counter()
+    if policy.enabled:
+        profile = "omnicrawler-delivery-v3"
     if target.exists():
         raise FileExistsError(target)
     with NamedTemporaryFile(dir=target.parent, prefix=".delivery-", suffix=".zip", delete=False) as staging:
@@ -197,13 +207,16 @@ def create_bundle(
         with _delivery_run(database, run_id) as (conn, receipt), ZipFile(temporary, "w", ZIP_STORED) as bundle:
             with bundle.open(_RECORDS, "w") as destination:
                 def records() -> Iterator[bytes]:
-                    with closing(_projected_rows(conn, run_id, selection, quality)) as projected:
+                    rows = _projected_rows(conn, run_id, selection, quality, privacy=policy, redactions=redactions)
+                    with closing(rows) as projected:
                         for _, line in projected:
                             yield line
                             destination.write(line)
 
                 resource = _profile(records(), selection)
-            manifest = {"profile": profile, "run": receipt, "resources": [resource]}
+            manifest: dict[str, Any] = {"profile": profile, "run": receipt, "resources": [resource]}
+            if policy.enabled:
+                manifest["privacy"] = {"policy_sha256": policy.fingerprint(), "counts": dict(redactions)}
             manifest_bytes = json_text(manifest).encode("utf-8")
             if len(manifest_bytes) > _MAX_MANIFEST:
                 raise ValueError("交付清单超过大小限制")
@@ -246,9 +259,24 @@ def verify_bundle(path: Path) -> dict[str, Any]:
         if bundle.getinfo(_MANIFEST).file_size > _MAX_MANIFEST or bundle.getinfo(_RECORDS).file_size > _MAX_BYTES:
             raise ValueError("交付包超过验证限额")
         manifest = _row(bundle.read(_MANIFEST))
-        if (set(manifest) != {"profile", "run", "resources"}
-                or manifest["profile"] not in ("omnicrawler-delivery-v1", "omnicrawler-delivery-v2")):
+        format_id = manifest.get("profile")
+        expected_keys = {"profile", "run", "resources"}
+        if format_id == "omnicrawler-delivery-v3":
+            expected_keys.add("privacy")
+        if set(manifest) != expected_keys or format_id not in (
+            "omnicrawler-delivery-v1", "omnicrawler-delivery-v2", "omnicrawler-delivery-v3",
+        ):
             raise ValueError("无法识别交付清单版本")
+        if "privacy" in manifest:
+            privacy = manifest["privacy"]
+            if not isinstance(privacy, dict) or set(privacy) != {"policy_sha256", "counts"}:
+                raise ValueError("交付清单脱敏回执无效")
+            digest = privacy["policy_sha256"]
+            if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+                raise ValueError("交付清单脱敏策略摘要无效")
+            counts = privacy["counts"]
+            if not isinstance(counts, dict) or any(type(value) is not int or value < 0 for value in counts.values()):
+                raise ValueError("交付清单脱敏计数无效")
         run = manifest["run"]
         if not isinstance(run, dict) or set(run) != {"id", "status", "coverage"} or not all(
             isinstance(value, str) for value in run.values()
@@ -263,12 +291,12 @@ def verify_bundle(path: Path) -> dict[str, Any]:
         stored = resources[0]
         try:
             definitions = stored["schema"]["fields"]
-            if manifest["profile"] == "omnicrawler-delivery-v2":
+            if format_id in {"omnicrawler-delivery-v2", "omnicrawler-delivery-v3"}:
                 fields = validate_field_paths(
                     tuple(field["path"]) if isinstance(field.get("path"), list) else (field["name"],)
                     for field in definitions
                 )
-                if all(len(path) == 1 for path in fields):
+                if format_id == "omnicrawler-delivery-v2" and all(len(path) == 1 for path in fields):
                     raise ValueError("交付清单缺少子字段路径")
             else:
                 fields = tuple((name,) for name in field_names(field["name"] for field in definitions))
@@ -278,4 +306,7 @@ def verify_bundle(path: Path) -> dict[str, Any]:
             actual = _profile(iter(lambda: source.readline(_MAX_ROW + 1), b""), fields)
         if json_text(actual) != json_text(stored):
             raise ValueError("文件哈希、行数或字段契约不匹配")
-    return {"ok": True, "run": run, "resource": actual, "authenticity_verified": False}
+    result = {"ok": True, "run": run, "resource": actual, "authenticity_verified": False}
+    if "privacy" in manifest:
+        result["privacy"] = manifest["privacy"]
+    return result

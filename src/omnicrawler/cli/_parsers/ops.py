@@ -202,6 +202,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         "--payload", default="",
         help="传给组件入口的 JSON 字符串或 @文件路径（run 用；缺省为 {}）",
     )
+    components.add_argument("--delivery-config", default="", help="按任务交付策略处理 run 返回的 JSON")
     components.add_argument(
         "--component-root", default="",
         help="组件安装根目录；留空用运行时默认位置",

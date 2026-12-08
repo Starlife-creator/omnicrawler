@@ -159,7 +159,7 @@ class ConfigManager(_BaseDelegate):
         if not self.confirm_unsaved_changes():
             return
         from ..core.config_model import CrawlConfig
-        self.activate_document(CrawlConfig(), None)
+        self.activate_document(CrawlConfig(passthrough={"outputs": {"privacy": {}}}), None)
         mw._config_label.setText(_("未保存"))
         mw._refresh_canvas()
         mw._install_plugin_ui(notify=True)

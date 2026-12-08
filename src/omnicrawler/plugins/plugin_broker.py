@@ -30,7 +30,12 @@ import time
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from ..core.credentials import is_host_only_secret
+
+if TYPE_CHECKING:
+    from ..quality.delivery_privacy import DeliveryPrivacy
 
 LOGGER = logging.getLogger(__name__)
 
@@ -134,11 +139,15 @@ class CapabilityBroker(
         progress_relay: Any | None = None,
         # ★ 2026-11-28：前景层（surface.foreground.*）。None ⇒ 该能力报 E_INTERNAL。
         foreground_service: Any | None = None,
+        delivery_view: DeliveryPrivacy | None = None,
+        privacy_provider: Callable[[], DeliveryPrivacy] | None = None,
     ) -> None:
         self._permissions = {p.casefold() for p in permissions}
         self._system_info = dict(system_info)
         self._state = state_store
         self._run_id = run_id
+        self._delivery_view = delivery_view
+        self._privacy_provider = privacy_provider
         self._dataset = dataset_reader
         self._network = network_client
         self._input_files = tuple(input_files)
@@ -152,7 +161,7 @@ class CapabilityBroker(
         self._response_cursors: dict[str, int] = {}
         self._response_refs: dict[str, str] = {}
         # O 密钥零暴露：secrets 白名单 + 宿主解析器（插件进程不可见密钥库）
-        self._secrets_allowlist = {str(s) for s in secrets_allowlist}
+        self._secrets_allowlist = {ref for ref in secrets_allowlist if not is_host_only_secret(ref)}
         self._secret_resolver = secret_resolver
         # C6 审计：audit_hook(action, details)；trace_full=False 时降采样（op_counts）
         self._audit_hook = audit_hook
@@ -194,6 +203,11 @@ class CapabilityBroker(
         required = _CAPABILITY_PERMISSIONS[operation]
         if required is not None and required not in self._permissions:
             raise CapabilityError(E_PERMISSION, f"未声明权限 {required}（操作 {operation}）")
+        if self._delivery_view is not None and operation in {
+            "responses.page", "responses.payload", "files.read", "resources.read",
+            "records.write", "artifacts.read",
+        }:
+            raise CapabilityError(E_PERMISSION, "脱敏导出会话仅可读取宿主管理的交付记录")
         handler: Callable[[dict[str, Any]], dict[str, Any]] = getattr(
             self, "_cap_" + operation.replace(".", "_")
         )

@@ -824,7 +824,7 @@ def _wizard(output: Path) -> None:
             "delay_seconds": 1.0,
         },
         "extract": {"mode": "auto", "fields": {"title": {"selector": "title"}, "heading": {"selector": "h1"}}},
-        "outputs": {fmt: True for fmt in formats},
+        "outputs": {**dict.fromkeys(formats, True), "privacy": {}},
     }
 
     if workspace_id != name:

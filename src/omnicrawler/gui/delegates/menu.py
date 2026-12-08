@@ -12,6 +12,61 @@ from ._base import _BaseDelegate
 class MenuBuilder(_BaseDelegate):
     """Builds and manages the main window menu bar."""
 
+    def _edit_delivery_privacy(self) -> None:
+        from secrets import token_urlsafe
+
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout
+
+        from ...core.credentials import DELIVERY_ALIAS_SECRET, get_secret, seal_secret
+        from ...quality.delivery_privacy import DEFAULT_KINDS, read_profile, write_profile
+
+        parent = self._mw
+        try:
+            settings = read_profile()
+        except (ValueError, OSError):
+            QMessageBox.warning(parent, _("交付脱敏"), _("无法读取交付脱敏设置，请从应用数据目录检查设置文件。"))
+            return
+        dialog = QDialog(parent)
+        dialog.setWindowTitle(_("交付脱敏"))
+        form = QFormLayout(dialog)
+        enabled = QCheckBox(_("新任务默认脱敏"), dialog)
+        enabled.setChecked(settings.get("enabled", True))
+        form.addRow(enabled)
+        action = QComboBox(dialog)
+        for name, label in (
+            ("label", _("替换为类型标记")), ("mask", _("部分遮盖")), ("remove", _("删除敏感内容")), ("alias", _("生成项目内稳定代号")),
+        ):
+            action.addItem(label, name)
+        action.setCurrentIndex(action.findData(settings.get("action", "label")))
+        form.addRow(_("处理方式"), action)
+        kinds = {}
+        for kind, label in (
+            ("email", _("邮箱")), ("phone", _("手机号")), ("id_card", _("证件号")),
+            ("bank_card", _("银行卡号")), ("ipv4", _("IPv4 地址")), ("secret_token", _("疑似令牌")),
+        ):
+            option = QCheckBox(label, dialog)
+            option.setChecked(kind in settings.get("kinds", DEFAULT_KINDS))
+            kinds[kind] = option
+            form.addRow(option)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog,
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            if enabled.isChecked() and action.currentData() == "alias":
+                try:
+                    get_secret(DELIVERY_ALIAS_SECRET)
+                except ValueError:
+                    seal_secret(DELIVERY_ALIAS_SECRET, token_urlsafe(32))
+            write_profile({"enabled": enabled.isChecked(), "action": action.currentData(),
+                           "kinds": [kind for kind, option in kinds.items() if option.isChecked()]})
+        except (ValueError, OSError, RuntimeError):
+            QMessageBox.warning(parent, _("交付脱敏"), _("无法保存交付脱敏设置或代号凭据。"))
+
     def _add_language_menu(self, settings_menu: QMenu) -> None:
         mw = self._mw
         menu = settings_menu.addMenu(_("界面语言 / Language"))
@@ -217,6 +272,9 @@ class MenuBuilder(_BaseDelegate):
         ai_center_action = QAction(_("AI 服务中心..."), mw)
         ai_center_action.triggered.connect(mw._open_ai_service_center)
         settings_menu.addAction(ai_center_action)
+        delivery_privacy_action = QAction(_("交付脱敏..."), mw)
+        delivery_privacy_action.triggered.connect(self._edit_delivery_privacy)
+        settings_menu.addAction(delivery_privacy_action)
 
         # Theme submenu
         theme_menu = QMenu(_("主题"), mw)

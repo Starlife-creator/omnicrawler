@@ -10,12 +10,17 @@ from .secrets_store import SecretsStore, SecretsStoreError  # noqa: F401  re-exp
 LOGGER = logging.getLogger(__name__)
 
 _SECRET_REF = re.compile(r"^secret://([A-Za-z0-9_.-]+)$")
+DELIVERY_ALIAS_SECRET = "delivery_privacy_alias_key"
 
 
 def _env_name(name: str) -> str:
     # B05-005：非字母数字统一映射下划线——`a-b`/`a_b`/`a.b` 归一化后碰撞。
     # 凭据名应避免仅靠 -/_/. 区分的命名；此处保留映射以保证确定性。
     return "OMNICRAWL_SECRET_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()
+
+
+def is_host_only_secret(name: str) -> bool:
+    return _env_name(name) == _env_name(DELIVERY_ALIAS_SECRET)
 
 
 def seal_secret(name: str, plaintext: str) -> str:
@@ -73,6 +78,8 @@ def resolve_secret_refs(value: Any) -> Any:
             if not match:
                 return item
             name = match.group(1)
+            if is_host_only_secret(name):
+                raise ValueError("宿主凭据不能在任务中引用。")
             if name in visited:
                 chain = " -> ".join([*visited, name])
                 raise ValueError(f"secret:// 引用形成环: {chain}")

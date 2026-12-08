@@ -10,6 +10,7 @@ from typing import Any
 
 from ..core.utils import atomic_write
 from ..plugins.plugin_runtime import run_exporter
+from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy, delivery_privacy_session
 from ..runtime.resource_profiles import profile_for
 from ._mixin_base import _PipelineBase
 from .export_receipts import capture_export_receipts, export_receipts_match
@@ -29,6 +30,11 @@ def _as_int(value: object) -> int:
 
 class _PipelineExports(_PipelineBase):
     def _run_exports(self, run_id: str, *, force: bool = False) -> dict[str, Any]:
+        privacy = delivery_privacy(self.config)
+        with delivery_privacy_session(privacy):
+            return self._run_configured_exports(run_id, force=force, privacy=privacy)
+
+    def _run_configured_exports(self, run_id: str, *, force: bool, privacy: DeliveryPrivacy) -> dict[str, Any]:
         outputs = self.config.section("outputs")
         primary = str(outputs.get("exporter", "default")).strip().casefold() or "default"
         extras_raw = outputs.get("plugin_exporters", [])
@@ -40,7 +46,11 @@ class _PipelineExports(_PipelineBase):
         if not isinstance(options_by_name, dict):
             raise TypeError("outputs.exporter_options must be a mapping")
 
-        self._emit("before_export", run_id=run_id, exporters=names)
+        validations = self._emit("before_export", run_id=run_id, exporters=names)
+        validation_reports = [privacy.sanitize(result["delivery_validation"]) for result in validations
+                              if isinstance(result, dict) and isinstance(result.get("delivery_validation"), dict)]
+        if any(report.get("fatal") is True for report in validation_reports):
+            raise ValueError("交付校验命中任务设置的阻断条件")
         results: dict[str, Any] = {}
         for name in names:
             if name not in self.registry.exporters:
@@ -56,7 +66,8 @@ class _PipelineExports(_PipelineBase):
                 from ..quality.artifact_integrity import verify_artifacts
                 artifact_snapshot = verify_artifacts(self.state, run_id, workspace=self.workspace)
                 input_fingerprint = hashlib.sha256(json.dumps(
-                    {"state": state_digest, "config": self.config.raw, "artifacts": artifact_snapshot},
+                    {"state": state_digest, "config": self.config.raw, "artifacts": artifact_snapshot,
+                     "privacy": privacy.fingerprint()},
                     sort_keys=True, ensure_ascii=False, default=str,
                 ).encode("utf-8")).hexdigest()
                 checkpoint = self.state.checkpoint(run_id, "export_input", idempotency_key)
@@ -80,6 +91,13 @@ class _PipelineExports(_PipelineBase):
                 else:
                     raise RuntimeError(f"导出器{name}已有未完成提交，拒绝重复提交")
             try:
+                if privacy.enabled:
+                    from ..plugins.plugin_subprocess_adapter import SubprocessExporterAdapter
+                    from .exporters import export_all
+
+                    exporter = self.registry.exporters[name]
+                    if exporter is not export_all and not isinstance(exporter, SubprocessExporterAdapter):
+                        raise ValueError("此导出器未接入宿主管理的数据视图")
                 value = run_exporter(
                     self.registry.exporters[name], self.config, self.state, run_id, options
                 )
@@ -109,6 +127,8 @@ class _PipelineExports(_PipelineBase):
         primary_result["plugin_exporters"] = {
             name: value for name, value in results.items() if name != primary
         }
+        if validation_reports:
+            primary_result["validation"] = validation_reports
         return primary_result
 
     def _stage_exports(

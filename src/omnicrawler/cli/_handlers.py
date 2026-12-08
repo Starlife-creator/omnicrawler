@@ -753,6 +753,12 @@ def _run_component_in_subprocess(args: argparse.Namespace) -> None:
     if not isinstance(payload, dict):
         raise SystemExit("--payload 顶层必须是 JSON 对象") from command_exit(reason="config_invalid")
 
+    privacy = None
+    delivery_config = getattr(args, "delivery_config", "")
+    if delivery_config:
+        from ..quality.delivery_privacy import delivery_privacy
+
+        privacy = delivery_privacy(load_config(delivery_config), sharing=True)
     try:
         # **按组件形态分流**：`native`（浏览器内核）直接 exec 自带可执行文件，
         # 没有 site-packages；`wheel-pack` 走宿主 worker 挂载 site-packages。
@@ -784,7 +790,7 @@ def _run_component_in_subprocess(args: argparse.Namespace) -> None:
     except ComponentRunnerError as exc:
         raise SystemExit(str(exc)) from command_exit(reason=reason_from_exception_chain(exc, "component_invalid"))
 
-    _json(result)
+    _json(privacy.sanitize(result) if privacy is not None else result)
 
 
 def _run_component_recipe(args: argparse.Namespace) -> None:
@@ -1234,6 +1240,7 @@ def _run_export(args: argparse.Namespace) -> None:
 
 @_register("delivery")
 def _run_delivery(args: argparse.Namespace) -> None:
+    from ..quality.delivery_privacy import delivery_privacy
     from ..services.delivery_bundle import create_bundle, preview_bundle, verify_bundle
     from ..services.delivery_views import load_unique_json, load_view, save_view
 
@@ -1248,14 +1255,15 @@ def _run_delivery(args: argparse.Namespace) -> None:
         _json(save_view(Path(args.view_dir), load_unique_json(definition)).to_dict())
         return
     config = load_config(args.config)
+    privacy = delivery_privacy(config, sharing=True)
     database = config.workspace / "state.sqlite3"
     view_dir = Path(args.view_dir) if args.view_dir else config.workspace / "delivery_views"
     view = load_view(view_dir, args.view) if args.view else None
     if args.delivery_action == "view-preview":
         assert view is not None
-        _json(preview_bundle(database, args.run_id, view, limit=args.limit, offset=args.offset))
+        _json(preview_bundle(database, args.run_id, view, limit=args.limit, offset=args.offset, privacy=privacy))
         return
-    _json(create_bundle(database, Path(args.output), args.run_id, args.field, view=view))
+    _json(create_bundle(database, Path(args.output), args.run_id, args.field, view=view, privacy=privacy))
 
 
 @_register("preview-notifications")

@@ -65,6 +65,7 @@ def write_new_draft(path: Path, rendered: dict[str, Any]) -> None:
     project = dict(rendered.get("project") or {})
     project.pop("task_id", None)
     project["workspace"] = f"work/draft-{uuid4().hex[:16]}"
-    output = yaml.safe_dump({**rendered, "project": project}, sort_keys=False, allow_unicode=True)
+    outputs = {**(rendered.get("outputs") or {}), "privacy": {}}
+    output = yaml.safe_dump({**rendered, "project": project, "outputs": outputs}, sort_keys=False, allow_unicode=True)
     with path.open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(output)

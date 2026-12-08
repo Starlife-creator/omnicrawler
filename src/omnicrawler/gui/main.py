@@ -277,7 +277,7 @@ class MainWindow(QMainWindow):
         """核心状态：设置/配置/控制器/去抖定时器，以及各 delegate 的构造。"""
         # ---- 核心状态 ----
         self._settings = AppSettings.instance()
-        self._config = CrawlConfig()
+        self._config = CrawlConfig(passthrough={"outputs": {"privacy": {}}})
         self._config_path: Path | None = None
         self._update_check_worker: Any = None
         # 执行更新的后台线程（与检查分开持有：检查可重入、执行必须互斥）

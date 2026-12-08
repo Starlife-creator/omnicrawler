@@ -28,7 +28,7 @@ def create_starter(parent: Path) -> Path:
            "extract": {"mode": "json", "item_path": "$.items[*]", "fields": {
                "name": {"path": "name"}, "price": {"path": "price"}, "in_stock": {"path": "in_stock"}}},
            "ai": {"mode": "disabled"}, "download": {"enabled": False}, "processors": {"pdf": {"enabled": False}},
-           "outputs": {"jsonl": True, "csv": True, "xlsx": True}}
+           "outputs": {"jsonl": True, "csv": True, "xlsx": True, "privacy": {}}}
     atomic_write_text(config, yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
     load_config(config)
     return config

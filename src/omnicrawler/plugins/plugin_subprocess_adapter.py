@@ -21,7 +21,7 @@ import hashlib
 import threading
 from dataclasses import asdict, is_dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..core.errors import PolicyBlockedError
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessResult
@@ -32,6 +32,9 @@ from .plugin_input_paths import resolve_input_entries
 from .plugin_render import RenderBroker
 from .plugin_resources import ResourceGrantBroker
 from .plugin_sandbox import PluginSubprocessSession
+
+if TYPE_CHECKING:
+    from ..quality.delivery_privacy import DeliveryPrivacy
 
 CONTRACT2_HOOK_EVENTS = (
     "before_run",
@@ -304,7 +307,10 @@ def _build_broker(
     surface_service: Any | None = None,
     progress_relay: Any | None = None,
     foreground_service: Any | None = None,
+    delivery_view: DeliveryPrivacy | None = None,
 ) -> CapabilityBroker:
+    from ..quality.delivery_privacy import delivery_privacy
+
     workspace = getattr(config, "workspace", None)
     project_root = getattr(config, "root", None)
     project_scope = str(
@@ -332,6 +338,8 @@ def _build_broker(
         plugin_author_fingerprint=plugin_author_fingerprint,
         plugin_state_schema=plugin_state_schema,
         project_scope=project_scope,
+        delivery_view=delivery_view,
+        privacy_provider=(lambda: delivery_privacy(config, sharing=True)) if config is not None else None,
         trace_full=trace_full,
         daily_quota=daily_quota,
         egress_policy=egress_policy,
@@ -407,6 +415,7 @@ class _SubprocessSessionHost:
         #: 在首次 ``call`` 之前被引用时抛 AttributeError。
         self._restart_on_error = False
         self._broker: CapabilityBroker | None = None
+        self._delivery_view: DeliveryPrivacy | None = None
         self._call_lock = threading.RLock()
 
     @property
@@ -473,6 +482,7 @@ class _SubprocessSessionHost:
                 surface_service=self._surface_service,
                 foreground_service=self._foreground_service,
                 progress_relay=self._progress_relay,
+                delivery_view=self._delivery_view,
             )
         assert self._broker is not None
         return self._session, self._broker
@@ -946,17 +956,23 @@ class SubprocessExporterAdapter:
         run_id: str,
         options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        self._host._config = config
-        self._host._state_store = state
-        self._host._run_id = run_id
-        self._host.invalidate_broker()
-        return _require_handled(
-            "exporter.export",
-            self._host.call(
-                "exporter.export",
-                {"run_id": run_id, "options": dict(options or {})},
-            ),
-        )
+        from ..quality.delivery_privacy import delivery_privacy
+
+        with self._host._call_lock:
+            self._host._config = config
+            self._host._state_store = state
+            self._host._run_id = run_id
+            policy = delivery_privacy(config)
+            self._host._delivery_view = policy if policy.enabled else None
+            self._host.invalidate_broker()
+            try:
+                return _require_handled(
+                    "exporter.export",
+                    self._host.call("exporter.export", {"run_id": run_id, "options": dict(options or {})}),
+                )
+            finally:
+                self._host._delivery_view = None
+                self._host.invalidate_broker()
 
     def close(self) -> None:
         self._host.close()
@@ -979,12 +995,14 @@ class SubprocessHookAdapter:
                 self._host._run_id = str(run_id)
                 self._host.invalidate_broker()
             operation = f"hook.{event}"
+            payload = {key: _hook_json_value(value) for key, value in context.items()}
+            if event == "before_export" and self._host._config is not None:
+                options = self._host._config.section("plugins").get("hook_options", {})
+                if options.get(self._host._plugin_id):
+                    payload["options"] = options[self._host._plugin_id]
             return _require_handled(
                 operation,
-                self._host.call(
-                    operation,
-                    {key: _hook_json_value(value) for key, value in context.items()},
-                ),
+                self._host.call(operation, payload),
             )
 
         return dispatch

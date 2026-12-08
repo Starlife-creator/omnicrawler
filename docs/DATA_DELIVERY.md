@@ -7,7 +7,7 @@
     omnicrawler delivery create -c job.yaml --run-id RUN_ID --field id --field price -o results.zip
     omnicrawler delivery verify results.zip
 
-这是数据 ZIP，不是应用安装包。只带所选字段组成的 JSONL 和清单，不带工作区文件、任务配置、日志或原始响应。示例的 id、price 应换成任务实际字段名；字段名按原始 JSON 对象的顶层键匹配。显式选入的对象会带上内部所有值，分享之前请核对字段和内容。内容从一个只读数据库快照得到，不覆盖现有目标文件。
+数据 ZIP 包含所选字段组成的 JSONL 和清单。示例的 id、price 应换成任务实际字段名；字段名按原始 JSON 对象的顶层键匹配。显式选入对象时，其内部字段也会按当前交付脱敏规则处理。内容来自只读数据库快照，目标路径须为新文件。
 
 收件人可将 ZIP 移到其他目录离线验证：核对成员、SHA-256、行数、字段类型，并区分缺失与 JSON null。运行已失败、取消，或可见信息表明范围未跑完时标为 partial；其余标为 not_asserted，并未声称覆盖全部来源。验证通过只表示文件与清单一致，不是发行者认证，也不能防止整份 ZIP 与清单一并被替换。当前版本每包仅一个表，最多 256 MiB；单行最多 4 MiB。
 
@@ -38,3 +38,29 @@
 恢复后，先进入接收目录，用 `omnicrawler status -c project/config.redacted.yaml` 查看归档的运行。有状态库且任务配置可在本机加载时，即使原工作区已移走，也可以用相同配置和归档的 run ID 执行 `delivery create`，不必重抓。新包的这份配置把项目根和工作区都指定为配置所在目录；`project/config.source.redacted.yaml` 仅保留发送端的脱敏设置供对照，不要用它定位恢复的数据库。旧包如果没有这份对照文件，请先复制其脱敏配置，在同目录的副本里把 `project.root` 与 `project.workspace` 都改成 `.` 再查看。
 
 查看已存结果不等于可以原样续跑。原始输入、自定义目录、外部依赖、插件和凭据可能不在包内；历史记录中的路径也不会被重写。确需续跑时，先逐项检查，在恢复目录的副本中用 `omnicrawler resume -c project/config.redacted.yaml`。如果创建包时没有状态库，就没有可恢复的历史运行。
+## 交付脱敏
+
+在桌面版「设置 → 交付脱敏」配置 Profile。GUI 和 CLI 共用应用数据目录下的设置。新任务默认按 Profile 处理交付副本。既有任务可添加 `outputs.privacy: {}` 启用相同设置，分享用的 `delivery` 命令默认应用 Profile。
+
+组件的 JSON 结果可用 `components run --delivery-config task.yaml` 应用同一策略。
+
+任务配置可以覆盖默认动作和敏感类型，也可以按精确路径加例外。例如以下规则删除供应商内部备注，保留订单编号。
+
+```yaml
+outputs:
+  privacy:
+    enabled: true
+    action: label
+    kinds: [email, phone, id_card, bank_card]
+    rules:
+      - path: [supplier, internal_note]
+        action: remove
+      - path: [order_id]
+        action: keep
+```
+
+`label` 替换为带类型的标记，`mask` 部分遮盖，`remove` 删除字段或正文中的匹配片段，`alias` 生成同项目内稳定的代号。桌面版选择代号时会在宿主凭据库保存密钥。无界面环境可通过宿主凭据 `delivery_privacy_alias_key` 配置。字面上含点的字段名使用单个路径段。
+
+模板可以通过 `extract.fields.<字段名>.sensitive_type` 标注邮箱、手机号等字段类型。交付策略据此完整处理字段值。宿主代号密钥由应用使用，任务和插件的凭据授权均无法引用。
+
+预览与交付包使用同一策略，导出回执附带规则摘要和处理计数。含脱敏回执的 ZIP 使用交付协议 v3，可在支持 v3 的应用中验证。原始工作区、附件和历史备份留作本地复核，分享时选择本次交付文件或指定字段的交付包。

@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -165,10 +165,12 @@ def _validate(kind: str, value: str) -> bool:
     return True
 
 
-def _spans(text: str) -> list[tuple[str, int, int]]:
+def _spans(text: str, kinds: frozenset[str] | None = None) -> list[tuple[str, int, int]]:
     """收集通过校验的区间，**重叠时长的优先**（更具体的形态赢）。"""
     found: list[tuple[str, int, int]] = []
     for kind, pattern in _PATTERNS:
+        if kinds is not None and kind not in kinds:
+            continue
         for match in pattern.finditer(text):
             value = match.group(0)
             if not _validate(kind, value):
@@ -201,11 +203,14 @@ def detect_pii(text: str) -> tuple[PiiFinding, ...]:
     )
 
 
-def redact_pii(text: str, *, placeholder: str = PLACEHOLDER) -> RedactionResult:
+def redact_pii(
+    text: str, *, placeholder: str = PLACEHOLDER, kinds: frozenset[str] | None = None,
+    replacement: Callable[[str, str], str] | None = None,
+) -> RedactionResult:
     """把 PII 换成**带类型**的占位符。类型必须保留，否则下游无法区分形态。"""
     if not isinstance(text, str) or not text:
         return RedactionResult(text=text if isinstance(text, str) else "", counts={})
-    spans = _spans(text)
+    spans = _spans(text, kinds)
     if not spans:
         return RedactionResult(text=text, counts={})
 
@@ -218,6 +223,8 @@ def redact_pii(text: str, *, placeholder: str = PLACEHOLDER) -> RedactionResult:
         if kind == "url_credential":
             # 与 security.redaction.redact_url 语义一致；不跨模块依赖（见模块说明）
             pieces.append("<redacted>")
+        elif replacement is not None:
+            pieces.append(replacement(kind, text[start:end]))
         else:
             pieces.append(placeholder.format(kind=kind))
         counts[kind] += 1

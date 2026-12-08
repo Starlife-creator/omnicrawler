@@ -360,7 +360,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "outputs": {
         "jsonl": True, "csv": True, "xlsx": True, "parquet": False, "duckdb": False,
-        "exporter": "default", "plugin_exporters": [], "ai_act_summary": False,
+        "exporter": "default", "plugin_exporters": [], "ai_act_summary": False, "privacy": None,
     },
     "storage": {
         "records_fts_enabled": False,
@@ -371,7 +371,7 @@ DEFAULTS: dict[str, Any] = {
     "plugins": {
         "workspace_paths": [],
         "paths": ["plugins/", "plugins_installed/"], "allow_external_paths": False, "fail_open": False,
-        "hook_fail_open": False,
+        "hook_fail_open": False, "hook_options": {},
         # 旧版全局权限池仅用于单插件迁移兼容；新授权必须绑定插件与载荷哈希。
         "approved_permissions": [],
         "permission_grants": {},

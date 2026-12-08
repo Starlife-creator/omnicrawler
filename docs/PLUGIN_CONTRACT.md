@@ -288,6 +288,7 @@ PLUGIN_METADATA = {
 | `system.info` | 内置 | 宿主版本/后端/平台 |
 | `records.read` / `records.write` | `records:read` / `records:write` | 兼容性记录读取（最多 1000 条）/写入 |
 | `records.page` | `records:read` | 当前运行记录的稳定分页；游标不透明、单次使用 |
+| `privacy.redact` | 内置 | 对调用方提交的 `data` 和可选 `evidence` 对象应用宿主交付策略，返回处理后的对象和命中计数 |
 | `responses.page` | `responses:read` | 响应元数据分页；不暴露数据库 ID 与归档路径 |
 | `responses.payload` | `responses:payload` | 通过 `response_ref` 有界读取归档正文；独立高风险权限 |
 | `artifacts.read` | `artifacts:read` | 工件清单（`DatasetReader.artifacts()`，只读）。**前置条件**：宿主已绑定工作区；未绑定 ⇒ `E_INTERNAL` |

@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -58,7 +59,10 @@ def diagnose_error(stage: str, error_type: str, message: str, retryable: bool = 
     )
 
 
-def build_error_center(state: StateStore, output: Path, run_id: str | None = None) -> dict[str, Any]:
+def build_error_center(
+    state: StateStore, output: Path, run_id: str | None = None, *,
+    sanitize: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
     rows = state.rows(
         f"SELECT url, stage, error_type, message, retryable, created_at FROM errors{where} ORDER BY id",
@@ -95,6 +99,8 @@ def build_error_center(state: StateStore, output: Path, run_id: str | None = Non
         "categories": dict(categories),
         "groups": sorted(grouped.values(), key=lambda item: (-item["count"], item["category"])),
     }
+    if sanitize is not None:
+        report = sanitize(report)
     output.mkdir(parents=True, exist_ok=True)
     json_path = output / "error_center.json"
     html_path = output / "error_center.html"

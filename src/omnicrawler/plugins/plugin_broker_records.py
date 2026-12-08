@@ -12,9 +12,14 @@ from __future__ import annotations
 import base64
 import json
 import secrets
-from typing import Any
+from collections import Counter
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from .plugin_broker_contracts import E_CONTRACT, E_INTERNAL, E_QUOTA, E_RESOURCE, CapabilityError
+
+if TYPE_CHECKING:
+    from ..quality.delivery_privacy import DeliveryPrivacy
 
 
 class BrokerRecordsMixin:
@@ -28,10 +33,33 @@ class BrokerRecordsMixin:
     _record_cursors: dict[str, dict[str, Any]]
     _response_cursors: dict[str, int]
     _response_refs: dict[str, str]
+    _delivery_view: DeliveryPrivacy | None
+    _privacy_provider: Callable[[], DeliveryPrivacy] | None
+
+    def _cap_privacy_redact(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if set(payload) - {"data", "evidence"} or not isinstance(payload.get("data"), dict):
+            raise CapabilityError(E_CONTRACT, "privacy.redact 需要 data 对象和可选 evidence 对象")
+        evidence = payload.get("evidence", {})
+        if not isinstance(evidence, dict):
+            raise CapabilityError(E_CONTRACT, "privacy.redact evidence 须为对象")
+        if self._privacy_provider is None:
+            raise CapabilityError(E_RESOURCE, "宿主未绑定交付脱敏策略")
+        policy = self._delivery_view if self._delivery_view is not None else self._privacy_provider()
+        counts: Counter[str] = Counter()
+        data, evidence = policy.record(payload["data"], evidence, counts)
+        return {"data": data, "evidence": evidence, "counts": dict(counts), "enabled": policy.enabled}
+
+    def _record_projection(self, row: Any, data: Any) -> dict[str, Any]:
+        source_url = row["source_url"]
+        if self._delivery_view is not None:
+            data = self._delivery_view.sanitize(data)
+            source_url = self._delivery_view.sanitize(source_url)
+        return {"record_id": row["record_id"], "source_url": source_url, "data": data}
+
     def _cap_records_read(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._state is None:
             raise CapabilityError(E_INTERNAL, "宿主未提供 StateStore")
-        limit = min(int(payload.get("limit", 100)), 1000)
+        limit = max(1, min(int(payload.get("limit", 100)), 1000))
         # 固定 SQL 模板：不向子进程暴露 rows() 任意 SQL（state_store.py:868
         # 仅宿主内部使用）。source_url 过滤可选。
         sql = (
@@ -50,7 +78,7 @@ class BrokerRecordsMixin:
                 data = json.loads(row["data_json"])
             except (json.JSONDecodeError, KeyError):
                 data = {}
-            records.append({"record_id": row["record_id"], "source_url": row["source_url"], "data": data})
+            records.append(self._record_projection(row, data))
         return {"records": records, "count": len(records)}
 
     def _cap_records_page(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -92,13 +120,7 @@ class BrokerRecordsMixin:
                 data = json.loads(row["data_json"])
             except (json.JSONDecodeError, KeyError, TypeError):
                 data = {}
-            records.append(
-                {
-                    "record_id": row["record_id"],
-                    "source_url": row["source_url"],
-                    "data": data,
-                }
-            )
+            records.append(self._record_projection(row, data))
         next_cursor = None
         if len(rows) > limit and visible:
             next_cursor = secrets.token_urlsafe(24)

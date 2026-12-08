@@ -891,6 +891,16 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     if ai_mode != "disabled" and not ai.get("default_provider") and not ai.get("routing"):
         warnings.append("AI已启用，但尚未为任何能力选择provider；系统将使用确定性回退")
     outputs = config.section("outputs")
+    hook_options = config.section("plugins").get("hook_options", {})
+    if not isinstance(hook_options, dict) or any(not isinstance(item, dict) for item in hook_options.values()):
+        errors.append("plugins.hook_options 须按插件 ID 配置选项对象")
+    if outputs.get("privacy") is not None:
+        from ..quality.delivery_privacy import validate_options
+
+        try:
+            validate_options(outputs["privacy"])
+        except ValueError as exc:
+            errors.append(str(exc))
     if not isinstance(outputs.get("plugin_exporters", []), list):
         errors.append("outputs.plugin_exporters必须是数组")
     # E15：至少启用一种导出格式，否则 run 结束只产出辅助文件——以 warning 提示，

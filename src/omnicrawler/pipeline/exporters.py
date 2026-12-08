@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -246,6 +247,10 @@ def _write_rows(handle: Any, headers: list[str], rows: list[dict[str, Any]]) -> 
 
 
 def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
+    from ..quality.delivery_privacy import delivery_privacy
+
+    privacy = delivery_privacy(config)
+    redactions: Counter[str] = Counter()
     output = validate_default_export_directory(config.workspace)
     output.mkdir(parents=True, exist_ok=True)
     where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
@@ -283,8 +288,11 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
             "record_type": row["record_type"], "created_at": row["created_at"],
         }
         data_value = json.loads(row["data_json"])
+        evidence_value = json.loads(row["evidence_json"])
+        data_value, evidence_value = privacy.record(data_value, evidence_value, redactions)
+        flat["source_url"] = privacy.sanitize(flat["source_url"], counts=redactions)
         parsed_data.append(data_value)
-        parsed_evidence.append(json.loads(row["evidence_json"]))
+        parsed_evidence.append(evidence_value)
         fields: dict[tuple[str, ...], Any] = {}
         _flatten_paths((), data_value, fields)
         field_paths.update(fields)
@@ -344,8 +352,8 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         from ..services.table_io._common import atomic_output
 
         with atomic_output(path, {}) as staged, staged.open("w", encoding="utf-8") as handle:
-            for row, data_value, evidence in zip(
-                raw_records, parsed_data, parsed_evidence, strict=True
+            for row, flat, data_value, evidence in zip(
+                raw_records, records, parsed_data, parsed_evidence, strict=True
             ):
                 # S3.4.1 ①：同一份数据不写两遍——剔除 data_json/evidence_json
                 # 原始列，只保留展开的 data/evidence。
@@ -353,7 +361,7 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                 clean = {key: value for key, value in row.items() if key not in {"data_json", "evidence_json"}}
                 # ★ 2026-12-03：jsonl 走的是 `raw_records`（未脱敏），
                 #   不是上面已脱敏的 `records` —— 这一行漏了就是一个凭据完整外带。
-                clean["source_url"] = redact_log_text(str(clean.get("source_url") or ""))
+                clean["source_url"] = flat["source_url"]
                 clean["data"] = data_value
                 clean["evidence"] = evidence
                 handle.write(json.dumps(clean, ensure_ascii=False, allow_nan=False) + "\n")
@@ -428,7 +436,7 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     # ★ 2026-12-03：`responses.csv` 的 `final_url` 同样是要交付出去的 URL，
     #   与 `records.csv` 的 `source_url` 同一形态（同一个凭据会同时出现在两张表里）。
     response_rows = [
-        {**row, "final_url": redact_log_text(str(row.get("final_url") or ""))}
+        privacy.sanitize({**row, "final_url": redact_log_text(str(row.get("final_url") or ""))}, counts=redactions)
         for row in response_rows
     ]
     response_headers = list(response_rows[0]) if response_rows else ["final_url", "status_code", "content_type", "size_bytes", "content_sha256", "raw_path", "changed", "elapsed_seconds", "fetched_at"]
@@ -463,10 +471,10 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     #   现在对**整行的所有字符串值**过一遍（对正常值无副作用：
     #   `stage` / `error_type` 是标识符，不含 URL）。
     error_rows = [
-        {
+        privacy.sanitize({
             key: (redact_log_text(value) if isinstance(value, str) else value)
             for key, value in row.items()
-        }
+        }, counts=redactions)
         for row in error_rows
     ]
     error_headers = list(error_rows[0]) if error_rows else ["url", "stage", "error_type", "message", "retryable", "created_at"]
@@ -645,10 +653,12 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     )
     files["quality_report_json"] = quality_report["files"]["json"]
     files["quality_report_html"] = quality_report["files"]["html"]
-    error_center = build_error_center(state, output, run_id)
+    error_center = build_error_center(
+        state, output, run_id, sanitize=lambda report: privacy.sanitize(report, counts=redactions),
+    )
     files["error_center_json"] = error_center["files"]["json"]
     files["error_center_html"] = error_center["files"]["html"]
-    artifact_integrity = verify_artifacts(state, run_id, workspace=config.workspace)
+    artifact_integrity = privacy.sanitize(verify_artifacts(state, run_id, workspace=config.workspace), counts=redactions)
     integrity_path = output / "artifact_integrity.json"
     integrity_path.write_text(
         json.dumps(artifact_integrity, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -747,6 +757,8 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         "error_center": error_center,
         "artifact_integrity": artifact_integrity,
     }
+    if privacy.enabled:
+        summary["privacy"] = {"policy_sha256": privacy.fingerprint(), "counts": dict(redactions)}
     summary_path = output / "summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     files["summary"] = str(summary_path)
