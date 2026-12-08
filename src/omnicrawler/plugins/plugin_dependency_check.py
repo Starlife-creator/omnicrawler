@@ -205,6 +205,8 @@ def _dependency_issues(plugin_id: str, dependencies: list[PythonDependency]) -> 
 def active_plugin_dependency_issues(config: Any) -> Iterator[DependencyIssue]:
     """Non-mutating check of dependencies in the host interpreter used to supply workers."""
     wanted = _wanted_plugin_ids(config)
+    if not wanted:
+        return
     seen: set[DependencyIssue] = set()
     for plugin_dir in _iter_plugin_paths(config):
         declared = _declared_dependencies(plugin_dir)
@@ -415,7 +417,7 @@ def plugin_dependency_warnings(config: Any) -> list[str]:
     """把缺失依赖渲染成可直接展示的一句话（GUI/CLI 共用同一措辞）。"""
     return [
         f"插件 {plugin_id} 声明的依赖不满足：{candidates[0]}（{hint}）；"
-        "该插件在加载期会被拒绝运行"
+        "契约 2 插件在加载期会被拒绝运行"
         for plugin_id, candidates, hint in plugin_dependency_requirements(config)
     ]
 
@@ -433,6 +435,7 @@ class DependencyStatus:
     missing: tuple[str, ...] = ()
     requirements: tuple[str, ...] = field(default=())
     details: tuple[str, ...] = ()
+    version_issues: tuple[str, ...] = ()
 
     @property
     def ready(self) -> bool:
@@ -458,6 +461,7 @@ def plugin_dependency_status_from_dir(plugin_dir: Path) -> DependencyStatus | No
         missing=tuple(issue.candidates[0] for issue in issues),
         requirements=tuple(issue.requirement for issue in issues if issue.requirement),
         details=tuple(issue.reason for issue in issues),
+        version_issues=tuple(issue.candidates[0] for issue in issues if issue.version_issue),
     )
 
 

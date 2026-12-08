@@ -323,6 +323,8 @@ def dependency_badge(status: Any) -> str:
     missing = tuple(getattr(status, "missing", ()) or ())
     if not missing:
         return ""
+    if getattr(status, "version_issues", ()):
+        return _("[依赖不匹配 {0}]").format(len(missing))
     return _("[缺依赖 {0}]").format(len(missing))
 
 
