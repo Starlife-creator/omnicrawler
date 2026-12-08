@@ -49,8 +49,26 @@ class _PipelineExports(_PipelineBase):
         validations = self._emit("before_export", run_id=run_id, exporters=names)
         validation_reports = [privacy.sanitize(result["delivery_validation"]) for result in validations
                               if isinstance(result, dict) and isinstance(result.get("delivery_validation"), dict)]
-        if any(report.get("fatal") is True for report in validation_reports):
-            raise ValueError("交付校验命中任务设置的阻断条件")
+        blocked = [r for r in validation_reports if r.get("fatal") is True]
+        if blocked:
+            # Never echo arbitrary plugin text, duplicate keys, field names or sample data
+            # in this user-facing exception. Counts are scoped to each report.
+            details = []
+            for report in blocked:
+                counts = report.get("counts")
+                if not isinstance(counts, dict):
+                    continue
+                tally = []
+                for key, label in (("missing", "缺失"), ("duplicates", "重复"), ("suspicious", "异常")):
+                    count = counts.get(key)
+                    if type(count) is int and 0 < count <= 2**31 - 1:
+                        tally.append(f"{label} {count}")
+                if tally:
+                    details.append("，".join(tally))
+            message = "交付校验命中任务设置的阻断条件，未写入本次导出"
+            if details:
+                message += "；校验报告计数：" + "；".join(details)
+            raise ValueError(message + "。请核对记录和 fail_on 规则。")
         results: dict[str, Any] = {}
         for name in names:
             if name not in self.registry.exporters:
