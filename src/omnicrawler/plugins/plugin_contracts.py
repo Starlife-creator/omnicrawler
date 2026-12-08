@@ -64,6 +64,19 @@ SUBPROCESS_ADAPTER_PLUGIN_TYPES = frozenset(
     }
 )
 
+CONTRACT2_HOOK_EVENTS = (
+    "before_run",
+    "before_fetch",
+    "after_fetch",
+    "after_extract",
+    "before_export",
+    "after_export",
+    "after_run",
+    "on_error",
+    "before_reprocess",
+    "after_reprocess",
+)
+
 #: 组件能力名的形态：小写点分（`ocr.paddle` / `pdf.extract`）。
 #: 与 `component_capability.COMPONENT_CAPABILITY_DOMAINS` 互补 ——
 #: 那里列「哪些域算组件式」，这里只校验**名字形态**。
@@ -132,6 +145,8 @@ class PluginMetadata:
     input_files: tuple[str, ...] = ()
     # Phase 3（B2）：契约形态（2=handle 契约 2 / 1=register 契约 1 / 0=未知）
     contract_shape: int = 2
+    # Absent means legacy broadcast. An explicit subscription must be nonempty.
+    hook_events: tuple[str, ...] | None = None
 
 @dataclass(frozen=True, slots=True)
 class PluginContext:
@@ -204,6 +219,13 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
             "自定义业务分类请使用 category/tags，能力名称请使用 capabilities; "
             f"file={path}"
         )
+    hook_events = result.hook_events
+    if hook_events is not None:
+        if (mode != "subprocess" or "hook" not in plugin_types or not isinstance(hook_events, (list, tuple))
+                or not hook_events or any(not isinstance(e, str) or e not in CONTRACT2_HOOK_EVENTS for e in hook_events)
+                or len(set(hook_events)) != len(hook_events)):
+            raise ValueError(f"插件 {result.name} hook_events 必须为 hook 的非空、不重复的正式生命周期事件列表")
+        hook_events = tuple(hook_events)
     tags = result.tags
     if isinstance(tags, str) or not isinstance(tags, (list, tuple)):
         raise ValueError(f"插件 {result.name} tags 必须是列表或元组; file={path}")
@@ -266,6 +288,7 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
     if (
         mode == result.execution_mode
         and plugin_types == result.plugin_types
+        and hook_events == result.hook_events
         and str(result.category or "").strip() == result.category
         and tags is result.tags
         and deps is result.dependencies
@@ -302,4 +325,5 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
         dependencies=deps,
         input_files=input_files,
         contract_shape=result.contract_shape,
+        hook_events=hook_events,
     )

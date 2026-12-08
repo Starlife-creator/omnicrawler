@@ -27,6 +27,7 @@ from ..core.errors import PolicyBlockedError
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessResult
 from .plugin_broker import CapabilityBroker, drive_loop
 from .plugin_broker_contracts import E_CONTRACT
+from .plugin_contracts import CONTRACT2_HOOK_EVENTS
 from .plugin_declarative import validate_view_descriptor
 from .plugin_input_paths import resolve_input_entries
 from .plugin_render import RenderBroker
@@ -36,18 +37,6 @@ from .plugin_sandbox import PluginSubprocessSession
 if TYPE_CHECKING:
     from ..quality.delivery_privacy import DeliveryPrivacy
 
-CONTRACT2_HOOK_EVENTS = (
-    "before_run",
-    "before_fetch",
-    "after_fetch",
-    "after_extract",
-    "before_export",
-    "after_export",
-    "after_run",
-    "on_error",
-    "before_reprocess",
-    "after_reprocess",
-)
 
 #: 宿主生命周期操作前缀：这些操作可能发生在任何一次 run 之外（或跨 run），
 #: 载荷因此**不带** ``run_id``；其余操作都是运行期的，一律带（见 ``_with_run_id``）。
@@ -135,7 +124,7 @@ HOST_OPERATION_BY_PLUGIN_TYPE: dict[str, tuple[str, ...]] = {
 #       （docs/PLUGIN_CONTRACT.md:193）。故 transformer 通道**不查空 dict** ——
 #       只有显式声明（回显操作名 / handled:False / unsupported_operation）才算未处理。
 #
-#   (b) ``hook.<event>``：**宿主对全部 10 个事件各注册一次回调**（plugin_loader），
+#   (b) ``hook.<event>``：**未声明 hook_events 的旧插件对全部事件注册回调**（plugin_loader），
 #       而插件只订阅其中几个。所以「插件不认这个事件」是**正常**的，不是接线错误：
 #       实测 tideprint-gate 在 ``hook.before_fetch`` 里遇到非 GET / 未知 URL 就
 #       ``return {}``（它是「这个事件我不发表意见」，不是「我不认这个操作」）。
