@@ -15,3 +15,15 @@ def optional_exporters(outputs: dict[str, Any]) -> set[str]:
     if primary in names or not names <= configured:
         raise ValueError("outputs.optional_plugin_exporters 只能引用已配置的附加导出器，不能包含主导出器")
     return names
+
+
+def failed_exporter_names(result: object) -> list[str]:
+    """Only accept the host's structured outcome; old/custom results may have any shape."""
+    if not isinstance(result, dict):
+        return []
+    outcome = result.get("delivery_outcome")
+    attempts = outcome.get("exporters") if isinstance(outcome, dict) else None
+    if not isinstance(attempts, dict):
+        return []
+    return [name for name, entry in attempts.items() if isinstance(name, str)
+            and isinstance(entry, dict) and entry.get("status") == "failed"]

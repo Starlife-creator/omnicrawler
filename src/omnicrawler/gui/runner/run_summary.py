@@ -26,6 +26,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ...core.export_policy import failed_exporter_names
 from ...core.safe_data import safe_json_loads
 from ..i18n import _
 
@@ -224,6 +225,11 @@ def build_run_summary_card(
                 errors, gaps, pending),
             "warn" if (errors or gaps or pending) else "info",
         ))
+
+    lost = failed_exporter_names(summary.get("export")) if isinstance(summary, dict) else []
+    if lost:
+        detail = _("未交付的导出器：{0}").format(", ".join(lost))
+        card[-1] = (f"{card[-1][0]} · {detail}", "warn")
 
     # ---- 被拒 ----
     if summary is None:

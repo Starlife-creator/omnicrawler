@@ -10,6 +10,7 @@ import pytest
 from omnicrawler.commands import run_task
 from omnicrawler.core.config import load_config
 from omnicrawler.core.export_policy import optional_exporters
+from omnicrawler.gui.runner.run_summary import build_run_summary_card
 from omnicrawler.pipeline import core
 from omnicrawler.services.application_service import ApplicationService
 from omnicrawler.state import StateStore
@@ -68,6 +69,8 @@ def test_two_real_deliveries_survive_optional_failure_and_targeted_retry(task, t
     assert {k: v["status"] for k, v in facts.items()} == {
         "default": "succeeded", "feed-test": "failed", "other-test": "succeeded"}
     assert not facts["feed-test"]["required"]
+    assert facts["feed-test"]["reason"] == "invalid_input"
+    assert any("feed-test" in line and level == "warn" for line, level in build_run_summary_card(result))
     assert not (tmp_path / "work/one-feed.json").exists()
     assert "a@example.invalid" not in json.dumps(result)
     with (out / "records.csv").open(encoding="utf-8-sig", newline="") as src:
@@ -150,3 +153,39 @@ def test_stream_summary_matches_persisted_outcome(task, tmp_path):
         saved = pipeline.state.latest_run()
         assert saved["status"] == "partial_success"
         assert json.loads(saved["summary_json"])["export"] == result["export"]
+
+
+def test_single_retry_must_reapply_delivery_gate(task, monkeypatch, tmp_path):
+    path, config, calls = task
+    result = ApplicationService(path).run()
+    run_id = result["run_id"]
+    before = (tmp_path / "work/output/records.csv").read_bytes()
+    register = core.build_registry
+
+    def blocked(*args, **kwargs):
+        reg = register(*args, **kwargs)
+        reg.register_hook("before_export", lambda **context: {"delivery_validation": {"fatal": True}})
+        return reg
+
+    monkeypatch.setattr(core, "build_registry", blocked)
+    config["outputs"]["exporter_options"] = {"feed-test": {"title": "valid"}}
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="阻断"):
+        ApplicationService(path).export(run_id, retry_exporter="feed-test")
+    assert calls == [("feed", run_id), ("other", run_id)]
+    assert not (tmp_path / "work/one-feed.json").exists()
+    assert (tmp_path / "work/output/records.csv").read_bytes() == before
+
+
+def test_legacy_fail_open_also_reports_partial_and_reprocess_is_not_all_green(task):
+    path, config, _ = task
+    config["plugins"] = {"fail_open": True}
+    config["outputs"]["optional_plugin_exporters"] = []
+    path.write_text(json.dumps(config))
+    result = ApplicationService(path).run()
+    assert result["status"] == "partial_success"
+    with core.Pipeline(load_config(path)) as pipeline:
+        update = pipeline.reprocess_records(result["run_id"])
+        assert update["status"] == "partial_success"
+        assert not update["export_refreshed"] and update["has_errors"]
+        assert update["export"]["delivery_outcome"]["exporters"]["feed-test"]["status"] == "failed"
