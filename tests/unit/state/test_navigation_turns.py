@@ -38,3 +38,11 @@ def test_unavailable_next_domain_does_not_idle_or_override_domain_limits(tmp_pat
         assert [r.url for r in first] == ["https://open.test/detail/0"]
         second = db.claim(3, "priority", domain_capacity=lambda url: 1, **opts)
         assert [r.url for r in second] == ["https://busy.test/n", "https://open.test/detail/1"]
+
+
+def test_due_next_slot_favors_oldest_eligible_next_even_if_new_one_has_higher_score(tmp_path):
+    with StateStore(tmp_path / "queue.db") as db:
+        add(db, "x.test/older", _priority_next=True)
+        add(db, "x.test/newer", 7, _priority_next=True)
+        request, = db.claim(1, "priority", pagination=PaginationTurns(after=2, since_next=2))
+        assert request.url.endswith("/older")

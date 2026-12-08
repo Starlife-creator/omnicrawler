@@ -253,8 +253,18 @@ class GenericSource:
                 from lxml import html as lxml_html
 
                 root = lxml_html.fromstring(decode_body(result))
-                allowed_links = {str(node.get("href")).strip() for node in root.xpath(follow_xpath)
-                                 if hasattr(node, "get") and node.get("href")}
+                selected = root.xpath(follow_xpath)
+                if not isinstance(selected, list):
+                    raise ValueError("source.follow_xpath 必须选择链接元素或其 @href 属性")
+                allowed_links = set()
+                for node in selected:
+                    if hasattr(node, "get") and node.get("href"):
+                        allowed_links.add(str(node.get("href")).strip())
+                    elif (getattr(node, "is_attribute", False) and getattr(node, "attrname", None) == "href"
+                          and getattr(node.getparent(), "tag", "") == "a"):
+                        # An XPath ending in /@href returns a smart string, not an
+                        # element. Never promote arbitrary scalar/text results to links.
+                        allowed_links.add(str(node).strip())
             # ★ 2026-12-04：记录本页声明的规范地址。它回答的是「这一页的正式入口是哪个」，
             #   用于诊断（"我抓到的 URL 与站点声明的规范地址不一致"）与后续去重。
             #   **不在这里改写 frontier**：改写会让"抓到的 URL"与"用户给的 URL"对不上，

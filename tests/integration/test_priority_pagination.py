@@ -106,13 +106,15 @@ def test_selector_rank_does_not_expand_allowed_links(tmp_path, site):
     fair, _ = crawl(tmp_path / "selector", site, options)
     assert fair[:3] == ["/list/1", "/detail/10", "/list/2"]
     # The selector identifies only links already accepted by follow_xpath.
-    cfg = load_config(tmp_path / "selector/task.yaml")
-    cfg.raw["project"]["workspace"] = str(tmp_path / "filtered")
-    cfg.raw["source"]["follow_xpath"] = "//a[starts-with(@href,'/detail/')]"
+    original = yaml.safe_load((tmp_path / "selector/task.yaml").read_text(encoding="utf8"))
+    original["project"]["workspace"] = str(tmp_path / "filtered")
+    original["source"]["follow_xpath"] = "//a[starts-with(@href,'/detail/')]/@href"
+    task = tmp_path / "filtered.yaml"
+    task.write_text(yaml.safe_dump(original), encoding="utf8")
     visits.clear()
-    with Pipeline(cfg) as pipeline:
+    with Pipeline(load_config(task)) as pipeline:
         result = pipeline.run(run_pdf=False)
-    assert result["processed"] == 6 and "/list/2" not in visits
+    assert result["processed"] == 6 and visits == ["/list/1", *(f"/detail/1{i}" for i in range(5))]
 
 
 @pytest.mark.parametrize("strategy,spec", [
@@ -125,3 +127,22 @@ def test_reject_invalid_priority_pagination(tmp_path, strategy, spec):
                                     "crawl": {"strategy": strategy, "priority_pagination": spec}}), encoding="utf-8")
     with pytest.raises(ConfigParseError, match="priority_pagination"):
         load_config(path)
+
+
+def test_robots_disallowed_next_never_reaches_server(tmp_path, site):
+    base, visits = site
+    task = {"project": {"name": "blocked", "workspace": str(tmp_path / "run")},
+            "source": {"kind": "crawl", "seeds": [base + "/list/1"]},
+            "crawl": {"strategy": "priority", "focus_keywords": ["/detail/"], "max_pages": 3,
+                      "max_depth": 1, "concurrency": 1, "deny_patterns": ["/blocked/"],
+                      "priority_pagination": {"after": 1, "selector": 'a[href="/robots-denied"]'}},
+            "http": {"allow_private_network": True, "respect_robots": True, "delay_seconds": 0},
+            "egress": {"allowed_domains": ["127.0.0.1"], "allowed_ports": [urlsplit(base).port]}}
+    path = tmp_path / "blocked.yaml"
+    path.write_text(yaml.safe_dump(task), encoding="utf8")
+    with Pipeline(load_config(path)) as pipeline:
+        result = pipeline.run(run_pdf=False)
+        blocked, = pipeline.state.rows("SELECT status FROM frontier WHERE url=?", (base + "/robots-denied",))
+        assert blocked["status"] == "blocked"
+    assert result["status"] == "partial_success" and result["processed"] == 3
+    assert visits == ["/list/1", "/detail/10", "/detail/11"]
