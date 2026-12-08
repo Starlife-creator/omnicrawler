@@ -29,7 +29,14 @@ PDF 工作台要自由读写用户指定的项目目录（读 PDF、写五表、
 """
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..core.config import AppConfig
 
 #: 迁移到插件后的插件 id。
 _PLUGIN_ID = "document-workbench"
@@ -50,6 +57,63 @@ OPERATIONS: tuple[str, ...] = (
 )
 
 
+_ACTIVE_PROJECT: ContextVar[AppConfig | None] = ContextVar("pdf_host_project", default=None)
+
+
+@contextmanager
+def document_project(config: AppConfig) -> Iterator[None]:
+    """Make the selected host project available only inside this PDF operation."""
+    token = _ACTIVE_PROJECT.set(config)
+    try:
+        yield
+    finally:
+        _ACTIVE_PROJECT.reset(token)
+
+
+def _configured_plugin_dir(config: AppConfig) -> Path | None:
+    import json
+
+    from packaging.version import InvalidVersion, Version
+
+    settings = config.section("plugins")
+    enabled = settings.get("enabled_market_plugins")
+    if isinstance(enabled, list) and _PLUGIN_ID not in enabled:
+        return None
+    paths = settings.get("paths", [])
+    if not isinstance(paths, list):
+        return None
+    allow_external = settings.get("allow_external_paths") is True
+    for value in paths:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        base = config.resolve(value)
+        if not allow_external and not base.is_relative_to(config.root):
+            continue
+        def version(directory: Path) -> Version:
+            try:
+                return Version(directory.name)
+            except InvalidVersion:
+                return Version("0")
+        entries = ([base] if base.is_file() else sorted(
+            (base.rglob("plugin.py") if base.is_dir() else ()),
+            key=lambda entry: (version(entry.parent), entry.as_posix()), reverse=True))
+        for entry in entries:
+            resolved = entry.resolve()
+            if (resolved.name != "plugin.py" or not resolved.is_file()
+                    or (not allow_external and not resolved.is_relative_to(config.root))):
+                continue
+            # Discovery reads identity hints, never code. Loading rechecks the
+            # entire signed package and static policy, even for a direct path.
+            try:
+                record = json.loads((resolved.parent / "package.manifest.json").read_bytes())
+            except (ValueError, OSError):
+                record = {}
+            if isinstance(record, dict) and (record.get("package_id") == _PLUGIN_ID
+                    or (not record and resolved.parent.name == _PLUGIN_ID)):
+                return resolved.parent
+    return None
+
+
 def _plugin_dir() -> Any:
     """返回插件安装目录（`<root>/plugins_installed/<id>`），找不到返回 None。
 
@@ -59,6 +123,9 @@ def _plugin_dir() -> Any:
     """
     from pathlib import Path
 
+    active = _ACTIVE_PROJECT.get()
+    if active is not None:
+        return _configured_plugin_dir(active)
     candidates = []
 
     # 显式覆盖（测试与非常规部署用）。
@@ -77,12 +144,9 @@ def _plugin_dir() -> Any:
         from ..core.config import load_config
 
         # 宿主没有无参的 AppConfig 工厂：配置从约定路径加载。
-        config = load_config(Path.cwd() / "configs" / "omnicrawler.yaml")
-        candidates.append(Path(config.root) / "plugins_installed" / _PLUGIN_ID)
-        plugins_section = config.section("plugins")
-        if isinstance(plugins_section, dict):
-            for extra in plugins_section.get("paths", []) or []:
-                candidates.append(Path(str(extra)) / _PLUGIN_ID)
+        config_path = Path.cwd() / "configs" / "omnicrawler.yaml"
+        if config_path.is_file() and not explicit:
+            return _configured_plugin_dir(load_config(config_path))
     except Exception:  # noqa: BLE001 - 配置不可用时退回下面几处
         pass
 
@@ -310,10 +374,16 @@ def _plugin_handle() -> Any:
     # re-reading different bytes when the verifier returned no payload.
     verified_bytes = _verify_plugin_signature_gate(entry)
 
-    digest = hashlib.sha256(verified_bytes).hexdigest()
+    active = _ACTIVE_PROJECT.get()
+    scope = str(active.path) if active is not None else ""
+    digest = hashlib.sha256(verified_bytes + b"\0" + scope.encode()).hexdigest()
     module_name = f"_pdf_workbench_{uuid.uuid5(uuid.NAMESPACE_URL, str(directory)).hex}_{digest}"
     if module_name in sys.modules:
-        return sys.modules[module_name]
+        cached = sys.modules[module_name]
+        binder = getattr(cached, "bind_document_ocr", None)
+        if callable(binder):
+            binder(getattr(cached, "_host_ocr_access", None))
+        return cached
 
     module = types.ModuleType(module_name)
     module.__file__ = str(entry)
@@ -324,6 +394,24 @@ def _plugin_handle() -> Any:
     try:
         code = compile(verified_bytes, str(entry), "exec")
         exec(code, module.__dict__)  # noqa: S102 - 执行的是已验签的字节
+        # Optional API for the native PDF workbench. A missing authorization
+        # must not stop digital PDFs or the local system Tesseract backend.
+        bind = getattr(module, "bind_document_ocr", None)
+        if callable(bind):
+            import importlib
+            import os
+
+            if os.environ.get("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "").strip().lower() != "developer":
+                bridge = importlib.import_module("omnicrawler.plugins.document_ocr_bridge")
+                try:
+                    access = bridge.make_ocr_access(
+                        entry, verified_bytes, config_path=active.path if active else None,
+                        active_project=_ACTIVE_PROJECT.get,
+                    )
+                except (OSError, ValueError, PermissionError):
+                    access = None
+                module._host_ocr_access = access  # type: ignore[attr-defined]
+                bind(access)
     except Exception:
         sys.modules.pop(module_name, None)
         raise

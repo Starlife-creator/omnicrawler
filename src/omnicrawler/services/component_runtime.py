@@ -55,13 +55,24 @@ def leased_ocr_runtime(name: str, *, engine: str, manager: ComponentManager | No
         installed = manager._installed()
         entry = installed.get(name)
         if entry is None:
-            from .component_market_inventory import market_receipts
+            from .component_market_inventory import local_market_components, market_receipts, matches_catalog
 
             roots = ((market_root,) if market_root is not None else ()) + (application_dir() / "components",)
-            if any(receipt["id"] == name for receipt in market_receipts(roots)):
-                raise ValueError(f"市场组件 {name} 已有安装凭据，但不是可租用的原生 OCR 运行时；"
-                                 "语言数据和 Wheel-Pack 不等同于引擎入口。请离线导入具有对应引擎、"
-                                 "模型及 ocr-file-v1 运行协议的受信 .ocp 组件。")
+            receipts = [r for r in market_receipts(roots) if r["id"] == name]
+            if receipts:
+                entry_kind = next((e.get("kind") for e in local_market_components()
+                                   if any(matches_catalog(r, e) for r in receipts)), None)
+                hint = {
+                    "data": "这是语言数据，需要另配 Tesseract 引擎和语言目录。",
+                    "wheel-pack": "这是独立 Python Wheel-Pack；已安装不证明模型已就绪，亦不提供原生入口。",
+                }.get(str(entry_kind), "语言数据和 Wheel-Pack 都不能替代引擎。")
+                model_note = {
+                    "ocr-paddle": "离线 Paddle 模型应预先配置。",
+                    "ocr-doctr": "首次识别需要预先缓存 docTR 权重。",
+                    "ocr-easyocr": "首次识别需要预先缓存 EasyOCR 检测和识别模型。",
+                }.get(name, "")
+                raise ValueError(f"市场组件 {name} 已有安装凭据，但不是可租用的原生 OCR 运行时。"
+                                 f"{hint}{model_note} 请离线导入声明对应引擎、模型及 ocr-file-v1 协议的受信 .ocp 组件。")
             raise ValueError(f"OCR组件未安装: {name}；请离线导入匹配组件")
         check_registry(installed)
         manifest_path = contained_path(manager.root, f".manifests/{name}/{entry['version']}.json")

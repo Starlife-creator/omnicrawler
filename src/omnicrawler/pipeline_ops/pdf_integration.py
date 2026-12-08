@@ -15,7 +15,10 @@ StopCallback = Callable[[], bool]
 
 def ensure_pdf_project(config: AppConfig) -> tuple[Path, bool]:
     """创建一份持久化的 PDF 工作台配置，之后可独立调整和续跑。"""
-    project_path, created, _input_dir = _resolve_pdf_project(config)
+    from ..services.document_facade import document_project
+
+    with document_project(config):
+        project_path, created, _input_dir = _resolve_pdf_project(config)
     return project_path, created
 
 
@@ -80,6 +83,16 @@ def run_pdf_pipeline(
     run_id: str | None = None,
     callback: EventCallback | None = None,
     should_stop: StopCallback | None = None,
+) -> dict[str, Any]:
+    from ..services.document_facade import document_project
+
+    with document_project(config):
+        return _run_project_pipeline(config, state, run_id=run_id, callback=callback, should_stop=should_stop)
+
+
+def _run_project_pipeline(
+    config: AppConfig, state: StateStore, *, run_id: str | None,
+    callback: EventCallback | None, should_stop: StopCallback | None,
 ) -> dict[str, Any]:
     try:
         from ..services.document_facade import run_pdf_extraction as run_extraction
