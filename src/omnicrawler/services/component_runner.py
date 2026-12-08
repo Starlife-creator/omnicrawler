@@ -333,6 +333,7 @@ def run_component(
     payload: dict[str, Any],
     *,
     timeout: float = 300.0,
+    article_operation: bool = False,
 ) -> dict[str, Any]:
     """在隔离子进程里运行组件入口，返回其 JSON 结果。
 
@@ -352,6 +353,12 @@ def run_component(
     # 让组件自带脚本是更糟的选择：recipe 来自市场，允许它下发脚本等于允许
     # 第三方代码执行（asset_trust 铁律禁止）。所以把「怎么执行」固定在宿主。
     command = _worker_command()
+    env = component_runner_env(spec)
+    env.pop("OMNICRAWL_COMPONENT_OPERATION", None)  # ordinary smoke remains a smoke
+    if article_operation:
+        from .article_operation import article_invocation
+
+        command, env = article_invocation(spec, command, env)
     try:
         completed = subprocess.run(  # noqa: S603 - 命令由本模块构造，非用户输入
             command,
@@ -361,7 +368,7 @@ def run_component(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
-            env=component_runner_env(spec),
+            env=env,
             cwd=str(spec.component_root),
             check=False,
         )

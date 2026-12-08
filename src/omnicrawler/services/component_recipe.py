@@ -1731,6 +1731,16 @@ def install_from_recipe(
                 (assembled / entry_relative).is_file(),
                 f"装配完成但入口不存在：{entry_relative}",
             )
+        if publish is not None and catalog_id == "extract-article":
+            # Keep verified upstream wheel bytes for this optional consumer only.
+            # The expanded files and their locally generated manifest are editable.
+            archive_store = assembled / ".article-wheels"
+            archive_store.mkdir()
+            for index, artifact in enumerate(artifacts):
+                archive = downloaded / f"artifact-{index}.zip"
+                if not archive.is_file():
+                    raise RecipeError("正文组件只支持市场发布的 wheel 构件")
+                archive.rename(archive_store / artifact["sha256"])
         if publish is not None:
             # A catalog install must never replace a CLI/externally managed directory.
             publish(assembled, destination)

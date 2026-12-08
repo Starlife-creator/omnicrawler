@@ -1348,8 +1348,10 @@ def choose_processor(result: FetchResult) -> str:
 
 
 def register(registry) -> None:
+    from .article_component import ArticleComponentExtractor
     from .oai_pmh import OaiPmhProcessor
 
+    registry.register_extractor("component-article", ArticleComponentExtractor)
     registry.register_processor("html", HTMLProcessor)
     registry.register_processor("json", JSONProcessor)
     registry.register_processor("oai-pmh", OaiPmhProcessor)
