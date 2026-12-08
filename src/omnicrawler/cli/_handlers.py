@@ -413,6 +413,12 @@ def _run_tutorial(args: argparse.Namespace) -> None:
 
 @_register("templates")
 def _run_templates(args: argparse.Namespace) -> None:
+    if args.templates_command == "install":
+        from ..commands.template_market_install import install_template
+
+        _json(install_template(args.template_id, config_path=args.config or "",
+                               catalog=args.catalog, version=args.expect_version))
+        return
     result = cmd_template.execute(
         args.templates_command,
         query=getattr(args, 'query', ''), category=getattr(args, 'category', ''),
