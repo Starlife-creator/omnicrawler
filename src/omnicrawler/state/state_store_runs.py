@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from ..core.extraction_diagnostic import empty_extraction_diagnostic
 from ..core.run_state import (
     TERMINAL_RUN_STATES,
     canonical_run_state,
@@ -203,6 +204,11 @@ class RunsMixin:
                     payload[name] = value
             if outcome.get("pagination_kind") == "cursor":
                 payload["pagination_kind"] = "cursor"
+            if stage == "extract" and outcome.get("collection_state") == "confirmed_empty":
+                payload["collection_state"] = "confirmed_empty"
+            if stage == "extract" and outcome.get("collection_state") == "no_match":
+                payload["collection_state"] = "no_match"
+                payload["extraction_diagnostic"] = empty_extraction_diagnostic(outcome["extraction_diagnostic"])
             reason = outcome.get("stop_reason")
             if isinstance(reason, str) and reason in {
                 "discovery_disabled", "depth_limit", "invalid_pagination_response", "unsupported_cursor_type",

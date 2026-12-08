@@ -247,8 +247,12 @@ class _PipelineExtract(_PipelineBase):
                     outcome = processor.process(result)
                     summary["records"] = len(outcome.records)
                     confirmed_empty = getattr(outcome, "confirmed_empty", False) is True and not outcome.records
+                    diagnostic = getattr(outcome, "extraction_diagnostic", None)
                     if confirmed_empty:
                         summary["collection_state"] = "confirmed_empty"
+                    elif diagnostic is not None:
+                        summary["collection_state"] = "no_match"
+                        summary["extraction_diagnostic"] = diagnostic
                     # ★ 2026-12-04 修：**插件返回的 `requests` 此前被直接丢弃**。
                     #   `docs/PLUGIN_CONTRACT.md` 明写 processor 的返回是
                     #   `{"records": [...], "requests": [...], "artifact_path": null}`，
@@ -259,6 +263,19 @@ class _PipelineExtract(_PipelineBase):
                     _enqueue_processor_requests(
                         self, run_id, result, outcome.requests, summary
                     )
+                if diagnostic is not None:
+                    # No-match does not prove deletion, nor can it replace a good drift baseline.
+                    self.state.save_checkpoint(
+                        run_id, "record_observation", result.request.fingerprint,
+                        {"content_sha256": result.content_hash, "reason": diagnostic["reason"]},
+                        status="unverified",
+                    )
+                    LOGGER.warning("未提取到业务记录（%s），原因：%s",
+                                   extractor_name or parser_name or processor_name, diagnostic["reason"])
+                    self._emit("after_extract", run_id=run_id, result=result, records=[], count=0,
+                               processor=parser_name or extractor_name or processor_name)
+                    self._discover_checked(run_id, result, maximum_depth, discover=discover)
+                    return
                 if persist_response:
                     self.regression_library.capture(
                         result, records=outcome.records, processor=processor_name,

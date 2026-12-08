@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..core.errors import PolicyBlockedError
+from ..core.extraction_diagnostic import empty_extraction_diagnostic
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessResult
 from .plugin_broker import CapabilityBroker, drive_loop
 from .plugin_broker_contracts import E_CONTRACT
@@ -844,16 +845,32 @@ class SubprocessProcessorAdapter:
             self._operation,
             self._host.call(
                 self._operation,
-                {"result": result_to_dict(result), "options": self._options},
+                {
+                    "result": result_to_dict(result), "options": self._options,
+                    **({"extraction_diagnostic_version": 1} if self._operation == "extractor.process" else {}),
+                },
             ),
         )
+        if not {"records", "requests", "artifact_path"}.intersection(response):
+            raise TypeError(f"{self._operation} must return a processor result")
         raw_records = response.get("records", [])
         raw_requests = response.get("requests", [])
         if not isinstance(raw_records, list) or not isinstance(raw_requests, list):
             raise TypeError(f"{self._operation} 必须返回 records/requests 数组")
+        if not all(isinstance(row, dict) for row in raw_records) or not all(isinstance(row, dict) for row in raw_requests):
+            raise TypeError(f"{self._operation} records/requests entries must be objects")
+        has_output = bool(raw_records or raw_requests or response.get("artifact_path") is not None)
+        diagnostic: dict[str, str | int] | None = None
+        if "extraction_diagnostic" in response:
+            if has_output:
+                raise ValueError("extraction_diagnostic is only valid for empty outcomes")
+            diagnostic = empty_extraction_diagnostic(response["extraction_diagnostic"])
+        elif not has_output and self._operation in {"extractor.process", "parser.process"}:
+            diagnostic = {"reason": "unspecified_empty"}
         return ProcessResult(
-            records=[dict_to_record(item) for item in raw_records if isinstance(item, dict)],
-            requests=[dict_to_request(item) for item in raw_requests if isinstance(item, dict)],
+            records=[dict_to_record(item) for item in raw_records],
+            requests=[dict_to_request(item) for item in raw_requests],
+            extraction_diagnostic=diagnostic,
             artifact_path=(
                 str(response["artifact_path"])
                 if response.get("artifact_path") is not None
