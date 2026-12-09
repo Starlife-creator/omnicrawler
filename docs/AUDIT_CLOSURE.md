@@ -51,7 +51,7 @@
 | R2-04 | 基础环境的 HTML 后备解析器会打乱混排文字 | 回归核实 | 同基址回归分别启用现有解析库和后备解析器，核对混排文字与实体顺序。 |
 | R2-05 | 等值数字主键会被确认成一删一增 | 本轮补修／历史回归 | 默认 `id` 的 42/42.0 等值合并，数字与文本保持不同；`tests/integration/test_inferred_numeric_identity.py` 核对升级前后比较、通知回执与源/任务/类型隔离。旧证据不充分时不凭 ID 字面值继承确认。 对外继续显示旧数字 ID（例如 `item\|id:2`）；同字面文本 ID 单独标记。 |
 | R2-06 | 显式主键匹配的复核结果丢来源 | 回归核实 | `tests/integration/test_source_and_quality_contracts.py::test_partial_baseline_marks_first_seen_not_added_but_preserves_positive_evidence` 核对 `before/after/source_url`。 |
-| R2-07 | 工作区备份不保留 POSIX 普通执行位 | 回归通过／POSIX 落盘待实机 | `tests/unit/services/test_workspace_updater_recovery_samples.py`：仅保留普通 POSIX 执行位，不写特殊权限位。 Windows 复验 ZIP 权限位，POSIX 实机落盘不计为本次通过。 |
+| R2-07 | 工作区备份不保留 POSIX 普通执行位 | Windows 归档与 Linux 落盘均复验通过 | `tests/unit/services/test_workspace_updater_recovery_samples.py`：仅保留普通 POSIX 执行位，不写特殊权限位。 Windows 复验 ZIP 权限位，Linux x86_64 实跑配置包以外的 full/complete 工作区导出和导入：0750 权限位保留，恢复的脚本可直接启动。 |
 | R2-08 | 合法且明列的 `.lock` 输入被从备份移除 | 回归核实 | 同工作区测试：声明为输入的 `.lock` 往返保留；真正的运行锁仍排除。 |
 | R2-09 | 通知阈值会不一致地抑制同样的一角钱变动 | 回归核实 | `test_exact_decimal_thresholds` 核对等值十进制变化和阈值。 |
 | R2-10 | 近重复报告没说明只在单页内比对 | 回归核实 | `test_two_singleton_batches_never_mean_global_dedup`：不把单页近似重复解释为全局去重。 |
@@ -116,4 +116,11 @@
 - Feed 解析：收件 RSS、Atom、JSON Feed 和时间区输入独立于 feed-builder 导出，分别回读。
 - 完整性成本：分开计量命令入口与组件执行重复的哈希读取；在保持每条必要完整性检查的前提下决定是否优化，不用旧读取次数推断真实提速。
 
-原先已确认的证据边界仍有效：R2-07 Windows 上只验到归档权限位，R2-12 的 OpenAlex 使用兼容旧版，R2-14 当前 World Bank 包受宿主版本门槛限制，CI-1 没有人为重放线上失败。
+原先已确认的证据边界仍有效：R2-07 的历史 Windows 结果仅证明归档元数据，Linux 原生落盘结果另见该行；R2-12 的 OpenAlex 使用兼容旧版，R2-14 当前 World Bank 包受宿主版本门槛限制，CI-1 没有人为重放线上失败。
+
+
+### 数据保真与恢复补验
+
+- 金额：带币种标识且采用正确空格千分位的价格可输出展示文本和数值，不再受调用方 Decimal 默认精度影响。有效的大数、前导零编号和空值走本地文件入口回读；表格容器的数值精度仍以各自格式的承诺为准。
+- 归档：配置快照先写入临时位置，归档关档完成才替换成品。模拟写成员或关档失败，原配置快照的字节保持不变。Linux 原生复验同时补了 SQLite 的权限：源 0600、归档及恢复均为 0600；只读回已提交行，不能将未提交事务或更宽权限带入交付。
+- 真实市场验证不借用 Windows 结果。禁网 Debian、Landlock ABI 6 中，正式签名 date-normalizer 1.0.2 严格执行并回读；feed-builder 1.0.2 在附加输出首次失败时保护主交付，删掉原输入后单项重导成功，主 CSV、JSONL 和原运行摘要字节不变。Windows 的严格 worker 分支仍须单独验收。

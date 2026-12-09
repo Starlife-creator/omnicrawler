@@ -330,6 +330,27 @@ def test_public_parse_money_covers_non_rmb_currencies() -> None:
     assert parse_money("12,99") == "12,99"
 
 
+def test_money_is_exact_even_with_low_decimal_context_precision() -> None:
+    from decimal import localcontext
+
+    from omnicrawler.quality.normalizers import parse_money
+
+    with localcontext() as context:
+        context.prec = 4
+        assert parse_money("€12345678901234567890123456789,12") == "12345678901234567890123456789.12"
+        assert parse_money("12345678901234567890123456789.12万元") == "123456789012345678901234567891200"
+
+
+def test_space_grouped_prices_require_currency_and_consistent_thousands() -> None:
+    from omnicrawler.quality.normalizers import parse_money
+
+    assert parse_money("1\u202f234,56 €") == "1234.56"
+    assert parse_money("1\u00a0234\u00a0567.89 CAD") == "1234567.89"
+    assert parse_money("USD 1 234 567") == "1234567"
+    for bad in ("12 34,56 €", "1 234,56", "€1 234 56", "€1 234\u202f567", "€1 234.567,89"):
+        assert parse_money(bad) == bad
+
+
 def test_money_currency_column_is_inferred_as_money() -> None:
     """列类型推断同样受货币符号表限制 —— `£` 直方图不该被判成文本。"""
     from omnicrawler.quality.normalizers import infer_column_type

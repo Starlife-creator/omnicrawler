@@ -154,3 +154,76 @@ def test_pending_frontier_blocks_provisional_removal_before_export(tmp_path, mon
         assert "collection_incomplete" in result["notifications"]["removals"]["reasons"]
         assert result["export"]["delivery"]["frontier_pending"] == 1
         assert not state.rows("SELECT 1 FROM target_deliveries")
+
+
+def test_removal_after_partial_cycle_uses_last_positive_evidence(tmp_path, monkeypatch):
+    """Two real list pages, a budget gap, then an empty but exhaustive pass."""
+    from omnicrawler.review.run_compare import compare_runs
+    from omnicrawler.services import record_notifications
+
+    items = {"/one": [{"id": 1}], "/two": [{"id": 2}]}
+    hits = []
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            body = json.dumps({"items": items[self.path]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        path = tmp_path / "task.yaml"
+        path.write_text(json.dumps({
+            "project": {"name": "removal-gap", "task_id": "removal-gap", "workspace": str(tmp_path / "work")},
+            "source": {"kind": "rest", "seeds": [base + "/one", base + "/two"]},
+            "http": {"allow_private_network": True, "respect_robots": False, "delay_seconds": 0, "retries": 0},
+            "crawl": {"max_pages": 4, "concurrency": 1, "allow_domains": ["127.0.0.1"]},
+            "extract": {"mode": "json", "item_path": "$.items[*]", "fields": {"id": {"path": "id"}}},
+            "updates": {"enabled": True, "revisit_completed": True, "use_conditional_requests": False,
+                        "identity_fields": ["id"], "notifications": {"enabled": True, "include_removed": True,
+                                                                     "webhook_url": base + "/not-sent"}},
+            "outputs": {"jsonl": True, "csv": False, "xlsx": False},
+        }), encoding="utf-8")
+        config = load_config(path)
+        monkeypatch.setattr(record_notifications, "dispatch", lambda *_args, **_kwargs: {})
+        try:
+            with Pipeline(config) as p:
+                full = p.run()
+                assert full["records"] == 2
+            # Only one of the two pages is covered. It has a new positive observation;
+            # neither earlier record may be declared deleted yet.
+            items.update({"/one": [{"id": 3}], "/two": [{"id": 3}]})
+            with Pipeline(config) as p:
+                partial = p.run(max_pages=1)
+                assert partial["status"] == "succeeded" and partial["coverage"]["workspace_unfinished_requests"] == 1
+                assert partial["notifications"]["removals"]["removed"] == 0
+                assert not p.state.rows("SELECT 1 FROM semantic_changes WHERE change_type='removed'")
+                assert not p.state.rows("SELECT 1 FROM stage_checkpoints WHERE stage='record_deletion'")
+                assert compare_runs(p.state, full["run_id"], partial["run_id"])["possibly_removed"] == 2
+
+            items.update({"/one": [], "/two": []})
+            with Pipeline(config) as p:
+                final = p.run()
+                assert final["coverage"]["workspace_unfinished_requests"] == 0
+                assert compare_runs(p.state, full["run_id"], final["run_id"])["removed"] == 2
+                removed = p.state.rows("SELECT before_json FROM semantic_changes WHERE run_id=? AND change_type='removed'",
+                                       (final["run_id"],))
+                assert sorted(json.loads(row["before_json"])["id"] for row in removed) == [1, 2, 3]
+                assert final["notifications"]["removals"]["removed"] == 3
+                assert len(p.state.rows("SELECT 1 FROM stage_checkpoints WHERE stage='record_deletion'")) == 3
+                deliveries = len(p.state.rows("SELECT 1 FROM target_deliveries"))
+            with Pipeline(config) as p:
+                assert p.run()["notifications"]["removals"]["removed"] == 0
+                assert len(p.state.rows("SELECT 1 FROM target_deliveries")) == deliveries
+            assert set(hits) == {"/one", "/two"}
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)

@@ -55,9 +55,12 @@ _CURRENCY_TOKEN = (
 )
 _MAGNITUDE_TOKEN = r"(?:万元|亿元|万|亿|元|块)"
 _MONEY_RE = re.compile(
-    rf"^(?:({_CURRENCY_TOKEN})\s*)?([\d.,]+)\s*(?:({_MAGNITUDE_TOKEN}|{_CURRENCY_TOKEN}))?$",
+    rf"^(?:({_CURRENCY_TOKEN})\s*)?([\d.,]+(?:[ \u00a0\u202f][\d.,]+)*)\s*"
+    rf"(?:({_MAGNITUDE_TOKEN}|{_CURRENCY_TOKEN}))?$",
     re.IGNORECASE,
 )
+# A single kind of space can group thousands; it cannot join arbitrary digit fragments.
+_SPACE_GROUPED_MONEY_RE = re.compile(r"\d{1,3}(?P<sep>[ \u00a0\u202f])\d{3}(?:(?P=sep)\d{3})*(?:[.,]\d+)?")
 _URL_RE = re.compile(r"^(?:https?://|www\.)[^\s]+$", re.IGNORECASE)
 
 # 统一列强转所需的最低可解析比例（< 该值视为混合列，L1 类型强转停用）
@@ -67,7 +70,7 @@ _MAX_CELL_LENGTH = 4096
 # 列推断抽样上限（大列只抽前 N 条非空值，控制开销）
 _SAMPLE_LIMIT = 500
 
-_MONEY_MULTIPLIER = {"万元": 10_000, "万": 10_000, "亿元": 100_000_000, "亿": 100_000_000, "元": 1, "块": 1}
+_MONEY_SCALE = {"万元": 4, "万": 4, "亿元": 8, "亿": 8}
 
 
 # ── 策略与结果数据结构 ──────────────────────────────────────────
@@ -225,6 +228,12 @@ def _canonical_money_digits(digits: str, *, has_currency: bool) -> str | None:
       裸值 ``12,99`` 仍然拒绝 —— 保留既有的「歧义不猜」约定
       （见 tests/unit/quality/test_normalizers.py::test_money_bad_grouping_rejected）。
     """
+    if any(sep in digits for sep in (" ", "\u00a0", "\u202f")):
+        space_group = _SPACE_GROUPED_MONEY_RE.fullmatch(digits)
+        if not has_currency or space_group is None:
+            return None
+        return digits.replace(space_group["sep"], "").replace(",", ".")
+
     if "." not in digits and "," not in digits:
         return digits
 
@@ -275,12 +284,13 @@ def _try_money(value: str, default_unit: str) -> tuple[str, str] | None:
         return None
     if not _FLOAT_RE.match(normalized):
         return None
+    scale = _MONEY_SCALE.get(unit or "", 0)
     try:
-        amount = Decimal(normalized)
+        # Appending the decimal exponent is exact. Even multiplication by 1 would
+        # round a long price to the caller's ambient Decimal context precision.
+        amount = Decimal(f"{normalized}e{scale}")
     except InvalidOperation:
         return None
-    multiplier = _MONEY_MULTIPLIER.get(unit or "", 1)
-    amount = amount * multiplier
     if not amount.is_finite():
         return None
     canonical = _canonical_decimal(amount)
@@ -288,7 +298,7 @@ def _try_money(value: str, default_unit: str) -> tuple[str, str] | None:
     if symbol:
         parts.append(f"货币符号 {symbol!r}")
     if unit:
-        parts.append(f"单位 {unit}→{default_unit}" if multiplier != 1 else f"货币代码 {unit}")
+        parts.append(f"单位 {unit}→{default_unit}" if scale else f"货币代码 {unit}")
     rule = "金额规范化（" + "；".join(parts) + "）" if parts else "金额规范化"
     return canonical, rule
 

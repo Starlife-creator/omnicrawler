@@ -29,6 +29,7 @@ from ..quality.artifact_integrity import verify_artifacts
 from ..security.security_audit import scan_config_text
 from ..state import StateStore
 from ..state.migrations import SCHEMA_VERSION
+from .atomic_output import atomic_output
 from .research_package import create_research_package
 from .workspace_databases import is_sqlite_file, sqlite_file_payloads, sqlite_payload_stamp
 
@@ -126,13 +127,14 @@ class WorkspaceManager:
             raise ValueError("工作区包类型必须是full、complete、config或support")
         payload = self.config.path.read_bytes()
         digest = hashlib.sha256(payload).hexdigest()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("project/config.yaml", payload)
-            archive.writestr("omnicrawler-package.json", json.dumps({
-                "format": 1, "kind": "config-only", "files": {"project/config.yaml": digest}
-            }, ensure_ascii=False, indent=2))
-        return {"created": str(target), "kind": kind, "files": 1, "sha256": _sha256(target)}
+        with atomic_output(target, {}) as staged:
+            with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("project/config.yaml", payload)
+                archive.writestr("omnicrawler-package.json", json.dumps({
+                    "format": 1, "kind": "config-only", "files": {"project/config.yaml": digest}
+                }, ensure_ascii=False, indent=2))
+            archive_digest = _sha256(staged)
+        return {"created": str(target), "kind": kind, "files": 1, "sha256": archive_digest}
 
     @staticmethod
     def import_package(package: Path, destination: Path, *, expected_sha256: str = "") -> dict[str, Any]:
@@ -203,14 +205,17 @@ class WorkspaceManager:
                     archive.writestr(name, payload, compress_type=_workspace_compression(payload))
                     file_count += 1
 
-                def _add_file(name: str, path: Path) -> None:
+                def _add_file(name: str, path: Path, *, mode_from: Path | None = None) -> None:
                     # S2.5.17：流式写出，多 GB 文件不整读内存
                     nonlocal file_count
                     digest = hashlib.sha256()
                     stamp = sqlite_payload_stamp(path) if path in payloads else None
                     with path.open("rb") as source:
                         sample = source.read(128 * 1024)
-                        mode = os.fstat(source.fileno()).st_mode if os.name == "posix" else None
+                        mode = None
+                        if os.name == "posix":
+                            # A logical database backup supplies the contents, not the original permissions.
+                            mode = (mode_from.stat() if mode_from is not None else os.fstat(source.fileno())).st_mode
                         info = _workspace_zip_info(name, sample, posix_mode=mode)
                         with archive.open(info, "w", force_zip64=True) as member:
                             digest.update(sample)
@@ -241,7 +246,7 @@ class WorkspaceManager:
                         continue  # S2.5.17：排除旧导出，避免重复与体积
                     _add_file(f"project/workspace/{relative}", path)
                 for database, copied in database_snapshots.items():
-                    _add_file(f"project/workspace/{database.relative_to(self.root).as_posix()}", copied)
+                    _add_file(f"project/workspace/{database.relative_to(self.root).as_posix()}", copied, mode_from=database)
                 manifest = {
                     "format": 1, "kind": "full-workspace", "created_at": utcnow(), "files": hashes,
                     "workspace_origin": str(self.root), "config_origin": str(self.config.path),

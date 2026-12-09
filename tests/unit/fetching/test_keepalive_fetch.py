@@ -28,7 +28,7 @@ from pathlib import Path
 import pytest
 
 from omnicrawler.core.config import AppConfig
-from omnicrawler.core.errors import ResponseTooLargeError
+from omnicrawler.core.errors import LoginFailedError, ResponseTooLargeError
 from omnicrawler.core.models import CrawlRequest
 from omnicrawler.fetching.http_client import HTTPFetcher, encode_request_payload
 
@@ -106,6 +106,12 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(length)
+        if self.path.startswith(("/login-form-only", "/login-denied")):
+            code = 405 if self.path.startswith("/login-form-only") else 403
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         body = b"logged-in"
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -284,6 +290,23 @@ def test_login_is_performed_once_then_reused(server: str, tmp_path: Path) -> Non
     finally:
         if fetcher._pool is not None:
             fetcher._pool.close()
+
+
+@pytest.mark.parametrize(("endpoint", "status"), [("/login-form-only", 405), ("/login-denied", 403)])
+def test_login_http_failure_identifies_the_step_without_exposing_the_request(server, tmp_path, endpoint, status):
+    config = _config(tmp_path, server, keep_alive=False)
+    config.raw["source"]["login"] = {
+        "url": server + endpoint + "?sample=private-query", "method": "POST",
+        "fields": {"sample": "private-form"}, "headers": {"X-Sample": "private-header"},
+    }
+    fetcher = HTTPFetcher(config)
+    with pytest.raises(LoginFailedError) as err:
+        fetcher.fetch(CrawlRequest(server + "/final"))
+    assert not fetcher._login_done
+    text = str(err.value)
+    assert f"HTTP {status}" in text
+    assert ("source.login.url" in text and "source.login.method" in text) is (status == 405)
+    assert not any(secret in text for secret in ("private-query", "private-form", "private-header"))
 
 
 def test_login_without_url_is_rejected(tmp_path: Path) -> None:

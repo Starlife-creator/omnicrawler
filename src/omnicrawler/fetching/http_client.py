@@ -803,12 +803,21 @@ class HTTPFetcher:
             self.limiter.wait(url)
             raw = urllib.request.Request(url, data=body, headers=headers, method=method)
             with self.egress.request(url, purpose="login", headers=headers):
-                with self.opener.open(raw, timeout=float(self.http.get("timeout_seconds", 25))) as response:
+                try:
+                    opened = self.opener.open(raw, timeout=float(self.http.get("timeout_seconds", 25)))
+                except urllib.error.HTTPError as exc:
+                    # urllib raises for HTTP failures before returning a response.
+                    # Only report the status: the URL, reason and form may contain secrets.
+                    status = exc.code
+                    exc.close()
+                    raise LoginFailedError.for_status(status) from None
+                with opened as response:
                     response_body = response.read(1024 * 1024)
                     self.egress.record_response(len(response_body), url=response.geturl())
+                    status = int(getattr(response, "status", 200))
+                    if status >= 400:
+                        raise LoginFailedError.for_status(status)
                     self.egress.record_success(response.geturl())
-                    if int(getattr(response, "status", 200)) >= 400:
-                        raise LoginFailedError(f"登录失败: HTTP {response.status}")
             self._login_done = True
             self.cookie_session.save()
 

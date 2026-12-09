@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 import sys
 import zipfile
 from contextlib import closing
@@ -94,6 +96,8 @@ def test_workspace_package_keeps_only_committed_rows_from_a_live_wal(tmp_path, m
         db.execute("INSERT INTO notes VALUES ('committed')")
         db.commit()
         db.execute("INSERT INTO notes VALUES ('pending')")
+        if os.name == "posix":
+            path.chmod(0o600)
         assert Path(str(path) + "-wal").stat().st_size > 0
         _workspace_cli(monkeypatch, capsys, "package", "-c", config, "--target", package)
 
@@ -101,6 +105,10 @@ def test_workspace_package_keeps_only_committed_rows_from_a_live_wal(tmp_path, m
     report = _workspace_cli(monkeypatch, capsys, "import", "--target", package, "--destination", moved)
     assert not report["review_required"]
     restored = moved / "workspace" / "local services" / "index.db"
+    if os.name == "posix":
+        with zipfile.ZipFile(package) as archive:
+            assert stat.S_IMODE(archive.getinfo("project/workspace/local services/index.db").external_attr >> 16) == 0o600
+        assert stat.S_IMODE(restored.stat().st_mode) == 0o600
     assert not Path(str(restored) + "-wal").exists() and not Path(str(restored) + "-shm").exists()
     with closing(sqlite3.connect(restored)) as db:
         assert db.execute("SELECT title FROM notes").fetchall() == [("committed",)]

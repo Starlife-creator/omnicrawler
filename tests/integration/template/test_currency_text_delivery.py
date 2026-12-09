@@ -60,3 +60,43 @@ def test_price_recipe_preserves_source_currency_in_sqlite_and_exports(tmp_path: 
         assert [str(row[header.index(f)]) for f in fields] == expected
     finally:
         book.close()
+
+
+def test_undeclared_prices_and_opaque_ids_survive_real_json_file_delivery(tmp_path: Path) -> None:
+    fixture = Path(__file__).parents[2] / "fixtures" / "source_quality" / "decimal-price-delivery.json"
+    (tmp_path / fixture.name).write_bytes(fixture.read_bytes())
+    raw = json.loads(fixture.read_text(encoding="utf-8"))["items"]
+    task = tmp_path / "task.yaml"
+    config = {
+        "project": {"name": "fidelity", "workspace": "work"},
+        "source": {"kind": "file", "local_files": [fixture.name]},
+        "extract": {"mode": "json", "item_path": "$.items[*]"},
+        "export": {"formats": ["jsonl", "csv", "xlsx"]},
+    }
+    task.write_text(yaml.safe_dump(config), encoding="utf-8")
+    outcome = ApplicationService(task).run()
+    assert (outcome["status"], outcome["records"], outcome["errors"]) == ("succeeded", len(raw), 0)
+    amounts = ["1234.56", "12345678901234567890123456789.12", "123456789012345678901234567891200", "51.77", "51.77"]
+    expected = {r["id"]: dict(r, amount=n, amount_raw=r["amount"]) for r, n in zip(raw, amounts, strict=True)}
+    with StateStore(tmp_path / "work" / "state.sqlite3") as state:
+        stored = [json.loads(row["data_json"]) for row in state.rows("SELECT data_json FROM records")]
+    files = outcome["export"]["files"]
+    delivered = [json.loads(line)["data"] for line in Path(files["jsonl"]).read_text("utf-8").splitlines()]
+    for rows in (stored, delivered):
+        actual = {row["id"]: row for row in rows}
+        assert actual == expected
+        assert actual["900719925474099312345"]["observation"] is False
+        assert type(actual["０１７"]["observation"]) is int
+
+    with Path(files["csv"]).open(encoding="utf-8-sig", newline="") as stream:
+        csv_rows = list(csv.DictReader(stream))
+    book = load_workbook(files["xlsx"], read_only=True, data_only=True)
+    try:
+        header, *values = book.active.values
+        excel_rows = [dict(zip(header, row, strict=True)) for row in values]
+    finally:
+        book.close()
+    for rows in (csv_rows, excel_rows):
+        assert {row["id"]: (row["amount"], row["amount_raw"]) for row in rows} == {
+            key: (row["amount"], row["amount_raw"]) for key, row in expected.items()
+        }

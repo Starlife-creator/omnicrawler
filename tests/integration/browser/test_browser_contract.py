@@ -155,6 +155,9 @@ class _Element:
     def send_keys(self, value):
         self.calls.append(("send_keys", value))
 
+    def is_displayed(self):
+        return True
+
     def is_selected(self):
         return self.selected
 
@@ -177,7 +180,7 @@ def test_selenium_action_contract_all_actions(monkeypatch) -> None:
     support_ui = pytest.importorskip("selenium.webdriver.support.ui")
 
     class Wait:
-        def __init__(self, driver, timeout):
+        def __init__(self, driver, timeout, *, ignored_exceptions=()):
             self.driver = driver
             self.timeout = timeout
 

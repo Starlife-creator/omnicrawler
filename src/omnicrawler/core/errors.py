@@ -142,6 +142,13 @@ class LoginFailedError(OmniCrawlError):
         "fields、headers 是否正确，以及登录凭据是否仍然有效。"
     )
 
+    @classmethod
+    def for_status(cls, status: int) -> LoginFailedError:
+        message = f"登录失败: HTTP {status}"
+        if status in {404, 405}:
+            message += "；请核对 source.login.url 是否为表单提交端点（可能不同于登录展示页），以及 source.login.method"
+        return cls(message)
+
 
 class SessionExpiredError(OmniCrawlError):
     """Only explicit site checks may mark a response as a session failure."""

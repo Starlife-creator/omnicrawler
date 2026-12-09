@@ -193,9 +193,13 @@ class SeleniumAdapter:
 
     @property
     def _wait_class(self):
+        from functools import partial
+
+        from selenium.common.exceptions import StaleElementReferenceException
         from selenium.webdriver.support.ui import WebDriverWait
 
-        return WebDriverWait
+        # Poll the fresh DOM again if it changed during name or visibility checks.
+        return partial(WebDriverWait, ignored_exceptions=(StaleElementReferenceException,))
 
     def _choices(self, action: BrowserAction) -> list[str]:
         result: list[str] = []
@@ -207,21 +211,41 @@ class SeleniumAdapter:
             result.insert(0, f'[role="{action.role}"]')
         return list(dict.fromkeys(result))
 
-    def locate(self, action: BrowserAction):
-        expected_name = action.role_name
+    def _matches(self, action: BrowserAction) -> list[Any]:
+        # Alternatives are fallbacks, not a union. Ambiguity in the chosen
+        # selector must not silently select a different selector or element.
         for selector in self._choices(action):
-            for element in self._driver.find_elements(self._by_class.CSS_SELECTOR, selector):
-                if expected_name is None or element.accessible_name == expected_name:
-                    return element
-        return None
+            matches = self._driver.find_elements(self._by_class.CSS_SELECTOR, selector)
+            if action.role_name is not None:
+                matches = [element for element in matches if element.accessible_name == action.role_name]
+            if matches:
+                return matches
+        return []
+
+    def locate(self, action: BrowserAction):
+        # An if_present check observes only existence, not cardinality.
+        return next(iter(self._matches(action)), None)
 
     def _ensure(self, action: BrowserAction):
+        if not self._choices(action):
+            raise ValueError(f"{action.name} requires selector or role")
+
+        def unique(_driver: Any):
+            matches = self._matches(action)
+            if len(matches) > 1:
+                raise ValueError(f"{action.name} 需要唯一目标，实际匹配 {len(matches)} 个元素")
+            return matches[0] if matches else False
+
         timeout = max(0.1, action.timeout_ms / 1000)
-        return self._wait_class(self._driver, timeout).until(lambda _: self.locate(action))
+        return self._wait_class(self._driver, timeout).until(unique)
 
     def wait_for(self, action: BrowserAction) -> None:
+        if not self._choices(action):
+            raise ValueError("wait_for requires selector or role")
         timeout = max(0.1, action.timeout_ms / 1000)
-        self._wait_class(self._driver, timeout).until(lambda _: self.locate(action))
+        self._wait_class(self._driver, timeout).until(
+            lambda _: any(element.is_displayed() for element in self._matches(action))
+        )
 
     def wait_for_url(self, action: BrowserAction) -> None:
         from fnmatch import fnmatch
