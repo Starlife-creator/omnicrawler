@@ -18,7 +18,14 @@
 
 独立比较，不把笼统启用全部插件当作优化；以下分别是配置片段。
 
-想用无需手写正文选择器的提取方式，先确认市场里已安装并可用的签名 `extract-article` 组件（保留其运行所需的工件），再给专门的正文采集任务配置：
+只想交付一篇文章的正文和 Markdown 时，在本项目市场安装签名 `extract-article` 组件后，直接选择内置预设 **单页正文与 Markdown 交付**（`recipes/article-markdown`），填写文章地址即可。命令行等价操作：
+
+```shell
+omnicrawler templates render recipes/article-markdown --set seed_url=https://example.org/article --output article.yaml
+omnicrawler run -c article.yaml
+```
+
+预设会把正文写入 JSONL/CSV 的 `text` 字段，并把独立的 Markdown 文件路径和 SHA-256 记入运行回执 `page_markdown`。缺少组件时不会把空结果算作正文提取成功。它不改变普通单页、列表任务或已有配置；手工配置专门的正文任务时，保留原始归档（`incremental.archive_raw: true`），并分别选择：
 
 ```yaml
 extract:

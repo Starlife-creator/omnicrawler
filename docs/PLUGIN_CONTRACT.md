@@ -487,3 +487,25 @@ PYTHONPATH=src python -m tools.qa.strict_market_probe --market-dir ../OmniCrawle
 
 也可从已装好源码依赖的环境运行 `PYTHONPATH=src python tools/qa/strict_market_probe.py --market-dir ../OmniCrawler-market`。
 这个只读市场探针不会发起外站请求。它分别报告目录验签、插件安装、严格注册、默认 worker 调用和输出回读，不把注册成功当成可运行。退出 0 表示样例正确；2 是环境无法启动默认 worker；1 是其他核对失败。Linux 的 ABI 探测可用也不等于真实插件调用已通过。
+
+### 显式主记录批次 v1（源码试点）
+
+它只处理任务明确选择的本地非二进制文件，不是所有插件启用后自动汇流。独立契约 2 子进程 processor 的已签名 `PLUGIN_METADATA` 可声明 `"record_batch_v1": ["parts"]`；仅限严格验签且无权限的处理器。在任务中以 `source.kind: file`、`extract.mode: parts-reader` 和以下配置选择一个数据集。原有 `ProcessResult` 和 `records.write` 保持原义；二者不能与新批次混用。
+
+```yaml
+extract:
+  mode: parts-reader
+  plugin_batch: {version: 1, producer: parts-reader, dataset: parts}
+```
+
+宿主只向被选中的处理器发送 `processor.process` 的 `record_batch_offer: {version: 1, dataset: parts}`。有 offer 时，处理器只能返回这一种内联结果：
+
+```json
+{"record_batch":{"version":1,"dataset":"parts","rows":[{"key":"part-17","data":{"sku":"0017"}}]}}
+```
+
+单批最多 500 个输入行、1 MiB 紧凑 UTF-8 JSON，嵌套最多 12 层；每行的非空来源内键不超过 128 UTF-8 字节。不接收路径、URI 交付、自由证据或身份覆盖。相同键和相同内容只接收一条；同键不同值拒绝整批，不丢弃冲突后继续当成功。宿主从验签的入口绑定生产者 ID、版本和 SHA-256，从当前运行绑定请求指纹、输入摘要、运行 ID。配置的转换可修改业务字段，但不能篡改验证过的来源或槽位。
+
+试点只写主库和宿主默认的本地导出，不把批次传给 PostgreSQL/OpenSearch 或单独的导出插件。默认关闭，安装不是选择。同一次运行的同一来源可以原样重试或补齐缺少的行，不允许悄悄缩短或改写已经接收的批次。任何必需输入失败、有待处理输入或空批未能证明完整时，保留旧导出；其他已接收的行仍可在本次运行的数据库查看。修复来源后重新运行任务，用新运行单独生成完整交付；这不承诺对失败运行原地恢复。正向观测不证明未见的行已删除。无新版协议的市场包不因有此试点而自动支持；没有重签或发布市场包。
+
+重试前请修复输入，再完整地重新运行同一任务。此试点拒绝断点续跑和只重跑失败输入；宿主只有实际验收了本轮完整的选定文件集合才会替换上次交付。历史普通运行仍可通过明确指定运行 ID 重导。

@@ -229,6 +229,7 @@ class ApplicationService:
             raise FileNotFoundError(
                 f"断点数据库不存在: {database}。请先运行采集任务（omnicrawler run -c <配置>）再导出。"
             )
+        from ..pipeline_ops.record_batch_delivery import checked_batch_export
         outputs = config.section("outputs")
         plugins = config.section("plugins")
         configured_delivery = (
@@ -241,6 +242,7 @@ class ApplicationService:
                 selected = run_id if run_id is not None else (latest or {}).get("run_id")
                 if not selected:
                     raise ValueError("交付需要有记录的运行；请先运行采集任务或选择运行")
+                checked_batch_export(config, pipeline.state, run_id if "plugin_batch" in config.section("extract") else selected)
                 delivery = None
                 if retry_exporter is None and config.section("download").get("verified_pdf_manifest", False):
                     from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
@@ -253,6 +255,7 @@ class ApplicationService:
                     result["pdf_delivery"] = delivery
                 return result
         with _lazy("session_lease")(config.workspace), StateStore(database) as state:
+            run_id = checked_batch_export(config, state, run_id)
             delivery = None
             if config.section("download").get("verified_pdf_manifest", False):
                 from ..pipeline_ops.provenance import write_configured_pdf_source_manifest

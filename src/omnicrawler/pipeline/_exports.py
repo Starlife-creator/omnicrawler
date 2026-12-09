@@ -41,6 +41,8 @@ def _export_error_code(exc: Exception) -> str:
 
 class _PipelineExports(_PipelineBase):
     def _run_exports(self, run_id: str, *, force: bool = False, retry_exporter: str | None = None) -> dict[str, Any]:
+        from ..pipeline_ops.record_batch_delivery import checked_batch_export
+        checked_batch_export(self.config, self.state, run_id)
         privacy = delivery_privacy(self.config)
         with delivery_privacy_session(privacy):
             return self._run_configured_exports(run_id, force=force, privacy=privacy, retry_exporter=retry_exporter)
@@ -214,6 +216,9 @@ class _PipelineExports(_PipelineBase):
     ) -> dict[str, Any]:
         """Run exporters, assemble summary, emit lifecycle hooks and persist."""
         export_started = time.monotonic()
+        if "plugin_batch" in self.config.section("extract"):
+            from ..pipeline_ops.record_batch_delivery import seal_batch_delivery
+            seal_batch_delivery(self.config, self.state, run_id, status)
         delivery = None
         if self.config.section("download").get("verified_pdf_manifest", False):
             from ..pipeline_ops.provenance import write_configured_pdf_source_manifest

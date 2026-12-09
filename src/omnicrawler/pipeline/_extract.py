@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import ExtractionError
-from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
+from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessResult
+from ..core.plugin_record_batch import IDENTITY_FIELD, batch_selection
 from ..extraction import extractors
 from ..extraction.api_discovery import write_discovery_bundle
 from ..extraction.topic_filter import evaluate_topic, filter_records
@@ -190,6 +191,8 @@ class _PipelineExtract(_PipelineBase):
         # S4.5 P3#136：choose_processor 只调一次（binary 判定与提取选择共用）
         processor_name = extractors.choose_processor(result)
         is_binary = processor_name == "binary"
+        if "plugin_batch" in self.config.section("extract") and (result.request.kind == "asset" or is_binary):
+            raise ExtractionError("E_CONTRACT: record_batch pilot needs a non-binary file input")
         if result.request.kind == "asset" or is_binary:
             topic_config = self.config.section("selection").get("topic", {})
             if isinstance(topic_config, dict) and topic_config.get("enabled", False):
@@ -228,6 +231,9 @@ class _PipelineExtract(_PipelineBase):
             processor_name = mode
         parser_name = str(extract_sec.get("parser", "")).strip().casefold()
         extractor_name = str(extract_sec.get("extractor", "")).strip().casefold()
+        selection = batch_selection(extract_sec)
+        if selection is not None and self.config.source_kind != "file":
+            raise ExtractionError("E_CONTRACT: record_batch pilot accepts local file tasks only")
         if parser_name and extractor_name:
             raise ValueError("extract.parser and extract.extractor cannot both be selected")
         if mode != "auto" and not (parser_name or extractor_name or processor_name in self.registry.processors):
@@ -245,7 +251,16 @@ class _PipelineExtract(_PipelineBase):
                 )
                 with self.state.observed_step(run_id, "extract", result.request.fingerprint,
                                               parent_id="fetch:" + result.request.fingerprint) as summary:
-                    outcome = processor.process(result)
+                    batch = None
+                    if selection is None:
+                        outcome = processor.process(result)
+                    else:
+                        from ..plugins.plugin_subprocess_adapter import SubprocessProcessorAdapter
+                        if not isinstance(processor, SubprocessProcessorAdapter):
+                            raise ExtractionError("E_CONTRACT: selected record_batch needs a verified subprocess processor")
+                        batch = processor.process_batch(result, selection, run_id)
+                        outcome = ProcessResult(records=batch.records)
+                        summary.update(producer=selection[0], dataset=selection[1], batch_version=1)
                     summary["records"] = len(outcome.records)
                     confirmed_empty = getattr(outcome, "confirmed_empty", False) is True and not outcome.records
                     diagnostic = getattr(outcome, "extraction_diagnostic", None)
@@ -277,7 +292,7 @@ class _PipelineExtract(_PipelineBase):
                                processor=parser_name or extractor_name or processor_name)
                     self._discover_checked(run_id, result, maximum_depth, discover=discover)
                     return
-                if persist_response:
+                if persist_response and batch is None:
                     self.regression_library.capture(
                         result, records=outcome.records, processor=processor_name,
                         replay_supported=not (parser_name or extractor_name or per_url_config is not None),
@@ -384,11 +399,11 @@ class _PipelineExtract(_PipelineBase):
                         len(outcome.records),
                         intelligence.get("dedup_fields", []),
                     )
-                if isinstance(fields, dict) and fields:
+                if batch is None and isinstance(fields, dict) and fields:
                     self._stage_quality(run_id, outcome.records, fields, extract_config)
                 # A recognized, legitimately empty list has no field samples.
                 # Do not overwrite a good drift baseline with its zero field count.
-                observation = None if confirmed_empty else self.template_monitor.observe(
+                observation = None if confirmed_empty or batch is not None else self.template_monitor.observe(
                     result,
                     outcome.records,
                     fields if isinstance(fields, dict) else {},
@@ -396,11 +411,21 @@ class _PipelineExtract(_PipelineBase):
                 if observation and observation.invalidated:
                     LOGGER.warning("Template invalidated for %s: %s", result.final_url, observation.suggestions)
                 deduplicate_by = tuple(str(name) for name in extract_config.get("deduplicate_by", []))
-                self._capture_capsules(run_id, result, outcome.records, extract_sec)
-                accept_main_records(
-                    self, run_id, result.request, outcome.records, processor=processor_name,
-                    deduplicate_by=deduplicate_by, response=result, write_records=write_records,
-                )
+                if batch is None:
+                    self._capture_capsules(run_id, result, outcome.records, extract_sec)
+                    accept_main_records(
+                        self, run_id, result.request, outcome.records, processor=processor_name,
+                        deduplicate_by=deduplicate_by, response=result, write_records=write_records,
+                    )
+                else:
+                    request = batch.bind_accepted(outcome.records)
+                    # Keep accepted field-quality facts in the same SQLite
+                    # transaction as the producer receipt; no mirror or notice.
+                    with self.state.record_stage_transaction():
+                        if isinstance(fields, dict) and fields:
+                            self._stage_quality(run_id, outcome.records, fields, extract_config)
+                        accept_main_records(self, run_id, request, outcome.records, processor=processor_name,
+                                            deduplicate_by=(IDENTITY_FIELD,), producer_digest=batch.proof["entry_sha256"])
                 self._emit(
                     "after_extract",
                     run_id=run_id,
@@ -410,6 +435,15 @@ class _PipelineExtract(_PipelineBase):
                     processor=parser_name or extractor_name or processor_name,
                 )
             except Exception as exc:
+                if selection is not None:
+                    # Do not expose plugin-controlled exceptions or business fields.
+                    reason = "unsupported_env" if str(exc).startswith("E_UNSUPPORTED_ENV:") else "batch_rejected"
+                    with self.state.record_stage_transaction():
+                        self.state.save_checkpoint(run_id, "plugin_batch_error", result.request.fingerprint,
+                                                   {"reason": reason}, status="failed")
+                        self.state.save_checkpoint(run_id, "plugin_batch_delivery", "required",
+                                                   {"reason": reason}, status="failed")
+                    raise ExtractionError(f"插件记录批次未交付：{reason}") from None
                 raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
 
         # === Stage: Discover ===

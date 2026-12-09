@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProjectedRecordRequest
+from ..core.plugin_record_batch import IDENTITY_FIELD
 from ..core.record_storage_identity import ProjectionConflictError, storage_identity
 
 if TYPE_CHECKING:
@@ -29,7 +30,7 @@ class _RecordHost(Protocol):
 def accept_main_records(
     host: _RecordHost, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],
     *, processor: str, deduplicate_by: tuple[str, ...], response: FetchResult | None = None,
-    mirror_projected: bool = False,
+    mirror_projected: bool = False, producer_digest: str | None = None,
     write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
 ) -> int:
     """Commit the local batch and its observation together, then deliver to configured sinks."""
@@ -51,10 +52,19 @@ def accept_main_records(
             # An identical retry is idempotent. A retry may fill a previously
             # missing slot, but must not silently replace accepted contents.
             previous = state.checkpoint(run_id, "projected_records", request.source_key)
+            if deduplicate_by == (IDENTITY_FIELD,) and (not producer_digest or
+                    previous is not None and previous["payload"].get("producer_sha256") != producer_digest):
+                raise ProjectionConflictError("同次运行的插件批次生产者不一致")
             if previous is not None and not set(previous["payload"]["record_ids"]).issubset(ids):
                 raise ProjectionConflictError("同次运行的投影结果与已验收记录冲突")
             inserted = state.save_records(run_id, request, records, deduplicate_by=deduplicate_by)
-            state.save_checkpoint(run_id, "projected_records", request.source_key, {"record_ids": ids})
+            receipt = {"record_ids": ids}
+            if deduplicate_by == (IDENTITY_FIELD,):
+                state.save_checkpoint(run_id, "projected_records", request.source_key,
+                                      {**receipt, "identity_field": IDENTITY_FIELD,
+                                       "producer_sha256": producer_digest, "request_fingerprint": request.fingerprint})
+            else:
+                state.save_checkpoint(run_id, "projected_records", request.source_key, receipt)
         else:
             assert response is not None
             from ..services.record_notifications import notification_binding

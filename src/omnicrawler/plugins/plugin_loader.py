@@ -634,6 +634,16 @@ def _load_local_plugin(
                 f"故加载期拒绝: file={path}"
             )
 
+        from ..core.plugin_record_batch import BatchProducer
+
+        batch_producer = None
+        if (static_meta is not None and static_meta.record_batch_v1 and not declared_permissions
+                and signature_policy == SIGNATURE_POLICY_STRICT and decision is not None
+                and decision.level.name in {"MaintainerSigned", "CreatorTrusted"}
+                and decision.verified_bytes is not None and decision.verified_bytes == plugin_bytes):
+            from hashlib import sha256
+            batch_producer = BatchProducer(plugin_id, static_meta.version, sha256(plugin_bytes).hexdigest(),
+                                           static_meta.record_batch_v1)
         host = _SubprocessSessionHost(
             path.parent,
             path.stem if path.name != "plugin.py" else "plugin",
@@ -645,6 +655,7 @@ def _load_local_plugin(
                 decision.verified_bytes if decision is not None and decision.verified_bytes else None
             ),
             plugin_id=plugin_id,
+            batch_producer=batch_producer,
             plugin_author_fingerprint=creator_fingerprint or "local",
             plugin_state_schema=(static_meta.state_schema_version if static_meta else 1),
             daily_quota=daily_quota,

@@ -8,6 +8,7 @@ import logging
 import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, wait
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,9 @@ class _PipelineRun(_PipelineBase):
         Returns:
             The assembled run summary dict, including export results.
         """
+        required_batch = "plugin_batch" in self.config.section("extract")
+        if required_batch and (resume or retry_failed):
+            raise ValueError("记录批次试点必须完整重跑所有选定输入；不支持断点续跑或仅重跑失败输入")
         crawl = self.config.section("crawl")
         limit = crawl.get("max_pages", 100) if max_pages is None else max_pages
         if type(limit) is not int or limit < 0:
@@ -138,7 +142,12 @@ class _PipelineRun(_PipelineBase):
         self.resource_guard.check(force=True)
         self.run_control.reset()
         self.egress.reconnect_task()
-        run_id = self.state.start_run(self.config.project_name, str(self.config.path), task_id=str(self.config.section("project").get("task_id", "")), resume=resume)
+        with self.state.record_stage_transaction() if required_batch else nullcontext():
+            run_id = self.state.start_run(self.config.project_name, str(self.config.path),
+                                          task_id=str(self.config.section("project").get("task_id", "")), resume=resume)
+            if required_batch:
+                self.state.save_checkpoint(run_id, "plugin_batch_delivery", "required",
+                                           {"reason": "awaiting_acceptance"}, status="pending")
         self.registry.bind_plugin_run(run_id)
         tracker._task_id = run_id
         tracker.start()
@@ -171,10 +180,18 @@ class _PipelineRun(_PipelineBase):
             if not resume:
                 tracker.begin_stage("ingest")
                 seeds_seen = 0
+                selected_inputs: set[str] = set()
                 for request in self.source.seed():
+                    if required_batch:
+                        selected_inputs.add(request.fingerprint)
                     self.state.enqueue(request, force=True)
                     seeds_seen += 1
                     tracker.set_item_progress(seeds_seen, max(seeds_seen, 1))
+                if required_batch:
+                    from ..pipeline_ops.record_batch_delivery import batch_input_manifest
+
+                    self.state.save_checkpoint(run_id, "plugin_batch_inputs", "selection",
+                                               batch_input_manifest(selected_inputs))
                 if seeds_seen:
                     tracker.set_item_progress(seeds_seen, seeds_seen)
                 tracker.end_stage("ingest")

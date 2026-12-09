@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..core.plugin_record_batch import IDENTITY_FIELD
 from ..core.run_state import COMPLETE_RUN_STATES, STATUS_ALIASES
 from ..quality.semantic_changes import compare_record_data, record_identity, same_record_data
 from ..state import StateStore
@@ -113,7 +114,8 @@ def _projected_records(state: StateStore, run_id: str) -> dict[str, dict[str, An
     # Only include rows identified by host admission, not by a data field
     # an ordinary extractor could happen to emit with the same name.
     rows = state.rows(
-        "SELECT DISTINCT r.record_id, r.source_url, r.record_type, r.data_json "
+        "SELECT DISTINCT r.record_id, r.source_url, r.record_type, r.data_json, "
+        "json_extract(c.payload_json,'$.identity_field') AS identity_field "
         "FROM stage_checkpoints c JOIN json_each(c.payload_json, '$.record_ids') j "
         "JOIN records r ON r.record_id=j.value AND r.run_id=c.run_id "
         "WHERE c.run_id=? AND c.stage='projected_records' AND c.status='succeeded' "
@@ -149,7 +151,10 @@ def _records(
         source = row["source_url"]
         # Keys are scoped to verified PDF inputs. Web business identity
         # fields (such as SKU) neither merge pages nor change their identity.
-        identity = data["pdf_record_key"]
+        field = row.get("identity_field") or "pdf_record_key"
+        if field not in {"pdf_record_key", IDENTITY_FIELD}:
+            raise ValueError("Unsupported record projection identity contract")
+        identity = data[field]
         key = json.dumps([source, row["record_type"], identity, "projection"], ensure_ascii=False)
         result[key] = (data, {source})
 

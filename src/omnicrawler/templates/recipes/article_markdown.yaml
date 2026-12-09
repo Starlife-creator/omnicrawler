@@ -1,0 +1,26 @@
+template_version: 1
+template:
+  id: recipes/article-markdown
+  name: 单页正文与 Markdown 交付
+  category: recipes
+  version: 1.0.0
+  min_core_version: 1.3.1
+  verified_at: '2026-12-09'
+  description: 免写选择器，从一篇公开 HTML 文章提取正文到 JSONL、CSV，并从原始归档独立交付保留结构的 Markdown。
+  tags: [正文, 单页, Markdown, 交付]
+  capabilities: [http, evidence, export]
+  placeholders:
+    seed_url: {label: 单篇公开文章网址, required: true}
+  workflow:
+    - 先在本项目市场安装已签名的 extract-article 组件。预设不会自动安装依赖。
+    - 填写单篇公开 HTML 文章的网址并运行。不需要再配置正文选择器、原始归档或 Markdown 开关。
+    - 在 JSONL 或 CSV 的 text 列查看正文；在运行回执 page_markdown 的 output 中打开 Markdown 文件。
+  limitations: 仅处理单篇 HTML，不跟链接，不处理列表或 PDF。未装兼容组件时正文提取明确报错。Markdown 是对归档页的独立、按分享策略脱敏的交付，不能代替正文记录成功的证明。
+
+project: {name: article_markdown, workspace: work/article_markdown}
+source: {kind: static_html, seeds: ['{{seed_url}}']}
+crawl: {max_pages: 1, max_depth: 0, concurrency: 1, same_host: true}
+http: {respect_robots: true, delay_seconds: 1.0}
+extract: {mode: html, extractor: component-article, fields: {}}
+incremental: {archive_raw: true}
+outputs: {jsonl: true, csv: true, xlsx: false, page_markdown: true}

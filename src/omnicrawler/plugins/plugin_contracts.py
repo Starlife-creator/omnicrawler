@@ -147,6 +147,7 @@ class PluginMetadata:
     contract_shape: int = 2
     # Absent means legacy broadcast. An explicit subscription must be nonempty.
     hook_events: tuple[str, ...] | None = None
+    record_batch_v1: tuple[str, ...] = ()
 
 @dataclass(frozen=True, slots=True)
 class PluginContext:
@@ -226,6 +227,14 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
                 or len(set(hook_events)) != len(hook_events)):
             raise ValueError(f"插件 {result.name} hook_events 必须为 hook 的非空、不重复的正式生命周期事件列表")
         hook_events = tuple(hook_events)
+    from ..core.plugin_record_batch import valid_dataset
+
+    batches = result.record_batch_v1
+    if (not isinstance(batches, (list, tuple)) or len(batches) > 32
+            or any(not valid_dataset(item) for item in batches) or len(set(batches)) != len(batches)
+            or (batches and (mode != "subprocess" or plugin_types != ("processor",)))):
+        raise ValueError("record_batch_v1 必须为独立子进程 processor 声明互不重复的有效数据集")
+    batches = tuple(batches)
     tags = result.tags
     if isinstance(tags, str) or not isinstance(tags, (list, tuple)):
         raise ValueError(f"插件 {result.name} tags 必须是列表或元组; file={path}")
@@ -288,6 +297,7 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
     if (
         mode == result.execution_mode
         and plugin_types == result.plugin_types
+        and batches == result.record_batch_v1
         and hook_events == result.hook_events
         and str(result.category or "").strip() == result.category
         and tags is result.tags
@@ -326,4 +336,5 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
         input_files=input_files,
         contract_shape=result.contract_shape,
         hook_events=hook_events,
+        record_batch_v1=batches,
     )

@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from ..core.errors import PolicyBlockedError
 from ..core.extraction_diagnostic import empty_extraction_diagnostic
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessResult
+from ..core.plugin_record_batch import BatchProducer, PreparedBatch, decode_batch
 from .plugin_broker import CapabilityBroker, drive_loop
 from .plugin_broker_contracts import E_CONTRACT
 from .plugin_contracts import CONTRACT2_HOOK_EVENTS
@@ -374,6 +375,7 @@ class _SubprocessSessionHost:
         dataset_reader: Any | None = None,
         network_client: Any | None = None,
         plugin_id: str = "",
+        batch_producer: BatchProducer | None = None,
         plugin_author_fingerprint: str = "local",
         plugin_state_schema: int = 1,
         secrets_allowlist: tuple[str, ...] = (),
@@ -396,6 +398,7 @@ class _SubprocessSessionHost:
         self._dataset_reader = dataset_reader
         self._network_client = network_client
         self._plugin_id = plugin_id
+        self.batch_producer = batch_producer
         self._plugin_author_fingerprint = plugin_author_fingerprint
         self._plugin_state_schema = plugin_state_schema
         self._secrets_allowlist = secrets_allowlist
@@ -844,6 +847,27 @@ class SubprocessProcessorAdapter:
         if config is not None:
             self._host._config = config
 
+    def process_batch(self, result: FetchResult, selection: tuple[str, str], run_id: str) -> PreparedBatch:
+        producer = self._host.batch_producer
+        name, dataset = selection
+        if (self._operation != "processor.process" or producer is None or producer.plugin_id != name
+                or dataset not in producer.datasets or self._host.permissions):
+            # In particular, reject a records:write producer BEFORE a worker
+            # gets to run: detecting a second channel afterwards is too late.
+            raise ValueError("E_CONTRACT: selected batch requires a verified, permission-free producer declaration")
+        try:
+            response = self._host.call(self._operation, {
+                "result": result_to_dict(result), "options": self._options,
+                "record_batch_offer": {"version": 1, "dataset": dataset},
+            })
+        except PolicyBlockedError:
+            raise
+        except Exception as exc:
+            # Never echo untrusted worker exceptions or business contents.
+            code = "E_UNSUPPORTED_ENV" if str(exc).startswith("E_UNSUPPORTED_ENV:") else "E_CONTRACT"
+            raise RuntimeError(f"{code}: selected record_batch worker did not complete") from None
+        return decode_batch(response, producer, dataset, result, run_id)
+
     def process(self, result: FetchResult) -> ProcessResult:
         response = _require_handled(
             self._operation,
@@ -855,6 +879,8 @@ class SubprocessProcessorAdapter:
                 },
             ),
         )
+        if "record_batch" in response:
+            raise ValueError("E_CONTRACT: unused or mixed record_batch output")
         if not {"records", "requests", "artifact_path"}.intersection(response):
             raise TypeError(f"{self._operation} must return a processor result")
         raw_records = response.get("records", [])

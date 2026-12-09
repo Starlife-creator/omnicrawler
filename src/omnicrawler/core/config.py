@@ -547,7 +547,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         "audit": set(DEFAULTS["audit"]),
         "tuning": set(DEFAULTS["tuning"]),
         "extract": set(DEFAULTS["extract"]) | {
-            "item_path", "enrich", "scene",
+            "item_path", "enrich", "scene", "plugin_batch",
             "parser_options", "processor_options", "extractor_options", "deduplicate_by",
             # 2026-11-27：内嵌 JSON 数据（Next.js / Nuxt 的 SSR 载荷）作为**兜底**数据源。
             # 静态 DOM 里没有列表、但页面内嵌了完整数据时，用它补齐而不是直接判失败。
@@ -853,6 +853,16 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     except ValueError as exc:
         errors.append(str(exc))
     extract = config.section("extract")
+    if "plugin_batch" in extract:
+        from .plugin_record_batch import batch_selection
+        try:
+            batch_selection(extract)
+        except ValueError as exc:
+            errors.append(str(exc))
+        if config.source_kind != "file":
+            errors.append("extract.plugin_batch 试点仅支持 source.kind=file")
+        if config.section("outputs").get("exporter", "default") != "default" or config.section("outputs").get("plugin_exporters"):
+            errors.append("extract.plugin_batch 试点仅支持宿主默认的本地导出")
     if str(extract.get("extractor", "")).strip().casefold() == "component-article":
         if conflict := article_selector_conflict(extract):
             errors.append(conflict)
