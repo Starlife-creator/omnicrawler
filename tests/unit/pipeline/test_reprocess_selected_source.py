@@ -70,3 +70,31 @@ def test_bodyless_conditional_response_reuses_only_matching_body(archived):
     assert summary["candidate_records"] == 1
     candidate = pipeline.state.checkpoint(run, "reprocess_candidate", rows[0]["request_fingerprint"])["payload"]
     assert json.dumps(candidate["records"][0]["data"]) == json.dumps({"title": "New a"})
+
+
+def test_projected_pdf_source_is_refused_instead_of_cleared(archived):
+    """★ 2026-12-09 补：已投影 PDF 禁止走会清空它的重提取。
+
+    反向断言发现这条守卫此前从未被任何用例触发（夹具全是 text/html，
+    ``choose_processor`` 永远返回 ``html``/``text``），所以「守卫在位」不等于
+    「守卫有效」。这里用真实的 ``application/pdf`` 归档走一遍重提取入口：
+    必须抛 ``ValueError``，且已有记录与候选检查点逐字节不变。
+    """
+    pipeline, run, rows = archived
+    request = CrawlRequest(rows[0]["source_url"])
+    body = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"
+    raw = pipeline.workspace / "raw" / "a.pdf"
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_bytes(body)
+    pipeline.state.save_response(
+        run,
+        FetchResult(request, request.url, 200, {"content-type": "application/pdf"}, body, 0),
+        str(raw),
+    )
+    before = pipeline.state.rows("SELECT * FROM records ORDER BY source_url")
+    with pytest.raises(ValueError, match="cannot be re-extracted"):
+        pipeline.reprocess_records(run, record_id=rows[0]["record_id"])
+    # 拒绝之后不得留下任何半成品：记录与候选检查点都保持原样。
+    assert pipeline.state.rows("SELECT * FROM records ORDER BY source_url") == before
+    assert not pipeline.state.checkpoint(run, "reprocess_candidate", rows[0]["request_fingerprint"])
+    assert not pipeline.state.rows("SELECT * FROM semantic_changes")
