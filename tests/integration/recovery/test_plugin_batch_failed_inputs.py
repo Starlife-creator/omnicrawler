@@ -96,6 +96,39 @@ def test_only_failed_source_runs_and_a_failed_retry_can_itself_be_repaired(tmp_p
     assert ApplicationService(task).export(restored["run_id"])["records"] == 4
 
 
+@pytest.mark.parametrize("target", ["origin", "previous"])
+def test_chained_retry_rejects_bool_changed_to_equal_python_integer(tmp_path, monkeypatch, target):
+    from omnicrawler.core.utils import json_text
+
+    from .. import test_plugin_record_batch as trial
+
+    monkeypatch.setattr(trial, "ROWS", [{**r, "data": {**r["data"], "active": True}} for r in trial.ROWS])
+    task, calls, paths, db, origin = _prepare(tmp_path, monkeypatch)
+    # Two failed attempts make the immediate parent and original producer
+    # observations distinct. Either link must prove exact JSON scalar types.
+    with pytest.raises(ValueError, match="已保留旧导出"):
+        ApplicationService(task).run(retry_batch_from=origin)
+    previous = _latest(db)
+    with pytest.raises(ValueError, match="已保留旧导出"):
+        ApplicationService(task).run(retry_batch_from=previous)
+    last = _latest(db)
+    with StateStore(db) as state:
+        row = state.rows("SELECT record_id,data_json FROM records WHERE run_id=? ORDER BY record_id LIMIT 1",
+                         (origin if target == "origin" else previous,))[0]
+        old = json.loads(row["data_json"])
+        assert old["active"] is True
+        changed = json_text({**old, "active": 1})
+        assert changed != row["data_json"] and json.loads(changed) == old
+        state.conn.execute("UPDATE records SET data_json=? WHERE record_id=?", (changed, row["record_id"]))
+        state.conn.commit()
+    before = _digest_state(db)
+    old_files = [_hash(path) for path in paths]
+    calls.clear()
+    with pytest.raises(ValueError, match="复用来源"):
+        ApplicationService(task).run(retry_batch_from=last)
+    assert not calls and _digest_state(db) == before and [_hash(path) for path in paths] == old_files
+
+
 def test_required_export_failure_invalidates_provisional_seal(tmp_path, monkeypatch):
     from omnicrawler.pipeline._exports import _PipelineExports
 
@@ -115,7 +148,7 @@ def test_required_export_failure_invalidates_provisional_seal(tmp_path, monkeypa
     with StateStore(db) as state:
         seal = state.checkpoint(failed, "plugin_batch_delivery", "required")
         assert seal["status"] == "failed" and seal["payload"]["reason"] == "retry_export_incomplete"
-    with pytest.raises(ValueError, match="已保留旧导出"):
+    with pytest.raises(ValueError, match="核对各项交付回执和实际文件"):
         ApplicationService(task).export(failed)
     with pytest.raises(ValueError, match="导出或收尾失败"):
         ApplicationService(task).run(retry_batch_from=failed)

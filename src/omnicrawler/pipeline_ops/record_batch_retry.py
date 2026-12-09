@@ -17,7 +17,7 @@ from ..core.utils import utcnow
 from ..pipeline.record_ingress import accept_main_records
 from ..plugins.plugin_subprocess_adapter import SubprocessProcessorAdapter
 from ..sources import local_files
-from .record_batch_delivery import batch_input_manifest
+from .record_batch_delivery import BATCH_EXPORT_INCOMPLETE, batch_input_manifest
 
 _FALLBACK = "不能仅补跑失败输入：{}。请使用原任务配置完整重跑；旧交付未修改。"
 
@@ -89,14 +89,14 @@ def _verified_rows(
             previous = state.rows(
                 "SELECT data_json,evidence_json FROM records WHERE run_id=? AND record_id=? AND request_fingerprint=?",
                 (reuse["from_run_id"], reuse["from_record_id"], fp))
-            _require(len(previous) == 1 and json.loads(previous[0]["data_json"]) == data
+            _require(len(previous) == 1 and previous[0]["data_json"] == row["data_json"]
                      and json.loads(previous[0]["evidence_json"]).get("plugin_batch") == proof, "上一次复用来源不再一致")
             original = state.rows(
                 "SELECT source_url,record_type,data_json,evidence_json FROM records WHERE run_id=? "
                 "AND record_id=? AND request_fingerprint=?", (origin, reuse["origin_record_id"], fp))
             original_evidence = {k: v for k, v in evidence.items() if k != "batch_reuse"}
             _require(len(original) == 1 and original[0]["source_url"] == source and original[0]["record_type"] == kind
-                     and json.loads(original[0]["data_json"]) == data
+                     and original[0]["data_json"] == row["data_json"]
                      and json.loads(original[0]["evidence_json"]) == original_evidence, "复用来源无法追溯")
         else:
             _require(origin == parent and "batch_reuse" not in evidence, "记录没有绑定原始运行")
@@ -147,8 +147,8 @@ def _preflight(host: Any, parent: str):
     seal = state.checkpoint(parent, "plugin_batch_delivery", "required") or {}
     _require(seal.get("status") == "failed" and setup.get("config_sha256") == host._diagnostic_config_digest(),
              "原任务配置不一致或不是未封存的批次失败")
-    _require(seal.get("payload", {}).get("reason") != "retry_export_incomplete",
-             "上次补跑的来源已完整接收，但导出或收尾失败；不能再次按坏输入补跑")
+    if seal.get("payload", {}).get("reason") == "retry_export_incomplete":
+        raise ValueError(BATCH_EXPORT_INCOMPLETE)
     requests = {req.fingerprint: req for req in local_files.seed(config)}
     _require(requests and _payload(state, parent, "plugin_batch_inputs", "selection") == batch_input_manifest(requests),
              "选定输入与原运行不一致")

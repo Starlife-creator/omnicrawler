@@ -12,6 +12,12 @@ from ..state import StateStore
 _NOT_READY = "插件批次没有完整交付；已保留旧导出，已验收的记录仍可在本次运行中查看。"
 
 
+BATCH_EXPORT_INCOMPLETE = (
+    "该次补跑的输入已接收，但导出或收尾失败；不能作为完整交付或按坏输入再次补跑。"
+    "请核对各项交付回执和实际文件，不要假定旧文件未变；需要重做时按原配置完整重跑。"
+)
+
+
 BATCH_RECOVERY_GUIDANCE = (
     "同一工作区共享请求队列，普通断点续跑和队列重试不适用于记录批次。"
     "修正输入后，使用原任务配置和原选中文件执行 omnicrawler run -c <原任务配置> 完整重跑；"
@@ -114,6 +120,8 @@ def checked_batch_export(config: AppConfig, state: StateStore, run_id: str | Non
     saved = state.checkpoint(run_id, "plugin_batch_delivery", "required")
     if saved is not None:
         if saved["status"] != "succeeded":
+            if saved["payload"].get("reason") == "retry_export_incomplete":
+                raise ValueError(BATCH_EXPORT_INCOMPLETE)
             raise ValueError(_NOT_READY)
         return run_id
     if state.rows(f"SELECT 1 FROM stage_checkpoints c WHERE c.run_id=? AND ({batch_checkpoint}) LIMIT 1", (run_id,)):
