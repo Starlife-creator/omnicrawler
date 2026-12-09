@@ -46,6 +46,14 @@ class ComponentRunnerError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class ComponentRunReport:
+    """Per-call host integrity count, kept separate from untrusted worker output."""
+
+    result: dict[str, Any]
+    verified_files: int
+
+
+@dataclass(frozen=True, slots=True)
 class WheelPackSpec:
     """一个已装配 Wheel-Pack 组件的运行规格。"""
 
@@ -335,14 +343,27 @@ def run_component(
     timeout: float = 300.0,
     article_operation: bool = False,
 ) -> dict[str, Any]:
-    """在隔离子进程里运行组件入口，返回其 JSON 结果。
+    """Return the worker JSON; integrity verification is mandatory for every call."""
+    return run_component_with_report(
+        spec, payload, timeout=timeout, article_operation=article_operation,
+    ).result
+
+
+def run_component_with_report(
+    spec: WheelPackSpec,
+    payload: dict[str, Any],
+    *,
+    timeout: float = 300.0,
+    article_operation: bool = False,
+) -> ComponentRunReport:
+    """在隔离子进程里运行组件，返回结果和宿主本次实际校验的文件数。
 
     协议：入口脚本从 stdin 读一个 JSON 对象，向 stdout 写一个 JSON 对象。
     与既有的 `ocr-file-v1` 保持同形（JSON-over-stdio），便于统一错误处理。
 
     **启动前重新校验文件哈希**：子进程一旦起来就没有拦截机会。
     """
-    verify_component_files(spec.component_root)
+    checked = verify_component_files(spec.component_root)
 
     # **由宿主提供 worker**，不直接执行组件里的文件。
     #
@@ -430,7 +451,7 @@ def run_component(
         ) from exc
     if not isinstance(result, dict):
         raise ComponentRunnerError(f"组件 {spec.name} 输出顶层不是对象")
-    return result
+    return ComponentRunReport(result=result, verified_files=checked)
 
 
 #: native 组件的运行规格。
@@ -540,7 +561,17 @@ def run_native_component(
     *,
     timeout: float = 300.0,
 ) -> dict[str, Any]:
-    """在子进程里 exec native 组件，返回其 JSON 结果。
+    """Return the native result without mixing host metadata into its JSON."""
+    return run_native_component_with_report(spec, payload, timeout=timeout).result
+
+
+def run_native_component_with_report(
+    spec: NativeSpec,
+    payload: dict[str, Any] | None = None,
+    *,
+    timeout: float = 300.0,
+) -> ComponentRunReport:
+    """运行 native 组件，返回结果和宿主本次实际校验的文件数。
 
     协议与 `run_component` 一致：**stdin 一个 JSON 对象，stdout 一个 JSON 对象**。
     这让 `smoke.expect` 的判据可以对两种 kind 通用，不必各写一套。
@@ -548,7 +579,7 @@ def run_native_component(
     **为什么仍然要 exec 而不是让宿主调用它的库**：native 组件的定义就是
     「独立可执行文件」。宿主不链接它的任何符号，因此不存在符号冲突。
     """
-    verify_component_files(spec.component_root)
+    checked = verify_component_files(spec.component_root)
 
     command = [str(spec.executable)]
     try:
@@ -598,7 +629,7 @@ def run_native_component(
         ) from exc
     if not isinstance(result, dict):
         raise ComponentRunnerError(f"组件 {spec.name} 输出顶层不是对象")
-    return result
+    return ComponentRunReport(result=result, verified_files=checked)
 
 
 def describe_spec(spec: WheelPackSpec) -> str:

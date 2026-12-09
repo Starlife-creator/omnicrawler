@@ -734,9 +734,8 @@ def _run_component_in_subprocess(args: argparse.Namespace) -> None:
         build_native_spec,
         build_wheelpack_spec,
         describe_spec,
-        run_component,
-        run_native_component,
-        verify_component_files,
+        run_component_with_report,
+        run_native_component_with_report,
     )
 
     component_dir = str(getattr(args, "component_dir", "") or "").strip()
@@ -777,22 +776,23 @@ def _run_component_in_subprocess(args: argparse.Namespace) -> None:
             else {}
         )
         runner_kind = str(entry_data.get("runner") or "")
+        if not (getattr(args, "json", False) or getattr(args, "json_output", False)):
+            print("正在校验并启动组件…", flush=True)
         if runner_kind == "native":
             native_spec = build_native_spec(root, entry_data)
-            checked = verify_component_files(native_spec.component_root)
+            report = run_native_component_with_report(native_spec, payload)
             if not getattr(args, "json_output", False):
                 print(f"组件：{native_spec.name} {native_spec.version}".rstrip())
                 print(f"引擎：{native_spec.engine}（native）")
                 print(f"入口：{native_spec.executable}")
-                print(f"已校验文件：{checked} 个")
-            result = run_native_component(native_spec, payload)
         else:
             spec = build_wheelpack_spec(root)
-            checked = verify_component_files(spec.component_root)
+            report = run_component_with_report(spec, payload)
             if not getattr(args, "json_output", False):
                 print(describe_spec(spec))
-                print(f"已校验文件：{checked} 个")
-            result = run_component(spec, payload)
+        if not getattr(args, "json_output", False):
+            print(f"已校验文件：{report.verified_files} 个")
+        result = report.result
     except ComponentRunnerError as exc:
         raise SystemExit(str(exc)) from command_exit(reason=reason_from_exception_chain(exc, "component_invalid"))
 
