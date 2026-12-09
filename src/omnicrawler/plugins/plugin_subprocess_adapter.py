@@ -847,7 +847,8 @@ class SubprocessProcessorAdapter:
         if config is not None:
             self._host._config = config
 
-    def process_batch(self, result: FetchResult, selection: tuple[str, str], run_id: str) -> PreparedBatch:
+    def verified_batch_producer(self, selection: tuple[str, str]) -> BatchProducer:
+        """Return the strict loader identity without opening a worker or processing any input."""
         producer = self._host.batch_producer
         name, dataset = selection
         if (self._operation != "processor.process" or producer is None or producer.plugin_id != name
@@ -855,6 +856,11 @@ class SubprocessProcessorAdapter:
             # In particular, reject a records:write producer BEFORE a worker
             # gets to run: detecting a second channel afterwards is too late.
             raise ValueError("E_CONTRACT: selected batch requires a verified, permission-free producer declaration")
+        return producer
+
+    def process_batch(self, result: FetchResult, selection: tuple[str, str], run_id: str) -> PreparedBatch:
+        producer = self.verified_batch_producer(selection)
+        _, dataset = selection
         try:
             response = self._host.call(self._operation, {
                 "result": result_to_dict(result), "options": self._options,

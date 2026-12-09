@@ -18,6 +18,7 @@ CAPABILITY_VERSIONS: dict[str, int] = {
     "records.page": 1,
     # Declaration only: host-provided processor offer, not a broker call or permission.
     "processor.record_batch": 1,
+    "processor.record_batch.xml": 1,
     "records.write": 1,
     "privacy.redact": 1,
     "responses.page": 1,

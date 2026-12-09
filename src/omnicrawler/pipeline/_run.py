@@ -79,6 +79,7 @@ class _PipelineRun(_PipelineBase):
         *,
         resume: bool = False,
         retry_failed: bool = False,
+        retry_batch_from: str | None = None,
         max_pages: int | None = None,
         run_pdf: bool | None = None,
         callback: Callable[[str, dict[str, Any]], None] | None = None,
@@ -101,6 +102,14 @@ class _PipelineRun(_PipelineBase):
         Returns:
             The assembled run summary dict, including export results.
         """
+        if retry_batch_from is not None:
+            if self._drain_retired or getattr(self, "_close_requested", False):
+                raise RuntimeError("上一轮读取仍在收尾；请关闭管线后重新打开工作区")
+            if resume or retry_failed or max_pages is not None or run_pdf is not None:
+                raise ValueError("显式批次补跑不能与 resume、retry_failed、max_pages 或 run_pdf 合并")
+            from ..pipeline_ops.record_batch_retry import run_failed_inputs
+
+            return run_failed_inputs(self, retry_batch_from, callback=callback, should_stop=should_stop)
         required_batch = "plugin_batch" in self.config.section("extract")
         if resume or retry_failed:
             from ..pipeline_ops.record_batch_delivery import require_partial_recovery_allowed

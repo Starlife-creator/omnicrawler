@@ -15,6 +15,11 @@ python tools/gates/check_agent_surface.py --check    # 校验契约完整性（C
 契约里每个命令都有：`options`（参数与默认值）、`observed_exit_codes`（源码里静态提取到的退出码）、
 `stdout` 与 `stdout_source`。
 
+## 只补跑本地记录批次里失败的输入
+
+先修正失败输入，再执行 `omnicrawler run -c task.yaml --retry-batch-from RUN_ID`。
+这不是断点续跑，不会接管共享队列，也不能配合 `--max-pages`。宿主只在可核对原选源、生产者和已接收结果时沿用成功输入；无法证明时会拒绝，并要求完整重跑。新运行不改写原运行；成功摘要的 `batch_retry` 回执分别记录基准运行、复用来源数和补跑来源数。
+
 ## stdout 形态：先确认，别默认它是 JSON
 
 `stdout_source` 只有三种取值，含义不同：

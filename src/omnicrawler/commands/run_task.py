@@ -14,6 +14,7 @@ def execute(
     config: str, command: str, *,
     max_pages: int | None = None,
     retry_failed: bool = False,
+    retry_batch_from: str | None = None,
     progress: bool = False,
     strict: bool = False,
 ) -> dict[str, Any]:
@@ -25,6 +26,8 @@ def execute(
     S2.4.1：strict 模式下仅 succeeded 且有效记录 > 0 的退出码为 0，
     否则退出码为 1；默认（非 strict）保持向前兼容，成功即 0。
     """
+    if retry_batch_from is not None and (command != "run" or retry_failed or max_pages is not None):
+        raise ValueError("--retry-batch-from 仅用于 run，不能同时续跑、重放死信或覆盖页数")
     if progress:
         _last = [0, time.monotonic()]
 
@@ -89,6 +92,7 @@ def execute(
         retry_failed=retry_failed,
         max_pages=max_pages,
         callback=callback,
+        retry_batch_from=retry_batch_from,
     )
 
     if progress:

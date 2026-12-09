@@ -294,6 +294,7 @@ PLUGIN_METADATA = {
 | `system.info` | 内置 | 宿主版本/后端/平台 |
 | `records.read` / `records.write` | `records:read` / `records:write` | 兼容性记录读取（最多 1000 条）/写入 |
 | `processor.record_batch` | 无（仅声明，不可调用） | 宿主支持 v1 记录批次；仅在显式选择、已验签、零权限的本地文件处理器入口提供 offer，不改变普通处理流程。 |
+| `processor.record_batch.xml` | 无（仅声明，不可调用） | xml-to-records 可同时保留旧 parser 与显式本地文件 XML 批次。只有零权限、经信任签名验证的 processor 收到 xml-rows 协商；parser 与未选中批次的处理器保持原行为。 |
 | `records.page` | `records:read` | 当前运行记录的稳定分页；游标不透明、单次使用 |
 | `privacy.redact` | 内置 | 对调用方提交的 `data` 和可选 `evidence` 对象应用宿主交付策略，返回处理后的对象和命中计数 |
 | `responses.page` | `responses:read` | 响应元数据分页；不暴露数据库 ID 与归档路径 |
@@ -491,7 +492,7 @@ PYTHONPATH=src python -m tools.qa.strict_market_probe --market-dir ../OmniCrawle
 
 ### 显式主记录批次 v1（源码试点）
 
-它只处理任务明确选择的本地非二进制文件，不是所有插件启用后自动汇流。独立契约 2 子进程 processor 的已签名 `PLUGIN_METADATA` 可声明 `"record_batch_v1": ["parts"]`；仅限严格验签且无权限的处理器。在任务中以 `source.kind: file`、`extract.mode: parts-reader` 和以下配置选择一个数据集。原有 `ProcessResult` 和 `records.write` 保持原义；二者不能与新批次混用。
+它只处理任务明确选择的本地非二进制文件，不是所有插件启用后自动汇流。独立契约 2 子进程 processor 的已签名 `PLUGIN_METADATA` 可声明 `"record_batch_v1": ["parts"]`；仅限严格验签且无权限的处理器。在任务中以 `source.kind: file`、明确列出的 `source.local_files`、`extract.mode: parts-reader` 和以下配置选择一个数据集。逐 URL 模板不能加上、移除或改变这个选择。原有 `ProcessResult` 和 `records.write` 保持原义；二者不能与新批次混用。
 
 ```yaml
 extract:
@@ -507,6 +508,8 @@ extract:
 
 单批最多 500 个输入行、1 MiB 紧凑 UTF-8 JSON，嵌套最多 12 层；每行的非空来源内键不超过 128 UTF-8 字节。不接收路径、URI 交付、自由证据或身份覆盖。相同键和相同内容只接收一条；同键不同值拒绝整批，不丢弃冲突后继续当成功。宿主从验签的入口绑定生产者 ID、版本和 SHA-256，从当前运行绑定请求指纹、输入摘要、运行 ID。配置的转换可修改业务字段，但不能篡改验证过的来源或槽位。
 
-试点只写主库和宿主默认的本地导出，不把批次传给 PostgreSQL/OpenSearch 或单独的导出插件。默认关闭，安装不是选择。同一次运行的同一来源可以原样重试或补齐缺少的行，不允许悄悄缩短或改写已经接收的批次。任何必需输入失败、有待处理输入或空批未能证明完整时，保留旧导出；其他已接收的行仍可在本次运行的数据库查看。修复来源后重新运行任务，用新运行单独生成完整交付；这不承诺对失败运行原地恢复。正向观测不证明未见的行已删除。无新版协议的市场包不因有此试点而自动支持；没有重签或发布市场包。
+试点只写主库和宿主默认的本地导出，不把批次传给 PostgreSQL/OpenSearch 或单独的导出插件。默认关闭，安装不是选择。同一次运行的同一来源可以原样重试或补齐缺少的行，不允许悄悄缩短或改写已经接收的批次。任何必需输入失败、有待处理输入或空批未能证明完整时，保留旧导出；其他已接收的行仍可在本次运行的数据库查看。修复来源后重新运行任务，用新运行单独生成完整交付；这不承诺对失败运行原地恢复。正向观测不证明未见的行已删除。无新版协议的市场包不因有此试点而自动支持；未签候选不算正式上架。
 
-重试前请修复输入，再完整地重新运行同一任务。此试点拒绝断点续跑和只重跑失败输入；宿主只有实际验收了本轮完整的选定文件集合才会替换上次交付。历史普通运行仍可通过明确指定运行 ID 重导。
+XML 双角色试点保留原有解析器入口；只有已验签且无权限的 XML 处理器，在满足 `processor.record_batch.xml` 并被该任务显式选中时，才会收到批次 offer。普通 XML 解析和普通处理均不会收到 offer。
+
+修好失败的本地输入后，可显式运行 `omnicrawler run -c task.yaml --retry-batch-from RUN_ID`，对最近一次符合条件的记录批次仅补跑失败来源。当原配置、选源、生产者或成功来源的内容及记录无法复验时，拒绝增量，需完整重跑。新运行保留原记录来源并标记复用；普通 `resume` 和死信重试仍不得接管这类未封存批次。整组选定来源通过后才发布完整交付。历史运行仍可按运行 ID 重导。

@@ -13,9 +13,10 @@ _NOT_READY = "插件批次没有完整交付；已保留旧导出，已验收的
 
 
 BATCH_RECOVERY_GUIDANCE = (
-    "记录批次试点必须完整重跑所有选定输入；不支持断点续跑或仅重跑失败输入。"
-    "同一工作区共享请求队列。请修正输入，使用批次的原任务配置和原选中文件执行 "
-    "omnicrawler run -c <原任务配置>；已有记录和交付保留。"
+    "同一工作区共享请求队列，普通断点续跑和队列重试不适用于记录批次。"
+    "修正输入后，使用原任务配置和原选中文件执行 omnicrawler run -c <原任务配置> 完整重跑；"
+    "若为最近一次本地文件批次且成功来源未变，也可显式使用 --retry-batch-from <失败运行ID>。"
+    "无法核对原记录或来源时必须完整重跑；已有记录和交付保留。"
 )
 
 
@@ -70,6 +71,14 @@ def seal_batch_delivery(config: AppConfig, state: StateStore, run_id: str, statu
     )
     observed = {r["request_fingerprint"] for r in
                 state.rows("SELECT DISTINCT request_fingerprint FROM responses WHERE run_id=?", (run_id,))}
+    if state.checkpoint(run_id, "plugin_batch_retry", "parent"):
+        # Reuse is a separate observation type: never invent fetched responses.
+        reused = {r["fp"] for r in state.rows(
+            "SELECT idempotency_key AS fp FROM stage_checkpoints WHERE run_id=? AND stage='plugin_batch_reuse' "
+            "AND status='succeeded'", (run_id,))}
+        if reused & observed:
+            raise ValueError(_NOT_READY)
+        observed |= reused
     expected = (state.checkpoint(run_id, "plugin_batch_inputs", "selection") or {}).get("payload")
     complete = (expected == batch_input_manifest(observed) and status == "succeeded" and not stats.get("errors") and bool(observed)
                 and {r["fp"] for r in receipts} == observed and all(r["records"] for r in receipts))

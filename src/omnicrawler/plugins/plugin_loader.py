@@ -346,10 +346,11 @@ def _load_local_plugin(
         is_market=is_market,
     )
 
+    verified_market_package = False
     if is_market:
         from .market_eligibility import require_installed_plugin_compatibility
 
-        require_installed_plugin_compatibility(
+        verified_market_package = require_installed_plugin_compatibility(
             path.parent, package_id=plugin_id, version=version, entry_bytes=plugin_bytes,
             maintainer_key=getattr(decision, "maintainer_public_key", None),
         )
@@ -640,6 +641,9 @@ def _load_local_plugin(
         if (static_meta is not None and static_meta.record_batch_v1 and not declared_permissions
                 and signature_policy == SIGNATURE_POLICY_STRICT and decision is not None
                 and decision.level.name in {"MaintainerSigned", "CreatorTrusted"}
+                # Dual-role XML additionally requires a creator-authenticated entry.
+                and (static_meta.plugin_types == ("processor",) or verified_market_package
+                     or decision.level.name == "CreatorTrusted")
                 and decision.verified_bytes is not None and decision.verified_bytes == plugin_bytes):
             from hashlib import sha256
             batch_producer = BatchProducer(plugin_id, static_meta.version, sha256(plugin_bytes).hexdigest(),

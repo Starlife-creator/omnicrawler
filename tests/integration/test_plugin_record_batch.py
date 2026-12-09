@@ -223,7 +223,10 @@ def test_same_run_retry_three_to_two_refuses_and_protects_delivery(tmp_path, mon
             "SELECT request_fingerprint,url,final_url FROM responses WHERE run_id=?", (run,)
         )
         request = CrawlRequest(source["url"], _fingerprint_pin=source["request_fingerprint"])
-        same = FetchResult(request, source["final_url"], 200, {"content-type": "text/csv"}, b"valid", 0)
+        from omnicrawler.sources.local_files import fetch as fetch_selected_file
+
+        same = fetch_selected_file(pipe.config, request)
+        assert same.final_url == source["final_url"]
         q = "SELECT record_id, data_json FROM records WHERE run_id=? ORDER BY record_id"
         before = pipe.state.rows(q, (run,))
         pipe._handle_result(run, same, 0, discover=False, persist_response=False)

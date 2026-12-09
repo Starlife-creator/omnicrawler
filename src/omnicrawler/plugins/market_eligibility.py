@@ -56,12 +56,13 @@ def require_catalog_compatibility(entry: Mapping[str, Any], *, known: bool = Fal
 
 def require_installed_plugin_compatibility(
     root: Path, *, package_id: str, version: str, entry_bytes: bytes, maintainer_key: bytes | None
-) -> None:
+) -> bool:
     """Recheck a modern installed plugin on this host (e.g. after a downgrade).
 
     Trust the package manifest under the same maintainer root as the verified
     entry, not a mutable sidecar or an unrelated market listing. Detached legacy
     entries retain their existing signature and entry-metadata admission path.
+    True certifies that both signatures covered this exact entry and its YAML.
     """
     import yaml
 
@@ -69,7 +70,7 @@ def require_installed_plugin_compatibility(
 
     manifest_path = root / MANIFEST_NAME
     if not manifest_path.is_file():
-        return
+        return False
     verified = verify_package(root, maintainer_public_key=maintainer_key, require_maintainer=True)
     if (verified.package_type, verified.package_id, verified.version) != ("plugin", package_id, version):
         raise ValueError("已安装插件身份与已签名入口不符")
@@ -80,7 +81,7 @@ def require_installed_plugin_compatibility(
     if hashes.get("plugin.py") != "sha256:" + hashlib.sha256(entry_bytes).hexdigest():
         raise ValueError("已安装包清单与本次验证的插件入口不符")
     if "plugin.yaml" not in hashes:
-        return
+        return False
     data = (root / "plugin.yaml").read_bytes()
     if hashes["plugin.yaml"] != "sha256:" + hashlib.sha256(data).hexdigest():
         raise ValueError("已安装插件的声明在复核时发生变化")
@@ -88,3 +89,4 @@ def require_installed_plugin_compatibility(
     if not isinstance(config, dict):
         raise ValueError("已安装插件的声明格式无效")
     require_catalog_compatibility(config)
+    return True

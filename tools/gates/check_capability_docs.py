@@ -55,6 +55,7 @@ DOC = _ROOT / "docs" / "PLUGIN_CONTRACT.md"
 #:   变成空转。
 _DECLARATION_ONLY = {
     "processor.record_batch": "The strict host supports the opt-in v1 processor offer.",
+    "processor.record_batch.xml": "The XML processor may take that offer without dropping its ordinary parser.",
     "view.richtext": (
         "rich_text 组件是否可用（宿主渲染能力）。插件在 required_capabilities 里",
         "声明它来要求宿主版本；调用它没有任何语义。"

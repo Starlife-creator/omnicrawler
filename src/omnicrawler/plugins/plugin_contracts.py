@@ -230,10 +230,18 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
     from ..core.plugin_record_batch import valid_dataset
 
     batches = result.record_batch_v1
+    # This is an XML-specific offer, not a general multi-role extension. The
+    # parser remains registered but never receives a batch capability.
+    xml_processor = (
+        result.name == "xml-to-records" and set(plugin_types) == {"processor", "parser"}
+        and not result.permissions and not result.secrets and batches in (["xml-rows"], ("xml-rows",))
+        and isinstance(result.required_capabilities, dict)
+        and {"processor.record_batch", "processor.record_batch.xml"} <= result.required_capabilities.keys()
+    )
     if (not isinstance(batches, (list, tuple)) or len(batches) > 32
             or any(not valid_dataset(item) for item in batches) or len(set(batches)) != len(batches)
-            or (batches and (mode != "subprocess" or plugin_types != ("processor",)))):
-        raise ValueError("record_batch_v1 必须为独立子进程 processor 声明互不重复的有效数据集")
+            or (batches and (mode != "subprocess" or (plugin_types != ("processor",) and not xml_processor)))):
+        raise ValueError("record_batch_v1 仅允许子进程 processor 或显式受限的 XML processor/parser 声明有效数据集")
     batches = tuple(batches)
     tags = result.tags
     if isinstance(tags, str) or not isinstance(tags, (list, tuple)):

@@ -232,8 +232,16 @@ class _PipelineExtract(_PipelineBase):
         parser_name = str(extract_sec.get("parser", "")).strip().casefold()
         extractor_name = str(extract_sec.get("extractor", "")).strip().casefold()
         selection = batch_selection(extract_sec)
-        if selection is not None and self.config.source_kind != "file":
-            raise ExtractionError("E_CONTRACT: record_batch pilot accepts local file tasks only")
+        task_selection = batch_selection(self.config.section("extract"))
+        if selection != task_selection or (selection is not None and per_url_extract is not None):
+            raise ExtractionError("E_CONTRACT: record_batch requires the explicit task selection, not a URL override")
+        if selection is not None:
+            from ..sources.local_files import seed as local_seeds
+
+            if (self.config.source_kind != "file" or result.meta.get("local_import") is not True
+                    or result.final_url != result.request.url
+                    or not any(req.url == result.final_url for req in local_seeds(self.config))):
+                raise ExtractionError("E_CONTRACT: record_batch accepts only explicitly selected local files")
         if parser_name and extractor_name:
             raise ValueError("extract.parser and extract.extractor cannot both be selected")
         if mode != "auto" and not (parser_name or extractor_name or processor_name in self.registry.processors):

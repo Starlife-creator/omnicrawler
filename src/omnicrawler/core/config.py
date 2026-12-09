@@ -859,8 +859,11 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             batch_selection(extract)
         except ValueError as exc:
             errors.append(str(exc))
-        if config.source_kind != "file":
-            errors.append("extract.plugin_batch 试点仅支持 source.kind=file")
+        local_files = config.section("source").get("local_files")
+        if config.source_kind != "file" or not isinstance(local_files, list) or not local_files:
+            errors.append("extract.plugin_batch 仅支持 source.kind=file 并明确列出 source.local_files")
+        if config.section("source").get("seed_template_overrides"):
+            errors.append("extract.plugin_batch 不接受逐种子模板覆盖，必须用任务显式选择")
         if config.section("outputs").get("exporter", "default") != "default" or config.section("outputs").get("plugin_exporters"):
             errors.append("extract.plugin_batch 试点仅支持宿主默认的本地导出")
     if str(extract.get("extractor", "")).strip().casefold() == "component-article":

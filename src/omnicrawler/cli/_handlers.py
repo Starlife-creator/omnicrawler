@@ -1219,6 +1219,7 @@ def _run_run_or_resume(args: argparse.Namespace) -> None:
         args.config, args.command,
         max_pages=args.max_pages,
         retry_failed=bool(getattr(args, "retry_failed", False)),
+        retry_batch_from=getattr(args, "retry_batch_from", None),
         progress=bool(getattr(args, "progress", False)),
         strict=bool(getattr(args, "strict", False)),
     )

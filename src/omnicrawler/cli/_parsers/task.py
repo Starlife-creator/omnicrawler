@@ -30,6 +30,9 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         )
         if name == "resume":
             item.add_argument("--retry-failed", action="store_true", help="重试死信队列中的失败请求")
+        else:
+            item.add_argument("--retry-batch-from", metavar="RUN_ID",
+                              help="对指定本地记录批次仅补跑失败输入；成功来源须可复验")
     validate = sub.add_parser("validate", help="校验配置")
     validate.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     doctor = sub.add_parser("doctor", help="检查配置、依赖和磁盘")

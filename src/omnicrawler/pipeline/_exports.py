@@ -250,12 +250,19 @@ class _PipelineExports(_PipelineBase):
         exported = self._run_exports(run_id)
         if status == "succeeded" and exported.get("delivery_outcome", {}).get("status") == "partial_success":
             status = "partial_success"
+        batch_retry = self.state.checkpoint(run_id, "plugin_batch_retry", "parent")
+        if status == "succeeded" and batch_retry is not None:
+            from ..pipeline_ops.record_batch_retry import settle_retried_frontier
+
+            settle_retried_frontier(self.state, run_id)
         self.metrics.record_stage("export", time.monotonic() - export_started)
         summary: dict[str, Any] = {
             "run_id": run_id, "status": status, "processed": processed,
             **self.state.stats(run_id), "export": exported, "pdf": pdf_summary,
         }
         summary["coverage"] = self.state.discovery_coverage(run_id, limit=20)
+        if batch_retry is not None:
+            summary["batch_retry"] = batch_retry["payload"]
         if delivery is not None:
             summary["pdf_delivery"] = delivery
         summary["api_discovery"] = {
