@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +20,8 @@ from omnicrawler.core.models import ExtractedRecord
 from omnicrawler.pipeline.registry import build_registry
 from omnicrawler.plugins import market_client
 from omnicrawler.plugins.plugin_os_sandbox import probe_os_sandbox
+from omnicrawler.plugins.plugin_router import resolve_runtime_backend
+from omnicrawler.plugins.plugin_subprocess_adapter import SubprocessTransformerAdapter
 from omnicrawler.security.egress import EgressBroker
 from omnicrawler.services.plugin_application import PluginApplicationService
 
@@ -31,12 +34,20 @@ def run(market: Path, trust: Path) -> dict:
     report = {
         "platform": platform.system(),
         "architecture": platform.machine(),
-        "kernel": platform.release(),
+        "kernel": platform.version(),
+        "python": platform.python_version(),
         "plugin": PLUGIN,
         "stages": [],
     }
-    stage = "environment_probe"
+    stage = "strict_settings"
     try:
+        _, relaxed = resolve_runtime_backend({})
+        if relaxed or os.environ.get("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "").strip().casefold() not in {"", "strict"}:
+            raise ValueError("Strict evidence cannot be collected with local policy overrides")
+        if not market.is_dir() or not trust.is_file():
+            raise ValueError("A local market directory and its public trust key are required")
+
+        stage = "environment_probe"
         probe = probe_os_sandbox()
         report["environment_probe"] = {
             "backend": probe.backend,
@@ -48,6 +59,8 @@ def run(market: Path, trust: Path) -> dict:
         entry = next(item for item in catalog["plugins"] if item["id"] == PLUGIN)
         report["version"] = entry["version"]
         report["catalog_sequence"] = catalog.get("sequence")
+        entry_identity = market_client.catalog_entry_identity(entry)
+        report["catalog_entry_sha256"] = entry_identity
         report["stages"].append(stage)
 
         with TemporaryDirectory(prefix="omnicrawler-strict-probe-") as directory:
@@ -59,7 +72,7 @@ def run(market: Path, trust: Path) -> dict:
                 str(market),
                 installed,
                 str(trust),
-                expected_entry_sha256=market_client.catalog_entry_identity(entry),
+                expected_entry_sha256=entry_identity,
             )
             service = PluginApplicationService(installed, str(trust))
             preview = service.preview_activation(PLUGIN)
@@ -93,9 +106,12 @@ def run(market: Path, trust: Path) -> dict:
             try:
                 if activation.name not in registry.transformers:
                     raise ValueError("signed transformer did not strictly register")
+                transformer = registry.transformers[activation.name](settings)
+                if not isinstance(transformer, SubprocessTransformerAdapter):
+                    raise ValueError("Signed transformer did not select the subprocess worker")
                 report["stages"].append(stage)
                 stage = "default_worker"
-                result = registry.transformers[activation.name](settings).transform(
+                result = transformer.transform(
                     ExtractedRecord(FIXTURE_URL, "strict-probe", {"date": "2024/11/30"}, {}),
                 )
                 report["stages"].append(stage)
@@ -116,7 +132,11 @@ def run(market: Path, trust: Path) -> dict:
             if stage == "default_worker" and "E_UNSUPPORTED_ENV" in str(exc)
             else "failed"
         )
-        report.update(status=status, failed_stage=stage, detail=str(exc))
+        detail = (
+            "E_UNSUPPORTED_ENV: strict worker could not start on this OS environment"
+            if status == "environment_blocked" else str(exc)
+        )
+        report.update(status=status, failed_stage=stage, detail=detail)
     return report
 
 
