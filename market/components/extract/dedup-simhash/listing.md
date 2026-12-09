@@ -15,3 +15,7 @@ datasketch 的 MinHash 估计 token 集合的 Jaccard 相似度。例如两个�
 ## 项目使用
 
 在项目对应的市场入口安装，以项目根目录的 components 回执为准；不要将别处的同名目录视为这个项目的安装。安装、库加载、业务样例与上层工作流是不同的检查。
+
+## 平台与架构
+
+windows：x86_64；linux：x86_64 / aarch64；macos：x86_64 / aarch64。CPython 3.13 未提供 Windows ARM64 所需的全部构件，不能安装。此处是配方兼容性，不代表各平台已原生实跑。

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "parse-datetime",
   "name": "parse-datetime",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "用 dateparser 解析日期；需固定相对时间基准及不完整日期策略。",
   "kind": "wheel-pack",
   "provides": [
@@ -150,5 +150,18 @@
     ],
     "timeout_seconds": 600,
     "description": "import dateparser，确认原生扩展可加载"
+  },
+  "platform_architectures": {
+    "windows": [
+      "x86_64"
+    ],
+    "linux": [
+      "x86_64",
+      "aarch64"
+    ],
+    "macos": [
+      "x86_64",
+      "aarch64"
+    ]
   }
 }

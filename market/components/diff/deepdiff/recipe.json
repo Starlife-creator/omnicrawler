@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "deepdiff",
   "name": "deepdiff",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "提取结构化数据中变化字段的路径、旧值与新值。",
   "kind": "wheel-pack",
   "provides": [
@@ -91,5 +91,14 @@
     ],
     "timeout_seconds": 600,
     "description": "import deepdiff，确认原生扩展可加载"
+  },
+  "platform_architectures": {
+    "windows": [
+      "x86_64"
+    ],
+    "linux": [
+      "x86_64",
+      "aarch64"
+    ]
   }
 }

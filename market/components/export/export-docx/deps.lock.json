@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "fd686631ce58264ea3e9b6145869f08c95b1aa6c8f8105723c57e4ccbe31cc21",
+  "recipe_digest": "b69f395ec7bd013de70fbf7856f5b3b449993d9dc660230938f7596ba88391b4",
   "python_version": "3.13",
   "packages": [
     "lxml",

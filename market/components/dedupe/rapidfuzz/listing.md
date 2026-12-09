@@ -40,3 +40,7 @@ omnicrawler components install-recipe --recipe recipe.json --download
 - 所有路径经规范化，`..` 穿越会被拒；
 - 每个构件必须带 sha256，缺一条就拒绝整份 recipe（不做部分信任）；
 - 装配两阶段：先全部校验，再原子替换 —— 失败不留半成品。
+
+## 平台与架构
+
+windows：x86_64；linux：x86_64 / aarch64。CPython 3.13 未提供 Windows ARM64 所需的全部构件，不能安装。此处是配方兼容性，不代表各平台已原生实跑。

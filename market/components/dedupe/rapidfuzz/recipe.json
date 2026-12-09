@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "rapidfuzz",
   "name": "rapidfuzz",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "模糊字符串匹配（编辑距离/相似度/最佳匹配）",
   "kind": "wheel-pack",
   "provides": [
@@ -69,5 +69,14 @@
     ],
     "timeout_seconds": 600,
     "description": "import rapidfuzz，确认原生扩展可加载"
+  },
+  "platform_architectures": {
+    "windows": [
+      "x86_64"
+    ],
+    "linux": [
+      "x86_64",
+      "aarch64"
+    ]
   }
 }

@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "0b24d3040f79f61098efbf4f8dedba45c6d15ba86cf963e7cf46c43d15d044b5",
+  "recipe_digest": "c6556520ab9b082f7e2c1f36f9f9ab3f134979d372f03fd1fb071dc2231034fa",
   "python_version": "3.13",
   "packages": [
     "rapidfuzz"

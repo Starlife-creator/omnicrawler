@@ -2,7 +2,7 @@
 
 RapidOCR 库及其随包 ONNX 模型。本配方声明 Windows/Linux，不据此声明 macOS。
 
-**能力声明：** `ocr.rapidocr`。**配方平台：** windows, linux（不代表各架构都已原生实跑）。
+**能力声明：** `ocr.rapidocr`。**配方平台：** Windows x86_64；Linux x86_64 / aarch64（CPython 3.13）。不提供 Windows ARM64 或 macOS；声明支持不等于原生实跑。
 
 ## 用法与边界
 

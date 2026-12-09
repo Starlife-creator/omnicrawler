@@ -1,6 +1,6 @@
 {
   "_comment": "依赖闭包快照（工具生成，勿手改）：改配方后请重新运行 component_deps_lock.py",
-  "recipe_digest": "16574d59649701522163270a840129dce26b8f8f672e8122ff50d7fdf742d95b",
+  "recipe_digest": "e6bf32d39737a5209902b2889fecb7186be2862858e51f39feb86a209c109e9d",
   "python_version": "3.13",
   "packages": [
     "dateparser",
