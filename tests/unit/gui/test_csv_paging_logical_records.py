@@ -60,7 +60,7 @@ def test_first_page_is_published_before_even_parsing_the_next_record(tmp_path):
     pages = []
     with pytest.raises(csv.Error):
         index_csv_pages(path, rows_per_page=2, on_first_page=lambda h, r: pages.append((h, r)))
-    assert pages == [(["A", "B"], [["雪", "one\r\ntwo"], ["\ufffd", 'x,"y"']])]
+    assert pages == [(["A", "B"], [[" 雪 ", "one\r\ntwo"], ["\ufffd", 'x,"y"']])]
 
 
 @pytest.mark.parametrize("body", [b"", b"x\r", b"x\r1", b"x\r1\r2", b"x\r1\r2\r3"])

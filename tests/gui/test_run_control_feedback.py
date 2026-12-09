@@ -165,10 +165,11 @@ def test_rejected_controls_remain_retryable_in_both_places(monitor, monkeypatch)
 def test_pause_reply_cannot_overwrite_another_clients_stop(monitor):
     window, backend, controls = monitor
     window._run_delegate.attach(backend.session_file)
-    backend.stop()  # Not yet polled by this window.
+    stopped = backend.stop()  # Not yet polled by this window.
+    assert stopped["stop_requested"] is True and stopped["paused"] is False
     controls[2].click()
-    assert backend.status()["control"]["stop_requested"] is True
-    assert backend.status()["control"]["paused"] is True
+    assert backend.commands[-1] == "pause"  # The stale GUI really sent its command.
+    assert backend.status()["control"] == stopped  # A late pause cannot mutate the stop.
     _assert_controls(window, controls, "stopping", (False, False, False))
     window._task_runner._poller.timeout.emit()
     _assert_controls(window, controls, "stopping", (False, False, False))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 
 import pytest
 
@@ -77,11 +78,19 @@ def test_market_view_embeds_template_tab(tmp_path) -> None:
 
 def test_empty_search_and_cleared_selection_disable_template_actions(tmp_path, monkeypatch) -> None:
     from omnicrawler.gui.i18n import _
-    from omnicrawler.services import market_template_trial
 
     view = _make_view(tmp_path)
+    # Mock installed status only. Exercise the real signed-sample display contract:
+    # a built-in fixture is eligible for preview; a specialized fixture is not.
     monkeypatch.setattr(view, "_is_installed", lambda _template_id: True)
-    monkeypatch.setattr(market_template_trial, "sample_present", lambda _root: True)
+    for name, kind in (("one", "specialized"), ("two", "builtin_processor")):
+        sample = view._dest_root / "generic" / name / "sample"
+        sample.mkdir(parents=True)
+        (sample / "fixture.json").write_text(json.dumps({
+            "url": "https://example.invalid/test", "verification_kind": kind,
+        }), encoding="utf-8")
+        (sample / "body.txt").write_text("<h1>Example</h1>", encoding="utf-8")
+        (sample / "expected.json").write_text('[{"title":"Example"}]', encoding="utf-8")
     view._state = "ready"
     view._catalog = {"templates": [
         {"id": "generic/one", "name": "Visible one", "compatible_core": ">=0.0.1"},
@@ -102,6 +111,7 @@ def test_empty_search_and_cleared_selection_disable_template_actions(tmp_path, m
 
     view._search_edit.clear()
     assert view._selected_id == "generic/one"
+    assert all(button.isEnabled() for button in buttons[:-1]) and not view._trial_btn.isEnabled()
     assert not view._list.isHidden() and view._empty_state.isHidden()
     view._list.setCurrentRow(-1)
     assert view._selected_id is None

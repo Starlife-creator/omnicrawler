@@ -140,6 +140,22 @@ def test_gui_source_has_no_unwrapped_chinese_literals() -> None:
         pytest.fail(f"gui 源码存在未包裹 _() 的中文字面量（{len(offenders)} 处）:\n" + "\n".join(offenders[:15]))
 
 
+def test_yaml_diff_resolves_field_labels_in_the_active_language() -> None:
+    pytest.importorskip("PySide6.QtWidgets")
+    from omnicrawler.gui.views.yaml_editor import YamlEditor
+
+    before = {"project": {"name": "a"}, "extra": {"a/b": 0}}
+    after = {"project": {"name": "b"}, "extra": {"a/b": 1}}
+    previous = i18n.get_current_language()
+    try:
+        for lang, expected in (("en_US", "Project name"), ("zh_CN", "项目名")):
+            set_language(lang)
+            labels = [row[0] for row in YamlEditor._diff_rows(before, after)]
+            assert labels == ["/extra/a~1b", expected]
+    finally:
+        set_language(previous)
+
+
 class TestI18nGateScanner:
     """门禁自身的判定必须有测试兜住——否则它会「静默漏报」或「误报到没人敢用」。"""
 

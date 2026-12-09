@@ -64,7 +64,11 @@ def test_negative_control_fails_when_a_public_seed_succeeds(
         return subprocess.CompletedProcess(argv, 0, "ok", "")
 
     monkeypatch.setattr(module, "_run", _fake_run)
-    monkeypatch.setattr(module, "_records", lambda workspace: ['{"data": {"text": "x"}}'])
+    # Use the actual workspace written to public-probe.yaml; reading the wrong
+    # directory would silently miss this delivered record.
+    delivered = tmp_path / "public-work" / "outputs"
+    delivered.mkdir(parents=True)
+    (delivered / "records.jsonl").write_text('{"data": {"text": "x"}}\n', encoding="utf-8")
     with pytest.raises(RuntimeError) as info:
         module.assert_public_fetch_fails(tmp_path)
     assert "successfully" in str(info.value)
@@ -154,3 +158,46 @@ def test_install_root_avoids_the_product_plugin_discovery_convention() -> None:
     assert module.INSTALL_SUBDIR not in {"plugins", "plugins_installed"}, (
         f"安装子目录名撞上产品约定: {module.INSTALL_SUBDIR!r} ⇒ 会让后续抓取因未授权权限而拒载"
     )
+
+
+def test_default_offline_plugin_uses_host_compatibility_and_local_assets() -> None:
+    module = _module()
+    catalog = {
+        "plugins": [
+            {"id": "future", "compatible_core": ">=999.0.0"},
+            {"id": "unknown"},
+            {"id": "addon", "compatible_core": ">=0.1.0", "dependencies": [{"name": "extra"}]},
+            {"id": "elsewhere", "compatible_core": ">=0.1.0", "source_base": "https://example.invalid"},
+            {"id": "withdrawn", "compatible_core": ">=0.1.0"},
+            {"id": "supported", "compatible_core": ">=0.1.0"},
+        ],
+        "tombstones": [{"id": "withdrawn"}],
+    }
+    assert module._offline_plugin_id(catalog) == "supported"
+    catalog["plugins"].pop()
+    with pytest.raises(RuntimeError, match="no compatible, self-contained plugin"):
+        module._offline_plugin_id(catalog)
+
+
+def test_offline_market_install_does_not_fall_back_on_verification_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnicrawler.plugins import market_client
+
+    module = _module()
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "plugin_trust.pub.pem").write_text("test-key", encoding="utf-8")
+    first = {"id": "first", "compatible_core": ">=0.1.0"}
+    second = {"id": "second", "compatible_core": ">=0.1.0"}
+    monkeypatch.setattr(market_client, "fetch_catalog_verified", lambda *a: {"plugins": [first, second]})
+    attempts = []
+
+    def reject(plugin_id, catalog_url, dest_root, trust_key, *, expected_entry_sha256):
+        attempts.append((plugin_id, expected_entry_sha256))
+        raise PermissionError("fixture verification failure")
+
+    monkeypatch.setattr(market_client, "download_and_verify", reject)
+    with pytest.raises(PermissionError, match="verification failure"):
+        module.install_market_plugin(tmp_path, tmp_path / "installed", None)
+    assert attempts == [("first", market_client.catalog_entry_identity(first))]

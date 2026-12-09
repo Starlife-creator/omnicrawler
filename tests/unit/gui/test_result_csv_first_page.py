@@ -65,7 +65,7 @@ def test_preview_is_usable_before_count_and_not_reset_at_completion(qapp, tmp_pa
     try:
         assert table.load_csv(path)
         _wait(qapp, lambda: model.rowCount() == ROWS_PER_PAGE)
-        assert model.page_rows[0] == ["first", '雪\r\n"quoted"']
+        assert model.page_rows[0] == [" first ", '雪\r\n"quoted"']
         assert model.headers == ["id", "text"]
         assert not model.has_index and model.total_pages == 0
         assert table._total_label.text() == "/ …" and not table._page_input.isEnabled()
@@ -73,16 +73,21 @@ def test_preview_is_usable_before_count_and_not_reset_at_completion(qapp, tmp_pa
         assert _("正在索引 CSV 行…") in table._info_label.text()
         assert not table._loading_bar.isHidden()
         table._table.setCurrentIndex(table._proxy.index(0, 0))
-        assert table.selected_row_dict()["id"] == "first"
+        assert table.selected_row_dict()["id"] == " first "
     finally:
         release.set()
     _wait(qapp, lambda: model.has_index)
     assert page_reads == []  # Neither preview nor commit reopens the file on the GUI thread.
-    assert table._table.currentIndex().isValid() and table.selected_row_dict()["id"] == "first"
+    assert table._table.currentIndex().isValid() and table.selected_row_dict()["id"] == " first "
     assert table._total_label.text() == "/ 2" and table._next_btn.isEnabled()
     assert model.total_rows == ROWS_PER_PAGE + 1 and table._loading_bar.isHidden()
     table._next_btn.click()
     assert page_reads == [1] and model.page_rows == [["\ufefflast", "comma, here"]]
+    # Returning to the indexed page must agree with the original preview, including padding.
+    table._prev_btn.click()
+    assert page_reads == [1, 0]
+    table._table.setCurrentIndex(table._proxy.index(0, 0))
+    assert table.selected_row_dict()["id"] == " first "
 
 
 @pytest.mark.parametrize("terminal", ["cancel", "fail"])

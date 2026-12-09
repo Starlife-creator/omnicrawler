@@ -147,11 +147,20 @@ def _run(argv: list[str], cwd: Path, *, timeout: int = 600) -> subprocess.Comple
 # ---------------------------------------------------------------- market package
 
 
-def _first_plugin_id(catalog: dict[str, Any]) -> str:
-    plugins = catalog.get("plugins") or []
-    if not plugins:
-        raise RuntimeError("market catalog declares no plugins to install")
-    return str(plugins[0]["id"])
+def _offline_plugin_id(catalog: dict[str, Any]) -> str:
+    """Select from a *verified* catalog, not whatever happens to sort first."""
+    from omnicrawler.plugins.market_eligibility import catalog_compatibility
+
+    for entry in catalog["plugins"]:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        if entry.get("dependencies") or entry.get("source_base"):
+            continue  # Smoke only a bundled, self-contained package; never fetch an external source.
+        plugin_id = str(entry["id"])
+        status, _ = catalog_compatibility(entry, tombstones=catalog.get("tombstones"), item_id=plugin_id)
+        if status == "compatible":
+            return plugin_id
+    raise RuntimeError("no compatible, self-contained plugin in the local market catalog")
 
 
 def install_market_plugin(market_dir: Path, dest_root: Path, plugin_id: str | None) -> str:
@@ -164,18 +173,20 @@ def install_market_plugin(market_dir: Path, dest_root: Path, plugin_id: str | No
     from omnicrawler.plugins import market_client
     from omnicrawler.plugins.plugin_inspector import inspect_plugin
 
-    catalog_path = market_dir / "catalog.json"
-    if not catalog_path.is_file():
-        raise FileNotFoundError(f"no catalog.json under {market_dir}")
-    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    plugin_id = plugin_id or _first_plugin_id(catalog)
-
-    trust_ref = str(catalog.get("trust_public_key_ref") or "keys/plugin_trust.pub.pem")
+    # This acceptance fixture is the official, read-only market checkout. Do not let an
+    # unverified catalog choose the verification key, or a remote package into a local run.
+    trust_ref = "keys/plugin_trust.pub.pem"
     trust_key = (market_dir / trust_ref).read_text(encoding="utf-8")
+    catalog = market_client.fetch_catalog_verified(str(market_dir), trust_key)
+    plugin_id = plugin_id or _offline_plugin_id(catalog)
+    entry = market_client.resolve_entry(catalog, plugin_id)
+    if entry.get("source_base"):
+        raise RuntimeError("offline acceptance requires a plugin stored in the local catalog checkout")
     print(f"market: {market_dir.name}  plugin: {plugin_id}  trust: {trust_ref}")
 
     installed = market_client.download_and_verify(
-        plugin_id, str(market_dir), dest_root, trust_key
+        plugin_id, str(market_dir), dest_root, trust_key,
+        expected_entry_sha256=market_client.catalog_entry_identity(entry),
     )
     ok, message = market_client.verify_installed(dest_root, plugin_id, trust_key)
     if not ok:
@@ -294,7 +305,7 @@ extract:
         encoding="utf-8",
     )
     completed = _run([sys.executable, "-m", "omnicrawler.cli", "run", "-c", str(config.resolve())], work_dir)
-    if completed.returncode == 0 and _records(work_dir.resolve() / "public-probe-work"):
+    if completed.returncode == 0 and _records(work_dir.resolve() / "public-work"):
         raise RuntimeError(
             "a public URL was crawled successfully while 'offline' -> the environment is not "
             "actually disconnected, or egress was not blocked"
@@ -308,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
         "--market-dir", type=Path, required=True,
         help="local market checkout (checked out on the host, mounted read-only here)",
     )
-    parser.add_argument("--plugin-id", help="defaults to the first plugin in the catalog")
+    parser.add_argument("--plugin-id", help="defaults to a compatible, self-contained plugin in the verified local catalog")
     parser.add_argument(
         "--require-offline", action="store_true",
         help="assert every outbound probe fails; CI passes this inside --network none",

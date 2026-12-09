@@ -244,12 +244,18 @@ class DiffDialog(QDialog):
 
 
 _MISSING = object()
+# Resolve labels when a diff opens, not when this module is imported.
 _FIELD_LABELS = {
-    ("project", "name"): "项目名", ("project", "workspace"): "工作区",
-    ("source", "kind"): "网站类型", ("source", "seeds"): "种子 URL",
-    ("crawl", "max_pages"): "最大页数", ("crawl", "concurrency"): "并发数",
-    ("http", "delay_seconds"): "请求延迟", ("http", "user_agent"): "用户代理",
-    ("download", "enabled"): "下载开关", ("download", "extensions"): "文件扩展名",
+    ("project", "name"): lambda: _("项目名"),
+    ("project", "workspace"): lambda: _("工作区"),
+    ("source", "kind"): lambda: _("网站类型"),
+    ("source", "seeds"): lambda: _("种子 URL"),
+    ("crawl", "max_pages"): lambda: _("最大页数"),
+    ("crawl", "concurrency"): lambda: _("并发数"),
+    ("http", "delay_seconds"): lambda: _("请求延迟"),
+    ("http", "user_agent"): lambda: _("用户代理"),
+    ("download", "enabled"): lambda: _("下载开关"),
+    ("download", "extensions"): lambda: _("文件扩展名"),
 }
 
 
@@ -263,7 +269,7 @@ def _yaml_changes(
     elif before is _MISSING or after is _MISSING or before != after or (
         isinstance(before, bool) != isinstance(after, bool)
     ):
-        label = _(_FIELD_LABELS[path]) if path in _FIELD_LABELS else "/" + "/".join(
+        label = _FIELD_LABELS[path]() if path in _FIELD_LABELS else "/" + "/".join(
             str(key).replace("~", "~0").replace("/", "~1") for key in path
         )
         yield label, path, before, after
