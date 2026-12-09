@@ -10,6 +10,7 @@ import shutil
 import stat
 import tempfile
 from collections import Counter
+from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
 from time import sleep
@@ -361,6 +362,20 @@ def _write_rows(handle: Any, headers: list[str], rows: list[dict[str, Any]]) -> 
 _WINDOWS_STAGE_CLEANUP = os.name == "nt"
 _STAGE_CLEANUP_DELAYS = (0.05, 0.10)
 
+#: ★ 2026-12-09：交付临时目录的删除入口（**模块级接缝**，测试只替换它）。
+#:
+#:   此前测试把桩打在 ``exporters.shutil`` 上 —— ``exporters.shutil`` 就是**全局 shutil
+#:   模块本身**，于是同进程里任何别的 ``shutil.rmtree`` 调用（最典型的是
+#:   ``tests/unit/conftest.py`` 收尾的 ``remove_work_dir()``，它带 ``ignore_errors=True``）
+#:   都会拿到不认该参数的假实现。2026-12-09 的 Windows CI 实测：13 条用例全绿，却报
+#:   **12 条「ERROR at teardown」**（``TypeError: ... got an unexpected keyword argument
+#:   'ignore_errors'``）—— 与被测对象毫无关系，本地又因 ``work/`` 不存在而复现不出。
+#:
+#:   与 ``tests/unit/tools/test_workspace_clean.py`` 的 ``_WALK`` 接缝同一条规约：
+#:   **不得替换进程级标准库**。反向断言见该测试文件末尾的
+#:   ``test_stage_cleanup_seam_leaves_global_shutil_untouched``。
+_RMTREE: Callable[..., None] = shutil.rmtree
+
 
 def _remove_delivery_stage(final: Path, stage: Path, original: os.stat_result) -> None:
     """Retry only a transient Windows refusal on this invocation's own staging directory."""
@@ -373,7 +388,7 @@ def _remove_delivery_stage(final: Path, stage: Path, original: os.stat_result) -
                 or not os.path.samestat(original, current)):
             raise OSError("交付临时目录已变更，未清理")
         try:
-            shutil.rmtree(stage)
+            _RMTREE(stage)
             return
         except OSError as exc:
             winerror = getattr(exc, "winerror", None)
@@ -421,7 +436,12 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                         # OSError.__str__ includes the absolute filename even if its note does not.
                         visible = type(cleanup)(cleanup.errno, note) if cleanup.errno is not None else type(cleanup)(note)
                         if winerror is not None:
-                            visible.winerror = winerror
+                            # ★ 2026-12-09：OSError.winerror 是 Windows 专属属性，而本仓 mypy 钉了
+                            #   platform="linux"（见 pyproject 注释：让本地与 CI 分析环境一致）⇒ 直接赋值
+                            #   会报 attr-defined。用 setattr 与本仓既有做法（plugin_subprocess.py）一致，
+                            #   且不依赖具体 mypy 版本对「给平台专属属性赋值」的判定差异（本地 2.3.1 报、
+                            #   CI 2.4.1 的判定未在本地复现 —— 用 type: ignore 会赌其中一个版本）。
+                            setattr(visible, "winerror", winerror)  # noqa: B010 - 绕过 mypy 平台专属属性限制
                         raise visible from None
                     primary.add_note(note)
 

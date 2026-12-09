@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,7 +25,7 @@ def _failure(code, filename=None):
     err = errno.ENOTEMPTY if code == 145 else errno.EACCES
     exc = OSError(err, "cleanup refused", str(filename)) if filename else OSError(err, "cleanup refused")
     if code is not None:
-        exc.winerror = code
+        setattr(exc, "winerror", code)  # noqa: B010 - Windows 专属属性；mypy 按 platform="linux" 分析
     return exc
 
 
@@ -34,8 +35,9 @@ def test_transient_windows_refusal_cleans_only_current_generation(tmp_path, monk
     sibling = previous.parent / ".delivery-older"
     sibling.mkdir()
     (sibling / "keep").write_bytes(b"recoverable")
-    attempts, waits = [], []
-    real = exporters.shutil.rmtree
+    attempts: list[Path] = []
+    waits: list[float] = []
+    real = exporters._RMTREE
 
     def stage(config, state, run_id, final, path):
         (path / "temporary").write_bytes(b"temp")
@@ -53,7 +55,7 @@ def test_transient_windows_refusal_cleans_only_current_generation(tmp_path, monk
     monkeypatch.setattr(exporters, "_WINDOWS_STAGE_CLEANUP", True)
     monkeypatch.setattr(exporters, "sleep", waits.append)
     monkeypatch.setattr(exporters, "_stage_delivery", stage)
-    monkeypatch.setattr(exporters.shutil, "rmtree", remove)
+    monkeypatch.setattr(exporters, "_RMTREE", remove)
     assert exporters._export_delivery(config, None) == {"records": 1}
     target = attempts[0]
     assert attempts == [target, target] and waits == [0.05]
@@ -67,7 +69,8 @@ def test_transient_windows_refusal_cleans_only_current_generation(tmp_path, monk
 ])
 def test_permanent_or_unrelated_cleanup_failure_remains_visible(tmp_path, monkeypatch, windows, code, expected_waits):
     config, previous = _workspace(tmp_path)
-    attempts, waits = [], []
+    attempts: list[Path] = []
+    waits: list[float] = []
     error = _failure(code, tmp_path / "private-absolute-name")
 
     def finished(config, state, run_id, final, stage):
@@ -81,7 +84,7 @@ def test_permanent_or_unrelated_cleanup_failure_remains_visible(tmp_path, monkey
     monkeypatch.setattr(exporters, "_WINDOWS_STAGE_CLEANUP", windows)
     monkeypatch.setattr(exporters, "sleep", waits.append)
     monkeypatch.setattr(exporters, "_stage_delivery", finished)
-    monkeypatch.setattr(exporters.shutil, "rmtree", fail)
+    monkeypatch.setattr(exporters, "_RMTREE", fail)
     with pytest.raises(OSError) as caught:
         exporters._export_delivery(config, None)
     assert type(caught.value) is type(error) and caught.value.errno == error.errno
@@ -105,7 +108,7 @@ def test_primary_error_not_hidden_when_cleanup_also_fails(tmp_path, monkeypatch,
         raise PermissionError(errno.EACCES, "permanent")
 
     monkeypatch.setattr(exporters, "_stage_delivery", fail_stage)
-    monkeypatch.setattr(exporters.shutil, "rmtree", fail_cleanup)
+    monkeypatch.setattr(exporters, "_RMTREE", fail_cleanup)
     with pytest.raises(ValueError, match="unavailable output") as caught:
         exporters._export_delivery(config, None)
     assert caught.value is primary and len(primary.__notes__) == 1
@@ -124,7 +127,7 @@ def test_rollback_recovery_generation_is_never_cleaned(tmp_path, monkeypatch):
         raise error
 
     monkeypatch.setattr(exporters, "_stage_delivery", failed_rollback)
-    monkeypatch.setattr(exporters.shutil, "rmtree", lambda path: pytest.fail("must not clean recovery generation"))
+    monkeypatch.setattr(exporters, "_RMTREE", lambda path: pytest.fail("must not clean recovery generation"))
     with pytest.raises(exporters._DeliveryRecoveryError) as caught:
         exporters._export_delivery(config, None)
     assert caught.value is error and (retained[0] / "old").read_bytes() == b"original"
@@ -151,7 +154,7 @@ def test_retry_refuses_a_different_directory_at_the_same_location(tmp_path, monk
 
     monkeypatch.setattr(exporters, "_WINDOWS_STAGE_CLEANUP", True)
     monkeypatch.setattr(exporters, "sleep", replace_during_wait)
-    monkeypatch.setattr(exporters.shutil, "rmtree", fail_once)
+    monkeypatch.setattr(exporters, "_RMTREE", fail_once)
     with pytest.raises(OSError, match="已变更"):
         exporters._remove_delivery_stage(final, stage, identity)
     assert calls == [stage] and moved.is_dir() and (stage / "keep").read_bytes() == b"different directory"
@@ -166,7 +169,7 @@ def test_real_windows_open_file_released_between_attempts(tmp_path, monkeypatch)
     item.write_text("held", encoding="utf-8")
     observed = []
     waits = []
-    real = exporters.shutil.rmtree
+    real = exporters._RMTREE
 
     def remove(path):
         try:
@@ -181,7 +184,7 @@ def test_real_windows_open_file_released_between_attempts(tmp_path, monkeypatch)
             handle.close()
 
         monkeypatch.setattr(exporters, "sleep", release)
-        monkeypatch.setattr(exporters.shutil, "rmtree", remove)
+        monkeypatch.setattr(exporters, "_RMTREE", remove)
         exporters._remove_delivery_stage(final, stage, stage.lstat())
     assert observed == [32] and waits == [0.05] and not stage.exists()
 
@@ -192,7 +195,8 @@ def test_real_windows_late_temporary_file_requires_second_pass(tmp_path, monkeyp
     stage = final / ".delivery-late-file"
     stage.mkdir()
     identity = stage.lstat()
-    observed, waits = [], []
+    observed: list[int | None] = []
+    waits: list[float] = []
     real_rmdir = os.rmdir
 
     def late_write(path, *args, **kwargs):
@@ -210,3 +214,27 @@ def test_real_windows_late_temporary_file_requires_second_pass(tmp_path, monkeyp
     monkeypatch.setattr(os, "rmdir", late_write)
     exporters._remove_delivery_stage(final, stage, identity)
     assert observed == [145] and waits == [0.05] and not stage.exists()
+
+
+def test_stage_cleanup_seam_leaves_global_shutil_untouched(tmp_path, monkeypatch):
+    """★ 反向断言：桩只落在 ``exporters`` 的接缝上，进程级 ``shutil.rmtree`` 必须原样未动。
+
+    2026-12-09 Windows CI 实测：桩原先打在 ``exporters.shutil`` 上（= 全局模块），
+    ``tests/unit/conftest.py`` 收尾的 ``remove_work_dir()``（``ignore_errors=True``）
+    拿到不认该参数的假实现 ⇒ 12 条「ERROR at teardown」。把接缝改回全局替换即红。
+    """
+    original = shutil.rmtree
+    removed = []
+
+    def remove(path):
+        removed.append(path)
+        return original(path)
+
+    final = tmp_path.resolve()
+    stage = final / ".delivery-seam"
+    stage.mkdir()
+    (stage / "item").write_bytes(b"payload")
+    monkeypatch.setattr(exporters, "_RMTREE", remove)
+    exporters._remove_delivery_stage(final, stage, stage.lstat())
+    assert removed == [stage] and not stage.exists()
+    assert shutil.rmtree is original, "测试不得替换全局 shutil.rmtree（会污染收尾清理）"

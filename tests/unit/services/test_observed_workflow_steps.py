@@ -38,7 +38,8 @@ def test_pipeline_records_actual_fetch_and_processor_boundaries(tmp_path, monkey
                     "extract: {mode: html, fields: {title: {selector: h1}}}\noutputs: {jsonl: true, csv: false, xlsx: false}\n")
     config = load_config(path)
     body = b"<html><h1>Verified</h1></html>"
-    monkeypatch.setattr(Pipeline, "_fetch_checked_impl", lambda self, run, request: FetchResult(
+    monkeypatch.setattr(Pipeline, "_fetch_checked_impl",
+                        lambda self, run, request, _observation: FetchResult(
         request, request.url, 200, {"content-type": "text/html"}, body, 0.01))
     with Pipeline(config) as pipeline:
         result = pipeline.run(max_pages=1)

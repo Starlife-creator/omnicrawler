@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -61,7 +62,9 @@ def _task(tmp_path, *, selected=True, modes=("valid",), permissions=()):
         f = tmp_path / f"parts-{ix}.csv"
         f.write_bytes(value.encode())
         files.append(f.name)
-    cfg = {
+    # ★ 2026-12-09：补注解只为让 fast_check 的 mypy 不再因「本次改动之外的诊断」报红；
+    #   cfg 是 json.dumps 的入参，运行时形态一字未改。
+    cfg: dict[str, Any] = {
         "project": {"name": "batch-trial", "root": ".", "workspace": "work"},
         "source": {"kind": "file", "local_files": files},
         "extract": {"mode": PLUGIN, "enrich": False},
@@ -293,8 +296,10 @@ def test_record_writing_producer_is_refused_before_worker_call(tmp_path, monkeyp
 def test_invalid_batch_has_only_an_opaque_reason(case):
     request = CrawlRequest("file:///fixture.input")
     response = FetchResult(request, request.url, 200, {}, b"owned", 0)
-    batch = {"version": 1, "dataset": DATASET, "rows": list(ROWS)}
-    envelope = {"record_batch": batch}
+    # ★ 2026-12-09：下面**故意**构造类型不合法的批次（混合键、路径、布尔版本号……），
+    #   所以容器必须按 Any 声明，否则 mypy 会把这些故意为之的越界赋值当成错误。
+    batch: dict[str, Any] = {"version": 1, "dataset": DATASET, "rows": list(ROWS)}
+    envelope: dict[str, Any] = {"record_batch": batch}
     if case == "mixed":
         envelope["records"] = []
     if case == "path":
@@ -310,7 +315,7 @@ def test_invalid_batch_has_only_an_opaque_reason(case):
     if case == "oversize":
         batch["rows"] = [{"key": "A", "data": {"x": "x" * 1_048_576}}]
     if case == "nested":
-        nested = []
+        nested: list[Any] = []
         for _ in range(15):
             nested = [nested]
         batch["rows"] = [{"key": "A", "data": {"x": nested}}]

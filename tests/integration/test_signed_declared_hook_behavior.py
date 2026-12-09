@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -114,7 +115,8 @@ def test_signed_tideprint_classifies_repeated_file_from_persistent_state(tmp_pat
     # Observe the real dispatcher's return after it ran the actual callback.
     # No plugin callback, worker, state service or fetcher is replaced.
     original = Registry.emit
-    events = {}
+    # ★ 2026-12-09：补注解（观测用字典，运行时形态不变）。
+    events: dict[str, list[Any]] = {}
 
     def observe(self, event, **kwargs):
         results = original(self, event, **kwargs)

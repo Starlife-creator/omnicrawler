@@ -251,7 +251,7 @@ docker compose up
 
 ---
 
-## 模板库（52 套）
+## 模板库（53 套）
 
 ```powershell
 omnicrawler templates list              # 按类别列出当前可用的模板 ID
