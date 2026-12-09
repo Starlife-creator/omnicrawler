@@ -123,6 +123,18 @@ def _read_doc(db: sqlite3.Connection, digest: str, mode: str, url: str, fingerpr
     return rows, gaps
 
 
+def projection_issue_message(report: dict[str, Any]) -> str:
+    """Explain missing fields without exposing record values or misdiagnosing other failures."""
+    prefix = f"PDF 主记录有 {report['incomplete_sources']} 份来源未完整交付。"
+    issues = set(report["issues"])
+    if (report["mode"] in ("documents", "pages_and_documents")
+            and issues and issues <= {"no_extracted_fields", "record_without_fields"}):
+        return (prefix + "有文档未提取到可交付的非空业务字段；请在文档工作台核对字段和提取规则。"
+                "如果只需要逐页正文，可将 processors.pdf.main_records 设为 pages；"
+                "重跑同一文件时，可用单独的空白任务工作区重新处理，保留原工作区。")
+    return prefix + "请查看 PDF 检查点及工作台复核。"
+
+
 def promote_pdf_records(config: AppConfig, state: StateStore, run_id: str, summary: dict[str, Any],
                         transform: Callable[[ExtractedRecord], ExtractedRecord]) -> dict[str, Any]:
     """Use only artifacts from this run. This never imports an old output CSV or rewrites the workbench."""

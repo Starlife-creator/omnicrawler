@@ -106,6 +106,32 @@ def test_row_inspector_formats_multiline_and_copies_valid_json(tmp_path: Path) -
     table.deleteLater()
 
 
+def test_inspector_and_clipboard_retain_every_original_csv_column(tmp_path: Path) -> None:
+    headers = [" name ", "name", "name", "name [2]", "", "col_5", "  ", ""]
+    keys = [" name ", "name", "name [3]", "name [2]", "col_5 [2]", "col_5", "  ", "col_8"]
+    values = [" padded ", "first", "duplicate", "literal suffix", "unnamed", "literal fallback", "ws", '=1+2,"x"']
+    csv_path = tmp_path / "ambiguous.csv"
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
+        csv.writer(stream).writerows([headers, values])
+
+    table = ResultTable()
+    try:
+        assert table.load_csv(csv_path)
+        assert table._model._index_worker.wait(5000)
+        QApplication.processEvents()
+        assert table._model.has_index and table._model.headers == headers
+        table._table.setCurrentIndex(table._proxy.index(0, 0))
+        assert table._copy_row_json_btn.isEnabled()
+        for value in values:
+            assert value in table._evidence.toPlainText()
+        table._copy_row_json_btn.click()
+        # Use the actual button and clipboard rather than a second direct serializer call.
+        pairs = json.loads(QApplication.clipboard().text(), object_pairs_hook=list)
+        assert pairs == list(zip(keys, values, strict=True))
+    finally:
+        table.deleteLater()
+
+
 def test_home_scenario_starter_chips_prefill_preview_and_compile_cleanly() -> None:
     specs = scenario_starter_specs()
     assert [item[0] for item in specs] == ["news_list", "product_catalog", "json_api"]

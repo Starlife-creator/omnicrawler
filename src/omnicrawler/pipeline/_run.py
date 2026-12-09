@@ -512,7 +512,7 @@ class _PipelineRun(_PipelineBase):
             )
 
             if pdf_summary is not None and self.config.section("processors").get("pdf", {}).get("main_records", "none") != "none":
-                from ..pipeline_ops.pdf_records import promote_pdf_records
+                from ..pipeline_ops.pdf_records import projection_issue_message, promote_pdf_records
                 from ..plugins.plugin_runtime import transform_record
 
                 def transform_pdf(record):
@@ -524,7 +524,7 @@ class _PipelineRun(_PipelineBase):
                 pdf_summary["main_records"] = report
                 self.state.save_checkpoint(run_id, "pdf", "pdf", pdf_summary)
                 if report["status"] in {"failed", "partial"}:
-                    pdf_issue = ValueError(f"PDF 主记录有 {report['incomplete_sources']} 份来源未完整交付；请查看 PDF 检查点及工作台复核。")
+                    pdf_issue = ValueError(projection_issue_message(report))
                     self.state.add_error(run_id, None, "pdf_records", pdf_issue, retryable=False)
                     if report["status"] == "failed" and not self.state.stats(run_id).get("records", 0):
                         raise pdf_issue  # No new main record: preserve previous good exports.
@@ -570,6 +570,9 @@ class _PipelineRun(_PipelineBase):
                 self.diagnostics.failure(run_id, "pipeline", exc)
                 self._emit("on_error", run_id=run_id, stage="pipeline", error=exc, request=None)
                 summary = {"run_id": run_id, "status": status, "processed": processed, "error": str(exc), **self.state.stats(run_id)}
+                if pdf_summary is not None and "main_records" in pdf_summary:
+                    # Persist just the host-generated counts/reason codes, not plugin output or file paths.
+                    summary["pdf"] = {"main_records": pdf_summary["main_records"]}
                 if self._failed_delivery is not None and self._failed_delivery[0] == run_id:
                     summary["export"] = self._failed_delivery[1]
                 self._write_pipeline_summary(summary)

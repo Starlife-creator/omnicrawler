@@ -590,11 +590,23 @@ def format_completeness_summary(stats: Mapping[str, Any]) -> tuple[str, str]:
 
 def build_row_dict(headers: Sequence[str], row_values: Sequence[str]) -> dict[str, str]:
     """把表头与单行单元格拼成有序字典（供一键复制 JSON 与结构化预览使用）。"""
+    # CSV headers are positional; JSON object keys must be unique. Reserve literal
+    # names up front so a blank or duplicate column never takes a later real key.
+    literal_names = set(headers)
     result: dict[str, str] = {}
-    for idx, raw_header in enumerate(headers):
-        key = str(raw_header).strip() or f"col_{idx + 1}"
-        val = str(row_values[idx]) if idx < len(row_values) else ""
-        result[key] = val
+    next_suffix: dict[str, int] = {}
+    for idx, name in enumerate(headers):
+        base = name or f"col_{idx + 1}"
+        key = base
+        if key in result or (not name and key in literal_names):
+            suffix = next_suffix.get(base, 2)
+            while True:
+                key = f"{base} [{suffix}]"
+                suffix += 1
+                if key not in literal_names and key not in result:
+                    break
+            next_suffix[base] = suffix
+        result[key] = str(row_values[idx]) if idx < len(row_values) else ""
     return result
 
 

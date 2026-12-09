@@ -82,8 +82,8 @@ def _pdf(path, words):
     gen.save()
 
 
-def _setup(tmp, plugins, mode):
-    work = tmp / "work"
+def _setup(tmp, plugins, mode, *, workspace_name="work"):
+    work = tmp / workspace_name
     pdf_config = tmp / "document.yaml"
     pdf_config.write_text(yaml.safe_dump({"project_name":"sample","input_dir":str(work / "artifacts/pdf"),
         "work_dir":str(work / "pdf/db"), "output_dir":str(work / "output/pdf"),
@@ -148,7 +148,9 @@ def test_real_pdf_records_and_default_sidecars(tmp_path, signed_workbench):
     assert all(p.read_bytes() == content for p,content in sidecars.items())
 
 
-def test_documents_without_values_do_not_replace_previous_good_exports(tmp_path, signed_workbench):
+def test_documents_without_values_do_not_replace_previous_good_exports(tmp_path, signed_workbench, capsys):
+    from omnicrawler.cli._main import main
+
     work, task, config = _setup(tmp_path, signed_workbench, "documents")
     _pdf(tmp_path/"sample.pdf", ["Invoice QA-2026-0008, text fixture for a first confirmed delivery."])
     good = ApplicationService(task).run()
@@ -160,11 +162,33 @@ def test_documents_without_values_do_not_replace_previous_good_exports(tmp_path,
     output = work / "output"
     files = [output/"records.jsonl",output/"records.csv"]
     previous = [file.read_bytes() for file in files]
-    with pytest.raises(ValueError, match="PDF 主记录"):
-        ApplicationService(task).run()
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as failure:
+        main(["run", "-c", str(task), "--json"])
+    assert failure.value.code != 0
+    envelope = json.loads(capsys.readouterr().out)
+    assert not envelope["ok"]
+    message = envelope["error"]["message"]
     assert [file.read_bytes() for file in files] == previous
     with sqlite3.connect(work/"state.sqlite3") as conn:
-        assert conn.execute("SELECT count(*) FROM runs WHERE status='failed'").fetchone()[0] == 1
+        (summary_json,) = conn.execute("SELECT summary_json FROM runs WHERE status='failed'").fetchone()
+    assert "processors.pdf.main_records" in message
+    assert "pages" in message and "字段" in message and "空白任务工作区" in message
+    assert "Generic appendix" not in message
+    report = json.loads(summary_json)["pdf"]["main_records"]
+    assert report["mode"] == "documents" and report["status"] == "failed" and report["records"] == 0
+    assert report["issues"] in ({"no_extracted_fields": 1}, {"record_without_fields": 1})
+
+    # Reprocess the exact same file in a clean workspace, never import an old run's receipt.
+    fresh, task, config = _setup(tmp_path, signed_workbench, "pages", workspace_name="pages-work")
+    config["source"]["local_files"] = ["irrelevant.pdf"]
+    task.write_text(yaml.safe_dump(config), encoding="utf-8")
+    recovered = ApplicationService(task).run()
+    assert recovered["pdf"]["main_records"]["status"] == "complete"
+    assert [file.read_bytes() for file in files] == previous
+    page_rows = [json.loads(line) for line in (fresh/"output/records.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(page_rows) == 1 and page_rows[0]["record_type"] == "pdf_page"
+    assert "Generic appendix" in page_rows[0]["data"]["text"]
 
 
 def test_valid_and_invalid_documents_report_partial_without_stale_imports(tmp_path, signed_workbench):
@@ -179,6 +203,22 @@ def test_valid_and_invalid_documents_report_partial_without_stale_imports(tmp_pa
         "sources":2, "records":2, "incomplete_sources":1, "issues":{"document_not_ready":1}}
     delivered = [json.loads(line) for line in (work/"output/records.jsonl").read_text().splitlines()]
     assert sum(row["record_type"] == "pdf_document" for row in delivered) == 1
+
+
+@pytest.mark.parametrize(("mode", "issues", "missing_fields"), [
+    ("documents", {"record_without_fields": 1}, True),
+    ("pages_and_documents", {"no_extracted_fields": 1, "record_without_fields": 1}, True),
+    ("documents", {"document_not_ready": 1}, False),
+    ("documents", {"record_without_fields": 1, "missing_verified_source": 1}, False),
+    ("documents", {"rejected_record": 1}, False),
+    ("pages", {"no_page_text": 1}, False),
+])
+def test_pdf_diagnostics_only_describe_missing_fields_for_field_only_failures(mode, issues, missing_fields):
+    from omnicrawler.pipeline_ops.pdf_records import projection_issue_message
+
+    message = projection_issue_message({"mode": mode, "incomplete_sources": 1, "issues": issues})
+    assert ("设为 pages" in message) is missing_fields
+    assert ("检查点" in message) is not missing_fields
 
 
 def test_record_group_must_match_per_field_lineage():
