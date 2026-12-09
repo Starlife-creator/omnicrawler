@@ -391,6 +391,14 @@ class RunsMixin:
             if cursor.rowcount != 1:
                 raise ValueError("导出提交不存在或状态无效")
 
+    def export_receipt_status(self, idempotency_key: str) -> str | None:
+        """Indexed status-only lookup; diagnostics do not need plugin payloads or cached artifacts."""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT status FROM export_commits WHERE idempotency_key=?", (idempotency_key,),
+            ).fetchone()
+        return str(row["status"]) if row is not None else None
+
     def export_commit(self, idempotency_key: str) -> dict[str, Any] | None:
         with self._lock:
             row = self.conn.execute(

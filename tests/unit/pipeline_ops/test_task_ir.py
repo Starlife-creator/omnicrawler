@@ -97,3 +97,37 @@ def test_from_config_round_trip_restores_seeds() -> None:
     restored = ir.to_config()
     assert restored["source"]["seeds"] == ["https://example.com"]
     assert restored["crawl"]["max_pages"] == 4
+
+def test_cleared_pagination_is_not_resurrected_by_the_source_snapshot() -> None:
+    raw = {
+        "source": {
+            "kind": "rest", "seeds": ["https://example.invalid/items"],
+            "pagination": {"next_path": "$.next", "parameter": "page"},
+            "future_option": {"keep": True},
+        },
+    }
+    saved = TaskIR.from_config(raw).to_mapping()
+    # Save files from the previous implementation mirrored pagination in both places.
+    saved["source"]["pagination"] = raw["source"]["pagination"].copy()
+    old_ir = TaskIR.from_mapping(saved)
+    assert old_ir.to_config()["source"]["pagination"]["parameter"] == "page"
+
+    old_ir.pagination.clear()
+    restored = old_ir.to_config()
+    assert "pagination" not in restored["source"]
+    assert restored["source"]["future_option"] == {"keep": True}
+    assert raw["source"]["pagination"] == {"next_path": "$.next", "parameter": "page"}
+
+
+def test_pagination_replacement_does_not_merge_obsolete_parameters() -> None:
+    raw = {"source": {"pagination": {"next_path": "$.next", "parameter": "page"}}}
+    ir = TaskIR.from_config(raw)
+    ir.pagination = {"next_path": "$.next_url"}
+    assert ir.to_config()["source"]["pagination"] == ir.pagination
+
+    base = {"source": {"pagination": {"next_path": "$.other", "parameter": "n"}}}
+    ir.pagination.clear()
+    assert ir.to_config(base)["source"]["pagination"] == base["source"]["pagination"]
+
+    legacy = TaskIR.from_mapping({"source": {"pagination": {"next_path": "$.more"}}})
+    assert legacy.to_config()["source"]["pagination"] == {"next_path": "$.more"}

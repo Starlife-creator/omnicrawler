@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,10 @@ def execute(config: str, *, output_format: str = "json") -> dict[str, Any]:
             #   只在**确实有失败**时才做：成功运行的诊断结果是空列表，
             #   平白多一次查库不值得。
             run_id = str((latest or {}).get("run_id") or "").strip()
+            if run_id:
+                delivery = _delivery_status(state, run_id, (latest or {}).get("summary_json"))
+                if delivery:
+                    result["crawl"]["delivery"] = delivery
             totals = result["crawl"].get("totals") or {}
             # ★ 判据用**真实存在的键**：`stats()` 给的是
             #   `frontier{status:count}` / `responses` / `records` / `errors` / …
@@ -134,6 +139,9 @@ def _print_text(result: dict[str, Any]) -> None:
     if latest.get("project_name"):
         print(f"  项目名称:  {latest['project_name']}")
 
+    delivery = crawl.get("delivery")
+    if delivery:
+        _print_delivery(delivery)
     if totals:
         _print_workspace_totals(totals)
 
@@ -169,6 +177,51 @@ def _print_text(result: dict[str, Any]) -> None:
     config_path = str(result.get("config_path") or "")
     if config_path:
         print(f"   配置:    {config_path}")
+
+
+def _delivery_status(state: StateStore, run_id: str, summary_json: object) -> dict[str, Any] | None:
+    """Keep the immutable run-end outcome separate from the mutable delivery ledger."""
+    if not isinstance(summary_json, str):
+        return None
+    try:
+        summary = json.loads(summary_json)
+    except (ValueError, RecursionError):
+        return None  # Legacy/damaged detail must not hide the rest of status.
+    export = summary.get("export") if isinstance(summary, dict) else None
+    outcome = export.get("delivery_outcome") if isinstance(export, dict) else None
+    if not isinstance(outcome, dict) or not isinstance(outcome.get("exporters"), dict):
+        return None
+    primary = outcome.get("primary")
+    facts: dict[str, dict[str, Any]] = {}
+    for name, attempt in outcome["exporters"].items():
+        if not isinstance(attempt, dict) or not isinstance(attempt.get("required"), bool):
+            continue
+        at_end = attempt.get("status")
+        if at_end not in ("succeeded", "failed", "not_attempted"):
+            continue
+        facts[name] = {
+            "required": attempt["required"], "at_run_end": at_end,
+            "latest_receipt": state.export_receipt_status(f"{run_id}:export:{name}"),
+        }
+    if not isinstance(primary, str) or primary not in facts:
+        return None
+    return {"primary": primary, "exporters": facts}
+
+
+def _print_delivery(delivery: dict[str, Any]) -> None:
+    labels = {"succeeded": "成功", "failed": "失败", "not_attempted": "未执行",
+              "running": "进行中", "retrying": "等待重试", None: "无回执"}
+    primary = delivery["primary"]
+    exporters = delivery["exporters"]
+    print("\n═══ 最近运行的导出交付 ═══")
+    for name, fact in exporters.items():
+        role = "主交付" if name == primary else ("必需" if fact["required"] else "可选")
+        receipt = labels.get(fact["latest_receipt"], "未知")
+        print(f"  {name}（{role}）: 运行结束时 {labels[fact['at_run_end']]}；最新回执 {receipt}")
+    primary_ok = exporters[primary]["latest_receipt"] == "succeeded"
+    if primary_ok and any(name != primary and fact["latest_receipt"] == "failed"
+                          for name, fact in exporters.items()):
+        print("  核对配置后可单独补导：omnicrawler export -c <配置> --run-id <运行ID> --retry-exporter <导出器ID>")
 
 
 def _print_workspace_totals(totals: dict[str, Any]) -> None:

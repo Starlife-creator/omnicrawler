@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..security import tls_scope
+from .article_contract import article_selector_conflict
 from .auth_policy import login_transport_error, validate_auth_check
 from .builtin_references import (
     DEFAULT_PDF_TEMPLATE,
@@ -851,8 +852,12 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         collection_reference(config.section("extract"))
     except ValueError as exc:
         errors.append(str(exc))
-    fields = config.section("extract").get("fields", {})
-    review_policy = config.section("extract").get("review_policy", "recall")
+    extract = config.section("extract")
+    if str(extract.get("extractor", "")).strip().casefold() == "component-article":
+        if conflict := article_selector_conflict(extract):
+            errors.append(conflict)
+    fields = extract.get("fields", {})
+    review_policy = extract.get("review_policy", "recall")
     if not isinstance(review_policy, str) or review_policy not in {"recall", "contract"}:
         errors.append("extract.review_policy必须是recall或contract")
     if fields and not isinstance(fields, dict):

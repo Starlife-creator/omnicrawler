@@ -55,6 +55,8 @@ print(f"资源估计: {plan.estimates}")
 
 编辑已有配置时，可用 `ir = TaskIR.from_config(raw_config)`，再从 `ir.fields` 删除字段或替换整条抽取规则。编译后的 `plan.config["extract"]["fields"]` 以编辑结果为准，不会从原配置补回已删的列或旧选择器。`merge_fragment(...)` 仍是增量合并；如果显式调用 `ir.to_config(base=...)`，另行传入的基底字段仍会参与合并。
 
+分页请编辑 `ir.pagination`。替换该字典时不会合并旧分页参数；调用 `ir.pagination.clear()` 会清掉原配置的分页，不再请求后续页。如果明确通过 `ir.to_config(base=...)` 提供了新的基底分页，清除原配置后仍可继承该基底。
+
 ## 插件协议扩展
 
 新插件使用契约 2，不继承或导入宿主内部类型。入口、元数据和返回值保持为静态可审查的

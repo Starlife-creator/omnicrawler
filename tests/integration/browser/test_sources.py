@@ -320,3 +320,29 @@ def test_detected_next_link_excludes_login_and_navigation(tmp_path: Path) -> Non
     links = source.discover(_result("https://example.org/start", body, request=CrawlRequest("https://example.org/start", render=True)))
     assert [request.url for request in links] == ["https://example.org/page/2/"]
     assert links[0].render
+
+def test_sdk_plan_pagination_edit_reaches_discovery(tmp_path: Path) -> None:
+    from omnicrawler import sdk
+
+    original = {
+        "source": {
+            "kind": "rest", "seeds": ["https://example.invalid/api"],
+            "pagination": {"next_path": "$.next", "parameter": "cursor"},
+        },
+    }
+    ir = sdk.TaskIR.from_mapping(sdk.TaskIR.from_config(original).to_mapping())
+    result = _result(
+        "https://example.invalid/api", b'{"next":"token","next_url":"/api/2"}',
+        content_type="application/json",
+    )
+
+    def next_urls() -> list[str]:
+        plan = sdk.compile_task_plan(ir)
+        config = _config(tmp_path, "rest", source=plan.config["source"])
+        return [request.url for request in GenericSource(config).discover(result)]
+
+    assert next_urls() == ["https://example.invalid/api?cursor=token"]
+    ir.pagination = {"next_path": "$.next_url"}
+    assert next_urls() == ["https://example.invalid/api/2"]
+    ir.pagination.clear()
+    assert next_urls() == []

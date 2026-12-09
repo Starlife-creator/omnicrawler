@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 import yaml
 
+from omnicrawler.core.config import load_config
+from omnicrawler.core.errors import ConfigParseError
+from omnicrawler.core.models import CrawlRequest, FetchResult
 from omnicrawler.core.runtime_paths import application_dir
+from omnicrawler.extraction.article_component import ArticleComponentExtractor
 from omnicrawler.services import article_component as service
 from omnicrawler.services.application_service import ApplicationService
 from omnicrawler.services.article_operation import MAX_HTML
@@ -53,13 +57,44 @@ def test_explicit_missing_component_is_not_successful_empty(tmp_path):
                    for row in state.rows("SELECT * FROM errors"))
 
 
-def test_explicit_selector_is_not_silently_dropped(tmp_path):
-    result = ApplicationService(setup_task(tmp_path, {"extractor": "component-article",
-                                                     "fields": {"price": "strong"}})).run()
-    assert result["records"] == 0 and result["errors"] > 0
+@pytest.mark.parametrize("rules", [
+    {"fields": {"price": "strong"}}, {"item_selector": "article"},
+    {"fields": {"price": "strong"}, "item_selector": "article"},
+])
+def test_article_selector_conflict_is_reported_before_a_run(tmp_path, rules):
+    task = setup_task(tmp_path, {"extractor": " Component-Article ", **rules})
+    with pytest.raises(ConfigParseError, match="component-article") as exc:
+        ApplicationService(task).run()
+    for key in rules:
+        assert f"extract.{key}" in str(exc.value)
+    assert not (tmp_path / "work/state.sqlite3").exists()
 
 
-@pytest.mark.parametrize("value", ["https://example.invalid/page", "/tmp/example.html", "<" * (MAX_HTML + 1)])
+def test_validate_cli_rejects_article_selector_conflict(tmp_path, capsys, monkeypatch):
+    from omnicrawler.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    task = setup_task(tmp_path, {"extractor": "component-article", "item_selector": "article"})
+    with pytest.raises(SystemExit) as exc:
+        main(["--json", "validate", "-c", str(task)])
+    assert exc.value.code == 2
+    report = json.loads(capsys.readouterr().out)
+    assert "extract.item_selector" in str(report)
+    assert not (tmp_path / "work/state.sqlite3").exists()
+
+
+def test_article_runtime_guard_for_rules_added_after_config_load(tmp_path):
+    config = load_config(setup_task(tmp_path, {"extractor": "component-article", "fields": {}, "item_selector": ""}))
+    config.section("extract")["fields"] = {"price": "strong"}
+    page = (tmp_path / "article.html").as_uri()
+    response = FetchResult(CrawlRequest(page), page, 200, {"content-type": "text/html"}, PAGE.encode(), 0.0)
+    extractor = ArticleComponentExtractor(config, decode_body=lambda result: pytest.fail("must reject before decoding"))
+    with pytest.raises(ValueError, match=r"extract\.fields"):
+        extractor.process(response)
+
+
+@pytest.mark.parametrize("value", ["https://example.invalid/page", "/tmp/example.html", "<" * (MAX_HTML + 1)],
+                         ids=["url", "path", "over-html-budget"])
 def test_non_page_and_budget_rejected_before_lookup(tmp_path, monkeypatch, value):
     monkeypatch.setattr(service, "local_market_components", lambda: pytest.fail("unexpected lookup"))
     with pytest.raises(ValueError, match="HTML"):

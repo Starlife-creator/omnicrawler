@@ -189,3 +189,68 @@ def test_legacy_fail_open_also_reports_partial_and_reprocess_is_not_all_green(ta
         assert update["status"] == "partial_success"
         assert not update["export_refreshed"] and update["has_errors"]
         assert update["export"]["delivery_outcome"]["exporters"]["feed-test"]["status"] == "failed"
+
+
+@pytest.mark.parametrize(("mode", "run_status"), [("valid", "succeeded"), ("optional", "partial_success"),
+                                                 ("required", "failed")])
+def test_cli_status_distinguishes_original_export_from_current_receipt(task, tmp_path, capsys, mode, run_status):
+    from omnicrawler.cli._main import main
+
+    path, config, _ = task
+    if mode == "valid":
+        config["outputs"]["exporter_options"] = {"feed-test": {"title": "valid"}}
+    if mode == "required":
+        config["outputs"]["optional_plugin_exporters"] = []
+    path.write_text(json.dumps(config))
+
+    def cli(args):
+        try:
+            main(args)
+        except SystemExit as exc:
+            return exc.code, capsys.readouterr().out
+        return 0, capsys.readouterr().out
+
+    code, _ = cli(["run", "-c", str(path), "--strict", "--json"])
+    assert code == (0 if mode == "valid" else 1)
+    args = ["status", "-c", str(path)]
+    code, text = cli([*args, "--format", "text"])
+    assert code == 0
+    assert "feed-test" in text and ("必需" if mode == "required" else "可选") in text
+    code, raw = cli([*args, "--json"])
+    assert code == 0
+    status = json.loads(raw)["crawl"]
+    run = status["latest_run"]
+    assert run["status"] == run_status
+    before = run["summary_json"]
+    historical = json.loads(before)["export"]["delivery_outcome"]["exporters"]
+    facts = status["delivery"]["exporters"]
+    assert status["delivery"]["primary"] == "default"
+    assert facts["default"] == {"required": True, "at_run_end": "succeeded", "latest_receipt": "succeeded"}
+    target = "succeeded" if mode == "valid" else "failed"
+    assert facts["feed-test"] == {"required": mode == "required", "at_run_end": target, "latest_receipt": target}
+    assert historical["feed-test"]["status"] == target
+    assert facts["other-test"]["latest_receipt"] == (None if mode == "required" else "succeeded")
+    assert ("--retry-exporter" in text) == (mode != "valid")
+    assert "a@example.invalid" not in text
+    out = tmp_path / "work/output"
+    with (out / "records.csv").open(encoding="utf-8-sig", newline="") as stream:
+        assert {r["id"] for r in csv.DictReader(stream)} == {"A", "B"}
+    assert {json.loads(line)["data"]["id"] for line in (out / "records.jsonl").read_text().splitlines()} == {"A", "B"}
+    if mode == "valid":
+        return
+    (tmp_path / "items.json").unlink()  # A retry/status read must not recrawl or alter the primary files.
+    hashes = [hashlib.sha256((out / name).read_bytes()).digest() for name in ("records.jsonl", "records.csv")]
+    config["outputs"]["exporter_options"] = {"feed-test": {"title": "fixed"}}
+    path.write_text(json.dumps(config))
+    code, raw = cli(["export", "-c", str(path), "--run-id", run["run_id"], "--retry-exporter", "feed-test", "--json"])
+    assert code == 0 and json.loads(raw)["delivery_outcome"]["scope"] == "retry"
+    code, raw = cli([*args, "--json"])
+    repaired = json.loads(raw)["crawl"]
+    assert code == 0 and repaired["latest_run"]["status"] == run_status
+    assert repaired["latest_run"]["summary_json"] == before
+    assert repaired["delivery"]["exporters"]["feed-test"] == {
+        "required": mode == "required", "at_run_end": "failed", "latest_receipt": "succeeded"}
+    _, text = cli([*args, "--format", "text"])
+    target_line, = [line for line in text.splitlines() if "feed-test" in line]
+    assert "失败" in target_line and "成功" in target_line and "--retry-exporter" not in text
+    assert [hashlib.sha256((out / name).read_bytes()).digest() for name in ("records.jsonl", "records.csv")] == hashes

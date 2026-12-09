@@ -133,8 +133,6 @@ class TaskIR:
             passthrough = {**passthrough, "extract": extract_options}
         config = deep_merge(copy.deepcopy(dict(base or {})), passthrough if isinstance(passthrough, dict) else {})
         source = deep_merge(config.get("source", {}), self.source)
-        if self.pagination:
-            source["pagination"] = copy.deepcopy(self.pagination)
         extract = copy.deepcopy(self.quality.get("extract", {})) if isinstance(self.quality.get("extract"), dict) else {}
         extract["fields"] = copy.deepcopy(self.fields)
         project = deep_merge(config.get("project", {}), self.identity)
@@ -159,7 +157,21 @@ class TaskIR:
             "updates": copy.deepcopy(self.updates),
             "resources": copy.deepcopy(self.resources),
         }
-        return deep_merge(config, generated)
+        result = deep_merge(config, generated)
+        snapshot_source = passthrough.get("source", {}) if isinstance(passthrough, dict) else {}
+        if self.pagination:
+            # The canonical section replaces the old settings rather than merging
+            # incompatible page/cursor options back into the selected mode.
+            result["source"]["pagination"] = copy.deepcopy(self.pagination)
+        elif isinstance(snapshot_source, dict) and isinstance(snapshot_source.get("pagination"), dict):
+            # Round-tripped tasks also mirror this section in source and the
+            # raw snapshot. Clearing the editor must not restore either copy.
+            base_source = base.get("source") if base is not None else None
+            if isinstance(base_source, Mapping) and "pagination" in base_source:
+                result["source"]["pagination"] = copy.deepcopy(base_source["pagination"])
+            else:
+                result["source"].pop("pagination", None)
+        return result
 
     def merge_fragment(self, fragment: Mapping[str, Any]) -> TaskIR:
         """Return a new IR with ``fragment`` deep-merged on top of this one."""
