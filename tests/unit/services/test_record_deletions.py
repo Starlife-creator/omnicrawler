@@ -110,3 +110,45 @@ def test_other_task_tombstone_and_disabled_notice_do_not_affect_presence(tmp_pat
         assert state.rows("SELECT change_type FROM semantic_changes WHERE run_id=?", (other,)) == [{"change_type": "added"}]
         disabled = replace(config, raw={**config.raw, "updates": {"notifications": {"enabled": False}}})
         assert finalize_removed(disabled, state, other)["reasons"] == ["disabled"]
+
+
+def test_changed_domain_scope_or_unversioned_scope_cannot_confirm_absence(tmp_path):
+    from omnicrawler.pipeline._run import _comparison_scope
+    from omnicrawler.review.run_compare import compare_runs
+
+    cfg = setup(tmp_path)
+
+    def scope(domains):
+        crawl = {**cfg.section("crawl"), "allow_domains": domains}
+        return _comparison_scope(replace(cfg, raw={**cfg.raw, "crawl": crawl}))
+
+    wider = scope(["a.example", "b.example"])
+    assert wider == scope(["B.EXAMPLE", "a.example", "a.example"])
+    narrow = scope(["a.example"])
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        before = cycle(state, scope=wider)
+        # Seed a positive record under the older, broader policy; it is not a deletion
+        # merely because a later collection cannot see that domain.
+        after = cycle(state, empty=True, scope=narrow)
+        report = compare_runs(state, before, after)
+        assert (report["removed"], report["possibly_removed"]) == (0, 1)
+        assert "scope_changed_or_unknown" in finalize_removed(cfg, state, after)["reasons"]
+        assert not state.rows("SELECT 1 FROM target_deliveries")
+
+        # The old snapshot format did not fingerprint allow_domains at all, even if a policy
+        # was set. Its original scope cannot be reconstructed on the first upgraded pass.
+        import hashlib
+
+        legacy = {key: cfg.section(key) for key in (
+            "source", "extract", "selection", "browser", "http", "session", "updates", "quality",
+        )}
+        legacy["updates"] = {key: value for key, value in legacy["updates"].items() if key != "notifications"}
+        legacy["crawl_scope"] = {key: cfg.section("crawl").get(key) for key in (
+            "allow_patterns", "deny_patterns", "same_host", "max_depth",
+        )}
+        old_hash = hashlib.sha256(json.dumps(legacy, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        old = cycle(state, scope=old_hash)
+        new = cycle(state, empty=True, scope=scope([]))
+        assert compare_runs(state, old, new)["possibly_removed"] == 1
+        assert "scope_changed_or_unknown" in finalize_removed(cfg, state, new)["reasons"]
+        assert not state.rows("SELECT 1 FROM target_deliveries")

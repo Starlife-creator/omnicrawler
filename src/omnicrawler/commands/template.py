@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,25 @@ from ..templates.template_health import TemplatePack, validate_catalog
 #: 实现在 ``core.utils.parse_key_values``（**单一真源**）—— 此前
 #: ``cli/_main.py`` 与这里各有一份逐字节相同的副本，改一处就会漂移。
 _key_values = parse_key_values
+
+
+def _declared_plugins(config: Mapping[str, Any]) -> list[dict[str, str]] | None:
+    """Display the author's declaration only. A missing or malformed list is not an empty one."""
+    metadata = config.get("template")
+    raw = metadata.get("required_plugins") if isinstance(metadata, dict) else None
+    if not isinstance(raw, list):
+        return None
+    requirements = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip():
+            return None
+        requirement = {"id": item["id"]}
+        if "version" in item:
+            if not isinstance(item["version"], str):
+                return None
+            requirement["version"] = item["version"]
+        requirements.append(requirement)
+    return requirements
 
 
 def execute(
@@ -69,13 +89,17 @@ def execute(
         user_count = 0
         for record in records:
             cat = record.metadata.category or "未分类"
-            grouped.setdefault(cat, []).append({
+            entry: dict[str, Any] = {
                 "id": record.metadata.template_id,
                 "name": record.metadata.name,
                 "description": record.metadata.description,
                 "tags": record.metadata.tags,
                 "capabilities": record.metadata.capabilities,
-            })
+            }
+            required = _declared_plugins(record.config)
+            if required is not None:
+                entry["required_plugins"] = required
+            grouped.setdefault(cat, []).append(entry)
             if record.builtin:
                 builtin_count += 1
             else:

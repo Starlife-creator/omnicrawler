@@ -69,7 +69,8 @@ def workbench_plugins(request, tmp_path, monkeypatch):
     from omnicrawler.services.plugin_application import PluginApplicationService
 
     trust_key = str(runtime_paths.application_dir() / "configs/plugin_trust.pub.pem")
-    dest = tmp_path / "plugins_installed"
+    # Exercise the active project's relative plugin path, not any cwd/app fallback.
+    dest = tmp_path / "extensions" / "pdf-tools"
     plugin = "document-workbench"
     download_and_verify(plugin, str(Path(market).resolve()), dest, trust_key)
     service = PluginApplicationService(dest, trust_key)
@@ -83,7 +84,9 @@ def workbench_plugins(request, tmp_path, monkeypatch):
     try:
         for name in saved:
             sys.modules.pop(name)
-        yield service.enable_project_plugin({"signature_policy": "strict", "trust_public_key": trust_key}, approval)
+        settings = service.enable_project_plugin({"signature_policy": "strict", "trust_public_key": trust_key}, approval)
+        settings["paths"] = [dest.relative_to(tmp_path).as_posix()]
+        yield settings
     finally:
         sys.path[:] = old_path
         for name in list(sys.modules):
@@ -184,7 +187,10 @@ def test_pdf_pages_survive_shared_ingress_with_partial_revisit(tmp_path, workben
     assert output.read_bytes() == before and len(seen[second["run_id"]]) == 14
 
 @pytest.mark.parametrize("workbench_plugins", ["signed-market"], indirect=True)
-def test_published_workbench_reports_a_real_blank_page_with_ocr_disabled(tmp_path, workbench_plugins):
+def test_published_workbench_reports_a_real_blank_page_with_ocr_disabled(tmp_path, workbench_plugins, monkeypatch):
+    elsewhere = tmp_path / "other-launch-directory"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
     work, task, _ = _setup(tmp_path, workbench_plugins, "pages")
     _pdf(tmp_path / "sample.pdf", ["" if n == 8 else f"Invoice QA-2026-0008. Digital text on page {n}."
                                    for n in range(1, 16)])

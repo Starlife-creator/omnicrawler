@@ -51,6 +51,11 @@ def _comparison_scope(config: Any) -> str:
             "allow_patterns", "deny_patterns", "same_host", "max_depth",
         )
     }
+    # Domain membership (not its order or casing) changes what a missing record proves.
+    # Include even the unrestricted default: pre-upgrade receipts did not record this policy.
+    scope["crawl_scope"]["allow_domains"] = sorted({
+        str(domain).lower() for domain in config.section("crawl").get("allow_domains", [])
+    })
     return hashlib.sha256(json.dumps(scope, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 # Pipeline 四阶段权重（归一化后即 10% / 40% / 30% / 20%）
