@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
@@ -12,7 +13,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..core.config import AppConfig
-from ..core.models import CrawlRequest, ExtractedRecord
+from ..core.errors import PolicyBlockedError
+from ..core.models import ExtractedRecord, ProjectedRecordRequest
+from ..core.record_storage_identity import ProjectionConflictError
 from ..security.egress import redact_url_for_audit
 from ..security.paths import require_workspace_path
 from ..state import StateStore
@@ -123,6 +126,30 @@ def _read_doc(db: sqlite3.Connection, digest: str, mode: str, url: str, fingerpr
     return rows, gaps
 
 
+def _transform_projection(
+    record: ExtractedRecord, key: str, transform: Callable[[ExtractedRecord], ExtractedRecord],
+) -> ExtractedRecord:
+    """Allow business-field transforms, never silently rewrite or restore verified lineage."""
+    kind, source = record.record_type, record.source_url
+    evidence_names = tuple(record.evidence)
+    locator_names = tuple(name for name in
+                          ("pdf_sha256", "page_no", "workbench_record_id", "record_index", "field_pages", "page_group")
+                          if name in record.data)
+
+    def lineage(value: ExtractedRecord) -> str:
+        # Immutable even when nested maps are changed in place; typed JSON
+        # also keeps True distinct from a page number of 1.
+        return json.dumps([{name: value.evidence[name] for name in evidence_names if name in value.evidence},
+                           {name: value.data[name] for name in locator_names if name in value.data}], sort_keys=True)
+
+    expected = lineage(record)
+    value = transform(record)
+    if value.record_type != kind or value.source_url != source or lineage(value) != expected:
+        raise _InvalidDocumentError("projection_lineage_changed")
+    value.data["pdf_record_key"] = key
+    return value
+
+
 def projection_issue_message(report: dict[str, Any]) -> str:
     """Explain missing fields without exposing record values or misdiagnosing other failures."""
     prefix = f"PDF 主记录有 {report['incomplete_sources']} 份来源未完整交付。"
@@ -136,7 +163,8 @@ def projection_issue_message(report: dict[str, Any]) -> str:
 
 
 def promote_pdf_records(config: AppConfig, state: StateStore, run_id: str, summary: dict[str, Any],
-                        transform: Callable[[ExtractedRecord], ExtractedRecord]) -> dict[str, Any]:
+                        transform: Callable[[ExtractedRecord], ExtractedRecord],
+                        accept: Callable[[ProjectedRecordRequest, list[ExtractedRecord]], int]) -> dict[str, Any]:
     """Use only artifacts from this run. This never imports an old output CSV or rewrites the workbench."""
     from ..services.document_facade import document_project, load_pdf_config
 
@@ -144,7 +172,7 @@ def promote_pdf_records(config: AppConfig, state: StateStore, run_id: str, summa
     if mode not in MODES[1:]:
         raise ValueError("PDF 主记录模式无效")
     receipts = state.rows(
-        "SELECT DISTINCT sha256,source_url,request_fingerprint,local_path FROM artifacts WHERE run_id=? "
+        "SELECT DISTINCT sha256,source_url,request_fingerprint,local_path FROM run_artifacts WHERE run_id=? "
         "AND lower(local_path) LIKE '%.pdf' ORDER BY sha256,source_url,request_fingerprint,local_path", (run_id,))
     report: dict[str, Any] = {"mode": mode, "sources": len(receipts), "records": 0, "incomplete_sources": 0,
                               "issues": {}, "status": "no_current_pdf" if not receipts else "complete"}
@@ -197,20 +225,38 @@ def promote_pdf_records(config: AppConfig, state: StateStore, run_id: str, summa
                 issues[str(exc)] += 1
                 report["incomplete_sources"] += 1
                 continue
+            # Only this validated receipt can name the source and its slots.
+            # Build the whole source batch before a transformer or retry can
+            # publish a subset. Never log source contents or plugin exceptions.
+            source_key = hashlib.sha256(json.dumps([fp, raw, digest]).encode()).hexdigest()
+            projected = []
+            keys = []
+            try:
+                for record in records:
+                    kind = record.record_type
+                    slot = record.data["page_no"] if kind == "pdf_page" else record.data["workbench_record_id"]
+                    key = hashlib.sha256(f"{fp}:{raw}:{digest}:{kind}:{slot}".encode()).hexdigest()
+                    projected.append(_transform_projection(record, key, transform))
+                    keys.append(key)
+            except PolicyBlockedError:
+                raise
+            except _InvalidDocumentError as exc:
+                gaps[str(exc)] += 1
+            except Exception:  # Transformer failed for this source, not for unrelated input.
+                gaps["projection_transform_failed"] += 1
+            else:
+                request = ProjectedRecordRequest(url, _fingerprint_pin=fp, source_key=source_key, record_keys=tuple(keys))
+                try:
+                    accept(request, projected)
+                except ProjectionConflictError:
+                    gaps["projection_identity_conflict"] += 1
+                else:
+                    # Count delivered rows, not INSERTs: identical retries
+                    # reference the same accepted rows, without adding more.
+                    report["records"] += len(projected)
             if gaps:
                 report["incomplete_sources"] += 1
                 issues.update(gaps)
-            request = CrawlRequest(url, _fingerprint_pin=fp)
-            # Distinct artifacts may share a crawl request. The default positional
-            # identity restarts at 1 per save; explicitly name this source and slot.
-            projected = []
-            for record in records:
-                slot = record.data.get("page_no") if record.record_type == "pdf_page" else record.data["workbench_record_id"]
-                key = hashlib.sha256(f"{fp}:{raw}:{digest}:{record.record_type}:{slot}".encode()).hexdigest()
-                value = transform(record)
-                value.data["pdf_record_key"] = key
-                projected.append(value)
-            report["records"] += state.save_records(run_id, request, projected, deduplicate_by=("pdf_record_key",))
     report["sources"] = len(seen)
     report["issues"] = dict(issues)
     if report["incomplete_sources"]:

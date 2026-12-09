@@ -106,7 +106,7 @@ def _run_project_pipeline(
     manifest = write_configured_pdf_source_manifest(config, state, run_id=run_id)
     main_records = settings.get("main_records", "none") != "none"
     if main_records and not state.rows(
-        "SELECT 1 FROM artifacts WHERE run_id=? AND lower(local_path) LIKE '%.pdf' LIMIT 1", (run_id,)
+        "SELECT 1 FROM run_artifacts WHERE run_id=? AND lower(local_path) LIKE '%.pdf' LIMIT 1", (run_id,)
     ):
         return {"enabled": True, "documents": 0, "source_manifest": manifest, "message": "本轮没有 PDF 附件"}
     documents = _document_count(pdf_input)

@@ -368,7 +368,9 @@ DEFAULTS: dict[str, Any] = {
     "storage": {
         "records_fts_enabled": False,
         "objects": {"backend": "local", "local_directory": "."},
-        "records": {"backends": [], "fail_open": False, "max_errors": 200},
+        "records": {
+            "backends": [], "fail_open": False, "max_errors": 200, "include_pdf_projections": False,
+        },
         "retention": {"raw_days": None, "artifacts_days": None, "diagnostics_days": None},
     },
     "plugins": {

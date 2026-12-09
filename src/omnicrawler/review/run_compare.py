@@ -24,9 +24,14 @@ def compare_runs(
     before_settings = (state.checkpoint(before_run, "setup", "setup") or {}).get("payload", {}).get("semantic_settings", {})
     after_settings = (state.checkpoint(after_run, "setup", "setup") or {}).get("payload", {}).get("semantic_settings", {})
     before_missing = _has_unobserved_responses(state, before_run)
-    before = _records(state, before_run, before_settings, before_missing)
+    before_projected = _projected_records(state, before_run)
+    before = _records(state, before_run, before_settings, before_missing, before_projected)
     after_missing = _has_unobserved_responses(state, after_run)
-    after = _records(state, after_run, after_settings, after_missing)
+    after_projected = _projected_records(state, after_run)
+    after = _records(state, after_run, after_settings, after_missing, after_projected)
+    legacy_pdf = not before_projected and bool(
+        ((state.checkpoint(before_run, "pdf", "pdf") or {}).get("payload") or {}).get("main_records")
+    )
     ignored = set(after_settings["ignored_fields"]) if "ignored_fields" in after_settings else None
     keys = sorted(set(before) | set(after))
     run_rows = state.rows("SELECT run_id, status, summary_json FROM runs WHERE run_id IN (?,?)", (before_run, after_run))
@@ -44,7 +49,14 @@ def compare_runs(
     for key in keys:
         old = before.get(key)
         new = after.get(key)
-        _, record_type, identity = json.loads(key)
+        key_parts = json.loads(key)
+        _, record_type, identity = key_parts[:3]
+        projected = len(key_parts) == 4
+        legacy_projected = (
+            legacy_pdf and old is not None
+            and record_type in {"pdf_page", "pdf_document"}
+            and isinstance(old[0].get("pdf_record_key"), str)
+        )
         change = compare_record_data(old[0] if old else None, new[0] if new else None,
                                      identity=f"{record_type}|{identity}", ignored_fields=ignored)
         if change.change_type != "unchanged":
@@ -53,12 +65,14 @@ def compare_runs(
             after_urls = sorted(new[1]) if new else []
             item.update(source_url=(after_urls or before_urls)[0],
                         before_source_urls=before_urls, after_source_urls=after_urls)
-            if change.change_type == "added" and baseline_reasons:
+            if change.change_type == "added" and (baseline_reasons or (projected and not before_projected)):
                 item["change_type"] = "first_seen"
                 item["confirmed"] = False
-            elif change.change_type == "removed" and not after_complete:
+            elif change.change_type == "removed" and (not after_complete or projected or legacy_projected):
                 item["change_type"] = "possibly_removed"
                 item["confirmed"] = False
+                if projected or legacy_projected:
+                    item["confirmation_reason"] = "projected_source_coverage_unverified"
                 possible_removed += 1
             else:
                 item["confirmed"] = not context_changed
@@ -93,8 +107,25 @@ def _has_unobserved_responses(state: StateStore, run_id: str) -> bool:
     ))
 
 
+
+def _projected_records(state: StateStore, run_id: str) -> dict[str, dict[str, Any]]:
+    # A response observation cannot describe a post-collection projection.
+    # Only include rows identified by host admission, not by a data field
+    # an ordinary extractor could happen to emit with the same name.
+    rows = state.rows(
+        "SELECT DISTINCT r.record_id, r.source_url, r.record_type, r.data_json "
+        "FROM stage_checkpoints c JOIN json_each(c.payload_json, '$.record_ids') j "
+        "JOIN records r ON r.record_id=j.value AND r.run_id=c.run_id "
+        "WHERE c.run_id=? AND c.stage='projected_records' AND c.status='succeeded' "
+        "AND j.type='text' ORDER BY r.record_id",
+        (run_id,),
+    )
+    return {row["record_id"]: row for row in rows}
+
+
 def _records(
     state: StateStore, run_id: str, settings: dict[str, Any], missing_observations: bool,
+    projected: dict[str, dict[str, Any]],
 ) -> dict[str, tuple[dict[str, Any], set[str]]]:
     result: dict[str, tuple[dict[str, Any], set[str]]] = {}
     identity_fields = tuple(settings.get("identity_fields", ()))
@@ -112,6 +143,15 @@ def _records(
             previous[1].add(source)
         else:
             raise ValueError("同轮业务身份存在冲突值；请复核，不能静默覆盖")
+
+    for row in projected.values():
+        data = json.loads(row["data_json"])
+        source = row["source_url"]
+        # Keys are scoped to verified PDF inputs. Web business identity
+        # fields (such as SKU) neither merge pages nor change their identity.
+        identity = data["pdf_record_key"]
+        key = json.dumps([source, row["record_type"], identity, "projection"], ensure_ascii=False)
+        result[key] = (data, {source})
 
     # Reused pages keep their request snapshot, but do not create entity rows
     # when notifications are off. Even one changed page would otherwise mask
@@ -141,10 +181,11 @@ def _records(
     if observations or snapshots:
         return result
     rows = state.rows(
-        "SELECT source_url, record_type, data_json FROM records WHERE run_id=? ORDER BY record_id", (run_id,),
+        "SELECT record_id, source_url, record_type, data_json FROM records WHERE run_id=? ORDER BY record_id", (run_id,),
     )
     for row in rows:
-        collect({**row, "data": json.loads(row["data_json"])})
+        if row["record_id"] not in projected:
+            collect({**row, "data": json.loads(row["data_json"])})
     return result
 
 

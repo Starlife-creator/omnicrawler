@@ -1,0 +1,79 @@
+"""Host acceptance of response and independently verified projection batches.
+
+Producer-specific transforms, field quality and artifact validation happen before
+this boundary. A projection is positive evidence only, never proof of a complete
+response and never cause to notify an external target about entity changes.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol
+
+from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProjectedRecordRequest
+from ..core.record_storage_identity import ProjectionConflictError, storage_identity
+
+if TYPE_CHECKING:
+    from ..core.config import AppConfig
+    from ..services.metrics import RunMetrics
+    from ..services.record_sinks import RecordSinkManager
+    from ..state import StateStore
+
+
+class _RecordHost(Protocol):
+    config: AppConfig
+    state: StateStore
+    record_sinks: RecordSinkManager
+    metrics: RunMetrics
+
+
+def accept_main_records(
+    host: _RecordHost, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],
+    *, processor: str, deduplicate_by: tuple[str, ...], response: FetchResult | None = None,
+    mirror_projected: bool = False,
+    write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
+) -> int:
+    """Commit the local batch and its observation together, then deliver to configured sinks."""
+    projected = isinstance(request, ProjectedRecordRequest)
+    if (response is not None) == projected or (response is not None and response.request is not request):
+        raise ValueError("主记录批次必须绑定唯一的响应或宿主投影来源")
+    state = host.state
+    changes = 0
+    with state.record_stage_transaction():
+        if isinstance(request, ProjectedRecordRequest):
+            if len(records) != len(request.record_keys) or len(set(request.record_keys)) != len(records):
+                raise ProjectionConflictError("投影记录身份缺失或重复")
+            ids = []
+            for index, record in enumerate(records, 1):
+                record_id, stable = storage_identity(run_id, request, record, index, deduplicate_by)
+                if not stable or len(deduplicate_by) != 1 or record.data[deduplicate_by[0]] != request.record_keys[index - 1]:
+                    raise ProjectionConflictError("投影记录身份与来源不一致")
+                ids.append(record_id)
+            # An identical retry is idempotent. A retry may fill a previously
+            # missing slot, but must not silently replace accepted contents.
+            previous = state.checkpoint(run_id, "projected_records", request.source_key)
+            if previous is not None and not set(previous["payload"]["record_ids"]).issubset(ids):
+                raise ProjectionConflictError("同次运行的投影结果与已验收记录冲突")
+            inserted = state.save_records(run_id, request, records, deduplicate_by=deduplicate_by)
+            state.save_checkpoint(run_id, "projected_records", request.source_key, {"record_ids": ids})
+        else:
+            assert response is not None
+            from ..services.record_notifications import notification_binding
+
+            settings = host.config.section("updates")
+            changes = len(state.track_semantic_changes(
+                run_id, records, notification=notification_binding(host.config),
+                identity_fields=tuple(settings.get("identity_fields", [])),
+                ignored_fields=set(settings.get("ignored_fields", ["fetched_at", "updated_at", "crawl_time", "timestamp"])),
+            ))
+            inserted = state.save_records(run_id, request, records, deduplicate_by=deduplicate_by)
+            state.save_record_observation(run_id, response, records)
+    if not projected:
+        host.metrics.increment("omnicrawler_semantic_changes_total", changes)
+    # External stores cannot participate in SQLite's transaction. Reprocessing
+    # can supply its existing deferred writer; a failed strict sink still fails.
+    # Existing mirrors were configured when projected document contents
+    # could not leave SQLite. A task must explicitly include this new input.
+    if not projected or (records and mirror_projected):
+        (write_records or host.record_sinks.write)(run_id, request, records)
+    host.metrics.increment("omnicrawler_records_total", inserted if projected else len(records), processor=processor)
+    return inserted

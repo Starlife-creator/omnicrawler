@@ -1067,6 +1067,8 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
                 errors.append("storage.records.max_errors不能为负数")
         except (TypeError, ValueError):
             errors.append("storage.records.max_errors必须是整数")
+        if not isinstance(record_storage.get("include_pdf_projections", False), bool):
+            errors.append("storage.records.include_pdf_projections 必须是布尔值")
     pdf_raw = config.section("processors").get("pdf", {})
     if not isinstance(pdf_raw, dict):
         errors.append("processors.pdf必须是YAML对象")

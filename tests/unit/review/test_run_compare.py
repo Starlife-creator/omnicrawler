@@ -184,3 +184,62 @@ def test_duplicate_values_still_reject_real_conflicts_in_collection_and_review(
         state.finish_run(run, "succeeded", {})
         with pytest.raises(ValueError, match="冲突"):
             compare_runs(state, run, run)
+
+
+
+def test_verified_projection_is_compared_even_with_complete_response_snapshots(tmp_path: Path) -> None:
+    def collect(state: StateStore, *, pages: tuple[int, ...], status: str, title: str) -> str:
+        run = state.start_run("compare", "config.yaml")
+        state.save_checkpoint(run, "setup", "setup", {
+            "semantic_settings": {"identity_fields": ["id"]}, "comparison_scope": "scope",
+        })
+        response = FetchResult(_REQUEST, _URL, 200, {}, b"response", 0)
+        state.save_response(run, response, None)
+        state.save_record_observation(run, response, [_record(1, "Web result")])
+        records = [
+            ExtractedRecord(_URL, "pdf_page", {"page_no": n, "pdf_record_key": str(n), "text": title if n == 1 else "B"})
+            for n in pages
+        ]
+        state.save_records(run, _REQUEST, records, deduplicate_by=("pdf_record_key",))
+        ids = state.rows("SELECT record_id FROM records WHERE run_id=?", (run,))
+        state.save_checkpoint(run, "projected_records", "verified", {"record_ids": [row["record_id"] for row in ids]})
+        # No host admission: this row must not be read as part of the projection.
+        state.save_records(run, _REQUEST, [
+            ExtractedRecord(_URL, "pdf_page", {"page_no": 9, "pdf_record_key": "9", "text": title}),
+        ], deduplicate_by=("pdf_record_key",))
+        state.finish_run(run, status, {})
+        return run
+
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        baseline = collect(state, pages=(1, 2), status="succeeded", title="A")
+        partial = collect(state, pages=(1,), status="partial_success", title="A revised")
+        success = collect(state, pages=(), status="succeeded", title="none")
+        partial_report = compare_runs(state, baseline, partial)
+        success_report = compare_runs(state, baseline, success)
+
+    assert partial_report["removed"] == 0
+    assert partial_report["possibly_removed"] == 1
+    assert partial_report["modified"] == 1
+    by_type = {change["change_type"]: change for change in partial_report["changes"]}
+    assert by_type["modified"]["before"]["page_no"] == 1
+    assert by_type["possibly_removed"]["before"]["page_no"] == 2
+    assert not by_type["possibly_removed"]["confirmed"]
+    assert by_type["possibly_removed"]["confirmation_reason"] == "projected_source_coverage_unverified"
+    assert success_report["possibly_removed"] == 2
+    assert not success_report["removed"]
+    assert not success_report["deletion_confirmation_reasons"]
+
+
+def test_legacy_pdf_fallback_never_confirms_deletion_after_projection_is_disabled(tmp_path: Path) -> None:
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        before = _run(state, [
+            ExtractedRecord(_URL, "pdf_page", {"page_no": 1, "pdf_record_key": "old", "text": "page"}),
+        ])
+        state.save_checkpoint(before, "pdf", "pdf", {"main_records": {"mode": "pages", "records": 1}})
+        state.finish_run(before, "succeeded", {})
+        after = _run(state, [])
+        state.finish_run(after, "succeeded", {})
+        report = compare_runs(state, before, after)
+
+    assert report["removed"] == 0
+    assert report["possibly_removed"] == 1

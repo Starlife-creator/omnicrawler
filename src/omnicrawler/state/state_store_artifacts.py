@@ -102,13 +102,30 @@ class ArtifactsMixin:
 
     def save_artifact(self, run_id: str, result: FetchResult, path: Path) -> None:
         self._require_run_id(run_id)
+        values = (run_id, result.request.fingerprint, result.final_url, str(path), result.content_type,
+                  len(result.body), result.content_hash, utcnow())
         with self._lock, self.conn:
-            self.conn.execute(
+            inserted = self.conn.execute(
                 """
                 INSERT OR IGNORE INTO artifacts(
                     run_id, request_fingerprint, source_url, local_path, content_type,
                     size_bytes, sha256, created_at
                 ) VALUES(?,?,?,?,?,?,?,?)
                 """,
-                (run_id, result.request.fingerprint, result.final_url, str(path), result.content_type, len(result.body), result.content_hash, utcnow()),
+                values,
             )
+            if not inserted.rowcount:
+                # The inventory is unique by (URL, bytes), not run. A repeat can
+                # attest this fetch without moving or overwriting the first receipt.
+                self.conn.execute(
+                    """
+                    INSERT INTO artifact_run_receipts(
+                        run_id,request_fingerprint,source_url,local_path,content_type,size_bytes,sha256,created_at
+                    )
+                    SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (
+                        SELECT 1 FROM artifacts WHERE run_id=? AND request_fingerprint=? AND source_url=? AND sha256=?
+                    )
+                    ON CONFLICT(run_id,request_fingerprint,source_url,sha256) DO NOTHING
+                    """,
+                    (*values, run_id, result.request.fingerprint, result.final_url, result.content_hash),
+                )

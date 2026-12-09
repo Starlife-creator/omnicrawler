@@ -307,6 +307,7 @@ storage:
       - {kind: opensearch, hosts: [https://search.example], index: omnicrawler}
     fail_open: true
     max_errors: 200
+    include_pdf_projections: false
   retention:
     raw_days: 30
     artifacts_days: 90
@@ -895,3 +896,5 @@ updates:
 `pdf.main_records` 出现在运行摘要及 PDF 检查点中，列出实际写入数与未完整交付原因。部分有效为 partial_success；完全没有可交付的 PDF 或其他记录而该步失败时，不覆盖上次交付。无本轮 PDF 时显示 `no_current_pdf`，不重新导入历史附件。单页/单字段文本超过 100 万字符、单文档超过 800 万累计字符或 1 万行时明确拒绝，不静默截断。
 
 主记录经过显式配置的记录转换器，再由普通导出/校验和共享脱敏策略交付。主 SQLite 与工作台数据库、工作台 CSV/TXT 等旁路文件仍是原始材料，不是已脱敏的交付物。普通导出的本地来源用内容 URN 代替绝对路径；网络来源去除凭据、查询串与片段，可凭 SHA 与请求指纹在原始项目核验。重新导出主记录不回写工作台文件。
+
+启用的 PDF 主记录与普通提取共用宿主的入库入口，并随主记录导出。即使已配置 PostgreSQL 或 OpenSearch，也默认不把 PDF 记录送往这些镜像。只有显式设置 `storage.records.include_pdf_projections: true` 时才会镜像；镜像可包含文档全文，不应当作共享导出的脱敏副本。PDF 使用自己的来源身份，不使用网页的业务主键，也不把结果算作网页模板命中。`compare-runs` 可比较宿主验收的页或单据；本轮缺页、OCR 失败或关闭投影均不能证明原记录已删除，最多标为 `possibly_removed`。PDF 解析、OCR 和字段抽取仍由工作台负责。

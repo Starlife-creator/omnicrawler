@@ -20,6 +20,7 @@ from ..plugins.plugin_runtime import transform_record
 from ..quality.data_intelligence import enrich_records
 from ..quality.quality import assess_records
 from ._mixin_base import _PipelineBase
+from .record_ingress import accept_main_records
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -385,14 +386,6 @@ class _PipelineExtract(_PipelineBase):
                     )
                 if isinstance(fields, dict) and fields:
                     self._stage_quality(run_id, outcome.records, fields, extract_config)
-                from ..services.record_notifications import notification_binding
-                semantic_changes = self.state.track_semantic_changes(
-                    run_id, outcome.records,
-                    notification=notification_binding(self.config),
-                    identity_fields=tuple(self.config.section("updates").get("identity_fields", [])),
-                    ignored_fields=set(self.config.section("updates").get("ignored_fields", ["fetched_at", "updated_at", "crawl_time", "timestamp"])),
-                )
-                self.metrics.increment("omnicrawler_semantic_changes_total", len(semantic_changes))
                 # A recognized, legitimately empty list has no field samples.
                 # Do not overwrite a good drift baseline with its zero field count.
                 observation = None if confirmed_empty else self.template_monitor.observe(
@@ -404,10 +397,10 @@ class _PipelineExtract(_PipelineBase):
                     LOGGER.warning("Template invalidated for %s: %s", result.final_url, observation.suggestions)
                 deduplicate_by = tuple(str(name) for name in extract_config.get("deduplicate_by", []))
                 self._capture_capsules(run_id, result, outcome.records, extract_sec)
-                self.state.save_records(run_id, result.request, outcome.records, deduplicate_by=deduplicate_by)
-                self.state.save_record_observation(run_id, result, outcome.records)
-                (write_records or self.record_sinks.write)(run_id, result.request, outcome.records)
-                self.metrics.increment("omnicrawler_records_total", len(outcome.records), processor=processor_name)
+                accept_main_records(
+                    self, run_id, result.request, outcome.records, processor=processor_name,
+                    deduplicate_by=deduplicate_by, response=result, write_records=write_records,
+                )
                 self._emit(
                     "after_extract",
                     run_id=run_id,

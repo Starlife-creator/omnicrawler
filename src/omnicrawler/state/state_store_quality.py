@@ -239,7 +239,8 @@ class QualityMixin:
             responses = self.conn.execute(f"SELECT COUNT(*) AS n FROM responses{where}", params).fetchone()["n"]
             records = self.conn.execute(f"SELECT COUNT(*) AS n FROM records{where}", params).fetchone()["n"]
             errors = self.conn.execute(f"SELECT COUNT(*) AS n FROM errors{where}", params).fetchone()["n"]
-            artifacts = self.conn.execute(f"SELECT COUNT(*) AS n FROM artifacts{where}", params).fetchone()["n"]
+            artifact_source = "run_artifacts" if run_id else "artifacts"
+            artifacts = self.conn.execute(f"SELECT COUNT(*) AS n FROM {artifact_source}{where}", params).fetchone()["n"]
             semantic_changes = self.conn.execute(
                 f"SELECT COUNT(*) AS n FROM semantic_changes{where}", params
             ).fetchone()["n"]

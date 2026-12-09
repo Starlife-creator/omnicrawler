@@ -61,7 +61,9 @@ def sqlite_file_payloads(config: AppConfig, candidates: set[Path], state_snapsho
     with closing(sqlite3.connect(state_snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         if not _has_state_schema(db):
             return payloads
-        for table, column in (("responses", "raw_path"), ("artifacts", "local_path")):
+        for table, column in (
+            ("responses", "raw_path"), ("artifacts", "local_path"), ("artifact_run_receipts", "local_path"),
+        ):
             if column not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
                 continue
             for (value,) in db.execute(

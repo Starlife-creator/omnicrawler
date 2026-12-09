@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from omnicrawler.core.config import DEFAULTS, AppConfig
+from omnicrawler.core.config import DEFAULTS, AppConfig, validate_config
 from omnicrawler.core.models import CrawlRequest
 from omnicrawler.services.record_sinks import RecordSinkManager, build_record_sink_manager
 
@@ -63,3 +63,24 @@ def test_negative_storage_error_limit_is_rejected(tmp_path) -> None:
     )
     with pytest.raises(ValueError, match="max_errors"):
         build_record_sink_manager(config)
+
+
+
+@pytest.mark.parametrize("setting", [None, False, True, "true", 1])
+def test_pdf_mirror_requires_a_boolean_opt_in(tmp_path, setting) -> None:
+    assert DEFAULTS["storage"]["records"]["include_pdf_projections"] is False
+    records = {} if setting is None else {"include_pdf_projections": setting}
+    config = AppConfig(
+        tmp_path / "task.yaml", tmp_path,
+        {
+            **DEFAULTS,
+            "project": {"name": "test", "workspace": str(tmp_path / "work")},
+            "source": {"kind": "static_html", "seeds": ["https://example.com/"]},
+            "storage": {"records": records},
+        },
+        tmp_path / "work",
+    )
+    errors, _ = validate_config(config)
+    assert any("storage.records.include_pdf_projections" in error for error in errors) == (
+        setting is not None and not isinstance(setting, bool)
+    )

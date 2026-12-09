@@ -5,12 +5,13 @@ import json
 import re
 import threading
 import urllib.parse
+from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from ..core.config import AppConfig
-from ..core.models import CrawlRequest, ExtractedRecord
+from ..core.models import CrawlRequest, ExtractedRecord, ProjectedRecordRequest
 from ..core.utils import utcnow
 from ..security.egress import EgressBroker
 
@@ -30,6 +31,23 @@ def _opensearch_helpers() -> Any:
     except ImportError:
         return None
     return helpers
+
+
+def _sink_record_ids(run_id: str, request: CrawlRequest, count: int) -> Iterator[str]:
+    if isinstance(request, ProjectedRecordRequest):
+        # A verified projection may span several batches for the same request.
+        # Only host-assigned keys, never record data from an ordinary producer,
+        # can opt into this namespace.
+        if len(request.record_keys) != count:
+            raise ValueError("Projected record identities do not match the batch")
+        return (
+            hashlib.sha256(f"{run_id}:projected:{key}".encode()).hexdigest()
+            for key in request.record_keys
+        )
+    return (
+        hashlib.sha256(f"{run_id}:{request.fingerprint}:{index}".encode()).hexdigest()
+        for index in range(1, count + 1)
+    )
 
 
 @runtime_checkable
@@ -102,10 +120,8 @@ class PostgreSQLRecordSink:
     def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> int:
         now = utcnow()
         values = []
-        for index, record in enumerate(records, 1):
-            record_id = hashlib.sha256(
-                f"{run_id}:{request.fingerprint}:{index}".encode()
-            ).hexdigest()
+        ids = _sink_record_ids(run_id, request, len(records))
+        for record_id, record in zip(ids, records, strict=True):
             values.append(
                 (
                     record_id, run_id, request.fingerprint, record.source_url, record.record_type,
@@ -184,10 +200,8 @@ class OpenSearchRecordSink:
 
     def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> int:
         actions: list[dict[str, Any]] = []
-        for index, record in enumerate(records, 1):
-            record_id = hashlib.sha256(
-                f"{run_id}:{request.fingerprint}:{index}".encode()
-            ).hexdigest()
+        ids = _sink_record_ids(run_id, request, len(records))
+        for record_id, record in zip(ids, records, strict=True):
             actions.append({
                 "_index": self.index,
                 "_id": record_id,

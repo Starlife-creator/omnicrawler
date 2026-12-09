@@ -8,6 +8,10 @@ from .models import CrawlRequest, ExtractedRecord
 from .utils import json_text
 
 
+class ProjectionConflictError(ValueError):
+    """A verified source batch cannot replace previously accepted records in this run."""
+
+
 def storage_identity(run_id: str, request: CrawlRequest, record: ExtractedRecord,
                      index: int, deduplicate_by: tuple[str, ...] = ()) -> tuple[str, bool]:
     identity = [record.data.get(name) for name in deduplicate_by]

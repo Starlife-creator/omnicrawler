@@ -92,6 +92,14 @@ class CrawlRequest:
         return new
 
 
+@dataclass(slots=True, kw_only=True)
+class ProjectedRecordRequest(CrawlRequest):
+    """Internal host receipt for one verified projection, never decoded from plugin input."""
+
+    source_key: str
+    record_keys: tuple[str, ...]
+
+
 @dataclass(slots=True)
 class FetchResult:
     request: CrawlRequest

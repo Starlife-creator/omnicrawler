@@ -303,4 +303,27 @@ CREATE INDEX IF NOT EXISTS idx_plugin_state_namespace
 RECORDS_DELIVERY_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_records_delivery_order ON records(run_id, created_at, record_id);
 """
-SCHEMA += RECORDS_DELIVERY_INDEX + DELIVERY_SCHEMA
+# Keep the original global content inventory; only a genuine repeated capture
+# of the same URL and bytes by another run/request needs a supplemental row.
+ARTIFACT_RECEIPT_DDL = (
+    "CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);",
+    """CREATE TABLE IF NOT EXISTS artifact_run_receipts (
+        id INTEGER PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES runs(run_id),
+        request_fingerprint TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        local_path TEXT NOT NULL,
+        content_type TEXT,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(run_id, request_fingerprint, source_url, sha256)
+    );""",
+    """CREATE VIEW IF NOT EXISTS run_artifacts AS
+        SELECT id, run_id, request_fingerprint, source_url, local_path, content_type, size_bytes, sha256, created_at
+        FROM artifacts
+        UNION ALL
+        SELECT id, run_id, request_fingerprint, source_url, local_path, content_type, size_bytes, sha256, created_at
+        FROM artifact_run_receipts;""",
+)
+SCHEMA += RECORDS_DELIVERY_INDEX + DELIVERY_SCHEMA + "\n" + "\n".join(ARTIFACT_RECEIPT_DDL) + "\n"

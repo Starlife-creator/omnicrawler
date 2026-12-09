@@ -102,9 +102,14 @@ class StateStore(
 
     @contextmanager
     def record_stage_transaction(self) -> Iterator[None]:
-        """Publish a complete generation of derived SQLite records in a single commit."""
+        """Commit a local batch atomically, or use a savepoint inside a full reprocess."""
         connection = cast(_StateConnection, self.conn)
         with self._lock, connection:
+            if connection.reprocessing:
+                # _StateConnection opens a savepoint on entry. Never commit
+                # the outer all-or-nothing reprocessing transaction here.
+                yield
+                return
             connection.execute("BEGIN IMMEDIATE")
             connection.reprocessing = True
             try:

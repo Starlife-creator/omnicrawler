@@ -1,3 +1,4 @@
+import hashlib
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -5,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from omnicrawler.core.config import load_config
-from omnicrawler.core.models import CrawlRequest, ExtractedRecord
+from omnicrawler.core.models import CrawlRequest, ExtractedRecord, ProjectedRecordRequest
 from omnicrawler.services.record_sinks import (
     OpenSearchRecordSink,
     PostgreSQLRecordSink,
@@ -132,3 +133,37 @@ def test_opensearch_sink_fails_closed_when_egress_denies():
             ["https://search.example.com"], client=client, egress=broker
         )
     assert client.documents == []
+
+
+
+def test_host_projected_ids_are_stable_and_never_overwrite_same_request_batches(monkeypatch):
+    from omnicrawler.services import record_sinks
+
+    monkeypatch.setattr(record_sinks, "_opensearch_helpers", lambda: None)
+    ordinary = CrawlRequest("https://example.org/doc")
+    connection, client = _Connection(), _SearchClient()
+    postgres = PostgreSQLRecordSink("", connection=connection)
+    search = OpenSearchRecordSink([], client=client)
+    for request in (
+        ordinary,
+        ProjectedRecordRequest(ordinary.url, _fingerprint_pin=ordinary.fingerprint, source_key="a" * 64, record_keys=("a" * 64,)),
+        ProjectedRecordRequest(ordinary.url, _fingerprint_pin=ordinary.fingerprint, source_key="b" * 64, record_keys=("b" * 64,)),
+        ProjectedRecordRequest(ordinary.url, _fingerprint_pin=ordinary.fingerprint, source_key="a" * 64, record_keys=("a" * 64,)),
+    ):
+        rows = [ExtractedRecord(ordinary.url, "pdf_page", {"pdf_record_key": "ignored-by-sinks"})]
+        assert postgres.write("run", request, rows) == search.write("run", request, rows) == 1
+
+    p_ids = [r[0] for r in connection.values]
+    s_ids = [d["id"] for d in client.documents]
+    assert p_ids == s_ids
+    assert p_ids[0] == hashlib.sha256(f"run:{ordinary.fingerprint}:1".encode()).hexdigest()
+    assert len(set(p_ids)) == 3
+    assert p_ids[1] == p_ids[3]
+    assert all(row[2] == ordinary.fingerprint for row in connection.values)
+    assert all(doc["body"]["request_fingerprint"] == ordinary.fingerprint for doc in client.documents)
+
+    bad = ProjectedRecordRequest(ordinary.url, source_key="c" * 64, record_keys=())
+    for sink in (postgres, search):
+        with pytest.raises(ValueError, match="identities"):
+            sink.write("run", bad, rows)
+    assert len(connection.values) == len(client.documents) == 4

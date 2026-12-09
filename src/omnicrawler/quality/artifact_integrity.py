@@ -17,7 +17,8 @@ def verify_artifacts(
     """B06-006：校验 artifacts.local_path 必须在工作区内（DB 中路径可能被外部写入）。"""
     root = workspace if workspace is not None else state.path.parent
     where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
-    rows = state.rows(f"SELECT local_path, size_bytes, sha256, source_url FROM artifacts{where}", params)
+    artifact_source = "run_artifacts" if run_id else "artifacts"
+    rows = state.rows(f"SELECT local_path, size_bytes, sha256, source_url FROM {artifact_source}{where}", params)
     results: list[dict[str, Any]] = []
     valid = missing = corrupt = 0
     for row in rows:

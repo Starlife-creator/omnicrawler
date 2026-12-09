@@ -160,7 +160,10 @@ def _rebind_database(
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "frontier" in tables:
             _rebind_local_frontier(connection, local_uris)
-        for table, column, hash_column in (("responses", "raw_path", "content_sha256"), ("artifacts", "local_path", "sha256")):
+        for table, column, hash_column in (
+            ("responses", "raw_path", "content_sha256"), ("artifacts", "local_path", "sha256"),
+            ("artifact_run_receipts", "local_path", "sha256"),
+        ):
             if table not in tables:
                 continue
             columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}

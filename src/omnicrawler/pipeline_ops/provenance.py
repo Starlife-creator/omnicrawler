@@ -58,15 +58,27 @@ def _write_pdf_source_manifest(
     pdf_dir.mkdir(parents=True, exist_ok=True)
     rows = state.rows(
         """
+        WITH current_artifacts AS (
+            SELECT * FROM run_artifacts WHERE run_id=? AND lower(local_path) LIKE '%.pdf'
+        ), manifest_artifacts AS (
+            SELECT * FROM current_artifacts
+            UNION ALL
+            SELECT a.id,a.run_id,a.request_fingerprint,a.source_url,a.local_path,
+                   a.content_type,a.size_bytes,a.sha256,a.created_at FROM artifacts a
+            WHERE NOT EXISTS (
+                SELECT 1 FROM current_artifacts r WHERE r.source_url=a.source_url AND r.sha256=a.sha256
+            )
+        )
         SELECT a.run_id, a.request_fingerprint, a.source_url, a.local_path,
                a.content_type, a.size_bytes, a.sha256, a.created_at,
                f.parent_url, f.meta_json
-        FROM artifacts AS a
+        FROM manifest_artifacts AS a
         LEFT JOIN frontier AS f ON f.fingerprint = a.request_fingerprint
         WHERE lower(a.local_path) LIKE '%.pdf'
-        ORDER BY a.created_at, a.id
-        """
+        ORDER BY a.created_at, a.id, a.request_fingerprint
+        """, (run_id,),
     )
+    verified_hashes: dict[Path, str] = {}
     items: list[dict[str, Any]] = []
     missing = 0
     for row in rows:
@@ -89,11 +101,10 @@ def _write_pdf_source_manifest(
             continue
         if path.stat().st_size != row["size_bytes"]:
             raise ValueError("PDF 交付大小与完成记录不一致")
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                digest.update(chunk)
-        if digest.hexdigest() != row["sha256"]:
+        if path not in verified_hashes:
+            with path.open("rb") as handle:
+                verified_hashes[path] = hashlib.file_digest(handle, "sha256").hexdigest()
+        if verified_hashes[path] != row["sha256"]:
             raise ValueError("PDF 交付哈希与完成记录不一致")
         request_meta = safe_json_loads(row.get("meta_json") or "{}", default={})
         item = {

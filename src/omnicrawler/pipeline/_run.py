@@ -32,6 +32,7 @@ from ..services.progress import ProgressTracker, StageSpec, TaskProgressEvent
 from ..state.state_store_queue import PaginationTurns
 from ._mixin_base import _PipelineBase
 from ._reprocess_source import archived_content_type, latest_source_archives
+from .record_ingress import accept_main_records
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -522,7 +523,14 @@ class _PipelineRun(_PipelineBase):
                         record = transform_record(transformer, record)
                     return record
 
-                report = promote_pdf_records(self.config, self.state, run_id, pdf_summary, transform_pdf)
+                report = promote_pdf_records(
+                    self.config, self.state, run_id, pdf_summary, transform_pdf,
+                    lambda request, records: accept_main_records(
+                        self, run_id, request, records, processor="document-workbench",
+                        deduplicate_by=("pdf_record_key",),
+                        mirror_projected=self.config.section("storage")["records"].get("include_pdf_projections") is True,
+                    ),
+                )
                 pdf_summary["main_records"] = report
                 self.state.save_checkpoint(run_id, "pdf", "pdf", pdf_summary)
                 if report["status"] in {"failed", "partial"}:
@@ -614,6 +622,19 @@ class _PipelineRun(_PipelineBase):
             run_id = str(latest["run_id"]) if latest else ""
         if not run_id:
             raise ValueError("No previous run is available for reprocessing")
+        # This command only rebuilds native responses. Silently resetting a
+        # verified artifact projection would lose it, even if its binary body
+        # happens to have a raw archive. Also protect pre-ingress PDF receipts.
+        if self.state.rows(
+            "SELECT 1 FROM stage_checkpoints WHERE run_id=? AND ("
+            "(stage='projected_records' AND json_array_length(payload_json,'$.record_ids')>0) OR "
+            "(stage='pdf' AND idempotency_key='pdf' AND json_extract(payload_json,'$.main_records.records')>0)) LIMIT 1",
+            (run_id,),
+        ):
+            raise ValueError(
+                "本次运行包含插件投影主记录，整轮重提取只能重放抓取响应。"
+                "已保留原记录和导出；请在新的空白任务工作区重新运行，或仅对一条网页来源重提取。"
+            )
         rows = [row for row in latest_source_archives(self.state, run_id) if row["raw_path"] is not None]
         archived = {str(row["request_fingerprint"]) for row in rows}
         existing = {
