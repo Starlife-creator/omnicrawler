@@ -7,11 +7,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..core.artifact_kinds import CATEGORY_PDF, artifact_directory_key, classify_artifact
-from ..core.errors import PermanentFetchError, TransientFetchError
+from ..core.errors import PermanentFetchError
 from ..core.models import CrawlRequest, FetchResult
 from ..core.utils import safe_filename
 from ..fetching.authentication import check_authentication
-from ..fetching.retry import parse_retry_config
 from ..fetching.routing import browser_decision
 from ..plugins.plugin_advice import choose_fetch_advice
 from ..plugins.plugin_runtime import prepare_request
@@ -205,11 +204,12 @@ class _PipelineFetch(_PipelineBase):
         # above. Unknown (0) and conditional (304) retain their own semantics.
         if name == "browser" and 400 <= result.status <= 599:
             observation.update(response_bytes=len(result.body), http_status=result.status)
-            retry = parse_retry_config(self.config.section("http"))
-            error = (TransientFetchError if result.status in retry["status_codes"] and retry["max_retries"] > 1
-                     else PermanentFetchError)
-            # The frontier already enforces per-request retry and page budgets.
-            raise error(f"Browser main document: HTTP {result.status}")
+            # Rendered responses do not expose an authoritative Retry-After.
+            # Preserve their single navigation rather than immediately issuing
+            # new requests against an origin that may be rate limiting us.
+            error = PermanentFetchError(f"Browser main document: HTTP {result.status}")
+            error.http_status = result.status  # type: ignore[attr-defined]
+            raise error
         self._emit("after_fetch", run_id=run_id, request=request, result=result, engine=name, escalated=escalated)
         return result
 

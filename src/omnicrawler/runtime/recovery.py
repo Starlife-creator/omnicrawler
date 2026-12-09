@@ -20,6 +20,11 @@ from ..fetching.session import get_cookie_session, invalidate_cookie_sessions
 from ..fetching.session_bridge import select_bridgeable_cookies
 from ..fetching.session_lease import session_lease
 from ..fetching.session_state import context_key_for_request, require_session_state_path
+from ..pipeline_ops.record_batch_delivery import (
+    BATCH_RECOVERY_GUIDANCE,
+    batch_needs_fresh_run,
+    require_partial_recovery_allowed,
+)
 from ..state import StateStore
 
 
@@ -43,6 +48,10 @@ class RecoveryCenter:
             totals = state.stats()
             previews = self._action_previews(state, totals)
             latest = state.latest_run()
+            fresh_only = batch_needs_fresh_run(self.config, state)
+            if fresh_only:
+                for action in ("continue", "retry-failed"):
+                    previews[action].update(available=False, effect=BATCH_RECOVERY_GUIDANCE)
             return {
                 "status": "ready",
                 "database": str(self.database),
@@ -51,7 +60,7 @@ class RecoveryCenter:
                 "coverage": state.discovery_coverage(latest["run_id"], limit=20) if latest else None,
                 "actions": self.actions(),
                 "action_previews": previews,
-                "recommended_action": self._recommended_action(previews),
+                "recommended_action": "start_new" if fresh_only else self._recommended_action(previews),
             }
 
     @staticmethod
@@ -163,22 +172,24 @@ class RecoveryCenter:
         # Actual resume starts a new run and resets its controls; preparing a
         # queue must never clear a user's pause/stop request.
         with session_lease(self.config.workspace), StateStore(self.database) as state:
+            require_partial_recovery_allowed(self.config, state)
             recovered = state.recover_incomplete_runs()
         return {"recovered_runs": recovered, "next_command": f"omnicrawler resume -c {self.config.path}"}
 
     def retry_failed(self, limit: int | None = None, *, fingerprints: list[str] | None = None) -> dict[str, Any]:
-        if fingerprints is not None:
-            if limit is not None:
-                raise ValueError("明确选择指纹时不能同时使用 limit")
-            with session_lease(self.config.workspace):
-                with StateStore(self.database) as state:
-                    count = state.retry_failed_selected(fingerprints)
-            return {"retried": count, "selected": len(set(fingerprints)),
-                    "next_command": f"omnicrawler resume -c {self.config.path}",
-                    "authentication": "session_expired requires verified login recovery"}
+        if fingerprints is not None and limit is not None:
+            raise ValueError("明确选择指纹时不能同时使用 limit")
         if not self.database.is_file():
             return {"retried": 0, "message": "没有断点数据库。"}
-        with StateStore(self.database) as state:
+        # Decide eligibility while holding the same workspace lease as the
+        # queue mutation, including bulk (not only explicitly selected) retries.
+        with session_lease(self.config.workspace), StateStore(self.database) as state:
+            require_partial_recovery_allowed(self.config, state)
+            if fingerprints is not None:
+                count = state.retry_failed_selected(fingerprints)
+                return {"retried": count, "selected": len(set(fingerprints)),
+                        "next_command": f"omnicrawler resume -c {self.config.path}",
+                        "authentication": "session_expired requires verified login recovery"}
             count = state.retry_failed(limit)
         return {"retried": count, "next_command": f"omnicrawler resume -c {self.config.path}"}
 
@@ -188,8 +199,10 @@ class RecoveryCenter:
         if type(offset) is not int or offset < 0:
             raise ValueError("失败列表 offset 必须是非负整数")
         rows = []
+        fresh_only = False
         if self.database.is_file():
             with StateStore(self.database) as state:
+                fresh_only = batch_needs_fresh_run(self.config, state)
                 # One SQLite snapshot for the count and the ordered page. The LEFT JOIN
                 # keeps the real total even when the requested page is past the end.
                 # Offsets above SQLite's largest integer are necessarily past that end.
@@ -216,7 +229,8 @@ class RecoveryCenter:
             reason = "session_expired" if expired else "HTTP_" + match[1] if match else "request_failed"
             failures.append({"fingerprint": row["fingerprint"], "url": display_url, "kind": row["kind"],
                              "attempts": row["attempts"], "reason": reason,
-                             "next_action": "verified_login_recovery" if expired else "review_then_select_retry"})
+                             "next_action": ("verified_login_recovery" if expired else
+                                             "repair_inputs_then_run_all" if fresh_only else "review_then_select_retry")})
         end = offset + len(failures)
         return {"failures": failures, "total": total, "offset": offset, "limit": limit,
                 "truncated": end < total, "next_offset": end if end < total else None}

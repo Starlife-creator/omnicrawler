@@ -15,6 +15,7 @@ import threading
 import time
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
@@ -23,6 +24,7 @@ from omnicrawler.core.config import load_config, validate_config
 from omnicrawler.core.runtime_paths import configure_runtime_environment
 from omnicrawler.pipeline import Pipeline
 from omnicrawler.review.run_compare import compare_runs
+from omnicrawler.runtime.live_concurrency import DomainAdmission
 from omnicrawler.state import StateStore
 
 pytestmark = pytest.mark.skipif(
@@ -77,7 +79,7 @@ if(SCROLLING){
 @pytest.fixture(scope="module")
 def sample_server():
     requests = []
-    failure = {"page": None}
+    failure: dict[str, Any] = {"page": None, "status": 503}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
@@ -111,7 +113,7 @@ def sample_server():
                         "next": batch + 1 if batch < BATCHES else None,
                     })
                 elif batch == failure["page"]:
-                    status, body = 503, '<h1 id="unavailable">Fixture unavailable</h1>'
+                    status, body = failure["status"], '<h1 id="unavailable">Fixture unavailable</h1>'
                 else:
                     body = _shell(batch, scrolling=False)
             else:
@@ -146,11 +148,11 @@ def sample(sample_server):
     # workspaces, browser instances, and persisted records are fresh.
     _, requests, failure = sample_server
     requests.clear()
-    failure["page"] = None
+    failure.update(page=None, status=503)
     return sample_server
 
 
-def _run(directory, site, route, budget, actions, *, revisit=False):
+def _run(directory, site, route, budget, actions, *, revisit=False, retries=0):
     base, requests, _ = site
     directory.mkdir(exist_ok=True)
     workspace = directory / "work"
@@ -159,7 +161,7 @@ def _run(directory, site, route, budget, actions, *, revisit=False):
         "source": {"kind": "browser", "seeds": [base + route], "follow_xpath": "//a[@rel='next']/@href"},
         "crawl": {"max_depth": BATCHES, "max_pages": budget, "max_requests": budget,
                   "same_host": True, "concurrency": 1},
-        "http": {"respect_robots": True, "allow_private_network": True, "delay_seconds": 0, "retries": 0},
+        "http": {"respect_robots": True, "allow_private_network": True, "delay_seconds": 0, "retries": retries},
         "egress": {"allowed_domains": ["127.0.0.1"], "allowed_ports": [urlsplit(base).port]},
         "browser": {"engine": "playwright", "headless": True, "pool_size": 1, "wait_until": "load",
                     "actions": actions},
@@ -210,7 +212,7 @@ def _assert_delivery(run, base, count, *, scrolling):
     outcome, rows, emitted, table = run
     # Construct truth independently of parsed responses, compare every cell,
     # duplicate count, and the row's provenance, not just the reported UI total.
-    truth = Counter()
+    truth: Counter[tuple[str, str, str]] = Counter()
     for i in range(1, count + 1):
         source = base + ("/scroll" if scrolling else f"/pages/{(i - 1) // PER_BATCH + 1}")
         truth[(f"ID-{i:03}", f"Value {i:03}", source)] += 1
@@ -303,3 +305,29 @@ def test_failed_last_page_does_not_confirm_ten_previous_rows_deleted(tmp_path, s
         assert (diff["removed"], diff["possibly_removed"]) == (0, 10)
         assert not state.rows("select 1 from stage_checkpoints where stage='record_deletion'")
         assert not state.rows("select 1 from semantic_changes where change_type='removed'")
+
+
+def test_rate_limited_document_obeys_one_navigation_and_signals_admission(tmp_path, sample, monkeypatch):
+    base, requests, fault = sample
+    fault.update(page=BATCHES, status=429)
+    observations = []
+    original = DomainAdmission.observe
+
+    def observe(self, latency, **kwargs):
+        answer = original(self, latency, **kwargs)  # Keep the real admission controller in the path.
+        if kwargs.get("domain"):
+            observations.append((kwargs["domain"], kwargs.get("failed", False), kwargs.get("rate_limited", False)))
+        return answer
+
+    monkeypatch.setattr(DomainAdmission, "observe", observe)
+    run = _run(tmp_path, sample, "/pages/1", BATCHES + 2, [_READY], retries=3)
+    result = _assert_delivery(run, base, 90, scrolling=False)
+    # Rendering cannot yet honor the origin's Retry-After clock. Do not turn
+    # the configured max attempts into immediate extra navigations.
+    assert [status for path, status in requests if path == "/pages/10"] == [429]
+    assert result["status"] == "partial_success" and result["frontier"]["/pages/10"] == "failed"
+    assert len(result["errors"]) == 1 and not result["errors"][0]["retryable"]
+    assert result["fetch_steps"]["/pages/10"]["http_status"] == 429
+    assert len(observations) == BATCHES
+    assert observations[:-1] == [(observations[-1][0], False, False)] * (BATCHES - 1)
+    assert observations[-1][1:] == (True, True)

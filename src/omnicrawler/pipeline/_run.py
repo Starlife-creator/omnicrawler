@@ -102,8 +102,10 @@ class _PipelineRun(_PipelineBase):
             The assembled run summary dict, including export results.
         """
         required_batch = "plugin_batch" in self.config.section("extract")
-        if required_batch and (resume or retry_failed):
-            raise ValueError("记录批次试点必须完整重跑所有选定输入；不支持断点续跑或仅重跑失败输入")
+        if resume or retry_failed:
+            from ..pipeline_ops.record_batch_delivery import require_partial_recovery_allowed
+
+            require_partial_recovery_allowed(self.config, self.state)
         crawl = self.config.section("crawl")
         limit = crawl.get("max_pages", 100) if max_pages is None else max_pages
         if type(limit) is not int or limit < 0:
@@ -340,7 +342,7 @@ class _PipelineRun(_PipelineBase):
             except Exception as exc:  # Per-URL isolation and retry boundary.
                 response = getattr(exc, "response", None)
                 admission.observe(0, domain=_resolve_scope(request.url), failed=True,
-                                  rate_limited=getattr(response, "status_code", None) == 429)
+                                  rate_limited=getattr(exc, "http_status", getattr(response, "status_code", None)) == 429)
                 info = describe_error(exc)
                 self.state.add_error(run_id, request, "fetch", exc, retryable=info.retryable)
                 self.state.mark_failed(request, exc, attempts, retryable=info.retryable)

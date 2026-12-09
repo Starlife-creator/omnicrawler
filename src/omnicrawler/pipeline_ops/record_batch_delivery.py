@@ -12,6 +12,45 @@ from ..state import StateStore
 _NOT_READY = "插件批次没有完整交付；已保留旧导出，已验收的记录仍可在本次运行中查看。"
 
 
+BATCH_RECOVERY_GUIDANCE = (
+    "记录批次试点必须完整重跑所有选定输入；不支持断点续跑或仅重跑失败输入。"
+    "同一工作区共享请求队列。请修正输入，使用批次的原任务配置和原选中文件执行 "
+    "omnicrawler run -c <原任务配置>；已有记录和交付保留。"
+)
+
+
+def batch_needs_fresh_run(config: AppConfig, state: StateStore) -> bool:
+    """Only a complete replacement clears an unsealed batch's shared queue custody."""
+    if "plugin_batch" in config.section("extract"):
+        return True
+    # The frontier has no per-task ownership. Neither another task nor an
+    # ordinary same-task run proves the partially consumed queue is safe.
+    # A local file's request identity names its URI, never its file contents,
+    # so correcting a file is allowed but omitting it cannot release the guard.
+    return bool(state.rows("""
+        WITH batches AS (
+            SELECT r.rowid AS seq, r.status AS run_status, c.status AS seal,
+                   CASE WHEN i.task_key GLOB 'id:*' THEN i.task_key ELSE 'path:' || r.config_path END AS owner,
+                   json_extract(m.payload_json,'$.sha256') AS selection
+            FROM stage_checkpoints c JOIN runs r ON r.run_id=c.run_id
+            LEFT JOIN run_identities i ON i.run_id=r.run_id
+            LEFT JOIN stage_checkpoints m ON m.run_id=r.run_id AND m.stage='plugin_batch_inputs'
+                                        AND m.idempotency_key='selection' AND m.status='succeeded'
+            WHERE c.stage='plugin_batch_delivery' AND c.idempotency_key='required'
+        )
+        SELECT 1 FROM batches bad WHERE bad.seal!='succeeded' AND NOT EXISTS (
+            SELECT 1 FROM batches good WHERE good.seq>bad.seq AND good.owner=bad.owner
+            AND good.run_status='succeeded' AND good.seal='succeeded'
+            AND (bad.selection IS NULL OR good.selection=bad.selection)
+        ) LIMIT 1
+    """))
+
+
+def require_partial_recovery_allowed(config: AppConfig, state: StateStore) -> None:
+    if batch_needs_fresh_run(config, state):
+        raise ValueError(BATCH_RECOVERY_GUIDANCE)
+
+
 def batch_input_manifest(fingerprints: Iterable[str]) -> dict[str, int | str]:
     # No paths or input contents in the seal. Counts alone cannot distinguish
     # one selected input and one stale frontier input trading places.
