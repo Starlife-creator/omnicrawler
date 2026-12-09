@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import csv
+import errno
 import json
 import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
 from collections import Counter
 from itertools import islice
 from pathlib import Path
+from time import sleep
 from typing import Any
 
 from ..core.config import AppConfig
@@ -355,6 +358,31 @@ def _write_rows(handle: Any, headers: list[str], rows: list[dict[str, Any]]) -> 
     return truncated
 
 
+_WINDOWS_STAGE_CLEANUP = os.name == "nt"
+_STAGE_CLEANUP_DELAYS = (0.05, 0.10)
+
+
+def _remove_delivery_stage(final: Path, stage: Path, original: os.stat_result) -> None:
+    """Retry only a transient Windows refusal on this invocation's own staging directory."""
+    if stage.parent != final or not stage.name.startswith(".delivery-"):
+        raise OSError("交付临时目录的位置已变更，未清理")
+    for attempt in range(len(_STAGE_CLEANUP_DELAYS) + 1):
+        current = stage.lstat()
+        if (not original.st_ino or not stat.S_ISDIR(current.st_mode)
+                or getattr(current, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or not os.path.samestat(original, current)):
+            raise OSError("交付临时目录已变更，未清理")
+        try:
+            shutil.rmtree(stage)
+            return
+        except OSError as exc:
+            winerror = getattr(exc, "winerror", None)
+            transient = winerror in (32, 145) or (winerror is None and exc.errno == errno.ENOTEMPTY)
+            if not _WINDOWS_STAGE_CLEANUP or not transient or attempt == len(_STAGE_CLEANUP_DELAYS):
+                raise
+            sleep(_STAGE_CLEANUP_DELAYS[attempt])
+
+
 def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = None,
                      *, destination: Path | None = None) -> dict[str, Any]:
     final = validate_default_export_directory(config.workspace)
@@ -369,15 +397,33 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                                   what="delivery lock")
     with file_lock(lock, busy_message="同一工作区正在交付，请稍后重试"):
         stage = Path(tempfile.mkdtemp(prefix=".delivery-", dir=final))
-        retain = False
+        identity = stage.lstat()
+        primary: BaseException | None = None
         try:
             return _stage_delivery(config, state, run_id, final, stage)
-        except _DeliveryRecoveryError:
-            retain = True
+        except BaseException as exc:
+            primary = exc
             raise
         finally:
-            if not retain:
-                shutil.rmtree(stage)
+            # A failed rollback leaves the only recoverable originals here.
+            if not isinstance(primary, _DeliveryRecoveryError):
+                try:
+                    _remove_delivery_stage(final, stage, identity)
+                except OSError as cleanup:
+                    winerror = getattr(cleanup, "winerror", None)
+                    code = (f"WinError {winerror}" if winerror is not None
+                            else errno.errorcode.get(cleanup.errno or 0, type(cleanup).__name__))
+                    note = f"交付临时目录未清理：{stage.name}（{code}）"
+                    if primary is None:
+                        note = f"交付输出已生成；{note}"
+                    LOGGER.warning("%s", note)
+                    if primary is None:
+                        # OSError.__str__ includes the absolute filename even if its note does not.
+                        visible = type(cleanup)(cleanup.errno, note) if cleanup.errno is not None else type(cleanup)(note)
+                        if winerror is not None:
+                            visible.winerror = winerror
+                        raise visible from None
+                    primary.add_note(note)
 
 
 def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
