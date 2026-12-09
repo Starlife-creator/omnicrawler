@@ -21,11 +21,14 @@ from ..quality.business_events import mapped_events
 from ..quality.semantic_changes import (
     compare_record_data,
     entity_checkpoint_key,
+    historical_record_data,
+    inferred_legacy_keys,
     legacy_identity_lookups,
     legacy_key_digest,
-    record_identity,
+    public_record_identity,
     same_record_data,
     semantic_hash,
+    stored_record_identity,
 )
 from .notification_queue import enqueue_event
 from .record_fts import search_records as fts_search
@@ -35,7 +38,8 @@ if TYPE_CHECKING:
     import sqlite3
 
 
-def _record_event_id(conn: sqlite3.Connection, parts: list[str], *, source_url: str | None, target_id: str) -> str:
+def _record_event_id(conn: sqlite3.Connection, parts: list[str], *, source_url: str | None, target_id: str,
+                     old_keys: set[str] | None = None) -> str:
     legacy_id = uuid.uuid5(uuid.NAMESPACE_URL, json_text(parts)).hex
     if source_url is None:  # An explicit business key follows the entity between pages.
         return legacy_id
@@ -46,6 +50,19 @@ def _record_event_id(conn: sqlite3.Connection, parts: list[str], *, source_url: 
         (legacy_id, target_id, source_url),
     ).fetchone():
         return legacy_id
+    for alias in old_keys or ():
+        old_parts = [*parts[:-2], alias, parts[-1]]
+        candidates = [uuid.uuid5(uuid.NAMESPACE_URL, json_text(p)).hex for p in (old_parts, [*old_parts, source_url])]
+        for saved in conn.execute(
+            "SELECT event_id, body_json FROM target_deliveries WHERE event_id IN (?,?) AND target_id=?",
+            (*candidates, target_id),
+        ):
+            event = json.loads(saved["body_json"])
+            if event.get("url") != source_url:
+                continue
+            data = historical_record_data(event.get("current_content"))
+            if stored_record_identity(data, source_url) == parts[-2]:
+                return str(saved["event_id"])
     return uuid.uuid5(uuid.NAMESPACE_URL, json_text([*parts, source_url])).hex
 
 
@@ -267,7 +284,7 @@ class RecordsMixin:
                     data = json.loads(row["data_json"])
                     if not isinstance(data, dict) or any(data.get(field) in (None, "", []) for field in fields):
                         continue
-                    current = record_identity(data, identity_fields=fields)
+                    current = stored_record_identity(data, identity_fields=fields)
                     if current != row["identity"] and row["identity"] == legacy_key_digest(data, fields):
                         aliases.setdefault((row["record_type"], current), set()).add(row["identity"])
             self._business_alias_cache[key] = aliases
@@ -278,6 +295,7 @@ class RecordsMixin:
         run_id: str,
         records: list[ExtractedRecord],
         identity_fields: tuple[str, ...] = (),
+        *, prior_keys: dict[tuple[str, str, str], tuple[str, str]] | None = None,
     ) -> dict[tuple[str, str, str], str | None]:
         """Batch-load previous record_versions to eliminate N+1 queries.
 
@@ -291,7 +309,7 @@ class RecordsMixin:
         keys: list[tuple[str, str, str]] = []
         aliases: dict[tuple[str, str, str], set[str]] = {}
         for record in records:
-            identity = record_identity(record.data, record.source_url, identity_fields=identity_fields)
+            identity = stored_record_identity(record.data, record.source_url, identity_fields=identity_fields)
             row_key = (record.source_url, record.record_type, identity)
             keys.append(row_key)
             if identity_fields and row_key not in aliases:
@@ -300,6 +318,8 @@ class RecordsMixin:
                     forms = self._historical_business_aliases(task_key, scope, identity_fields).get(
                         (record.record_type, identity), set())
                 aliases[row_key] = forms | {identity}
+            elif not identity_fields and (old_keys := inferred_legacy_keys(record.data)):
+                aliases[row_key] = old_keys | {identity}
         seen: set[tuple[str, str, str]] = set()
         unique_keys: list[tuple[str, str, str]] = []
         for k in keys:
@@ -320,7 +340,8 @@ class RecordsMixin:
         )
         rows = self.conn.execute(
             """
-            SELECT l.source_url, l.record_type, l.identity, r.data_json, u.rowid AS cycle
+            SELECT l.source_url, l.record_type, l.identity, r.data_json, u.rowid AS cycle,
+                   r.run_id, l.lookup_identity
             FROM _rv_lookup l
             JOIN entity_observations r
                 ON (r.source_url = l.source_url OR ?)
@@ -328,7 +349,8 @@ class RecordsMixin:
                AND r.run_id <> ? AND r.task_key = ? AND r.comparison_scope = ?
             JOIN runs u ON u.run_id=r.run_id
             UNION ALL
-            SELECT l.source_url, l.record_type, l.identity, 'null', u.rowid AS cycle
+            SELECT l.source_url, l.record_type, l.identity, 'null', u.rowid AS cycle,
+                   c.run_id, l.lookup_identity
             FROM _rv_lookup l JOIN stage_checkpoints c
               ON c.stage='record_deletion' AND c.idempotency_key=l.tombstone_key
             JOIN runs u ON u.run_id=c.run_id
@@ -342,7 +364,7 @@ class RecordsMixin:
         # Legacy versions are a fallback only for legacy tasks without scoped observations.
         if task_key.startswith("legacy:") and not scope:
             legacy = self.conn.execute(
-                "SELECT l.source_url, l.record_type, l.identity, v.data_json "
+                "SELECT l.source_url, l.record_type, l.identity, v.data_json, v.run_id, l.lookup_identity "
                 "FROM _rv_lookup l JOIN record_versions v ON v.source_url=l.source_url "
                 "AND v.record_type=l.record_type AND v.identity=l.lookup_identity "
                 "JOIN runs u ON u.run_id=v.run_id WHERE v.run_id<>? AND u.project_name=? "
@@ -354,9 +376,31 @@ class RecordsMixin:
         seen_results: set[tuple[str, str, str]] = set()
         for row in rows:
             key = (row["source_url"], row["record_type"], row["identity"])
-            if key not in seen_results and row["data_json"] is not None:
-                seen_results.add(key)
-                result[key] = row["data_json"]
+            old_key = row["lookup_identity"]
+            ambiguous = not identity_fields and key in aliases
+            if row["data_json"] is None:
+                continue
+            if key in seen_results:
+                # Historical versions without per-run observations are only a last-resort fallback.
+                # If two legacy spellings in an actual observation cycle disagree, don't guess one.
+                if (ambiguous and prior_keys is not None and "cycle" in row.keys()
+                        and prior_keys[key][0] == row["run_id"] and prior_keys[key][1] != old_key):
+                    data = historical_record_data(row["data_json"])
+                    if (stored_record_identity(data, key[0]) == key[2]
+                            and not same_record_data(json.loads(result[key] or "{}"), data)):
+                        raise ValueError("Ambiguous historical inferred identity: conflicting records in one run")
+                continue
+            if ambiguous:
+                # Null tombstones are handled by the explicit-key branch, never as inferred records.
+                data = historical_record_data(row["data_json"])
+                if stored_record_identity(data, key[0]) != key[2]:
+                    if old_key == key[2] or old_key not in inferred_legacy_keys(data):
+                        raise ValueError("Cannot verify historical identity: key disagrees with stored record")
+                    continue  # A different JSON type genuinely shared this old string.
+            seen_results.add(key)
+            result[key] = row["data_json"]
+            if ambiguous and prior_keys is not None:
+                prior_keys[key] = (row["run_id"], old_key)
         return result
 
     def _is_first_record_cycle(self, run_id: str) -> bool:
@@ -392,27 +436,47 @@ class RecordsMixin:
         changes: list[dict[str, Any]] = []
         now = utcnow()
         with self._lock, self.conn:
-            version_cache = self._preload_versions(run_id, records, identity_fields)
+            prior_keys: dict[tuple[str, str, str], tuple[str, str]] = {}
+            version_cache = self._preload_versions(run_id, records, identity_fields, prior_keys=prior_keys)
             # 首轮同步：本次是该任务的第一个产出记录的周期 ⇒ 初始记录的 added 属"基线"，
             # 不是"发生了变化"。只标事实，不在数据层判断"要不要提示用户"。
             first_cycle = self._is_first_record_cycle(run_id)
             task_key, scope = self._observation_context(run_id)
             for record in records:
-                identity = record_identity(record.data, record.source_url, identity_fields=identity_fields)
+                identity = stored_record_identity(record.data, record.source_url, identity_fields=identity_fields)
                 digest = semantic_hash(record.data, ignored_fields=ignored_fields)
                 cache_key = (record.source_url, record.record_type, identity)
                 before_json = version_cache.get(cache_key)
                 before = json.loads(before_json) if before_json else None
-                observed = self.conn.execute(
-                    "SELECT data_json FROM entity_observations WHERE run_id=? AND record_type=? "
-                    "AND identity=? AND (source_url=? OR ?) LIMIT 1",
-                    (run_id, record.record_type, identity, record.source_url, bool(identity_fields)),
-                ).fetchone()
+                old_keys = inferred_legacy_keys(record.data) if not identity_fields else set()
+                if old_keys:
+                    observed = None
+                    keys = {identity, *old_keys}
+                    marks = ",".join("?" for _ in keys)
+                    candidates = self.conn.execute(
+                        f"SELECT identity,data_json FROM entity_observations WHERE run_id=? AND source_url=? AND record_type=? "
+                        f"AND identity IN ({marks})", (run_id, record.source_url, record.record_type, *keys),
+                    )
+                    for prior in candidates:
+                        prior_data = historical_record_data(prior["data_json"])
+                        if stored_record_identity(prior_data, record.source_url) == identity:
+                            if not same_record_data(prior_data, record.data, ignored_fields=ignored_fields):
+                                raise ValueError("同轮业务身份存在冲突值；请复核，不能静默覆盖")
+                            observed = prior
+                        elif prior["identity"] not in inferred_legacy_keys(prior_data):
+                            raise ValueError("Cannot verify historical identity: key disagrees with stored record")
+                else:
+                    observed = self.conn.execute(
+                        "SELECT data_json FROM entity_observations WHERE run_id=? AND record_type=? "
+                        "AND identity=? AND (source_url=? OR ?) LIMIT 1",
+                        (run_id, record.record_type, identity, record.source_url, bool(identity_fields)),
+                    ).fetchone()
                 if observed is not None:
                     if not same_record_data(json.loads(observed["data_json"]), record.data, ignored_fields=ignored_fields):
                         raise ValueError("同轮业务身份存在冲突值；请复核，不能静默覆盖")
                     before = record.data
-                change = compare_record_data(before, record.data, identity=identity, ignored_fields=ignored_fields)
+                change = compare_record_data(before, record.data, identity=public_record_identity(identity),
+                                             ignored_fields=ignored_fields)
                 if first_cycle and change.change_type == "added":
                     change = replace(change, baseline=True)
                 change_data = change.to_dict()
@@ -435,7 +499,7 @@ class RecordsMixin:
                             run_id,
                             record.source_url,
                             record.record_type,
-                            identity,
+                            change.identity,
                             change.change_type,
                             change.similarity,
                             json_text(change.added_fields),
@@ -453,12 +517,14 @@ class RecordsMixin:
                         self.conn, run_id, record, task_key=task_key, scope=scope, identity=identity,
                         before=before, notification=notification, ignored_fields=ignored_fields,
                         cross_page=bool(identity_fields), now=now, baseline=change.baseline,
+                        prior_key=prior_keys.get(cache_key),
                     )
                 if (notification and observed is None and not change.baseline
                         and (not suppression or change.change_type in {"added", "modified"})):
                     event_id = _record_event_id(
                         self.conn, [run_id, task_key, scope, record.record_type, identity, digest],
                         source_url=None if identity_fields else record.source_url, target_id=notification["target_id"],
+                        old_keys=old_keys,
                     )
                     event = {
                         "envelope_version": 1, "source_kind": "record_fields", "event_id": event_id,
@@ -474,7 +540,7 @@ class RecordsMixin:
                     if notification.get("policy", {}).get("semantic_fields"):
                         event["details"]["business_events"] = mapped_events(
                             notice_change.before, record.data, notification["policy"]["semantic_fields"],
-                            identity=identity, source_url=record.source_url, observed_at=now,
+                            identity=change.identity, source_url=record.source_url, observed_at=now,
                         )
                     enqueue_event(self.conn, notification["rule_id"], event,
                                   targets=[notification["target_id"]], desktop=False)

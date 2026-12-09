@@ -37,6 +37,7 @@ class _ReducerParser(HTMLParser):
         self._literal_parts: list[str] = []
         self._first_row = self._row_header = False
         self._row_cells = 0
+        self._cell_boundary = False
         self.out: list[str] = []
         self._skip_depth = 0
         self._list_stack: list[str] = []
@@ -61,7 +62,12 @@ class _ReducerParser(HTMLParser):
             self._skip_depth = 1
             return
         if self.delivery:
-            if self._literal or self._td_cells:
+            if self._literal:
+                return
+            if self._td_cells:
+                # A GFM cell stays on one line: preserve a visible separation
+                # for block/BR boundaries, but not between adjacent inline spans.
+                self._cell_boundary |= tag in _BLOCK_TAGS
                 return
             if tag in {"code", "pre"}:
                 if tag == "pre":
@@ -75,6 +81,7 @@ class _ReducerParser(HTMLParser):
             if tag == "tr":
                 self._row_header, self._row_cells = False, 0
             if tag in {"th", "td"}:
+                self._cell_boundary = False
                 self._row_header |= tag == "th"
                 self._row_cells += 1
             if tag in {"a", "strong", "b", "em", "i"}:
@@ -164,6 +171,7 @@ class _ReducerParser(HTMLParser):
                 self._literal_parts = []
             return
         if self.delivery and self._td_cells and tag not in {"th", "td"}:
+            self._cell_boundary |= tag in _BLOCK_TAGS
             return
         if tag == "pre":
             self.out.append("\n```\n")
@@ -215,6 +223,12 @@ class _ReducerParser(HTMLParser):
             data = re.sub(r"\s+", " ", data)
             if not data.strip() and (self._pending_newline or not self.out):
                 return
+            if self._td_cells and self._cell_boundary:
+                if not data.strip():
+                    return
+                cell = self._td_cells[-1]
+                data = (" " if cell and not cell.endswith(" ") else "") + data.lstrip(" ")
+                self._cell_boundary = False
             if not self._td_cells:
                 self._flush_newline()
             data = html_entities.escape(data, quote=False).replace('\\', '\\\\')

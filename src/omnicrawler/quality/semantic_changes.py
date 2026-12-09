@@ -107,24 +107,91 @@ def legacy_key_digest(data: dict[str, Any], fields: tuple[str, ...]) -> str:
     return _key_digest([(key, normalize_value(data[key])) for key in fields])
 
 
+_INFERRED_FIELDS = (
+    "id", "identifier", "uuid", "doi", "编号", "url", "link", "链接地址", "title", "标题", "name", "名称",
+)
+# Legacy inferred keys used Python's str(value). Only text that could have been
+# the actual spelling of a JSON scalar needs a new namespace; "001" stays "001".
+_NUMERIC_SPELLING = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:e[+-][0-9]+)?")
+
+
+def _legacy_scalar_text(value: str) -> bool:
+    if value in {"True", "False", "inf", "-inf", "nan"}:
+        return True
+    if not _NUMERIC_SPELLING.fullmatch(value):
+        return False
+    if "." not in value and "e" not in value:
+        return value != "-0"
+    return str(float(value)) == value
+
+
+def _inferred_field(data: dict[str, Any]) -> tuple[str, Any] | None:
+    for key in _INFERRED_FIELDS:
+        if (value := data.get(key)) not in (None, "", []):
+            return key, normalize_value(value)
+    return None
+
+
+def historical_record_data(payload: Any) -> dict[str, Any]:
+    """A historical key alone cannot prove the type of a saved record."""
+    try:
+        record = json.loads(payload)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Cannot verify historical identity: invalid stored record") from error
+    if not isinstance(record, dict):
+        raise ValueError("Cannot verify historical identity: invalid stored record")
+    return record
+
+
+def inferred_legacy_keys(data: dict[str, Any]) -> set[str]:
+    """Bounded, indexed prior spellings. A candidate is never proof without its stored payload."""
+    selected = _inferred_field(data)
+    if selected is None:
+        return set()
+    field, value = selected
+    if type(value) not in (int, float, bool) and not (isinstance(value, str) and _legacy_scalar_text(value)):
+        return set()
+    forms = {str(value)}
+    number = _key_number_form(value)
+    if type(number) is int:
+        forms.add(str(number))
+        try:
+            real = float(number)
+        except OverflowError:
+            real = math.inf
+        if real == number:
+            forms.add(str(real))
+            if number == 0:
+                forms.add("-0.0")
+    return {f"{field}:{form}" for form in forms}
+
+
+def public_record_identity(identity: str) -> str:
+    """Keep existing numeric/boolean labels in reviews without confusing them with numeric-looking strings."""
+    if identity.startswith(("number:", "boolean:")):
+        return identity.split(":", 1)[1]
+    return identity
+
+
 def record_identity(data: dict[str, Any], source_url: str = "", *, identity_fields: tuple[str, ...] = ()) -> str:
+    return public_record_identity(stored_record_identity(data, source_url, identity_fields=identity_fields))
+
+
+def stored_record_identity(data: dict[str, Any], source_url: str = "", *, identity_fields: tuple[str, ...] = ()) -> str:
     if identity_fields:
         if any(data.get(key) in (None, "", []) for key in identity_fields):
             raise ValueError("显式业务主键缺失；不能退化为标题或内容身份")
         return _key_digest([(key, _key_number_form(normalize_value(data[key]))) for key in identity_fields])
-    # 中英文等价键都要认：本项目分析器产出的字段名是中文（标题/编号/链接地址/名称），
-    # 而这里原先只认英文键 ⇒ 中文配置下退化成"按内容哈希取身份"，
-    # 于是**任何字段变化（如改价）都会被判成「删除+新增」而不是「修改」**，
-    # 变更语义静默失真（实测：{"标题":"甲","价格":"1"} → 改价后身份从 hash:A 变 hash:B）。
-    # 中文键插在对应英文键之后，保证英文配置的身份取值顺序不变。
-    for key in (
-        "id", "identifier", "uuid", "doi", "编号",
-        "url", "link", "链接地址",
-        "title", "标题", "name", "名称",
-    ):
-        value = data.get(key)
-        if value not in (None, "", []):
-            return f"{key}:{normalize_value(value)}"
+    selected = _inferred_field(data)
+    if selected is not None:
+        key, value = selected
+        if isinstance(value, bool):
+            return f"boolean:{key}:{value}"
+        if isinstance(value, (int, float)):
+            return f"number:{key}:{_key_number_form(value)}"
+        if isinstance(value, str) and _legacy_scalar_text(value):
+            return f"text:{key}:{value}"
+        return f"{key}:{value}"
     stable = json.dumps(normalize_value(data), ensure_ascii=False, sort_keys=True, default=str)
     return "hash:" + hashlib.sha256(f"{source_url}|{stable}".encode()).hexdigest()[:24]
 

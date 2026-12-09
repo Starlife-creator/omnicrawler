@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -78,7 +79,7 @@ class ComponentEntry:
     description_file: str
     recipe_file: str
     recipe_digest: str
-    declared_total_bytes: int
+    declared_total_bytes: int | None
     artifacts: list[ComponentArtifact] = field(default_factory=list)
     source: str = ""
     has_conflict: bool = False
@@ -98,22 +99,32 @@ class ComponentEntry:
 
     @property
     def size_text(self) -> str:
+        total = self.declared_total_bytes
+        all_platforms = (_("全平台声明量未知") if total is None else
+                         _("全平台声明量 {size}").format(size=human_bytes(total) if total else "0 B"))
         if self.selection_error:
-            return _("本机不兼容或构件清单无效")
-        if self.selection_known:
-            if self.host_download_bytes is None:
-                return _("本机下载量未知（部分构件未声明大小）")
+            local = _("本机不兼容或构件清单无效")
+        elif not self.selection_known:
+            local = _("本机下载量未知")
+        elif self.host_download_bytes is None:
+            local = _("本机下载量未知（部分构件未声明大小）")
+        else:
             size = human_bytes(self.host_download_bytes) if self.host_download_bytes else "0 B"
-            return _("本机声明下载量 {size}（未扣缓存）").format(size=size)
-        return _("全平台声明量 {size}；本机下载量未知").format(size=human_bytes(self.declared_total_bytes))
+            local = _("本机声明下载量 {size}（未扣缓存）").format(size=size)
+        return f"{local}；{all_platforms}"
+
+    @property
+    def host_counts(self) -> dict[str, int]:
+        return dict(Counter(artifact.host for artifact in self.artifacts))
 
     @property
     def hosts(self) -> list[str]:
-        seen: list[str] = []
-        for artifact in self.artifacts:
-            if artifact.host and artifact.host not in seen:
-                seen.append(artifact.host)
-        return seen
+        return [host for host in self.host_counts if host]
+
+    @property
+    def origin_labels(self) -> dict[str, str]:
+        return {host: _("{host}（{count} 个构件）").format(host=host or _("(无法解析)"), count=count)
+                for host, count in self.host_counts.items()}
 
     @property
     def host_risks(self) -> list[str]:
@@ -147,9 +158,13 @@ def parse_component_entry(entry: dict[str, Any]) -> ComponentEntry | None:
     artifacts: list[ComponentArtifact] = []
     raw_artifacts = entry.get("artifacts")
     total = entry.get("declared_total_bytes")
-    if not isinstance(total, int):
-        total = sum(item["size"] for item in (raw_artifacts if isinstance(raw_artifacts, list) else []) if isinstance(item, dict)
-                    and type(item.get("size")) is int and item["size"] >= 0)
+    if type(total) is not int or total < 0:
+        # A subtotal of only the sized artifacts is not an all-platform total.
+        total = None
+        if isinstance(raw_artifacts, list) and raw_artifacts and all(isinstance(a, dict) for a in raw_artifacts):
+            remote_sizes = [a.get("size") for a in raw_artifacts if a.get("source", "remote") != "builtin"]
+            if all(type(size) is int and size >= 0 for size in remote_sizes):
+                total = sum(remote_sizes)
     known = entry.get("artifact_selection_version") == 1
     selection_error = ""
     host_bytes: int | None = None
@@ -258,14 +273,15 @@ def pre_install_checks(entry: ComponentEntry) -> tuple[list[str], list[str]]:
     if entry.has_conflict:
         warnings.append(_("同 ID 的来源或配方不一致，请核对所选来源和配方摘要。"))
     seen = set()
+    origins = entry.origin_labels
     for artifact in entry.artifacts:
         if artifact.host in seen:
             continue
         seen.add(artifact.host)
         if artifact.host_risk == "unknown":
-            warnings.append(_("上游域名未知：{host} 请确认可信").format(host=artifact.host or _("(无法解析)")))
+            warnings.append(_("上游域名未知：{host} 请确认可信").format(host=origins[artifact.host]))
         elif artifact.host_risk == "medium":
-            warnings.append(_("上游为{label}：{host}").format(label=artifact.host_label, host=artifact.host))
+            warnings.append(_("上游为{label}：{host}").format(label=artifact.host_label, host=origins[artifact.host]))
     return blockers, warnings
 
 
@@ -306,7 +322,7 @@ def describe_for_confirm(entry: ComponentEntry) -> str:
         entry.size_text,
         _("创作者指纹：{fp}").format(fp=entry.creator_fingerprint or _("旧条目未提供")),
         _("市场来源：{source}").format(source=entry.display_source),
-        _("上游域名：{hosts}").format(hosts=', '.join(entry.hosts) or _("(无)")),
+        _("上游域名：{hosts}").format(hosts=', '.join(entry.origin_labels.values()) or _("(无)")),
         "",
         _("安装时会从上述上游拉取文件，并按条目声明的 sha256 校验。"),
         _("本项目不托管这些字节，也不为上游内容背书。"),

@@ -505,7 +505,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             if installed:
                 item.setData(Qt.ItemDataRole.UserRole + 1, installed)
                 listed_receipts.add(installed["receipt_id"])
-            item.setToolTip(_("上游：{0}").format(", ".join(entry.hosts) or _("无上游")))
+            item.setToolTip(_("上游：{0}").format(", ".join(entry.origin_labels.values()) or _("无上游")))
             self._market_list.addItem(item)
         # A signed .ocp and a market recipe may have the same name and version.
         # Never use a display name to choose an operation or suppress a row.
@@ -585,7 +585,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             blockers, warnings = pre_install_checks(entry)
             parts = [
                 f"{entry.size_text} · "
-                f"{_('上游：')}{(', '.join(entry.hosts) or _('无上游'))}"
+                f"{_('上游：')}{(', '.join(entry.origin_labels.values()) or _('无上游'))}"
             ]
             if warnings:
                 parts.append("；".join(warnings))
@@ -596,7 +596,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self._details.setPlainText(
                 _("安装通道：市场 recipe 装配\n声明体积：{0}\n上游域名：{1}").format(
                     entry.size_text,
-                    ", ".join(entry.hosts) or _("无上游"),
+                    ", ".join(entry.origin_labels.values()) or _("无上游"),
                 )
             )
             blocked = bool(blockers)

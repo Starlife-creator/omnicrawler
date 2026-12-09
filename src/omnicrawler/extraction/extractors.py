@@ -830,6 +830,13 @@ class JSONProcessor:
         if payload is None:
             # S2.5.14：错误带上 URL 上下文，便于定位具体响应
             raise ValueError(f"响应体不是合法 JSON，无法按 JSON 模式提取（{result.final_url}）")
+        # An Action API error is authoritative even if the response also contains a
+        # complete-looking query result. "error" can be ordinary data in generic JSON.
+        if self.config.section("source").get("kind") == "site_mediawiki" and isinstance(payload, dict):
+            error, errors = payload.get("error"), payload.get("errors")
+            if (isinstance(error, dict) and error) or (isinstance(errors, list) and errors):
+                # Do not copy server-controlled error text into logs or reports.
+                raise ValueError("MediaWiki API 返回错误，不能当作零条记录或完整结果")
         extract = self.config.section("extract")
         array_path = collection_reference(extract)
         if array_path is None:

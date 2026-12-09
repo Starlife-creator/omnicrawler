@@ -136,3 +136,14 @@ def test_deep_nested_wrappers_are_one_region_and_hidden_prose_does_not_qualify()
     assert reason == "legacy-prose" and "Full paragraph" in md
     md, reason = _render(f"<body><div><h1>Report</h1><div hidden>{p}</div></div><p>Outside</p></body>")
     assert reason == "body-fallback" and "Outside" in md and "Full paragraph" not in md
+
+
+def test_table_cell_line_breaks_separate_values_but_inline_fragments_still_join():
+    markdown, choice = _render('''<article><h1>Survey</h1><table>
+       <tr><th>Values</th><th>Location</th><th>ID</th></tr>
+       <tr><td>10<br><br> 20</td><td><p>Unit 12</p><div> Block B </div>West</td><td>AB<span>00</span><strong>7</strong></td></tr>
+       <tr><td><p>3</p><p>4</p></td><td></td><td>X</td></tr>
+       </table></article>''')
+    assert choice == "article"
+    assert "| 10 20 | Unit 12 Block B West | AB007 |" in markdown
+    assert "| 3 4 |  | X |" in markdown

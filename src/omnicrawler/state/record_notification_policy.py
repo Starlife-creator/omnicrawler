@@ -14,42 +14,76 @@ from ..quality.semantic_changes import (
     SemanticChange,
     compare_record_data,
     entity_checkpoint_key,
+    historical_record_data,
+    public_record_identity,
     semantic_hash,
+    stored_record_identity,
 )
 
 
 def evaluate_policy(connection: sqlite3.Connection, run_id: str, record: ExtractedRecord, *,
                     task_key: str, scope: str, identity: str, before: dict[str, Any] | None,
                     notification: dict[str, Any], ignored_fields: set[str] | None,
-                    cross_page: bool, now: str, baseline: bool) -> tuple[SemanticChange, str]:
+                    cross_page: bool, now: str, baseline: bool,
+                    prior_key: tuple[str, str] | None = None) -> tuple[SemanticChange, str]:
     policy = notification.get("policy", {})
     errors = validate_policy(policy)
     if errors:
         raise ValueError("; ".join(errors))
-    key = hashlib.sha256(json_text([
-        task_key, scope, record.record_type, identity, "" if cross_page else record.source_url,
-        notification["rule_id"], notification["target_id"], policy,
-    ]).encode()).hexdigest()
+
+    def policy_key(entity: str) -> str:
+        return hashlib.sha256(json_text([
+            task_key, scope, record.record_type, entity, "" if cross_page else record.source_url,
+            notification["rule_id"], notification["target_id"], policy,
+        ]).encode()).hexdigest()
+
+    key = policy_key(identity)
     # The existing entity index finds the previous observation. Its run then
     # addresses the checkpoint primary key; no scan of all checkpoint JSON.
-    previous = connection.execute(
-        "SELECT o.run_id, u.rowid AS cycle FROM entity_observations o JOIN runs u ON u.run_id=o.run_id "
-        "WHERE o.task_key=? AND comparison_scope=? "
-        "AND record_type=? AND identity=? AND o.run_id<>? AND (source_url=? OR ?) "
-        "UNION ALL SELECT c.run_id, u.rowid AS cycle FROM stage_checkpoints c "
-        "JOIN runs u ON u.run_id=c.run_id JOIN run_identities i ON i.run_id=c.run_id "
-        "WHERE c.stage='record_deletion' AND c.idempotency_key=? AND c.run_id<>? "
-        "AND i.task_key=? AND ? AND json_extract(c.payload_json, '$.comparison_scope')=? "
-        "ORDER BY cycle DESC LIMIT 1",
-        (task_key, scope, record.record_type, identity, run_id, record.source_url, cross_page,
-         entity_checkpoint_key(record.record_type, identity), run_id, task_key, cross_page, scope),
-    ).fetchone()
+    old_checkpoint: tuple[str, str] | None
+    if prior_key is not None:
+        # A typed observation already proved which historical inferred key this was.
+        # Reuse that exact checkpoint, including confirmations and cooldown.
+        run, old_identity = prior_key
+        old_checkpoint = (run, policy_key(old_identity))
+    else:
+        previous = connection.execute(
+            "SELECT o.run_id, u.rowid AS cycle FROM entity_observations o JOIN runs u ON u.run_id=o.run_id "
+            "WHERE o.task_key=? AND comparison_scope=? "
+            "AND record_type=? AND identity=? AND o.run_id<>? AND (source_url=? OR ?) "
+            "UNION ALL SELECT c.run_id, u.rowid AS cycle FROM stage_checkpoints c "
+            "JOIN runs u ON u.run_id=c.run_id JOIN run_identities i ON i.run_id=c.run_id "
+            "WHERE c.stage='record_deletion' AND c.idempotency_key=? AND c.run_id<>? "
+            "AND i.task_key=? AND ? AND json_extract(c.payload_json, '$.comparison_scope')=? "
+            "ORDER BY cycle DESC LIMIT 1",
+            (task_key, scope, record.record_type, identity, run_id, record.source_url, cross_page,
+             entity_checkpoint_key(record.record_type, identity), run_id, task_key, cross_page, scope),
+        ).fetchone()
+        old_checkpoint = (previous["run_id"], key) if previous is not None else None
     saved = connection.execute(
         "SELECT payload_json FROM stage_checkpoints WHERE run_id=? AND stage='record_notification_policy' "
-        "AND idempotency_key=?", (previous["run_id"], key),
-    ).fetchone() if previous is not None else None
+        "AND idempotency_key=?", old_checkpoint,
+    ).fetchone() if old_checkpoint is not None else None
     prior = json.loads(saved["payload_json"]) if saved is not None else _initial_state(record.data if baseline else before)
-    state, change, reason = _advance(prior, record, policy, identity=identity, ignored_fields=ignored_fields, now=now)
+    ambiguous = False
+    if saved is not None and prior_key is not None and prior_key[1] != identity:
+        baseline_data = prior.get("baseline")
+        ambiguous = not isinstance(baseline_data, dict) or stored_record_identity(baseline_data, record.source_url) != identity
+        if not ambiguous:
+            # Old untyped policy keys could have merged, for instance, 42 and "42".
+            # Examine only this indexed alias at its one-time upgrade transition.
+            history = connection.execute(
+                "SELECT data_json FROM entity_observations WHERE task_key=? AND comparison_scope=? AND source_url=? "
+                "AND record_type=? AND identity=?", (task_key, scope, record.source_url, record.record_type, prior_key[1]),
+            )
+            ambiguous = any(stored_record_identity(historical_record_data(r["data_json"]), record.source_url) != identity
+                            for r in history)
+        if ambiguous:
+            prior = _initial_state(record.data)
+    state, change, reason = _advance(prior, record, policy, identity=public_record_identity(identity),
+                                     ignored_fields=ignored_fields, now=now)
+    if ambiguous:
+        reason = "historical_identity_unverified"
     connection.execute(
         "INSERT INTO stage_checkpoints(run_id,stage,idempotency_key,status,payload_json,updated_at) "
         "VALUES(?,'record_notification_policy',?,'succeeded',?,?) "

@@ -24,7 +24,8 @@ def _task(root, setting=None):
         f"<h2>{title}</h2><p>Value: {number}</p>" for number, title in enumerate(_SECTIONS)
     ) + (
         "<p>Contact reader@example.invalid</p><p><a href='https://example.invalid/manual'>Manual</a></p>"
-        "<pre><code>x = 1</code></pre><table><tr><th>A</th></tr><tr><td>0</td></tr></table>"
+        "<pre><code>x = 1</code></pre><table><tr><th>A</th></tr><tr><td>0</td></tr>"
+        "<tr><td>10<br>20</td></tr></table>"
         "<div class='ad-slot'>advert-noise</div></article></main>"
         "<aside>sidebar-noise</aside><footer>footer-noise</footer></body></html>"
     )
@@ -77,6 +78,7 @@ def test_opt_in_cli_writes_readable_file_from_terminal_run_and_proves_its_bytes(
     assert all(f"## {s}" in doc for s in _SECTIONS) and all(s not in doc for s in _NOISE)
     assert "reader@example.invalid" not in doc and "REDACTED:email" in doc
     assert "[Manual](https://example.invalid/manual)" in doc and "x = 1" in doc and "| 0 |" in doc
+    assert "| 10 20 |" in doc and "| 1020 |" not in doc
     status, finished_at, stored = _db(tmp_path, rid)
     assert status == "succeeded" and finished_at and stored["page_markdown"] == receipt
     root = artifact.parent
