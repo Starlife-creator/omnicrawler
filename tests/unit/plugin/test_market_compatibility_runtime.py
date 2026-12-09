@@ -202,3 +202,15 @@ def test_bundled_module_never_becomes_ambient_or_auto_install(tmp_path, valid):
     # Display evidence never adds the signed package or arbitrary private roots to the worker.
     worker = resolve_dependency_roots([dep])
     assert not worker.ok and worker.missing == ("fixture_embedded",)
+
+
+def test_record_batch_listing_requires_host_feature_at_same_version(monkeypatch):
+    from omnicrawler.plugins.market_eligibility import catalog_compatibility
+    from omnicrawler.plugins.plugin_broker_contracts import CAPABILITY_VERSIONS
+
+    entry = {"compatible_core": ">=1.3.1", "required_capabilities": {"processor.record_batch": 1}}
+    assert catalog_compatibility(entry, current="1.3.1")[0] == "compatible"
+    monkeypatch.delitem(CAPABILITY_VERSIONS, "processor.record_batch")
+    status, reason = catalog_compatibility(entry, current="1.3.1")
+    assert status == "blocked"
+    assert "processor.record_batch" in reason

@@ -54,6 +54,7 @@ DOC = _ROOT / "docs" / "PLUGIN_CONTRACT.md"
 #: ★ 必须显式列在这里，不能靠"文档里没写"来默许 —— 那条路会让下面第 3 条判据
 #:   变成空转。
 _DECLARATION_ONLY = {
+    "processor.record_batch": "The strict host supports the opt-in v1 processor offer.",
     "view.richtext": (
         "rich_text 组件是否可用（宿主渲染能力）。插件在 required_capabilities 里",
         "声明它来要求宿主版本；调用它没有任何语义。"
