@@ -227,6 +227,13 @@ class PlaywrightPool:
                         request.url, wait_until,
                     )
                     response = None
+                # goto() reports the final navigation after HTTP redirects. Do
+                # not run successful-page actions or wait for selectors on a
+                # known error document: that would hide its status under a
+                # timeout and trigger an unrelated renderer retry. Keep the
+                # bounded DOM for explicit authentication and diagnostics.
+                if response is not None and 400 <= response.status <= 599:
+                    browser_config = {}
                 run_actions_for_page(page, browser_config.get("actions", []),
                                      trace=request.meta.get("_browser_action_trace"), attempt=attempt + 1)
                 def read(expression: str, current_page: Any = page) -> Any:

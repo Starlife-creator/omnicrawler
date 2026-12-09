@@ -7,9 +7,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..core.artifact_kinds import CATEGORY_PDF, artifact_directory_key, classify_artifact
+from ..core.errors import PermanentFetchError, TransientFetchError
 from ..core.models import CrawlRequest, FetchResult
 from ..core.utils import safe_filename
 from ..fetching.authentication import check_authentication
+from ..fetching.retry import parse_retry_config
 from ..fetching.routing import browser_decision
 from ..plugins.plugin_advice import choose_fetch_advice
 from ..plugins.plugin_runtime import prepare_request
@@ -49,7 +51,7 @@ class _PipelineFetch(_PipelineBase):
         request.meta["_browser_action_trace"] = trace
         with self.state.observed_step(run_id, "fetch", request.fingerprint) as summary:
             try:
-                result = self._fetch_checked_impl(run_id, request)
+                result = self._fetch_checked_impl(run_id, request, summary)
                 summary.update(response_bytes=len(result.body), http_status=result.status)
                 return result
             finally:
@@ -66,7 +68,7 @@ class _PipelineFetch(_PipelineBase):
                     self.state.save_checkpoint(run_id, "browser_action", "step:" + step_id,
                                                payload, status=row["status"])
 
-    def _fetch_checked_impl(self, run_id: str, request: CrawlRequest) -> FetchResult:
+    def _fetch_checked_impl(self, run_id: str, request: CrawlRequest, observation: dict) -> FetchResult:
         # === Stage: Fetch ===
         if self._auth_provider is not None:
             request = prepare_request(self._auth_provider, request)
@@ -198,6 +200,16 @@ class _PipelineFetch(_PipelineBase):
         if not allowed:
             raise PermissionError(f"重定向目标被拦截: {reason}")
         self.metrics.record_fetch(result, engine=name, escalated=escalated)
+        # Report only the known HTTP status of the main document, not an API or
+        # subresource response. Explicit authentication and final URL checks ran
+        # above. Unknown (0) and conditional (304) retain their own semantics.
+        if name == "browser" and 400 <= result.status <= 599:
+            observation.update(response_bytes=len(result.body), http_status=result.status)
+            retry = parse_retry_config(self.config.section("http"))
+            error = (TransientFetchError if result.status in retry["status_codes"] and retry["max_retries"] > 1
+                     else PermanentFetchError)
+            # The frontier already enforces per-request retry and page budgets.
+            raise error(f"Browser main document: HTTP {result.status}")
         self._emit("after_fetch", run_id=run_id, request=request, result=result, engine=name, escalated=escalated)
         return result
 
