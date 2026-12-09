@@ -7,6 +7,24 @@ from typing import TYPE_CHECKING, Any
 from ..core.utils import json_text, utcnow
 
 
+def run_end_coverage(summary: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """Project recorded facts only: the live workspace frontier may have changed."""
+    facts: dict[str, Any] = {"observed_traversal": "unknown", "site_coverage": "unknown"}
+    snapshot = summary.get("coverage")
+    if not isinstance(snapshot, dict) or snapshot.get("run_id") != run_id:
+        return facts
+    traversal = snapshot.get("observed_traversal")
+    if traversal not in ("partial", "observed_paths_exhausted", "unknown"):
+        return facts
+    facts["observed_traversal"] = traversal
+    for key in ("known_discovery_gaps", "workspace_unfinished_requests", "historical_gap_paths",
+                "failed_discovery_steps", "unrecorded_discovery_steps"):
+        count = snapshot.get(key)
+        if type(count) is int and count >= 0:
+            facts[key] = count
+    return facts
+
+
 class DiscoveryMixin:
     conn: Any
     _lock: Any

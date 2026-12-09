@@ -226,3 +226,76 @@ def test_redacted_parent_identity_cannot_produce_a_false_queued_report(site, tmp
     with StateStore(center.database) as state:
         assert state.pending_count() == 0
         assert not state.rows("SELECT * FROM audit_events WHERE action='retry_discovery'")
+
+@pytest.mark.parametrize(('depth', 'pages', 'unfinished', 'gaps'), [(2, 1, 2, 2), (0, 100, 0, 4)])
+def test_status_and_portable_handoff_preserve_run_end_gaps(site, tmp_path, capsys, depth, pages, unfinished, gaps):
+    from omnicrawler.cli import main
+    from omnicrawler.services.delivery_bundle import create_bundle, verify_bundle
+
+    path = task(tmp_path, site, depth=depth, pages=pages)
+    run = ApplicationService(path).run()
+    assert run['status'] == 'succeeded'
+    assert run['coverage']['workspace_unfinished_requests'] == unfinished
+    assert run['coverage']['known_discovery_gaps'] == gaps
+    database = load_config(path).workspace / 'state.sqlite3'
+    with StateStore(database) as state:
+        # A later queue operation must not rewrite the last run's result.
+        for request in state.claim(10):
+            state.mark_done(request.fingerprint)
+        assert state.pending_count() == 0
+
+    manifest = create_bundle(database, tmp_path / 'records.zip', run['run_id'], ['title'])
+    assert verify_bundle(tmp_path / 'records.zip')['ok']
+    assert manifest['run'] == {'id': run['run_id'], 'status': 'succeeded', 'coverage': 'partial'}
+    main(['--json', 'status', '-c', str(path)])
+    crawl = json.loads(capsys.readouterr().out)['crawl']
+    assert crawl['totals']['frontier'].get('pending', 0) == 0
+    at_end = crawl['coverage_at_run_end']
+    assert (at_end['observed_traversal'], at_end['site_coverage']) == ('partial', 'unknown')
+    assert at_end['workspace_unfinished_requests'] == unfinished and at_end['known_discovery_gaps'] == gaps
+    assert 'gap_paths' not in at_end
+    main(['status', '-c', str(path), '--format', 'text'])
+    output = capsys.readouterr().out
+    assert '运行结束时' in output and '全站覆盖未知' in output
+    assert f'已知遗漏链接 {gaps}' in output and f'当时工作区未完成请求 {unfinished}' in output
+
+
+def test_status_reports_exhausted_observed_paths_not_an_entire_site(site, tmp_path, capsys):
+    from omnicrawler.commands import run_status
+    from omnicrawler.core.models import CrawlRequest
+    from omnicrawler.services.delivery_bundle import create_bundle
+
+    path = task(tmp_path, site, depth=1)
+    raw = yaml.safe_load(path.read_text(encoding='utf8'))
+    raw['source']['seeds'][0] += 'a'  # this fixture page has no outbound links
+    path.write_text(yaml.safe_dump(raw), encoding='utf8')
+    run = ApplicationService(path).run()
+    assert run['coverage']['observed_traversal'] == 'observed_paths_exhausted'
+    database = load_config(path).workspace / 'state.sqlite3'
+    with StateStore(database) as state:
+        state.enqueue(CrawlRequest(f'http://127.0.0.1:{site.server_port}/later'))
+    crawl = run_status.execute(str(path), output_format='text')['crawl']
+    assert crawl['totals']['frontier']['pending'] == 1
+    assert crawl['coverage_at_run_end']['workspace_unfinished_requests'] == 0
+    assert crawl['coverage_at_run_end']['observed_traversal'] == 'observed_paths_exhausted'
+    assert '已走完已观察到的路径；全站覆盖未知' in capsys.readouterr().out
+    receipt = create_bundle(database, tmp_path / 'records.zip', run['run_id'], ['title'])['run']
+    assert receipt['coverage'] == 'not_asserted'
+
+
+@pytest.mark.parametrize(('override', 'left'), [(0, 1), (1, 2)])
+def test_export_preserves_actual_run_budget_and_queue_after_later_changes(site, tmp_path, override, left):
+    path = task(tmp_path, site, depth=2, pages=100)
+    service = ApplicationService(path)
+    run = service.run(max_pages=override)
+    assert run['status'] == 'succeeded'
+    assert run['processed'] == override
+    with StateStore(load_config(path).workspace / 'state.sqlite3') as state:
+        for request in state.claim(10):
+            state.mark_done(request.fingerprint)
+        assert state.pending_count() == 0
+    repeat = service.export(run_id=run['run_id'])
+    for delivery in (run['export']['delivery'], repeat['delivery']):
+        assert delivery['frontier_pending'] == left
+        assert delivery['budget_exhausted'] is True
+        assert delivery['effective_max_pages'] == override

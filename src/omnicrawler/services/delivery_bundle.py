@@ -20,6 +20,7 @@ from ..core.run_state import TERMINAL_RUN_STATES
 from ..core.utils import json_text
 from ..quality.delivery_privacy import DeliveryPrivacy
 from ..state.record_alias_evidence import ALIAS_EVIDENCE_SQL
+from ..state.state_store_discovery import run_end_coverage
 from .delivery_views import (
     _MISSING,
     DeliveryView,
@@ -96,7 +97,8 @@ def _run_receipt(status: str, run_id: str, summary_json: str | None) -> dict[str
     incomplete = (
         status != "succeeded"
         or bool(summary.get("errors"))
-        or isinstance(frontier, dict) and bool(frontier.get("pending") or frontier.get("failed"))
+        or run_end_coverage(summary, run_id)["observed_traversal"] == "partial"
+        or isinstance(frontier, dict) and any(frontier.get(key) for key in ("pending", "in_progress", "failed", "blocked"))
         or isinstance(delivery, dict) and bool(delivery.get("frontier_pending") or delivery.get("budget_exhausted"))
     )
     return {"id": run_id, "status": status, "coverage": "partial" if incomplete else "not_asserted"}

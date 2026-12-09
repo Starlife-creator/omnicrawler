@@ -30,6 +30,7 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 ## project
 
 - `name`：任务名。
+- `root`：可显式指定项目根；相对路径以任务 YAML 所在目录为基准。未指定时先查找所在目录和上级的 `pyproject.toml`，再使用 `configs/` 的父目录或任务 YAML 所在目录。若上级目录拒绝探测，校验会提示你明确指定项目根，不会猜测或跳过不可访问的目录。
 - `workspace`：状态库、原始响应、附件、诊断与结果目录。
 
 ## source

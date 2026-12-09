@@ -14,6 +14,7 @@ from typing import Any
 
 from ..core.config import AppConfig
 from ..core.file_lock import file_lock
+from ..core.safe_data import safe_json_loads
 from ..core.utils import excel_integer_needs_text, excel_safe, utcnow
 from ..quality.artifact_integrity import verify_artifacts
 from ..quality.error_center import build_error_center
@@ -265,6 +266,47 @@ def _publish_delivery(final: Path, staged: Path, names: list[Path]) -> None:
                 f"原文件按原有名称保存在 {backups}；新建的文件没有原件。"
             ) from None
         raise
+
+
+def _delivery_page_bounds(
+    config: AppConfig, state: StateStore, run_id: str | None, pages_visited: int,
+) -> tuple[int | None, bool | None, int | None]:
+    """Report collection-time evidence, not today's config or a later workspace queue."""
+    if run_id is None:
+        return None, None, None  # A cumulative export spans runs and has no single budget.
+    try:
+        crawl = (state.checkpoint(run_id, "crawl", "crawl") or {}).get("payload")
+    except (json.JSONDecodeError, RecursionError):
+        crawl = None
+    crawl = crawl if isinstance(crawl, dict) else {}
+    frontier = crawl.get("frontier")
+    effective = crawl.get("effective_max_pages")
+    reached = crawl.get("page_limit_reached")
+    if isinstance(frontier, dict) and type(effective) is int and effective >= 0 and isinstance(reached, bool):
+        pending = frontier.get("pending", 0)
+        if type(pending) is int and pending >= 0:
+            return pending, bool(pending and reached), effective
+        return None, None, effective
+
+    # Old runs may have a queue snapshot and/or the original export receipt.
+    # Missing historical evidence is not a zero; current settings cannot reconstruct it.
+    row = state.rows("SELECT finished_at,summary_json FROM runs WHERE run_id=?", (run_id,))
+    if row and row[0]["finished_at"]:
+        summary = safe_json_loads(row[0]["summary_json"], default={})
+        summary = summary if isinstance(summary, dict) else {}
+        export = summary.get("export")
+        receipt = export.get("delivery") if isinstance(export, dict) else None
+        receipt = receipt if isinstance(receipt, dict) else {}
+        frontier = frontier if isinstance(frontier, dict) else summary.get("frontier")
+        old_pending = frontier.get("pending", 0) if isinstance(frontier, dict) else receipt.get("frontier_pending")
+        old_exhausted = receipt.get("budget_exhausted")
+        return (old_pending if type(old_pending) is int and old_pending >= 0 else None,
+                old_exhausted if isinstance(old_exhausted, bool) else None, None)
+
+    # Live exports invoked outside a completed crawl checkpoint retain their former estimate.
+    pending = int(state.stats(run_id)["frontier"].get("pending", 0))
+    configured = int(config.section("crawl").get("max_pages", 100) or 0)
+    return pending, bool(pending and configured > 0 and pages_visited >= configured), None
 
 
 def export_all(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
@@ -815,19 +857,17 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     # pagination_gap_suspected=false、warnings=[]，用户无法从任何字段看出结果不完整。
     # 「还有多少待抓」这个数据其实早已存在（state.pending_count()，也被导成指标），
     # 只是没进交付摘要 —— 这里把它与配置预算一起写出来。
-    frontier = state.stats(run_id)["frontier"] if run_id else {}
-    frontier_pending = int(frontier.get("pending", 0) or 0)
-    configured_budget = int(config.section("crawl").get("max_pages", 100) or 0)
+    frontier_pending, budget_exhausted, effective = _delivery_page_bounds(config, state, run_id, pages_visited)
     delivery["frontier_pending"] = frontier_pending
     delivery["cumulative_records"] = int(state.stats()["records"])
-    delivery["budget_exhausted"] = bool(
-        frontier_pending > 0 and configured_budget > 0 and pages_visited >= configured_budget
-    )
-    if delivery["budget_exhausted"]:
+    delivery["budget_exhausted"] = budget_exhausted
+    delivery["effective_max_pages"] = effective
+    if budget_exhausted:
+        budget_label = f"（本次生效的页数预算为 {effective}）" if effective is not None else ""
+        pending_label = f"仍有 {frontier_pending} 个 URL 待抓" if frontier_pending is not None else "待抓数未记录"
         optional_warnings.append(
-            f"采集被页数预算截断：已访问 {pages_visited} 页（crawl.max_pages={configured_budget}），"
-            f"仍有 {frontier_pending} 个 URL 待抓 —— 本次结果不完整。"
-            f"确认需要全量时请调大 crawl.max_pages 后重新运行。"
+            f"采集被页数预算截断{budget_label}：已访问 {pages_visited} 页，{pending_label}。本次结果不完整。"
+            "如需继续，请核对本次 max_pages 参数或 crawl.max_pages 配置。"
         )
 
     preserved = [] if records else _preserve_previous_delivery(final, output, files, run_id)

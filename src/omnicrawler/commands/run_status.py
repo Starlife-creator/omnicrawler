@@ -8,6 +8,7 @@ from typing import Any
 
 from ..core.config import load_config
 from ..state import StateStore
+from ..state.state_store_discovery import run_end_coverage
 
 
 def execute(config: str, *, output_format: str = "json") -> dict[str, Any]:
@@ -32,7 +33,10 @@ def execute(config: str, *, output_format: str = "json") -> dict[str, Any]:
             #   平白多一次查库不值得。
             run_id = str((latest or {}).get("run_id") or "").strip()
             if run_id:
-                delivery = _delivery_status(state, run_id, (latest or {}).get("summary_json"))
+                summary = _saved_summary((latest or {}).get("summary_json"))
+                if (latest or {}).get("finished_at"):
+                    result["crawl"]["coverage_at_run_end"] = run_end_coverage(summary, run_id)
+                delivery = _delivery_status(state, run_id, summary)
                 if delivery:
                     result["crawl"]["delivery"] = delivery
             totals = result["crawl"].get("totals") or {}
@@ -139,6 +143,16 @@ def _print_text(result: dict[str, Any]) -> None:
     if latest.get("project_name"):
         print(f"  项目名称:  {latest['project_name']}")
 
+    if coverage := crawl.get("coverage_at_run_end"):
+        traversal = {"partial": "已观察路径仅部分完成", "observed_paths_exhausted": "已走完已观察到的路径"}
+        print(f"  运行结束时: {traversal.get(coverage['observed_traversal'], '已观察路径证据不足')}；全站覆盖未知。")
+        counts = [f"{label} {coverage[key]}" for key, label in (
+            ("known_discovery_gaps", "已知遗漏链接"), ("workspace_unfinished_requests", "当时工作区未完成请求"),
+            ("historical_gap_paths", "历史未解决路径"), ("failed_discovery_steps", "失败的发现步骤"),
+            ("unrecorded_discovery_steps", "无清单的发现步骤"),
+        ) if key in coverage and (coverage[key] or key in ("known_discovery_gaps", "workspace_unfinished_requests"))]
+        if counts:
+            print("              " + "，".join(counts))
     delivery = crawl.get("delivery")
     if delivery:
         _print_delivery(delivery)
@@ -179,15 +193,19 @@ def _print_text(result: dict[str, Any]) -> None:
         print(f"   配置:    {config_path}")
 
 
-def _delivery_status(state: StateStore, run_id: str, summary_json: object) -> dict[str, Any] | None:
-    """Keep the immutable run-end outcome separate from the mutable delivery ledger."""
+def _saved_summary(summary_json: object) -> dict[str, Any]:
     if not isinstance(summary_json, str):
-        return None
+        return {}
     try:
         summary = json.loads(summary_json)
     except (ValueError, RecursionError):
-        return None  # Legacy/damaged detail must not hide the rest of status.
-    export = summary.get("export") if isinstance(summary, dict) else None
+        return {}  # Legacy/damaged detail must not hide the rest of status.
+    return summary if isinstance(summary, dict) else {}
+
+
+def _delivery_status(state: StateStore, run_id: str, summary: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep the immutable run-end outcome separate from the mutable delivery ledger."""
+    export = summary.get("export")
     outcome = export.get("delivery_outcome") if isinstance(export, dict) else None
     if not isinstance(outcome, dict) or not isinstance(outcome.get("exporters"), dict):
         return None

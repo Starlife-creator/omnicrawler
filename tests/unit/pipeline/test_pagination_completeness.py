@@ -220,3 +220,27 @@ def test_dense_budget_truncation_still_caught(tmp_path: Path) -> None:
     assert delivery["pagination_gap_suspected"] is False, "按原判据不触发（记录/页很密）"
     assert delivery["budget_exhausted"] is True, "但结果确实不完整，必须报出来"
 
+
+
+def test_historical_export_uses_saved_counts_or_unknown_not_todays_queue(tmp_path: Path) -> None:
+    old = {"frontier": {"pending": 4}, "export": {"delivery": {"budget_exhausted": True}}}
+    bad_count = {"frontier": {"pending": True}, "effective_max_pages": 1, "page_limit_reached": True}
+    cases = ((old, None, (4, True, None)), ({}, None, (None, None, None)),
+             ({}, ["old shape"], (None, None, None)), ({}, bad_count, (None, None, 1)))
+    for index, (saved, checkpoint, expected) in enumerate(cases):
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        path, run_id = _seed_budgeted(directory, budget=1, pages=1, records=1, pending=3)
+        config = load_config(path)
+        with StateStore(config.workspace / "state.sqlite3") as state:
+            if checkpoint is not None:
+                state.save_checkpoint(run_id, "crawl", "crawl", {})
+                with state.conn:
+                    state.conn.execute("UPDATE stage_checkpoints SET payload_json=? WHERE run_id=? AND stage='crawl'",
+                                       (json.dumps(checkpoint), run_id))
+            state.finish_run(run_id, "succeeded", saved)
+            assert state.pending_count() == 3
+            delivery = export_all(config, state, run_id)["delivery"]
+            assert (delivery["frontier_pending"], delivery["budget_exhausted"], delivery["effective_max_pages"]) == expected
+            cumulative = export_all(config, state)["delivery"]
+            assert cumulative["frontier_pending"] is None and cumulative["budget_exhausted"] is None

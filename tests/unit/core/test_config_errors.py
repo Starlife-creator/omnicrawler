@@ -228,3 +228,62 @@ def test_s212_benchmark_help_shows_single_percent_sign() -> None:
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+@pytest.mark.parametrize("fault", ["permission", "windows-acl"])
+def test_inaccessible_ancestor_reports_explicit_project_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fault: str,
+) -> None:
+    from omnicrawler.cli._main import main
+
+    project = tmp_path / "project"
+    project.mkdir()
+    path = project / "task.yaml"
+    body = "source: {kind: crawl, seeds: [https://example.invalid/]}\n"
+    path.write_text(body, encoding="utf-8")
+    marker = tmp_path / "pyproject.toml"
+    original = Path.is_file
+    visited = []
+    failure = PermissionError("synthetic access denial") if fault == "permission" else OSError("synthetic ACL")
+    if fault == "windows-acl":
+        failure.winerror = 1337
+
+    def stat_marker(candidate: Path) -> bool:
+        visited.append(candidate)
+        if candidate == marker:
+            raise failure
+        if candidate == tmp_path.parent / "pyproject.toml":
+            pytest.fail("discovery must not silently choose a root beyond an inaccessible marker")
+        return original(candidate)
+
+    monkeypatch.setattr(Path, "is_file", stat_marker)
+    with pytest.raises(ConfigParseError, match=r"project\.root") as exc:
+        load_config(path)
+    assert exc.value.__cause__ is failure
+    assert marker in visited
+
+    with pytest.raises(SystemExit) as status:
+        main(["validate", "-c", str(path), "--json"])
+    assert status.value.code != 0
+    assert "project.root" in capsys.readouterr().out
+
+    visited.clear()
+    path.write_text("project: {root: '.', workspace: work}\n" + body, encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.root == project and cfg.workspace == project / "work"
+    assert marker not in visited
+
+
+def test_unexpected_root_probe_error_is_not_reported_as_access_denial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnicrawler.core.config_loader import resolve_project_root
+
+    fault = OSError(5, "unexpected I/O error")
+
+    def stat_marker(candidate: Path) -> bool:
+        raise fault
+
+    monkeypatch.setattr(Path, "is_file", stat_marker)
+    with pytest.raises(OSError) as exc:
+        resolve_project_root(tmp_path / "task.yaml", {})
+    assert exc.value is fault

@@ -492,7 +492,9 @@ class _PipelineRun(_PipelineBase):
 
             adaptive = {"enabled": admission.enabled, "maximum": admission.maximum, "final": admission.current, "adjustments": admission.audit}
             self.state.save_checkpoint(run_id, "adaptive", "admission", adaptive)
-            crawl_status = {"processed": processed, "adaptive": adaptive, **self.state.stats(run_id)}
+            crawl_status = {"processed": processed, "adaptive": adaptive, "effective_max_pages": limit,
+                            "page_limit_reached": processed >= limit and status in {"succeeded", "partial_success"},
+                            **self.state.stats(run_id)}
             self.state.save_checkpoint(run_id, "crawl", "crawl", crawl_status)
             self.metrics.record_stage("crawl", time.monotonic() - started_monotonic)
             if callback:

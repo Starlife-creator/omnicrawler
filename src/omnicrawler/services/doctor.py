@@ -182,8 +182,73 @@ def ai_health(
     }
 
 
+def _plugin_worker_preflight(config: AppConfig) -> dict[str, Any]:
+    """Evaluate the OS prerequisite for explicit plugin references, without loading plugins."""
+    from ..core.config_defaults import SOURCE_KINDS
+    from ..core.export_policy import optional_exporters
+    from ..plugins import plugin_os_sandbox, plugin_router
+
+    plugins, outputs = config.section("plugins"), config.section("outputs")
+    primary = str(outputs.get("exporter", "default")).strip().casefold() or "default"
+    extras = outputs.get("plugin_exporters", [])
+    exporters = {primary}
+    if isinstance(extras, list):
+        exporters.update(item.strip().casefold() for item in extras if isinstance(item, str) and item.strip())
+    exporters.discard("default")  # The host's built-in exporter never needs a plugin worker.
+    source = {config.source_kind} if config.source_kind and config.source_kind not in SOURCE_KINDS else set()
+    enabled = plugins.get("enabled_market_plugins")
+    market: set[str] = set()
+    if isinstance(enabled, list):
+        market = {item.strip() for item in enabled if isinstance(item, str) and item.strip()}
+    references = sorted(exporters | source | market)
+    result: dict[str, Any] = {
+        "scope": "explicit_source_exporters_and_market_selection", "references": references,
+        "status": "no_explicit_request", "worker_executed": False,
+    }
+    if not references:
+        # Legacy auto-discovery may still find a hook; no explicit reference is not proof of no plugins.
+        return result
+    try:
+        optional = optional_exporters(outputs)
+        backend, escape = plugin_router.resolve_runtime_backend(plugins)
+    except ValueError as exc:
+        return {**result, "status": "invalid_configuration", "error": str(exc)}
+    if plugins.get("fail_open", False):
+        optional.update(exporters - {primary})
+    required = sorted(source | (exporters - optional))
+    probe = plugin_os_sandbox.probe_os_sandbox()
+    mode, _ = plugin_os_sandbox.resolve_sandbox_mode(
+        probe=probe, sandbox_escape=escape,
+        allow_restricted_token_fallback=bool(plugins.get("allow_degraded_sandbox", False)),
+    )
+    result.update(required_references=required, runtime_backend=backend, detected_backend=probe.backend,
+                  backend_probe_positive=probe.available, configured_os_mode=mode)
+    if mode == "os":
+        result["status"] = "os_preflight_passed"  # Not a signature, dependency or functional test.
+    elif mode == "refuse":
+        blocking = bool(required) and backend == plugin_router.RUNTIME_BACKEND_FORCE_SUBPROCESS
+        result["status"] = "blocked" if blocking else "conditional"
+        detail = ("检测到 Windows AppContainer API，但本版本未接入该隔离后端。"
+                  if probe.backend == "appcontainer" else "当前环境未满足子进程所需的 OS 隔离条件。")
+        impact = (f"配置强制使用子进程，必选插件入口无法执行（{', '.join(required)}）。" if blocking
+                  else "仅当所选插件实际走子进程时才会受影响；不能据此判断整个任务失败。")
+        result["error" if blocking else "warning"] = (
+            f"E_UNSUPPORTED_ENV：{detail}{impact}可用 plugins audit --report 核对环境，"
+            "或在具备所需隔离能力的环境中复验；本项未加载或运行插件。"
+        )
+    else:
+        result["status"] = "not_strict_os_mode"
+        result["warning"] = "当前子进程配置不使用严格 OS 隔离；这不是严格模式或插件实跑通过的证据。"
+    return result
+
+
 def run_doctor(config: AppConfig, *, probe_ai: bool = True) -> dict[str, Any]:
     errors, warnings = validate_config(config)
+    plugin_worker = _plugin_worker_preflight(config)
+    if "error" in plugin_worker and plugin_worker["error"] not in errors:
+        errors.append(plugin_worker["error"])
+    if "warning" in plugin_worker:
+        warnings.append(plugin_worker["warning"])
     ai = ai_health(project_root=config.root, probe=probe_ai, config=config)
     errors.extend(ai["issues"])
     warnings.extend(ai["warnings"])
@@ -408,6 +473,7 @@ def run_doctor(config: AppConfig, *, probe_ai: bool = True) -> dict[str, Any]:
         "workspace_writable": storage.write_error is None,
         "disk_free_gb": round(storage.free_bytes / 1024 ** 3, 2) if storage.free_bytes is not None else None,
         "dependencies": dependencies,
+        "plugin_worker": plugin_worker,
         "capabilities": capabilities,
         "native_runtime": capabilities["native"],
         "ai": ai,

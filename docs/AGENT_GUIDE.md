@@ -75,6 +75,10 @@ omnicrawler plugins audit --report --format json
 队列的“已处理”包括已完成、失败和已拦截的请求，不等于全部采集成功。脚本使用默认 JSON
 或显式 `--json`（优先于 `--format text`），从 `crawl.totals.frontier` 读取各状态计数。
 
+最近一次运行结束后，若要判断实际交付的范围，另读 `crawl.coverage_at_run_end`。它使用结束时的快照，不随之后的队列操作更新；已知遍历缺口会标为部分覆盖，历史缺证据则标为未知。即使已走完所观测路径，也不能据此断言抓全站点。
+
+`omnicrawler --json doctor -c task.yaml` 的 `plugin_worker` 只预检明确引用插件的隔离前提，不执行插件。受当前系统限制的必选强制子进程会给出阻断原因；执行模式尚不能确定的插件只提示可能受影响。预检通过不等于验签、依赖检查或插件实跑通过。
+
 ## 格式转换（convertx）
 
 `convert` 的 stdout 仍是纯 JSON；新增 `status`（`completed` / `completed_with_warnings` /

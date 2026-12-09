@@ -55,3 +55,16 @@ def test_empty_queue_has_no_fabricated_percentage(capsys) -> None:
     run_status._print_text({"crawl": {"totals": {"frontier": {}}}})
     out = capsys.readouterr().out
     assert "已完成:    0" in out and "%" not in out
+
+
+def test_status_without_a_matching_snapshot_does_not_guess_from_workspace(tmp_path: Path) -> None:
+    from omnicrawler.state import StateStore
+
+    path = _write_config(tmp_path)
+    blind = {"observed_traversal": "unknown", "site_coverage": "unknown"}
+    with StateStore(tmp_path / "work" / "state.sqlite3") as state:
+        for summary in ({}, {"coverage": {"run_id": "elsewhere", "observed_traversal": "observed_paths_exhausted"}}):
+            run_id = state.start_run("old", str(path))
+            assert "coverage_at_run_end" not in run_status.execute(str(path))["crawl"]
+            state.finish_run(run_id, "succeeded", summary)
+            assert run_status.execute(str(path))["crawl"]["coverage_at_run_end"] == blind

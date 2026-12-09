@@ -78,9 +78,21 @@ def resolve_project_root(config_path: Path, merged: dict[str, Any]) -> Path:
         if not root.is_absolute():
             root = (config_path.parent / root).resolve()
         return root
-    for candidate in [config_path.parent, *config_path.parents]:
-        if (candidate / "pyproject.toml").is_file():
-            return candidate
+    for candidate in config_path.parents:
+        try:
+            if (candidate / "pyproject.toml").is_file():
+                return candidate
+        except OSError as exc:
+            # Windows can expose an unreadable security descriptor as 1337,
+            # rather than a PermissionError. Keep unrelated I/O errors intact.
+            if not isinstance(exc, PermissionError) and getattr(exc, "winerror", None) != 1337:
+                raise
+            # Skipping an unknown marker could choose the wrong ancestor and
+            # change the meaning of relative input/output paths.
+            raise ConfigParseError(
+                f"无法检查项目根目录标记：{candidate}。请在任务配置中显式填写 project.root，"
+                "指向有访问权限的正确项目目录；相对路径以配置文件所在目录为基准。"
+            ) from exc
     for candidate in config_path.parents:
         if candidate.name == "configs":
             return candidate.parent

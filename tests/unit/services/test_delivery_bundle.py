@@ -81,3 +81,13 @@ def test_non_delivery_zip_is_rejected_before_opening_full_directory(tmp_path: Pa
     monkeypatch.setattr(delivery_bundle, "ZipFile", forbid_open)
     with pytest.raises(ValueError, match="双文件归档"):
         verify_bundle(archive)
+
+
+@pytest.mark.parametrize("queue_state", ["in_progress", "blocked"])
+def test_handoff_keeps_known_unfinished_legacy_frontier_partial(tmp_path: Path, queue_state: str):
+    db = tmp_path / "legacy.db"
+    with StateStore(db) as state:
+        run_id = state.start_run("legacy", "task.yaml")
+        state.finish_run(run_id, "succeeded", {"frontier": {"done": 4, queue_state: 1}})
+    manifest = create_bundle(db, tmp_path / "records.zip", run_id, ["id"])
+    assert manifest["run"] == {"id": run_id, "status": "succeeded", "coverage": "partial"}
