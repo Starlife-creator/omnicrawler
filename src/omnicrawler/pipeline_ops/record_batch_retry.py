@@ -54,7 +54,9 @@ def _verified_rows(
     source = "urn:omnicrawler:input:" + fp
     kind = f"plugin.{producer.plugin_id}.{dataset}"
     ids = receipt.get("record_ids")
-    _require(isinstance(ids, list) and 0 < len(ids) <= 500 and all(isinstance(i, str) for i in ids)
+    if not isinstance(ids, list):
+        raise ValueError(_FALLBACK.format("已接收记录清单或生产者不匹配"))
+    _require(0 < len(ids) <= 500 and all(isinstance(i, str) for i in ids)
              and len(set(ids)) == len(ids) and receipt.get("identity_field") == IDENTITY_FIELD
              and receipt.get("producer_sha256") == producer.entry_sha256, "已接收记录清单或生产者不匹配")
     rows = {r["record_id"]: r for r in state.rows(
@@ -170,6 +172,7 @@ def _preflight(host: Any, parent: str):
                             "WHERE r.run_id=? LIMIT 1", (parent,)), "旧运行存在人工编辑")
     _require({r["fp"] for r in state.rows("SELECT DISTINCT request_fingerprint AS fp FROM records WHERE run_id=?",
                                           (parent,))} == set(good), "存在没有对应验收凭据的记录")
+    verified: dict[str, tuple[str, dict[str, Any], str]] = {}
     for fp, (key, receipt) in good.items():
         digest = _input_hash(config, requests[fp])
         responses = state.rows("SELECT url,final_url,content_sha256,status_code FROM responses "
@@ -184,8 +187,8 @@ def _preflight(host: Any, parent: str):
                      and responses[0]["status_code"] == 200, "此前成功的文件已变化或缺少真实响应")
         _require(key == _source_key(producer, dataset, fp, digest), "生产者/数据集/来源已变化")
         _verified_rows(host, parent, fp, receipt, digest, producer, dataset)
-        good[fp] = (key, receipt, digest)
-    return requests, good, failed, producer, dataset, setup
+        verified[fp] = (key, receipt, digest)
+    return requests, verified, failed, producer, dataset, setup
 
 
 def run_failed_inputs(
