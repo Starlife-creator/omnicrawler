@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-09T17:10:39+00:00",
-  "sequence": 1791080436,
+  "generated_at": "2026-12-09T17:52:08+00:00",
+  "sequence": 1791080437,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -1754,7 +1754,7 @@
     {
       "id": "xml-to-records",
       "name": "xml-to-records",
-      "version": "1.0.2",
+      "version": "1.0.4",
       "publisher": "starlife",
       "category": "parsing",
       "plugin_types": [
@@ -1762,35 +1762,38 @@
         "parser"
       ],
       "summary": "XML 摊平成记录（命名空间剥离、属性 @前缀、重复子节点自动成数组）",
-      "description_file": "plugins/xml-to-records/versions/1.0.2/listing.md",
-      "plugin_file": "plugins/xml-to-records/versions/1.0.2/plugin.py",
-      "signature_file": "plugins/xml-to-records/versions/1.0.2/plugin.py.sig",
+      "description_file": "plugins/xml-to-records/versions/1.0.4/listing.md",
+      "plugin_file": "plugins/xml-to-records/versions/1.0.4/plugin.py",
+      "signature_file": "plugins/xml-to-records/versions/1.0.4/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
-      "compatible_core": ">=0.7.0",
+      "compatible_core": ">=1.3.1",
       "license": "MIT",
       "tags": [
         "processor",
         "parser",
         "xml"
       ],
-      "updated_at": "2026-12-08",
-      "creator_signature_file": "plugins/xml-to-records/versions/1.0.2/creator.sig",
-      "creator_identity_file": "plugins/xml-to-records/versions/1.0.2/creator.identity",
+      "updated_at": "2026-12-09",
+      "creator_signature_file": "plugins/xml-to-records/versions/1.0.4/creator.sig",
+      "creator_identity_file": "plugins/xml-to-records/versions/1.0.4/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
-      "required_capabilities": {},
+      "required_capabilities": {
+        "processor.record_batch": 1,
+        "processor.record_batch.xml": 1
+      },
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/xml-to-records/versions/1.0.2/package.manifest.json",
-      "creator_package_signature_file": "plugins/xml-to-records/versions/1.0.2/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/xml-to-records/versions/1.0.2/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "83b12d620ca35c8e374f331f1c0220ad5f4c7de6c0ff9dd09fa0de62c7cb7bbc",
+      "package_manifest_file": "plugins/xml-to-records/versions/1.0.4/package.manifest.json",
+      "creator_package_signature_file": "plugins/xml-to-records/versions/1.0.4/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/xml-to-records/versions/1.0.4/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "160c9abff279a0ff9d23025e3aa88f278f1b06c80852641f3caeb7e5bf0ad5ba",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.2": {
-          "sha256": "6017260f254f34cfc3fe10d80b8cb44cf64ad8c0b8e60b00c31fdd4f02e058d9"
+        "1.0.4": {
+          "sha256": "91043289364cec64a9f8c9d6c7158b74f782a4b644aa7162de8b47bc53414566"
         }
       }
     }
