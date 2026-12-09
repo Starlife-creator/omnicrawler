@@ -18,7 +18,9 @@ def process(response, operation="extractor.process"):
 def test_adapter_distinguishes_legacy_empty_from_side_effects_or_page_requests():
     assert process({"records": []}).extraction_diagnostic == {"reason": "unspecified_empty"}
     assert process({"requests": []}, "parser.process").extraction_diagnostic == {"reason": "unspecified_empty"}
-    assert process({"records": []}, "processor.process").extraction_diagnostic is None
+    assert process({"records": []}, "processor.process").extraction_diagnostic == {"reason": "unspecified_empty"}
+    assert process({"requests": [{"url": "https://fixture.invalid/2"}]}, "processor.process").extraction_diagnostic is None
+    assert process({"artifact_path": "report.json"}, "processor.process").extraction_diagnostic is None
     assert process({"requests": [{"url": "https://fixture.invalid/2"}]}).extraction_diagnostic is None
     assert process({"artifact_path": "report.json"}).extraction_diagnostic is None
     assert not process({"records": [], "confirmed_empty": True}).confirmed_empty

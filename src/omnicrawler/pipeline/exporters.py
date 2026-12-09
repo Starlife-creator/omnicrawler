@@ -311,10 +311,15 @@ def _delivery_page_bounds(
 
 def export_all(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
     """Record actual delivery boundaries when exporting a specific run."""
+    return _observed_export(config, state, run_id)
+
+
+def _observed_export(config: AppConfig, state: StateStore, run_id: str | None,
+                     *, destination: Path | None = None) -> dict[str, Any]:
     if run_id is None:
         return _export_delivery(config, state, run_id)
     with state.observed_step(run_id, "export", "delivery") as outcome:
-        summary = _export_delivery(config, state, run_id)
+        summary = _export_delivery(config, state, run_id, destination=destination)
         paths = {Path(name) for name in summary["files"].values() if Path(name).is_file()}
         outcome.update(records=summary["records"], files=len(paths),
                        output_bytes=sum(path.stat().st_size for path in paths))
@@ -350,8 +355,15 @@ def _write_rows(handle: Any, headers: list[str], rows: list[dict[str, Any]]) -> 
     return truncated
 
 
-def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
+def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = None,
+                     *, destination: Path | None = None) -> dict[str, Any]:
     final = validate_default_export_directory(config.workspace)
+    if destination is not None:
+        parent = final / "delivery-attempts"
+        target = require_workspace_path(destination, root=parent, what="required delivery generation")
+        if target != destination or target.parent != parent or not target.name.startswith("required-") or not target.is_dir():
+            raise ValueError("独立交付目录的位置已变更")
+        final = target
     final.mkdir(parents=True, exist_ok=True)
     lock = require_workspace_path(config.workspace / ".export-delivery.lock", root=config.workspace,
                                   what="delivery lock")

@@ -113,3 +113,14 @@ outputs:
 ## 本地源码性能复测
 
 用 `python tools/benchmarks/benchmark_local_startup.py --baseline <旧源码目录> --candidate <新源码目录> --output local-startup.json` 在相同的 Python 环境和同一文件系统上，对合成输入比较冷进程和常驻执行。脚本通过夹具核对产物；其原始计时与统计解释见 [启动性能复验](benchmarks/startup-dec08/README.md)。
+
+
+## 必需的附加导出器失败时，从哪里取结果？
+
+默认主导出搭配严格隔离、只读本次记录并通过宿主写产物的附加导出器（例如 Feed）时，如果固定目录里的上一份完整交付通过数据库回执与哈希复验，宿主先把本次主交付写入 `output/delivery-attempts/required-…/`，在所有必需的附加导出器成功后才更新固定路径。附加交付失败时：
+
+- `output/records.csv`、`output/records.jsonl`、`output/summary.json` 仍是上一份完整的主交付。
+- 本次的新记录没有消失：按本次运行的 `export.files` 打开独立目录里的文件。最新 `output/pipeline_summary.json` 是运行状态，不是固定主交付的产品清单。独立文件也是数据库回执的校验对象，请勿手动删除。
+- 第一次运行没有可核对的旧交付时，固定路径仍会保留本次的主结果供排查。只有可选附加项失败时，按既有规则保留新主结果并报告部分成功。只重试一个附加导出器不会替换主结果。
+
+这不是所有扩展的文件系统事务：需要读取固定输出文件的进程内导出器、其他权限的扩展、降级执行环境继续沿用原有顺序。已写出的其他插件产物与外部副作用不会回滚；有多个必需项时仍应逐项查看回执。

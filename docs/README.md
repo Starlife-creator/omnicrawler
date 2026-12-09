@@ -82,6 +82,8 @@
 
 - [第二期对标与默认数据保真](BENCHMARK_PHASE2_FOLLOWUP.md)：已修、配置入口、兼容和后续验收。
 - [两轮审计逐项对账](AUDIT_CLOSURE.md)：逐条记录证据、复验状态和仍未核实的范围。
+- [组件消费者逐项对账](MARKET_COMPONENT_CONSUMERS.md)：当前目录声明、实际消费与待证边界。
+- [离线对标重跑](BENCHMARK_REPLAY.md)：使用 `python -m tools.benchmarks.benchmark_audit_replay --help`（入口文件 `tools/benchmarks/benchmark_audit_replay.py`） 查看固定样本复跑参数。
 - [成熟项目研究、融合映射与许可边界](RESEARCH_AND_FUSION.md)
 - [优化实施方案（2026-09）· 已归档](archive/OPTIMIZATION_PLAN_2026-09.md)：W0–W9 实施记录与性能样本保留于此；现行优化方案与审查记录为维护者工作区文档，不在本仓库内。
 

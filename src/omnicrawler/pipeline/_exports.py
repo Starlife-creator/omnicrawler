@@ -16,6 +16,7 @@ from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy, delive
 from ..runtime.resource_profiles import profile_for
 from ._mixin_base import _PipelineBase
 from .export_receipts import capture_export_receipts, export_receipts_match
+from .primary_delivery_custody import guard_configured_primary
 
 
 def _as_int(value: object) -> int:
@@ -107,6 +108,8 @@ class _PipelineExports(_PipelineBase):
             if details:
                 message += "；校验报告计数：" + "；".join(details)
             raise ValueError(message + "。请核对记录和 fail_on 规则。")
+        guard = guard_configured_primary(self.config, self.state, self.registry, run_id, names, optional,
+                                         retry=retry_exporter is not None, force=force, privacy=privacy)
         results: dict[str, Any] = {}
         for name in selected:
             options = options_by_name.get(name, {})
@@ -153,7 +156,10 @@ class _PipelineExports(_PipelineBase):
                     if exporter is not export_all and not isinstance(exporter, SubprocessExporterAdapter):
                         raise ValueError("此导出器未接入宿主管理的数据视图")
                 try:
-                    value = run_exporter(self.registry.exporters[name], self.config, self.state, run_id, options)
+                    if guard is not None and name == primary:
+                        value = guard.write_default(self.config, self.state)
+                    else:
+                        value = run_exporter(self.registry.exporters[name], self.config, self.state, run_id, options)
                 except Exception:
                     exporter_raised = True
                     raise
@@ -184,6 +190,16 @@ class _PipelineExports(_PipelineBase):
                     self._failed_delivery = (run_id, saved)
                     raise
                 self.registry.record_error(f"exporter:{name}", "附加交付失败；请检查该导出器的配置与输入格式")
+        if guard is not None:
+            try:
+                guard.promote(self.state, results[primary])
+            except Exception:
+                self._failed_delivery = (run_id, {
+                    "files": results[primary]["files"],
+                    "delivery_outcome": {"status": "failed", "primary": primary, "exporters": attempts,
+                                         "publication": {"status": "failed"}},
+                })
+                raise
         self._emit("after_export", run_id=run_id, results=results)
         primary_result = results.get(primary, {})
         if not isinstance(primary_result, dict):

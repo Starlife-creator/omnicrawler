@@ -24,7 +24,7 @@ def market_fixture(monkeypatch):
     return root, json.loads((root / "validation/plugins/fixtures/p10-delivery.json").read_text(encoding="utf-8"))
 
 
-def _application(tmp_path, market, plugin_id, version, suffix, body, options=None):
+def _application(tmp_path, market, plugin_id, version, suffix, body, options=None, *, batch=False):
     package_source = market / "candidates/plugins" / plugin_id / version / "plugin.py"
     plugin = tmp_path / "plugins_installed" / plugin_id / "plugin.py"
     plugin.parent.mkdir(parents=True)
@@ -36,10 +36,13 @@ def _application(tmp_path, market, plugin_id, version, suffix, body, options=Non
     file = tmp_path / f"data.{suffix}"
     file.write_bytes(body.encode("utf-8"))
     task = tmp_path / "task.json"
+    extract = {"mode": plugin_id, "enrich": False, "processor_options": options or {}}
+    if batch:
+        extract["plugin_batch"] = {"version": 1, "producer": plugin_id, "dataset": "csv-rows"}
     task.write_text(json.dumps({
         "project": {"name": "candidate-data-contract", "workspace": "work"},
         "source": {"kind": "file", "local_files": [file.name]},
-        "extract": {"mode": plugin_id, "enrich": False, "processor_options": options or {}},
+        "extract": extract,
         "egress": {"enabled": False},
         "plugins": {
             "signature_policy": "strict", "paths": ["plugins_installed"],
@@ -96,3 +99,24 @@ def test_candidate_merge_and_xml_keep_semantics_in_main_delivery(tmp_path, marke
     target = next(item for item in _rows(converted) if item.get("@{urn:a}id") == "A")
     assert target["@{urn:b}id"] == "B" and target["#text"] == "x z!"
     assert target["b"]["#text"] == "y tail"
+
+
+
+def test_candidate_csv_batch_offer_and_required_delivery_use_real_worker(tmp_path, market_fixture):
+    market, _ = market_fixture
+    app, path = _application(
+        tmp_path, market, "csv-to-records", "1.0.4", "csv",
+        "sku,title\n001,alpha\n002,beta\n001,alpha\n", {"batch_key": "sku"}, batch=True,
+    )
+    first = app.run()
+    assert (first["status"], first["records"]) == ("succeeded", 2)
+    delivered = Path(first["export"]["files"]["jsonl"])
+    good = delivered.read_bytes()
+    rows = [json.loads(line) for line in good.splitlines()]
+    assert {row["data"]["sku"] for row in rows} == {"001", "002"}
+    assert all(row["record_type"] == "plugin.csv-to-records.csv-rows" for row in rows)
+    assert all(row["evidence"]["plugin_batch"]["producer"] == "csv-to-records" for row in rows)
+    path.write_text("sku,title\n001,alpha\n001,different\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="已保留旧导出"):
+        app.run()
+    assert delivered.read_bytes() == good

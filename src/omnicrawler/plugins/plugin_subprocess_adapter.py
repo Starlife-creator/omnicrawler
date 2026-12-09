@@ -895,7 +895,10 @@ class SubprocessProcessorAdapter:
             if has_output:
                 raise ValueError("extraction_diagnostic is only valid for empty outcomes")
             diagnostic = empty_extraction_diagnostic(response["extraction_diagnostic"])
-        elif not has_output and self._operation in {"extractor.process", "parser.process"}:
+        elif not has_output and self._operation in {"extractor.process", "parser.process", "processor.process"}:
+            # A business filter or absent markup can yield no records even
+            # when the entity still exists. Positive evidence is required to
+            # turn an empty collection into a confirmed absence.
             diagnostic = {"reason": "unspecified_empty"}
         return ProcessResult(
             records=[dict_to_record(item) for item in raw_records],
