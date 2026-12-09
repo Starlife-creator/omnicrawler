@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-08T17:12:03+00:00",
-  "sequence": 1791080433,
+  "generated_at": "2026-12-09T16:05:14+00:00",
+  "sequence": 1791080435,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -276,16 +276,16 @@
     {
       "id": "csv-to-records",
       "name": "CSV 转记录",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "publisher": "starlife",
       "category": "processor",
       "plugin_types": [
         "processor"
       ],
       "summary": "稳健解析 CSV/TSV（BOM/引号内换行/分隔符嗅探），并报告逐行问题",
-      "description_file": "plugins/csv-to-records/versions/1.0.3/listing.md",
-      "plugin_file": "plugins/csv-to-records/versions/1.0.3/plugin.py",
-      "signature_file": "plugins/csv-to-records/versions/1.0.3/plugin.py.sig",
+      "description_file": "plugins/csv-to-records/versions/1.0.4/listing.md",
+      "plugin_file": "plugins/csv-to-records/versions/1.0.4/plugin.py",
+      "signature_file": "plugins/csv-to-records/versions/1.0.4/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=1.2.7",
@@ -297,23 +297,23 @@
         "parsing",
         "ingestion"
       ],
-      "updated_at": "2026-12-08",
-      "creator_signature_file": "plugins/csv-to-records/versions/1.0.3/creator.sig",
-      "creator_identity_file": "plugins/csv-to-records/versions/1.0.3/creator.identity",
+      "updated_at": "2026-12-09",
+      "creator_signature_file": "plugins/csv-to-records/versions/1.0.4/creator.sig",
+      "creator_identity_file": "plugins/csv-to-records/versions/1.0.4/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/csv-to-records/versions/1.0.3/package.manifest.json",
-      "creator_package_signature_file": "plugins/csv-to-records/versions/1.0.3/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/csv-to-records/versions/1.0.3/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "1e6f2fce329567161ce85fe91512fe89f1fc7974dfe1d4752ce4c390837ba399",
+      "package_manifest_file": "plugins/csv-to-records/versions/1.0.4/package.manifest.json",
+      "creator_package_signature_file": "plugins/csv-to-records/versions/1.0.4/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/csv-to-records/versions/1.0.4/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "a7045f71cb07ccb3c9948a94cfecb7fa174e10dadcd7efc98d6e15685188defa",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.3": {
-          "sha256": "65d4f961350a2f63729390d21f072117ea36137a26784a2bec1592dc7a9a3fce"
+        "1.0.4": {
+          "sha256": "d9182db1ae354beeabadcd1b825daada9205323e2c5b8c46bc3f1736124104c8"
         }
       }
     },
@@ -1622,16 +1622,16 @@
     {
       "id": "url-canonicalizer",
       "name": "URL 规范化",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "publisher": "starlife",
       "category": "processor",
       "plugin_types": [
         "transformer"
       ],
       "summary": "URL 确定性归一（去 fragment/排序 query/去默认端口/去跟踪参数）",
-      "description_file": "plugins/url-canonicalizer/versions/1.0.2/listing.md",
-      "plugin_file": "plugins/url-canonicalizer/versions/1.0.2/plugin.py",
-      "signature_file": "plugins/url-canonicalizer/versions/1.0.2/plugin.py.sig",
+      "description_file": "plugins/url-canonicalizer/versions/1.0.3/listing.md",
+      "plugin_file": "plugins/url-canonicalizer/versions/1.0.3/plugin.py",
+      "signature_file": "plugins/url-canonicalizer/versions/1.0.3/plugin.py.sig",
       "signature_algorithm": "ed25519",
       "permissions": [],
       "compatible_core": ">=1.2.7",
@@ -1642,23 +1642,23 @@
         "dedup",
         "canonicalization"
       ],
-      "updated_at": "2026-12-08",
-      "creator_signature_file": "plugins/url-canonicalizer/versions/1.0.2/creator.sig",
-      "creator_identity_file": "plugins/url-canonicalizer/versions/1.0.2/creator.identity",
+      "updated_at": "2026-12-09",
+      "creator_signature_file": "plugins/url-canonicalizer/versions/1.0.3/creator.sig",
+      "creator_identity_file": "plugins/url-canonicalizer/versions/1.0.3/creator.identity",
       "execution_mode": "subprocess",
       "domains": [],
       "input_files": [],
       "required_capabilities": {},
       "state_schema_version": 1,
       "dependencies": [],
-      "package_manifest_file": "plugins/url-canonicalizer/versions/1.0.2/package.manifest.json",
-      "creator_package_signature_file": "plugins/url-canonicalizer/versions/1.0.2/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "plugins/url-canonicalizer/versions/1.0.2/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "c43c82398fa583ffbac13311cdf0f2656522b962810f5fa303c2d0b56d33ed8e",
+      "package_manifest_file": "plugins/url-canonicalizer/versions/1.0.3/package.manifest.json",
+      "creator_package_signature_file": "plugins/url-canonicalizer/versions/1.0.3/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "plugins/url-canonicalizer/versions/1.0.3/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "05541565df57d7a8ee8d7d7b3840c5778615fc2379142314717fdd28f3013e63",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429",
       "versions": {
-        "1.0.2": {
-          "sha256": "f06752cdd532e80f9c7f0213745685bcd36991796c3cb32429c491ba8a530429"
+        "1.0.3": {
+          "sha256": "7e56f854a566420c4407fd03f8e6a606dc456c823ac3a95f8ae4c050d0389af2"
         }
       }
     },
