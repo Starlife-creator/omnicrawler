@@ -2,7 +2,40 @@
 
 ## Unreleased
 
-- 官方应用更新使用系统网络和系统代理，兼容 TUN Fake-IP 及受系统信任的 GitHub 加速器。检查更新和下载均保留 HTTPS、更新清单签名与文件哈希校验。
+## 1.3.2 - 2026-12-10
+
+### 新增
+
+- 显式主记录批次 v1（试点，默认关闭）：任务明确选择的本地非二进制文件，可由严格验签、零权限的处理器成批写入主记录（宿主能力 `processor.record_batch`；XML 处理器另有 `processor.record_batch.xml`）。单批最多 500 行、1 MiB；相同键与相同内容只接收一条。
+- `omnicrawler run -c task.yaml --retry-batch-from RUN_ID`：修好失败的本地输入后，只补跑最近一次记录批次里失败的来源。它不是断点续跑，也不接管共享队列。
+- `outputs.page_markdown: true`：任务以成功或部分成功结束后，自动从本次归档交付网页正文 Markdown（`output/pages-<run-id>.md`）。默认关闭。
+- `outputs.optional_plugin_exporters`：可选附加导出器失败不再中断其余交付，运行如实标为部分成功；可用 `omnicrawler export -c task.yaml --run-id RUN --retry-exporter <名>` 只补导这一项。
+- `priority_detail_paths`（默认 `[]`）：优先采集下，按区分大小写的站内 URL 路径段优先安排已发现且获准入队的详情链接。
+- 提取诊断 `extraction_diagnostic_version: 1`：插件在零记录时可返回原因（`empty_response` / `no_candidate_blocks` / `all_candidates_noise` / `below_density_threshold` / `unspecified_empty`）与候选块计数，记入提取步骤和运行摘要，不写入业务记录。
+- `crawl.coverage_at_run_end`：运行结束时的覆盖快照，不随之后的队列操作更新。
+
+### 修复
+
+- 官方应用更新使用系统网络和系统代理，兼容 TUN Fake-IP 及受系统信任的 GitHub 加速器；不支持的代理传输在连接前拒绝。每次跳转仍限制在官方 HTTPS 地址，并校验更新清单签名与文件哈希。
+- 存在未封存的记录批次时，不再允许 continue / retry-failed 拼出「看起来完整」的批次：恢复中心标明原因，要求按原配置完整重跑；共享队列与旧导出保持原样。
+- 浏览器主文档返回 4xx/5xx 时不再按 `http.retry` 重试，保留这一次导航，状态码记在 `http_status`；已取到的部分交付不会丢弃。
+- 范围限定的「无匹配」不再声明删除了记录。
+- 已投影的 PDF 不会被会清空它的重提取入口处理（新增真实归档守卫用例）。
+- Windows 上交付临时目录的清理不再报收尾错误。
+- 保留来源标识符与显式 JSON null，检测 XLSX 缺失的公式值，CSV 行标题不再丢失，金额保留数值与原样两种表示。
+
+### 变更
+
+- 离线市场快照与钉值跟升到市场提交 `8e4f747`（catalog 序列 1791080437；插件 38 / 模板 40 / 组件 36，其中 2 个插件与 5 个模板要求宿主 >= 1.3.2）。
+- 模板说明区分「从已签市场目录安装」与旧宿主兼容路径。
+
+### English
+
+- Opt-in record batches: a task-selected local file can be written to the main records by a strictly verified, zero-permission processor; failed inputs can be retried on their own with `--retry-batch-from`.
+- Deliver page Markdown automatically after a run with `outputs.page_markdown`, and report optional exporter failures as partial success with `outputs.optional_plugin_exporters`.
+- Official application updates now use system networking and the system proxy (TUN and trusted local accelerators); unsupported proxy transports are rejected before connecting.
+- Unsealed record batches require a full rerun; browser main-document 4xx/5xx responses are kept instead of retried.
+- The bundled marketplace index follows market commit `8e4f747`; two plugins and five templates require host 1.3.2 or newer.
 
 ## 1.3.1 - 2026-12-08
 

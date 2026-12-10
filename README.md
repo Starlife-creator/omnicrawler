@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# OmniCrawler 1.3.1 — 桌面专业数据采集平台
+# OmniCrawler 1.3.2 — 桌面专业数据采集平台
 
 > 可配置 · 可恢复 · 可扩展 · 可审计
 
@@ -21,9 +21,9 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 > 需要在「OmniCrawler 市场」安装后才可用；未安装时对应命令会**明确报错并告知去哪装**，
 > 而不是失效或崩溃。爬虫与 AI 主流程不受影响。
 
-**v1.3.1** 支持在工作台确认多页 PDF 的单据分组，并将核验后的页和单据交付为主记录。
-已经归档的网页可以导出正文 Markdown。任务运行、恢复和导出保留各自的工作区和记录边界，
-管理型脱敏覆盖交付预览、导出和插件记录接口。优先采集新增详情页与下一页轮换，
+**v1.3.2** 新增显式主记录批次：任务选中的本地文件可由已验签、零权限的处理器成批写入主记录，
+失败输入可只补跑失败来源。任务结束后可自动交付网页正文 Markdown，附加导出器失败不再中断
+其余交付。官方应用更新改用系统网络与系统代理，兼容 TUN 与本机加速器。
 离线市场目录同步本轮签名更新。[完整变更](CHANGELOG.md)
 
 ---
@@ -32,7 +32,7 @@ OmniCrawler 是一个面向桌面与单机生产环境的模块化采集平台�
 
 ### Windows 便携版（零依赖）
 
-1. 解压当前构建生成的 `OmniCrawler-1.3.1-Windows-Portable.zip` 到可写目录（建议 `D:\OmniCrawler`）
+1. 解压当前构建生成的 `OmniCrawler-1.3.2-Windows-Portable.zip` 到可写目录（建议 `D:\OmniCrawler`）
 2. 双击 `OmniCrawler.exe`；若没有窗口出现（例如 exe 被杀软首次扫描拦下，或文件缺失），再双击 `OmniCrawler-Launcher.bat` 查看中文报错
 3. 在任务工作台确认自动草稿 → 试跑 3 页 → 正式运行
 
@@ -481,7 +481,7 @@ run_windows.bat                       # 启动 CLI
 # 离线复用本地缓存（不访问网络，browser 走本地缓存）
 .\build_windows.ps1 -Edition Standard -Offline -BuilderPythonPath .venv\Scripts\python.exe
 # 显式产物目录（默认写入 release/，建议写进 artifacts/）
-.\build_windows.ps1 -Edition Standard -ReleaseOutputPath .\artifacts\release\1.3.1
+.\build_windows.ps1 -Edition Standard -ReleaseOutputPath .\artifacts\release\1.3.2
 ```
 
 > ★ 2026-12-04：**Full Edition 构建路径已删除**。它从 v1.2.0 起从未发布过（所有 Release
@@ -508,7 +508,7 @@ pre-commit run --all-files
 完整文档索引见 **[docs/README.md](docs/README.md)**——架构、配置协议 v5、插件契约、打包发布、
 ADR 与质量报告都从那里进入。`docs/archive/` 是历史归档，描述过去状态，不作为当前行为依据。
 
-### 项目结构（v1.3.1）
+### 项目结构（v1.3.2）
 
 ```
 src/omnicrawler/

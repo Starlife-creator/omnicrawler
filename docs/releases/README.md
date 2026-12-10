@@ -8,7 +8,8 @@
 
 | 文件 | 说明 |
 |---|---|
-| `RELEASE_REPORT_1.3.1.md` | 当前版本 1.3.1 的发布报告 |
+| `RELEASE_REPORT_1.3.2.md` | 当前版本 1.3.2 的发布报告 |
+| `RELEASE_REPORT_1.3.1.md` | 1.3.1 发布与验收记录 |
 | `RELEASE_REPORT_1.3.0.md` | 1.3.0 发布与验收记录 |
 | `RELEASE_REPORT_TEMPLATE.md` | 报告模板，新建版本时以此为底稿 |
 
