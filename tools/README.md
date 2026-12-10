@@ -1,6 +1,6 @@
 # `tools/` 工程与验证工具导航
 
-> 适用版本：**1.0.2** · 清单真源：[`gate_registry.py`](gate_registry.py) · 统一执行入口：[`self_verify.py`](self_verify.py)
+> 适用版本：**1.3.1** · 清单真源：[`gate_registry.py`](gate_registry.py) · 统一执行入口：[`self_verify.py`](self_verify.py)
 
 本目录按职责划分为语义子包，顶层仅保留统一自证入口、门禁注册表、子进程编码工具及基线配置文件。
 
