@@ -151,13 +151,23 @@ def test_signed_template_preview_install_and_project_selection_are_separate(tmp_
         assert [row["title"] for row in json.loads(sample["preview"])] == ["A", "B"]
 
         # An existing sample/visible listing is not a promise of host compatibility.
+        # Whether the signed catalog still carries an entry this host is too old for
+        # depends on the running version, so the refusal is proven with the real signed
+        # entry under a constraint derived from that version, never pinned to one.
+        # The CLI refuses the same way in tests/unit/plugin/test_market_compatibility_runtime.py
+        # (test_verified_catalog_refuses_before_payload_access).
+        future = f">={int(__version__.split('.')[0]) + 1}.0.0"
+        view._on_catalog_loaded({
+            **catalog,
+            "templates": [
+                {**entry, "compatible_core": future} if entry["id"] == WORLD_BANK else entry
+                for entry in catalog["templates"]
+            ],
+        })
         select(WORLD_BANK)
-        assert entries[WORLD_BANK]["compatible_core"] == ">=1.3.2"
         assert not view._install_btn.isEnabled() and not view._trial_btn.isEnabled()
         detail = view._install_btn.toolTip()
-        assert __version__ in detail and "1.3.2" in detail
-        message = _cli("install", WORLD_BANK, "-c", str(task), "--expect-version", "1.1.1", accepted=False)
-        assert "1.3.2" in message and __version__ in message and not (base / WORLD_BANK).exists()
+        assert __version__ in detail and future in detail
     finally:
         view.close()
         app.processEvents()

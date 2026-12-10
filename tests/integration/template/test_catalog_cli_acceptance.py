@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import socket
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -55,6 +57,27 @@ SAMPLES = {
 }
 
 
+#: A credential reference used as an exact config value (``secret://<name>``), not prose.
+_SECRET_REF = re.compile(r"secret://([A-Za-z0-9_.-]+)")
+
+
+def _secret_refs(document):
+    """Credential names a template binds as exact ``secret://<name>`` config values."""
+    if isinstance(document, str):
+        match = _SECRET_REF.fullmatch(document.strip())
+        return [match.group(1)] if match else []
+    if isinstance(document, dict):
+        return [name for value in document.values() for name in _secret_refs(value)]
+    if isinstance(document, list):
+        return [name for value in document for name in _secret_refs(value)]
+    return []
+
+
+def _secret_env(name):
+    """Environment variable the host reads for a credential name (independent of its own helper)."""
+    return "OMNICRAWL_SECRET_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()
+
+
 def _catalog_ids():
     path = MARKET / "catalog.json"
     if not path.is_file():
@@ -92,9 +115,9 @@ def offline(tmp_path, monkeypatch):
     return tmp_path
 
 
-def cli(*args: str, success: bool = True) -> dict | str:
+def cli(*args: str, success: bool = True) -> Any:
     out, err = io.StringIO(), io.StringIO()
-    code = 0
+    code: str | int | None = 0
     with redirect_stdout(out), redirect_stderr(err):
         try:
             main(["templates", *args])
@@ -168,16 +191,24 @@ def test_signed_template_cli_delivery(ident, trusted_entries, offline, monkeypat
         sample = "https://example.invalid/sample" if name.endswith("_url") else SAMPLES[name]
         setters.extend(["--set", f"{name}={sample}"])
     target = root / "rendered.yaml"
-    is_openaq = ident == "environment/market/openaq-air"
-    if is_openaq:
+    # A template that names a credential must refuse to render without one, and must
+    # keep the `secret://` reference (never the value) once a fixture credential is
+    # configured. Names come from the installed bytes, so a newly eligible signed
+    # template needs no new special case here.
+    secrets = sorted(set(_secret_refs(yaml.safe_load(installed.read_bytes()))))
+    for name in secrets:
+        env_name = _secret_env(name)
+        monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.delenv(env_name.replace("OMNICRAWL_", "OMNICRAW_", 1), raising=False)
         failure = cli("render", ident, *setters, "-o", str(target), success=False)
-        assert "openaq_api_key" in failure.lower() and not target.exists()
-        monkeypatch.setenv("OMNICRAWL_SECRET_OPENAQ_API_KEY", "fixture-only-no-network")
+        assert name in failure and env_name in failure and not target.exists()
+        monkeypatch.setenv(env_name, "fixture-only-no-network")
     result = cli("render", ident, *setters, "-o", str(target))
     assert Path(result["created"]) == target
     rendered = target.read_bytes()
-    if is_openaq:
-        assert b"secret://openaq_api_key" in rendered and b"fixture-only-no-network" not in rendered
+    for name in secrets:
+        assert f"secret://{name}".encode() in rendered
+    assert b"fixture-only-no-network" not in rendered
     stored = yaml.safe_load(rendered)
     binding = stored["project"]["template_binding"]
     assert (binding["template_id"], binding["template_version"]) == (ident, version)
