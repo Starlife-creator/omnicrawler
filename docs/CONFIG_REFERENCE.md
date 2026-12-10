@@ -830,6 +830,8 @@ plugins:
   workspace_paths: []
 ```
 
+`subprocess_timeout_seconds` 控制插件子进程的后续响应等待。经能力代理调用时，首次响应等待会取配置值和启动握手时限中的较大值（源码默认 30 秒），因此把配置调低不等于首调也会更快超时。另有独立的单条 stdout 消息大小上限（8 MiB）；「输出超过上限」不是「插件响应超时」。
+
 **resources**
 
 ```yaml

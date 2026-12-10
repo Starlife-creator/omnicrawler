@@ -12,11 +12,12 @@ from omnicrawler.commands.recovery import execute as recover
 from omnicrawler.core.config import load_config
 from omnicrawler.core.models import CrawlRequest
 from omnicrawler.pipeline_ops.record_batch_delivery import batch_input_manifest
+from omnicrawler.runtime.run_control import RunControl
 from omnicrawler.services.application_service import ApplicationService
 from omnicrawler.state import StateStore
 
 from .. import test_candidate_data_contract_workers as data_workers
-from ..test_plugin_record_batch import _simulated_wire, _task
+from ..test_plugin_record_batch import _known_unsupported, _simulated_wire, _task
 
 market_candidates = data_workers.market_fixture
 
@@ -43,6 +44,72 @@ def test_failed_batch_requires_a_fresh_run_without_rewriting_the_frontier(tmp_pa
     _exercise_recovery(task, tmp_path / "parts-1.csv", b"bad", b"fixed", remove_setting=remove_setting)
 
 
+
+@pytest.mark.parametrize("actual", [False, True], ids=["simulated-wire", "strict-worker"])
+def test_cancelled_batch_keeps_old_delivery_and_custody(tmp_path, monkeypatch, capsys, actual):
+    from omnicrawler.commands.run_task import _print_summary
+
+    task, _ = _task(tmp_path, modes=("valid",) * 8)
+    if actual:
+        monkeypatch.delenv("OMNICRAWL_ALLOW_UNSANDBOXED_PLUGIN", raising=False)
+        monkeypatch.delenv("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", raising=False)
+    else:
+        _simulated_wire(monkeypatch)
+    workspace = load_config(task).workspace
+    db = workspace / "state.sqlite3"
+    try:
+        delivered = ApplicationService(task).run()
+    except ValueError:
+        with StateStore(db) as state:
+            latest = state.latest_run()
+            if actual and latest and _known_unsupported(state, latest["run_id"]):
+                pytest.skip("strict OS worker unavailable; no fallback execution")
+        raise
+    destinations = [Path(delivered["export"]["files"][fmt]) for fmt in ("jsonl", "csv")]
+    before = [p.read_bytes() for p in destinations]
+
+    events = []
+    control = RunControl(workspace)
+
+    def on_event(event, payload):
+        events.append((event, payload))
+        if event == "crawl_progress" and payload["processed"] == 1:
+            control.request_stop()
+
+    service = ApplicationService(task)
+    result = service.run(callback=on_event)
+
+    result_without_plan_hash = {k: v for k, v in result.items() if k != "plan_hash"}
+    assert ("completed", result_without_plan_hash) in events
+    assert result["status"] == "cancelled"
+    assert result["batch_delivery"]["status"] == "not_published"
+    assert result["batch_delivery"]["reason"] == "cancelled"
+    assert "export" not in result
+    _print_summary(result)
+    text = capsys.readouterr().out
+    assert "任务 cancelled" in text
+    assert "已保留旧导出" in text
+    assert json.loads(Path(result["pipeline_summary"]).read_bytes()) == result_without_plan_hash
+    assert 0 < result["processed"] < 8
+    assert [p.read_bytes() for p in destinations] == before
+    with StateStore(db) as state:
+        latest = state.latest_run()
+        assert latest is not None and latest["status"] == "cancelled"
+        seal = state.checkpoint(result["run_id"], "plugin_batch_delivery", "required")
+        assert seal is not None and seal["status"] == "failed"
+        assert seal["payload"]["reason"] == "cancelled"
+        assert not state.rows("SELECT 1 FROM errors WHERE run_id=?", (result["run_id"],))
+        assert state.rows("SELECT 1 FROM frontier WHERE status='pending' LIMIT 1")
+        assert not state.rows("SELECT 1 FROM frontier WHERE status='in_progress'")
+    with pytest.raises(ValueError, match="已保留旧导出"):
+        service.export(result["run_id"])
+    with pytest.raises(ValueError, match="完整"):
+        service.run(resume=True)
+    assert service.export(delivered["run_id"])["records"] == 16
+    assert [p.read_bytes() for p in destinations] == before
+    assert service.run()["status"] == "succeeded"
+
+
 def _exercise_recovery(task, second, corrupt, corrected, *, remove_setting):
     delivered = ApplicationService(task).run()
     destinations = [Path(delivered["export"]["files"][fmt]) for fmt in ("jsonl", "csv")]
@@ -52,6 +119,7 @@ def _exercise_recovery(task, second, corrupt, corrected, *, remove_setting):
     with pytest.raises(ValueError, match="已保留旧导出"):
         ApplicationService(task).run()
     snapshot = _snapshot(task)
+    assert {row["status"] for row in snapshot[0]} == {"succeeded", "failed"}
     failed = [item["fingerprint"] for item in snapshot[1] if item["status"] == "failed"]
     assert len(failed) == 1
     original = task.read_bytes()

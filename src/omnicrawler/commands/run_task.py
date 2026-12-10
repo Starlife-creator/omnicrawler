@@ -246,6 +246,10 @@ def _print_summary(result: dict[str, Any]) -> None:
             if isinstance(path, str) and path:
                 lines.append(f"   📄 {fmt}: {path}")
 
+    batch = result.get("batch_delivery")
+    if isinstance(batch, dict) and batch.get("status") == "not_published" and batch.get("message"):
+        lines.append(f"   {batch['message']}")
+
     page = result.get("page_markdown")
     if isinstance(page, dict):
         if page.get("status") == "succeeded":

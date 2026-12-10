@@ -12,6 +12,10 @@ from ..state import StateStore
 _NOT_READY = "插件批次没有完整交付；已保留旧导出，已验收的记录仍可在本次运行中查看。"
 
 
+class BatchDeliveryIncompleteError(ValueError):
+    """The required batch checkpoint was saved unsealed; nothing was exported."""
+
+
 BATCH_EXPORT_INCOMPLETE = (
     "该次补跑的输入已接收，但导出或收尾失败；不能作为完整交付或按坏输入再次补跑。"
     "请核对各项交付回执和实际文件，不要假定旧文件未变；需要重做时按原配置完整重跑。"
@@ -88,11 +92,13 @@ def seal_batch_delivery(config: AppConfig, state: StateStore, run_id: str, statu
     expected = (state.checkpoint(run_id, "plugin_batch_inputs", "selection") or {}).get("payload")
     complete = (expected == batch_input_manifest(observed) and status == "succeeded" and not stats.get("errors") and bool(observed)
                 and {r["fp"] for r in receipts} == observed and all(r["records"] for r in receipts))
-    state.save_checkpoint(run_id, "plugin_batch_delivery", "required",
-                          {"sources": len(observed), "accepted_sources": len(receipts)},
+    counts: dict[str, int | str] = {"sources": len(observed), "accepted_sources": len(receipts)}
+    if status == "cancelled":
+        counts["reason"] = "cancelled"
+    state.save_checkpoint(run_id, "plugin_batch_delivery", "required", counts,
                           status="succeeded" if complete else "failed")
     if not complete:
-        raise ValueError(_NOT_READY)
+        raise BatchDeliveryIncompleteError(_NOT_READY)
 
 
 def checked_batch_export(config: AppConfig, state: StateStore, run_id: str | None) -> str | None:

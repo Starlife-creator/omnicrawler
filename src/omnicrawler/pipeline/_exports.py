@@ -233,8 +233,25 @@ class _PipelineExports(_PipelineBase):
         """Run exporters, assemble summary, emit lifecycle hooks and persist."""
         export_started = time.monotonic()
         if "plugin_batch" in self.config.section("extract"):
-            from ..pipeline_ops.record_batch_delivery import seal_batch_delivery
-            seal_batch_delivery(self.config, self.state, run_id, status)
+            from ..pipeline_ops.record_batch_delivery import BatchDeliveryIncompleteError, seal_batch_delivery
+
+            try:
+                seal_batch_delivery(self.config, self.state, run_id, status)
+            except BatchDeliveryIncompleteError as exc:
+                if status != "cancelled":
+                    raise
+                # Cancellation is a run outcome, not a failure to diagnose.
+                # Its unsealed batch is still barred from publication/recovery.
+                cancelled_summary: dict[str, Any] = {
+                    "run_id": run_id, "status": status, "processed": processed,
+                    **self.state.stats(run_id),
+                    "batch_delivery": {"status": "not_published", "reason": "cancelled", "message": str(exc)},
+                }
+                self._write_pipeline_summary(cancelled_summary)
+                self.state.finish_run(run_id, status, cancelled_summary)
+                if callback:
+                    callback("completed", cancelled_summary)
+                return cancelled_summary
         delivery = None
         if self.config.section("download").get("verified_pdf_manifest", False):
             from ..pipeline_ops.provenance import write_configured_pdf_source_manifest

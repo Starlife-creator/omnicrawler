@@ -512,4 +512,6 @@ extract:
 
 XML 双角色试点保留原有解析器入口；只有已验签且无权限的 XML 处理器，在满足 `processor.record_batch.xml` 并被该任务显式选中时，才会收到批次 offer。普通 XML 解析和普通处理均不会收到 offer。
 
+主动取消记录批次时，运行记为 `cancelled`，摘要的 `batch_delivery.status` 为 `not_published`。批次不会封存或发布，旧交付保留。本轮不能补导或接入普通断点续跑，需按原配置完整重跑。
+
 修好失败的本地输入后，可显式运行 `omnicrawler run -c task.yaml --retry-batch-from RUN_ID`，对最近一次符合条件的记录批次仅补跑失败来源。当原配置、选源、生产者或成功来源的内容及记录无法复验时，拒绝增量，需完整重跑。新运行保留原记录来源并标记复用；普通 `resume` 和死信重试仍不得接管这类未封存批次。整组选定来源通过后才发布完整交付。历史运行仍可按运行 ID 重导。
