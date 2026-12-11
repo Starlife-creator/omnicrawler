@@ -391,16 +391,73 @@ _ALLOWED_CLI_BASENAMES = {
 }
 
 
+#: 虚拟环境目录名：任意以 `.venv` 开头的同层目录（`.venv` / `.venv313` / `.venv314` …）。
+#:
+#: ★ 2026-12-11：此前只认**字面量 `.venv`**，于是并行环境（`.venv313` / `.venv314`）
+#:   里自己装的 CLI 一律被判为不可信并静默回退 —— 而并行 venv 正是本仓开发时的
+#:   常见形态（见 `OMNICRAWLER-HANDOFF.md` 的双环境说明）。
+#:
+#:   放宽的是**目录名**，不是**位置**：下面仍要求 `Scripts/` 或 `bin/` 直接位于
+#:   项目根下这一个目录里，且比较的是 `resolve()` 之后的**真实落点** ——
+#:   `../evil/omnicrawler` 这类穿越、`/tmp/omnicrawler` 这类外部路径、
+#:   以及指向外部的符号链接照旧拒绝（B05-017 的判据不变）。
+_VENV_DIR_PREFIX = ".venv"
+
+
+def _is_project_venv_entry(path: Path, project_root: Path) -> bool:
+    """`path` 是否为项目根下某个 venv 目录里的 CLI 入口（只认一层，不许穿越）。"""
+    for subdir in ("Scripts", "bin"):
+        candidate = path.parent
+        if candidate.name != subdir:
+            continue
+        venv_dir = candidate.parent
+        if not venv_dir.name.startswith(_VENV_DIR_PREFIX):
+            continue
+        if venv_dir.parent == project_root:
+            return True
+    return False
+
+
+def _candidate_venv_roots(project_root: Path) -> list[Path]:
+    """项目根下的候选 venv 目录，**`.venv` 优先**，其余按名字排序（确定性）。
+
+    只扫描项目根**下一层**，不递归 —— 与 `_is_project_venv_entry()` 的位置判据
+    保持同一口径，避免「能探测到但白名单不认」这种自相矛盾。
+    """
+    roots: list[Path] = []
+    preferred = project_root / _VENV_DIR_PREFIX
+    if preferred.is_dir():
+        roots.append(preferred)
+    try:
+        siblings = sorted(
+            (item for item in project_root.iterdir()
+             if item.is_dir() and item.name.startswith(_VENV_DIR_PREFIX) and item != preferred),
+            key=lambda item: item.name,
+        )
+    except OSError:
+        siblings = []
+    roots.extend(siblings)
+    return roots
+
+
 def _is_trusted_cli_path(path: Path) -> bool:
     if path.name not in _ALLOWED_CLI_BASENAMES:
         return False
     if is_frozen():
         return path.parent == application_dir()
     project_root = Path(__file__).resolve().parents[3]
+    # ★ 2026-12-11：比较**两侧都 resolve 过**的绝对路径。
+    #   此前 `project_root` 是绝对路径，而 `path` 原样参与比较 ⇒ 配置里写
+    #   相对路径（`.venv/bin/omnicrawler`）**永远**判不可信，哪怕它就在项目根内。
+    #   resolve 同时也消掉 `..` 与符号链接，所以白名单比的是**真实落点**，
+    #   不是字面量 —— `../evil`、指向外部的软链都仍然被拒。
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return False
     return (
-        path == project_root / ".venv" / "Scripts" / path.name
-        or path == project_root / ".venv" / "bin" / path.name
-        or path.parent == project_root
+        _is_project_venv_entry(resolved, project_root)
+        or resolved.parent == project_root
     )
 
 
@@ -444,15 +501,21 @@ def resolve_cli_candidates(configured: str = "omnicrawler") -> tuple[str, list[s
     if discovered:
         return discovered, [discovered, configured]
 
-    # 源码模式下自动探测项目根目录的 .venv 入口脚本（项目根 = core 的上级两级）。
+    # 源码模式下自动探测项目根目录的 venv 入口脚本（项目根 = core 的上级两级）。
     # Windows venv 用 Scripts/，POSIX 用 bin/（P9-C 修 macOS 探测失败）。
+    #
+    # ★ 2026-12-11：不再只认 `.venv`。并行环境（`.venv313` / `.venv314` …）
+    #   里同样有 CLI，此前完全不检查 ⇒ 只装了并行环境时探测落空、回退裸命令名。
+    #   顺序：先 `.venv`（惯用名优先），再其余 `.venv*` 按名字排序 —— 确定性，
+    #   不依赖 `iterdir()` 的任意顺序。
     if not is_frozen():
         suffix = ".exe" if sys.platform == "win32" else ""
-        venv_root = Path(__file__).resolve().parents[3] / ".venv"
-        for subdir in ("Scripts", "bin"):
-            venv_cli = venv_root / subdir / f"omnicrawler{suffix}"
-            if venv_cli.is_file():
-                return str(venv_cli), candidates + [str(venv_cli)]
+        project_root = Path(__file__).resolve().parents[3]
+        for venv_root in _candidate_venv_roots(project_root):
+            for subdir in ("Scripts", "bin"):
+                venv_cli = venv_root / subdir / f"omnicrawler{suffix}"
+                if venv_cli.is_file():
+                    return str(venv_cli), candidates + [str(venv_cli)]
 
     return configured, candidates
 
