@@ -271,14 +271,14 @@ def test_desktop_validator_covers_schema_and_selector_errors():
     from omnicrawler.gui.core.config_model import CrawlConfig, FieldDef
     from omnicrawler.gui.core.validator import validate_full_config, validate_schema, validate_selector_format
 
-    # ★ 2026-12-11：jsonpath 那条从裸 key `item.title` 换成引号键 `$['item']`。
-    #   裸 key 现在与引擎一致地**放行**（见 `test_jsonpath_bare_key_is_accepted`），
-    #   本用例的目的是「校验器能对各类错误各报一条」，不是断言裸 key 非法 ——
-    #   换成一个仍然非法、且同样属于 JSONPath 的写法，覆盖面不缩水。
+    # ★ 2026-12-11（两轮）：jsonpath 那条先由裸 key `item.title` 换成引号键，
+    #   引号键实现后又换成了**仍在语法上非法**的过滤条件 `[?(...)]`。
+    #   本用例的目的是「校验器能对各类错误各报一条」；每次换的都是当时
+    #   真正非法的写法，覆盖面不缩水。
     cases = (
         FieldDef("css_json", "$.item", "css"), FieldDef("css_xpath", "//h1", "css"),
         FieldDef("xpath_json", "$.item", "xpath"), FieldDef("xpath_css", ".title", "xpath"),
-        FieldDef("json", "$['item']", "jsonpath"), FieldDef("empty", "", "css"),
+        FieldDef("json", "$.items[?(@.x>1)]", "jsonpath"), FieldDef("empty", "", "css"),
     )
     assert all(validate_selector_format(field) for field in cases)
     # 裸 key 与引擎同口径放行（此前被误拒）。

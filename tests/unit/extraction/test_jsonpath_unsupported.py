@@ -104,32 +104,63 @@ def test_engine_and_validator_agree_on_unsupported_syntax() -> None:
         with pytest.raises(ValueError):
             json_path(_SAMPLE, path)
 
-# ── 引号键与数组切片：同样是「静默返回空」，2026-12-11 补 ──────────────
+# ── 引号键与数组切片：现已实现，2026-12-11 ───────────────────────────
 #
-# 与 `..` 的区别：`..` 给出的是**假阳性**（非空但内容错），而引号键与切片
-# 给出的是**合法的空**（字段确实可能不存在）。正因为它与「字段缺失」长得
-# 一模一样，用户更不会怀疑路径写错 —— 所以引擎必须报错，而不是让它和
-# 「真的没有这个字段」共用同一个返回值。
+# 演进分两步：① 先让「静默返回空」变成「显式拒绝」，把问题暴露出来；
+# ② 再补实现。现在两条都真正可用 —— 下面的用例钉住**实现后的语义**，
+# 包括它们与既有 `[n]` / `[*]` 的边界（这是最容易改回退的地方）。
 
 
-def test_quoted_key_is_rejected() -> None:
-    """`$['data']` / `$.data["items"]` 引擎不支持，必须报错而不是返回空。"""
-    with pytest.raises(ValueError, match="引号键"):
-        json_path(_SAMPLE, "$['data'].author")
-    with pytest.raises(ValueError, match="引号键"):
-        json_path(_SAMPLE, '$.data["items"]')
+def test_quoted_key_reads_literal_keyname() -> None:
+    """引号键取的是**字面量键名**，与点号导航的语义不同。"""
+    payload = {"a.b": 1, "a": {"b": 2}}
+    assert json_path(payload, "$['a.b']") == [1]
+    assert json_path(payload, "$.a.b") == [2]
 
 
-def test_array_slice_is_rejected() -> None:
-    """`[a:b]` 切片引擎不支持 —— 此前整个方括号被丢弃、返回空。"""
-    with pytest.raises(ValueError, match="切片"):
-        json_path({"rows": [1, 2, 3]}, "$.rows[1:3]")
-    with pytest.raises(ValueError, match="切片"):
-        json_path({"rows": [1, 2, 3]}, "$.rows[:2]")
-    with pytest.raises(ValueError, match="切片"):
-        json_path({"rows": [1, 2, 3]}, "$.rows[0:]")
-    with pytest.raises(ValueError, match="切片"):
-        json_path({"rows": [1, 2, 3]}, "$.rows[::2]")
+def test_quoted_key_supports_single_and_double_quotes() -> None:
+    """单引号与双引号两种写法等价。"""
+    assert json_path(_SAMPLE, "$['data'].author.name") == ["nested"]
+    assert json_path(_SAMPLE, '$.data["items"][0].title') == ["A"]
+
+
+def test_quoted_key_allows_characters_point_syntax_cannot_express() -> None:
+    """★ 引号键的真正价值：含点、方括号、空格的键。"""
+    payload = {"a.b": 1, "c[0]": 2, "k k": 3}
+    assert json_path(payload, "$['a.b']") == [1]
+    assert json_path(payload, "$['c[0]']") == [2]
+    assert json_path(payload, "$['k k']") == [3]
+
+
+def test_quoted_key_unescapes_backslash_quote() -> None:
+    """引号内的转义只认三种：单引号、双引号、反斜杠。"""
+    payload = {"it's": 1}
+    assert json_path(payload, "$['it\\'s']") == [1]
+
+
+def test_array_slice_uses_python_semantics() -> None:
+    """切片按 Python 语义：`[1:3]` 取下标 1、2；`[::2]` 取偶数位；负下标可用。"""
+    rows = {"rows": [1, 2, 3, 4, 5]}
+    assert json_path(rows, "$.rows[1:3]") == [2, 3]
+    assert json_path(rows, "$.rows[:2]") == [1, 2]
+    assert json_path(rows, "$.rows[3:]") == [4, 5]
+    assert json_path(rows, "$.rows[::2]") == [1, 3, 5]
+    assert json_path(rows, "$.rows[-2:]") == [4, 5]
+    assert json_path(rows, "$.rows[:]") == [1, 2, 3, 4, 5]
+
+
+def test_slice_does_not_change_index_or_star_semantics() -> None:
+    """★ 边界：`[n]` 仍是单元素、`[*]` 仍是展开 —— 切片不许把它们改掉。"""
+    rows = {"rows": [1, 2, 3]}
+    assert json_path(rows, "$.rows[1]") == [2]
+    assert json_path(rows, "$.rows[*]") == [1, 2, 3]
+    assert json_path(rows, "$.rows[9]") == []
+
+
+def test_slice_on_non_list_yields_nothing() -> None:
+    """★ 边界：对非列表用切片不抛异常，返回空（与 `[*]` 的既有行为一致）。"""
+    assert json_path({"v": "abc"}, "$.v[0:2]") == []
+    assert json_path({"v": {"a": 1}}, "$.v[0:2]") == []
 
 
 def test_colon_outside_brackets_is_not_a_slice() -> None:
@@ -161,14 +192,32 @@ def test_missing_key_still_returns_empty_not_error() -> None:
 
 
 def test_engine_and_validator_agree_on_quoted_key_and_slice() -> None:
-    """★ 两边必须一致：校验器拒绝的，引擎也必须拒绝。
+    """★ 两边必须**都接受**（不是都拒绝）：引号键与切片已实现。
 
-    修复前 `compile_path` 拒绝、`json_path` 静默返回空 —— 用户被夹在中间。
+    实现前 `compile_path` 拒绝、`json_path` 静默返回空 —— 用户被夹在中间。
+    现在两条判据共用 `json_path_syntax.split_path()`，一致性由构造保证；
+    这条用例守住「将来谁再把其中一边改窄」的情形。
     """
-    from omnicrawler.core.jsonpath import JsonPathSyntaxError, compile_path
+    from omnicrawler.core.jsonpath import compile_path
 
-    for path in ("$['data']", '$.data["items"]', "$.rows[1:3]"):
-        with pytest.raises(JsonPathSyntaxError):
-            compile_path(path)
-        with pytest.raises(ValueError):
-            json_path(_SAMPLE, path)
+    payload = {"data": {"items": [{"title": "A"}, {"title": "B"}]}, "rows": [1, 2, 3]}
+    for path in ("$['data']", "$.rows[1:3]"):
+        assert compile_path(path)  # 不抛异常
+        assert json_path(payload, path)  # 且有结果
+
+    # 返回值形态也要一致：引号键产出字面量键名，切片产出 a:b[;c]。
+    assert compile_path("$['data']") == ("data",)
+    assert compile_path("$.rows[1:3]") == ("rows", "1:3")
+
+def test_dot_digit_token_is_an_array_index() -> None:
+    """★ 关键边界：点号后的纯数字按**数组索引**解释，不是数字键。
+
+    这条历史语义被模板契约依赖（`title: {path: title.0}` 取列表首元素）。
+    2026-12-11 实现引号键时一度改成「一律当键名」，导致 `title.0` 取不到值 ——
+    由 `tests/unit/template/test_builtin_json_field_contract.py` 抓到。
+    想取**字面量数字键**要用引号键：`$['0']`。
+    """
+    payload = {"title": ["A Title"], "n": {"0": "digit-key"}}
+    assert json_path(payload, "title.0") == ["A Title"]
+    assert json_path(payload, "$.title[0]") == ["A Title"]
+    assert json_path(payload, "$.title['0']") == []

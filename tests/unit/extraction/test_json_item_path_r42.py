@@ -32,6 +32,7 @@ from omnicrawler.extraction.extractors import json_path
 from omnicrawler.extraction.intelligent_scraper import analyze_to_config
 from omnicrawler.extraction.item_path import (
     ItemPathCandidate,
+    _segment,
     choose_item_path,
     is_close_call,
     rank_item_paths,
@@ -256,13 +257,27 @@ def test_object_array_inside_a_record_is_reported_not_silently_dropped() -> None
     assert "reviews[*]." in text, "没给出可取子字段的实际写法"
 
 
-def test_unrepresentable_keys_are_reported() -> None:
-    """键名含 `.`/`[]` 时现有 JSONPath 无法表达 ⇒ 跳过**并报出来**。"""
+def test_formerly_unrepresentable_keys_now_use_quoted_paths() -> None:
+    """★ 2026-12-11：键名含 `.`/`[]` 现在**可以表达**了（引号键）。
+
+    此前这些键被 `unrepresentable_path_keys()` 判为「无法表达」并跳过，
+    用户只能看到一句「无法表达」。引号键实现后，它们改走 `$['a.b']`，
+    真正的不可表达只剩空键名。
+    """
+    from omnicrawler.extraction.extractors import json_path
+
     sample = {"id": 1, "a.b": 2, "c[0]": 3}
-    assert set(unrepresentable_path_keys(sample)) == {"a.b", "c[0]"}
-    notes: list[str] = []
-    analyze_to_config(json.dumps(sample), "https://example.com/x/1", advisories=notes)
-    assert any("无法表达" in line for line in notes)
+    assert unrepresentable_path_keys(sample) == ()
+    # 而且这套路径**真的能取到值**（不是「换了个写法但仍然拿不到」）。
+    for key, expected in (("a.b", 2), ("c[0]", 3)):
+        segment = _segment(key)
+        assert segment is not None
+        assert json_path(sample, f"${segment}") == [expected]
+
+
+def test_empty_key_remains_unrepresentable() -> None:
+    """★ 边界：空键名仍然不可表达（`$['']` 合法却毫无意义，生成出来只会误导）。"""
+    assert unrepresentable_path_keys({"": 1}) == ("",)
 
 
 # ── 5. 拿不准要说出来，但别把提醒变噪声 ─────────────────────────────────

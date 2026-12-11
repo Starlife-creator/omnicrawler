@@ -51,19 +51,31 @@ def test_compile_rejects_recursive_search() -> None:
         compile_path("$.a..b")
 
 
-def test_compile_rejects_filter_and_slice() -> None:
+def test_compile_rejects_filter_expression() -> None:
+    """过滤条件仍未实现（与 `..` 同列）。"""
     with pytest.raises(JsonPathSyntaxError, match="过滤条件"):
         compile_path("$.items[?(@.price<100)]")
-    with pytest.raises(JsonPathSyntaxError, match="切片"):
-        compile_path("$.list[0:10]")
+
+
+def test_compile_accepts_slices_and_quoted_keys() -> None:
+    """★ 2026-12-11：切片与引号键已实现，不再报错。
+
+    此前这里断言 `compile_path("$.list[0:10]")` 与 `$.a['key']` 都必须抛
+    `JsonPathSyntaxError`。实现落地后它们成为合法语法，故改为正向断言 ——
+    同时保留「阶跃缺失会静默切错」的边界（见下面 `[abc]` 那条）。
+    """
+    assert compile_path("$.list[0:10]") == ("list", "0:10")
+    assert compile_path("$.list[:2]") == ("list", ":2")
+    assert compile_path("$.list[::2]") == ("list", "::2")
+    assert compile_path("$.a['key']") == ("a", "key")
+    assert compile_path("$['a.b']") == ("a.b",)
+    assert compile_path('$.a["k k"]') == ("a", "k k")
 
 
 def test_compile_rejects_unclosed_and_unexpected_brackets() -> None:
     with pytest.raises(JsonPathSyntaxError, match="未闭合"):
         compile_path("$.a[0")
-    with pytest.raises(JsonPathSyntaxError, match="方括号内仅支持"):
-        compile_path("$.a['key']")
-    with pytest.raises(JsonPathSyntaxError, match="方括号内仅支持"):
+    with pytest.raises(JsonPathSyntaxError, match="无法识别"):
         compile_path("$.a[abc]")
     with pytest.raises(JsonPathSyntaxError, match="意外的 ']'"):
         compile_path("$.a]")
