@@ -106,15 +106,17 @@ def validate_selector_format(field: FieldDef) -> list[str]:
             errors.append(_(f"字段 '{field.name}': 选择器看起来像 CSS，但类型设为 XPath （提示: XPath 以 // 开头）"))
 
     elif field.selector_type == "jsonpath":
-        if not selector.startswith("$"):
-            errors.append(_(f"字段 '{field.name}': JSONPath 应以 $ 开头"))
-        else:
-            from ...core.jsonpath import JsonPathSyntaxError, compile_path
+        # ★ 2026-12-11：不再要求 `$` 前缀。引擎 `json_path()` 与配置校验都接受
+        #   裸 key（`links.next.href`），`sources/site_adapters.py` 内部就是这么用的；
+        #   GUI 单方面要求 `$` 会把一条**能正常跑通**的路径判成非法，属于
+        #   「校验说不行、运行说行」——正是本文件开头要避免的那类分裂。
+        #   判据统一交给 compile_path：它能接受什么，GUI 就接受什么。
+        from ...core.jsonpath import JsonPathSyntaxError, compile_path
 
-            try:
-                compile_path(selector)
-            except JsonPathSyntaxError as exc:
-                errors.append(_(f"字段 '{field.name}': JSONPath 语法错误: {exc}"))
+        try:
+            compile_path(selector)
+        except JsonPathSyntaxError as exc:
+            errors.append(_(f"字段 '{field.name}': JSONPath 语法错误: {exc}"))
 
     return errors
 
