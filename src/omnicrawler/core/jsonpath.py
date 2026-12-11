@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .json_path_syntax import split_path
 from .safe_data import safe_json_loads
 
 
@@ -56,15 +57,20 @@ class JsonPathValidation:
         }
 
 
+
 def compile_path(path: str) -> tuple[str, ...]:
     """严格分词 + 语法校验。
 
     Returns:
-        token 序列（字符串 token；"*" 为通配；全数字串运行时按数组索引解析，
-        与提取引擎一致——dict 的数字键仍可命中）。
+        token 序列：字面量键为原串；通配展开为 "*"；数组索引为数字串；
+        切片为 "start:stop:step"（缺省段留空的原始写法）。形态与提取引擎兼容。
 
     Raises:
         JsonPathSyntaxError: 语法不支持或非法（含位置与修复提示）。
+
+    ★ 2026-12-11：分词改为复用 ``json_path_syntax.split_path()`` —— 与引擎同一份。
+      此前这里自带一套方括号解析，新语法（引号键 / 切片）只在引擎支持时，
+      就会造出「校验说不行、运行说行」的分裂，正是本模块要避免的。
     """
     raw = path.strip()
     if raw in {"", "$", "."}:
@@ -73,45 +79,37 @@ def compile_path(path: str) -> tuple[str, ...]:
         body = raw[1:]
     else:
         body = raw
-    if body.startswith(".."):
+    if ".." in body:
         raise JsonPathSyntaxError("递归搜索 '..' 暂不支持，请改用 '.' 逐层导航（如 $.data.list[0].title）")
+    if "[?(" in body:
+        raise JsonPathSyntaxError("过滤条件 '[?(...)]' 暂不支持")
+    if body.endswith("."):
+        raise JsonPathSyntaxError("路径以 '.' 结尾，缺少字段名")
+    # 配对判据分两种情形，报文不同：多出来的 `]`（意外出现）与缺失 `]`（未闭合）。
+    # 只看首尾会漏掉 `$.a]` 这类「中途多一个」的写法（实测踩到过）。
+    closing = body.count("]")
+    opening = body.count("[")
+    if closing > opening:
+        raise JsonPathSyntaxError("意外的 ']'，请检查方括号配对")
+    if body.endswith("[") or closing < opening:
+        raise JsonPathSyntaxError("缺少 ']'：方括号索引未闭合")
+    try:
+        segments = split_path(path)
+    except ValueError as exc:
+        raise JsonPathSyntaxError(str(exc)) from exc
     tokens: list[str] = []
-    index = 0
-    length = len(body)
-    while index < length:
-        ch = body[index]
-        if ch == ".":
-            if index + 1 >= length:
-                raise JsonPathSyntaxError("路径以 '.' 结尾，缺少字段名")
-            if body[index + 1] == ".":
-                raise JsonPathSyntaxError("递归搜索 '..' 暂不支持，请改用 '.' 逐层导航")
-            index += 1
-            continue
-        if ch == "[":
-            end = body.find("]", index + 1)
-            if end < 0:
-                raise JsonPathSyntaxError("缺少 ']'：方括号索引未闭合")
-            inner = body[index + 1 : end]
-            if inner == "*":
-                tokens.append("*")
-            elif inner.isdigit():
-                tokens.append(inner)
-            elif ":" in inner:
-                raise JsonPathSyntaxError("数组切片 '[a:b]' 暂不支持，请用 '[n]' 单索引")
-            elif inner.startswith("?"):
-                raise JsonPathSyntaxError("过滤条件 '[?(...)]' 暂不支持")
-            else:
-                raise JsonPathSyntaxError(f"方括号内仅支持数字索引或 '*': [{inner}]")
-            index = end + 1
-            continue
-        if ch == "]":
-            raise JsonPathSyntaxError("意外的 ']'，请检查方括号配对")
-        start = index
-        while index < length and body[index] not in ".[]":
-            index += 1
-        token = body[start:index]
-        if token:
-            tokens.append(token)
+    for kind, payload in segments:
+        if kind == "star":
+            tokens.append("*")
+        elif kind == "index":
+            tokens.append(str(payload))
+        elif kind == "slice":
+            start, stop, step = payload
+            # 统一成 ``a:b`` 或 ``a:b:c``：``step`` 缺省时省略末段，
+            # 不写出字面量 ``None``（那会让 token 看起来像路径的一部分）。
+            tokens.append(f"{start}:{stop}" + (f":{step}" if step else ""))
+        else:
+            tokens.append(str(payload))
     return tuple(tokens)
 
 
@@ -188,13 +186,15 @@ def describe_syntax() -> str:
     """支持范围说明（供 GUI 验证对话框与帮助页展示）。"""
     return (
         "支持语法:\n"
-        "  $             根对象\n"
-        "  .key          访问属性（$.data.title）\n"
-        "  [n]           数组索引（$.list[0]）\n"
-        "  [*]           全部数组元素（$.list[*].title）\n"
+        "  $                    根对象\n"
+        "  .key                 访问属性（$.data.title）\n"
+        "  [n]                  数组索引（$.list[0]）\n"
+        "  [*]                  全部数组元素（$.list[*].title）\n"
+        "  ['key'] / [\\\"key\\\"]  字面量键名（键含点、方括号、空格时必须用它，\n"
+        "                       如 $['a.b']；点号写法会把 a.b 当成两层）\n"
+        "  [a:b] / [:b] / [::c] 数组切片（Python 语义，负下标可用，如 $.rows[-2:]）\n"
         "暂不支持（验证会报错）:\n"
-        "  .. 递归搜索、[?(...)] 过滤条件、[a:b] 切片、['key'] / [\"key\"] 引号键\n"
-        "  引号键请写成点号导航：$.data['items'] → $.data.items"
+        "  .. 递归搜索、[?(...)] 过滤条件"
     )
 
 

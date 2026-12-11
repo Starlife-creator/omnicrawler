@@ -91,9 +91,13 @@ class ItemPathCandidate:
 
 
 def is_representable(key: Any) -> bool:
-    """键名能否用现有 JSONPath 表达（不能就得显式跳过并报出来）。"""
-    text = str(key)
-    return bool(text) and not _UNREPRESENTABLE.search(text)
+    """键名能否用 JSONPath 表达（不能就得显式跳过并报出来）。
+
+    ★ 2026-12-11：引号键可用之后，含点 / 方括号的键**也能表达**了 ——
+    `a.b` 写成 `$['a.b']` 即可。真正的不可表达只剩「空键名」：
+    `$['']` 语法上合法却毫无意义，生成出来只会误导，故仍然显式跳过。
+    """
+    return bool(str(key))
 
 
 def unrepresentable_path_keys(sample: Any, *, depth: int = 0) -> tuple[str, ...]:
@@ -165,7 +169,16 @@ def _has_identifier(mapping: dict[str, Any]) -> bool:
 
 
 def _segment(key: str) -> str | None:
-    return f".{key}" if is_representable(key) else None
+    """把键拼成路径段。无法安全内联成 `.key` 时改用引号键。"""
+    if not is_representable(key):
+        return None
+    text = str(key)
+    if _UNREPRESENTABLE.search(text) or text[0].isdigit() or text != text.strip():
+        # 含点 / 方括号、以数字开头、首尾带空白 —— 直接内联进 `.key` 会改变语义。
+        # 转义规则与 `json_path_syntax.split_path()` 的解转义一一对应。
+        escaped = text.replace(chr(92), chr(92) * 2).replace("'", chr(92) + "'")
+        return f"['{escaped}']"
+    return f".{text}"
 
 
 def _array_candidate(

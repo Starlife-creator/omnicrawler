@@ -46,13 +46,13 @@ def test_dollar_prefixed_form_still_works() -> None:
     assert validate_selector_format(_field("$.items[*]")) == []
 
 
-def test_jsonpath_rejects_quoted_key_and_slice() -> None:
-    """与引擎同口径：引号键 / 切片在 GUI 里也必须报错，而不是放过。
+def test_jsonpath_accepts_quoted_key_and_slice_like_the_engine() -> None:
+    """★ 与引擎同口径：引号键 / 切片现在**都合法**，GUI 不能再拦。
 
-    两类写法都要挡住；具体措辞由 `compile_path` 决定（GUI 不另写一套判据）。
+    此用例原先断言这两类写法必须报错（那时引擎也还不支持）。实现落地后
+    改为放行 —— 判据仍统一交给 `compile_path`，GUI 不另写一套。
     """
-    quoted = validate_selector_format(_field("$['data'].items"))
-    assert any("语法错误" in item and "方括号" in item for item in quoted)
-
-    sliced = validate_selector_format(_field("$.items[1:3]"))
-    assert any("语法错误" in item and "切片" in item for item in sliced)
+    assert validate_selector_format(_field("$['data'].items")) == []
+    assert validate_selector_format(_field('$.data["items"]')) == []
+    assert validate_selector_format(_field("$.items[1:3]")) == []
+    assert validate_selector_format(_field("$.items[::2]")) == []
