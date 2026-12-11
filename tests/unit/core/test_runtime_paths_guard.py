@@ -63,3 +63,48 @@ def test_cli_candidates_rejects_untrusted_file_if_exists(tmp_path: Path) -> None
     untrusted.write_text("")
     command, _candidates = rp.resolve_cli_candidates(str(untrusted))
     assert "evil-cli" not in command
+
+# ── 并行虚拟环境（.venv313 / .venv314 …），2026-12-11 补 ──────────────
+#
+# B05-017 的白名单原先只认字面量 `.venv`，于是并行 venv 里自己装的 CLI
+# 一律被判为不可信并静默回退。放开的只是**目录名**，位置判据不变：
+# 仍要求 `Scripts/`、`bin/` 直接位于项目根下那一层。
+
+
+def _project_root() -> Path:
+    return Path(rp.__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("venv_name", [".venv", ".venv313", ".venv314"])
+@pytest.mark.parametrize("subdir", ["bin", "Scripts"])
+def test_project_venv_entry_is_trusted_for_parallel_environments(venv_name: str, subdir: str) -> None:
+    """★ 核心判据：项目根下任意 `.venv*` 目录里的 CLI 都可信。"""
+    name = "omnicrawler.exe" if subdir == "Scripts" else "omnicrawler"
+    candidate = _project_root() / venv_name / subdir / name
+    assert rp._is_trusted_cli_path(candidate) is True
+
+
+def test_unrelated_venv_like_dir_under_project_root_is_trusted_only_at_top_level() -> None:
+    """只认项目根**下一层**的 `.venv*`，更深的嵌套不算。"""
+    nested = _project_root() / "sub" / ".venv" / "bin" / "omnicrawler"
+    assert rp._is_trusted_cli_path(nested) is False
+
+
+def test_non_venv_directory_is_not_trusted() -> None:
+    """★ 反向判据：放宽目录名不等于允许任意目录名。"""
+    other = _project_root() / "other" / "bin" / "omnicrawler"
+    assert rp._is_trusted_cli_path(other) is False
+
+
+def test_basename_whitelist_still_applies_in_parallel_venv() -> None:
+    """★ 反向判据：目录对了但名字不在白名单，仍必须拒绝。"""
+    evil = _project_root() / ".venv313" / "bin" / "evil-cli"
+    assert rp._is_trusted_cli_path(evil) is False
+
+
+def test_traversal_and_outside_paths_still_rejected() -> None:
+    """★ 安全边界不变：穿越与项目根外的路径照旧拒绝。"""
+    root = _project_root()
+    assert rp._is_trusted_cli_path(root / "../evil" / "omnicrawler") is False
+    assert rp._is_trusted_cli_path(Path("/tmp") / "omnicrawler") is False
+    assert rp._is_trusted_cli_path(root / ".venv" / ".." / ".." / "evil" / "omnicrawler") is False

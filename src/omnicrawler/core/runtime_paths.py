@@ -391,17 +391,39 @@ _ALLOWED_CLI_BASENAMES = {
 }
 
 
+#: 虚拟环境目录名：任意以 `.venv` 开头的同层目录（`.venv` / `.venv313` / `.venv314` …）。
+#:
+#: ★ 2026-12-11：此前只认**字面量 `.venv`**，于是并行环境（`.venv313` / `.venv314`）
+#:   里自己装的 CLI 一律被判为不可信并静默回退 —— 而并行 venv 正是本仓开发时的
+#:   常见形态（见 `OMNICRAWLER-HANDOFF.md` 的双环境说明）。
+#:
+#:   放宽的是**目录名**，不是**位置**：下面仍要求 `Scripts/` 或 `bin/` 直接位于
+#:   项目根下这一个目录里，且用 `resolve()` 之后比对 —— `../evil/omnicrawler`
+#:   这类穿越、`/tmp/omnicrawler` 这类外部路径照旧拒绝（B05-017 的判据不变）。
+_VENV_DIR_PREFIX = ".venv"
+
+
+def _is_project_venv_entry(path: Path, project_root: Path) -> bool:
+    """`path` 是否为项目根下某个 venv 目录里的 CLI 入口（只认一层，不许穿越）。"""
+    for subdir in ("Scripts", "bin"):
+        candidate = path.parent
+        if candidate.name != subdir:
+            continue
+        venv_dir = candidate.parent
+        if not venv_dir.name.startswith(_VENV_DIR_PREFIX):
+            continue
+        if venv_dir.parent == project_root:
+            return True
+    return False
+
+
 def _is_trusted_cli_path(path: Path) -> bool:
     if path.name not in _ALLOWED_CLI_BASENAMES:
         return False
     if is_frozen():
         return path.parent == application_dir()
     project_root = Path(__file__).resolve().parents[3]
-    return (
-        path == project_root / ".venv" / "Scripts" / path.name
-        or path == project_root / ".venv" / "bin" / path.name
-        or path.parent == project_root
-    )
+    return _is_project_venv_entry(path, project_root) or path.parent == project_root
 
 
 def _looks_like_path(value: str) -> bool:
