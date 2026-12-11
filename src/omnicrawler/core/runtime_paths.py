@@ -417,6 +417,28 @@ def _is_project_venv_entry(path: Path, project_root: Path) -> bool:
     return False
 
 
+def _candidate_venv_roots(project_root: Path) -> list[Path]:
+    """项目根下的候选 venv 目录，**`.venv` 优先**，其余按名字排序（确定性）。
+
+    只扫描项目根**下一层**，不递归 —— 与 `_is_project_venv_entry()` 的位置判据
+    保持同一口径，避免「能探测到但白名单不认」这种自相矛盾。
+    """
+    roots: list[Path] = []
+    preferred = project_root / _VENV_DIR_PREFIX
+    if preferred.is_dir():
+        roots.append(preferred)
+    try:
+        siblings = sorted(
+            (item for item in project_root.iterdir()
+             if item.is_dir() and item.name.startswith(_VENV_DIR_PREFIX) and item != preferred),
+            key=lambda item: item.name,
+        )
+    except OSError:
+        siblings = []
+    roots.extend(siblings)
+    return roots
+
+
 def _is_trusted_cli_path(path: Path) -> bool:
     if path.name not in _ALLOWED_CLI_BASENAMES:
         return False
@@ -466,15 +488,21 @@ def resolve_cli_candidates(configured: str = "omnicrawler") -> tuple[str, list[s
     if discovered:
         return discovered, [discovered, configured]
 
-    # 源码模式下自动探测项目根目录的 .venv 入口脚本（项目根 = core 的上级两级）。
+    # 源码模式下自动探测项目根目录的 venv 入口脚本（项目根 = core 的上级两级）。
     # Windows venv 用 Scripts/，POSIX 用 bin/（P9-C 修 macOS 探测失败）。
+    #
+    # ★ 2026-12-11：不再只认 `.venv`。并行环境（`.venv313` / `.venv314` …）
+    #   里同样有 CLI，此前完全不检查 ⇒ 只装了并行环境时探测落空、回退裸命令名。
+    #   顺序：先 `.venv`（惯用名优先），再其余 `.venv*` 按名字排序 —— 确定性，
+    #   不依赖 `iterdir()` 的任意顺序。
     if not is_frozen():
         suffix = ".exe" if sys.platform == "win32" else ""
-        venv_root = Path(__file__).resolve().parents[3] / ".venv"
-        for subdir in ("Scripts", "bin"):
-            venv_cli = venv_root / subdir / f"omnicrawler{suffix}"
-            if venv_cli.is_file():
-                return str(venv_cli), candidates + [str(venv_cli)]
+        project_root = Path(__file__).resolve().parents[3]
+        for venv_root in _candidate_venv_roots(project_root):
+            for subdir in ("Scripts", "bin"):
+                venv_cli = venv_root / subdir / f"omnicrawler{suffix}"
+                if venv_cli.is_file():
+                    return str(venv_cli), candidates + [str(venv_cli)]
 
     return configured, candidates
 

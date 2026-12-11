@@ -108,3 +108,55 @@ def test_traversal_and_outside_paths_still_rejected() -> None:
     assert rp._is_trusted_cli_path(root / "../evil" / "omnicrawler") is False
     assert rp._is_trusted_cli_path(Path("/tmp") / "omnicrawler") is False
     assert rp._is_trusted_cli_path(root / ".venv" / ".." / ".." / "evil" / "omnicrawler") is False
+
+# ── 自动探测：并行 venv 也要能发现 CLI ───────────────────────────
+
+
+def test_candidate_venv_roots_prefers_dot_venv() -> None:
+    """`.venv` 必须排在最前 —— 惯用名优先，其余按名字排序保证确定性。"""
+    roots = rp._candidate_venv_roots(_project_root())
+    names = [item.name for item in roots]
+    if names:
+        assert names[0] == ".venv"
+    assert names == sorted(names, key=lambda n: (n != ".venv", n))
+
+
+def test_candidate_venv_roots_scans_only_one_level(tmp_path: Path) -> None:
+    """★ 只扫项目根下一层：嵌套的 venv 不能被探测到，否则会与白名单判据矛盾。"""
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv314" / "bin").mkdir(parents=True)
+    (tmp_path / "sub" / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / "notvenv" / "bin").mkdir(parents=True)
+
+    names = [item.name for item in rp._candidate_venv_roots(tmp_path)]
+    assert names == [".venv", ".venv314"]
+    assert "sub" not in names
+    assert "notvenv" not in names
+
+
+def test_candidate_venv_roots_empty_when_none_exist(tmp_path: Path) -> None:
+    """没有 venv 时返回空列表（调用方据此回退裸命令名），不抛异常。"""
+    assert rp._candidate_venv_roots(tmp_path) == []
+
+
+def test_candidate_venv_roots_is_stable_across_calls(tmp_path: Path) -> None:
+    """★ 确定性：多次调用顺序一致（不依赖 iterdir 的任意顺序）。"""
+    for name in (".venv314", ".venv313", ".venv"):
+        (tmp_path / name / "bin").mkdir(parents=True)
+    first = [item.name for item in rp._candidate_venv_roots(tmp_path)]
+    second = [item.name for item in rp._candidate_venv_roots(tmp_path)]
+    assert first == second
+    assert first == [".venv", ".venv313", ".venv314"]
+
+def test_every_discovered_venv_cli_is_also_whitelisted() -> None:
+    """★ 口径一致性：探测得到的路径，白名单必须认可。
+
+    两条判据分居两个函数（`_candidate_venv_roots` 决定「去哪找」、
+    `_is_trusted_cli_path` 决定「信不信」），各改各的就会造出
+    「能探测到、但被白名单拒」这种自相矛盾 —— 本用例把二者钉在一起。
+    """
+    root = _project_root()
+    for venv_root in rp._candidate_venv_roots(root):
+        for subdir in ("Scripts", "bin"):
+            candidate = venv_root / subdir / "omnicrawler"
+            assert rp._is_trusted_cli_path(candidate) is True, candidate
