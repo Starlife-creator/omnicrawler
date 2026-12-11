@@ -160,3 +160,31 @@ def test_every_discovered_venv_cli_is_also_whitelisted() -> None:
         for subdir in ("Scripts", "bin"):
             candidate = venv_root / subdir / "omnicrawler"
             assert rp._is_trusted_cli_path(candidate) is True, candidate
+
+# ── 相对路径与符号链接：白名单比的是**真实落点** ──────────────────
+
+
+def test_relative_cli_path_inside_project_venv_is_trusted(monkeypatch) -> None:
+    """★ 相对路径也必须可信（2026-12-11 订正）。
+
+    `project_root` 是绝对路径，而 path 原样参与比较 ⇒ 配置里写
+    `.venv/bin/omnicrawler` 会被**永远**判不可信，哪怕它就在项目根内。
+    两侧都 resolve 之后比较，才与用户的实际写法一致。
+    """
+    monkeypatch.chdir(_project_root())
+    assert rp._is_trusted_cli_path(Path(".venv/bin/omnicrawler")) is True
+    assert rp._is_trusted_cli_path(Path(".venv314/bin/omnicrawler")) is True
+
+
+def test_symlink_escaping_the_project_is_still_rejected(tmp_path: Path) -> None:
+    """★ 反向判据：resolve 之后比落点 ⇒ 指向项目根外的软链必须被拒。
+
+    这条钉住「放宽目录名」没有顺手把「真实落点」这条判据也放宽掉。
+    """
+    outside = tmp_path / "outside"
+    (outside / "bin").mkdir(parents=True)
+    (outside / "bin" / "omnicrawler").write_text("")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".venv").symlink_to(outside, target_is_directory=True)
+    assert rp._is_trusted_cli_path(project / ".venv" / "bin" / "omnicrawler") is False

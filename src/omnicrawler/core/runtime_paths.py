@@ -398,8 +398,9 @@ _ALLOWED_CLI_BASENAMES = {
 #:   常见形态（见 `OMNICRAWLER-HANDOFF.md` 的双环境说明）。
 #:
 #:   放宽的是**目录名**，不是**位置**：下面仍要求 `Scripts/` 或 `bin/` 直接位于
-#:   项目根下这一个目录里，且用 `resolve()` 之后比对 —— `../evil/omnicrawler`
-#:   这类穿越、`/tmp/omnicrawler` 这类外部路径照旧拒绝（B05-017 的判据不变）。
+#:   项目根下这一个目录里，且比较的是 `resolve()` 之后的**真实落点** ——
+#:   `../evil/omnicrawler` 这类穿越、`/tmp/omnicrawler` 这类外部路径、
+#:   以及指向外部的符号链接照旧拒绝（B05-017 的判据不变）。
 _VENV_DIR_PREFIX = ".venv"
 
 
@@ -445,7 +446,19 @@ def _is_trusted_cli_path(path: Path) -> bool:
     if is_frozen():
         return path.parent == application_dir()
     project_root = Path(__file__).resolve().parents[3]
-    return _is_project_venv_entry(path, project_root) or path.parent == project_root
+    # ★ 2026-12-11：比较**两侧都 resolve 过**的绝对路径。
+    #   此前 `project_root` 是绝对路径，而 `path` 原样参与比较 ⇒ 配置里写
+    #   相对路径（`.venv/bin/omnicrawler`）**永远**判不可信，哪怕它就在项目根内。
+    #   resolve 同时也消掉 `..` 与符号链接，所以白名单比的是**真实落点**，
+    #   不是字面量 —— `../evil`、指向外部的软链都仍然被拒。
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return False
+    return (
+        _is_project_venv_entry(resolved, project_root)
+        or resolved.parent == project_root
+    )
 
 
 def _looks_like_path(value: str) -> bool:
