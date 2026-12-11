@@ -5,6 +5,7 @@
 ### 修复
 
 - fix(gui+jsonpath): **GUI 不再要求 JSONPath 以 `$` 开头，与引擎统一口径** —— `gui/core/validator.py` 单方面要求 `$` 前缀，而引擎 `json_path()` 与配置校验**都接受**裸 key（`sources/site_adapters.py` 内部就写 `links.next.href`）⇒ 一条能正常跑通的路径会被 GUI 判为非法，属「校验说不行、运行说行」。现将判据统一交给 `compile_path`：它能接受什么，GUI 就接受什么。同批订正两条把旧契约固化的用例（`test_jsonpath_requires_dollar_prefix` / `test_jsonpath_must_start_with_dollar`），并补引号键/切片在 GUI 侧同样报错的用例。验证：`tests/unit/gui/test_jsonpath_selector_validation.py` **6 passed**，`tests/unit/{gui,core,extraction}` **2261 passed / 5 skipped**；反向断言为「把 `$` 前缀要求加回 ⇒ 裸 key 用例转红 ⇒ 字节级还原复绿」。
+- test(gui): **补齐第二批遗漏的 `tests/gui` 用例** —— 第二批只跑了 `tests/unit/gui`，漏掉 `tests/gui/`（46 个文件）。`test_desktop_interactions.py` 里 `FieldDef("json", "item.title", "jsonpath")` 断言的正是「裸 key 必须报错」，即被订正的那条旧契约；现已改用引号键 `$['item']`（仍非法、覆盖面不缩水），并显式补一条裸 key 放行的断言。教训：CI 跑的是**全仓 pytest**，局部目录不足以代替。
 - fix(jsonpath): **引号键与数组切片不再静默返回空** —— 引擎分词器只认数字索引与 `*`，于是 `$['data'].items` 里 `['data']` 被当成字面键名去查（永远查不到）、`$.rows[1:3]` 里整个 `[1:3]` 被丢弃，两者都**返回空且不报错**。空结果在 JSON 采集里本就是「字段确实缺失」的合法语义，因此用户无从区分「站点没这个字段」与「路径写错了」。现由 `core/json_path_syntax.py` 的共享登记表统一拦截（引擎与配置校验读同一份），报错带可照抄的改法；`:` 只在**方括号内**判为切片，裸 key（`a:b`）与 URL 不受影响。校验器 `compile_path` 此前已拒绝这两种写法，修复后两边口径一致。验证：`tests/unit/extraction/test_jsonpath_unsupported.py` **15 passed**（新增 5 条），`tests/unit/{core,extraction,sources,services}` **2528 passed**，静态门禁 **59/59**；反向断言为「移除三条登记 ⇒ 3 条新用例转红 ⇒ 字节级还原复绿」。
 
 ## 1.3.2 - 2026-12-10
