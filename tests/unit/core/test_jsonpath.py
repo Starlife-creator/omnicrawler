@@ -158,3 +158,48 @@ def test_validate_max_samples_truncation() -> None:
 
 def test_describe_syntax_is_nonempty() -> None:
     assert "支持语法" in describe_syntax()
+
+# ── 与引擎求值一致性（2026-12-11 补）──────────────────────────
+#
+# `core/jsonpath.py` 是「在线验证」用的求值器，`extraction/extractors.py` 是
+# 真正的提取引擎。两者若不一致，用户会看到「验证通过、提取为空」。
+# 2026-12-11 发现切片正是这种情形：引擎支持、校验器静默返回空。
+# 现在两边共用 `split_path()`，下面两条用例把结果一致性钉死。
+
+
+def test_evaluation_matches_extraction_engine() -> None:
+    "★ 同一份样本、同一批路径，两个求值器必须给出逐字相同的结果。"
+    from omnicrawler.extraction.extractors import json_path as engine_path
+
+    payload = {
+        "data": {"items": [{"t": 1}, {"t": 2}]},
+        "rows": [0, 1, 2, 3, 4],
+        "a.b": {"x": 9},
+    }
+    paths = (
+        "$.data.items[*].t",
+        "$.data.items[0].t",
+        "$.rows",
+        "$.rows[1:3]",
+        "$.rows[-2:]",
+        "$.rows[::2]",
+        "$.rows[:]",
+        "$['a.b'].x",
+        "$['a.b']",
+        "$.missing",
+    )
+    for path in paths:
+        assert json_path(payload, path) == engine_path(payload, path), path
+
+
+def test_slice_and_quoted_key_have_no_silent_divergence() -> None:
+    "★ 点名的两条：切片与引号键 —— 修复前校验器返回空、引擎返回数据。"
+    from omnicrawler.extraction.extractors import json_path as engine_path
+
+    payload = {"rows": [1, 2, 3], "a.b": 7}
+    slice_path = "$.rows[1:]"
+    quoted_path = "$['a.b']"
+    assert json_path(payload, slice_path) == [2, 3]
+    assert engine_path(payload, slice_path) == [2, 3]
+    assert json_path(payload, quoted_path) == [7]
+    assert engine_path(payload, quoted_path) == [7]

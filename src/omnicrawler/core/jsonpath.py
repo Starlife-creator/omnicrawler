@@ -113,32 +113,48 @@ def compile_path(path: str) -> tuple[str, ...]:
     return tuple(tokens)
 
 
-def json_path(value: Any, path: str) -> list[Any]:
-    """按 JSONPath 子集求值，语义与 extraction.extractors.json_path 逐 token 等价。
 
-    根路径（"" / "$" / "."）返回 ``[value]``；无匹配返回空列表（不抛异常）。
+def json_path(value: Any, path: str) -> list[Any]:
+    """按 JSONPath 子集求值，语义与 extraction.extractors.json_path 一致。
+
+    根路径（``""`` / ``"$"`` / ``"."``）返回 ``[value]``；无匹配返回空列表（不抛异常）。
+
+    ★ 2026-12-11：改为直接复用 ``split_path()`` 的段序列求值。此前这里按
+    **扁平 token**（字符串）做二次判断，于是切片 token（``"1:3"``）落进了
+    普通键分支、静默返回空 —— 引擎支持、校验器不支持。两条路径现在共用
+    同一份分词与同一套 kind 分支，从构造上不会再分叉。
     """
     tokens = compile_path(path)
+    if not tokens:
+        return [value]
     current: list[Any] = [value]
-    for token in tokens:
+    for kind, payload in split_path(path):
         next_values: list[Any] = []
-        if token == "*":
-            for item in current:
+        for item in current:
+            if kind == "star":
                 if isinstance(item, list):
                     next_values.extend(item)
-        elif token.isdigit():
-            index = int(token)
-            for item in current:
-                if isinstance(item, list) and 0 <= index < len(item):
-                    next_values.append(item[index])
-                elif isinstance(item, dict) and token in item:
+            elif kind == "index":
+                if isinstance(item, list) and 0 <= payload < len(item):
+                    next_values.append(item[payload])
+                elif isinstance(item, dict) and str(payload) in item:
                     # B05-026：数字 token 对 list 按索引、对 dict 按数字键双命中——
-                    # 与既有引擎语义一致，属预期行为，非 bug。
-                    next_values.append(item[token])  # dict 的数字键（与引擎一致）
-        else:
-            for item in current:
-                if isinstance(item, dict) and token in item:
-                    next_values.append(item[token])
+                    # 与引擎语义一致，属预期行为，非 bug。
+                    next_values.append(item[str(payload)])
+            elif kind == "slice":
+                if isinstance(item, list):
+                    start, stop, step = payload
+                    next_values.extend(
+                        item[
+                            slice(
+                                int(start) if start else None,
+                                int(stop) if stop else None,
+                                int(step) if step else None,
+                            )
+                        ]
+                    )
+            elif isinstance(item, dict) and payload in item:
+                next_values.append(item[payload])
         current = next_values
     return current
 
