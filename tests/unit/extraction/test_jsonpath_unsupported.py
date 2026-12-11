@@ -103,3 +103,72 @@ def test_engine_and_validator_agree_on_unsupported_syntax() -> None:
             compile_path(path)
         with pytest.raises(ValueError):
             json_path(_SAMPLE, path)
+
+# ── 引号键与数组切片：同样是「静默返回空」，2026-12-11 补 ──────────────
+#
+# 与 `..` 的区别：`..` 给出的是**假阳性**（非空但内容错），而引号键与切片
+# 给出的是**合法的空**（字段确实可能不存在）。正因为它与「字段缺失」长得
+# 一模一样，用户更不会怀疑路径写错 —— 所以引擎必须报错，而不是让它和
+# 「真的没有这个字段」共用同一个返回值。
+
+
+def test_quoted_key_is_rejected() -> None:
+    """`$['data']` / `$.data["items"]` 引擎不支持，必须报错而不是返回空。"""
+    with pytest.raises(ValueError, match="引号键"):
+        json_path(_SAMPLE, "$['data'].author")
+    with pytest.raises(ValueError, match="引号键"):
+        json_path(_SAMPLE, '$.data["items"]')
+
+
+def test_array_slice_is_rejected() -> None:
+    """`[a:b]` 切片引擎不支持 —— 此前整个方括号被丢弃、返回空。"""
+    with pytest.raises(ValueError, match="切片"):
+        json_path({"rows": [1, 2, 3]}, "$.rows[1:3]")
+    with pytest.raises(ValueError, match="切片"):
+        json_path({"rows": [1, 2, 3]}, "$.rows[:2]")
+    with pytest.raises(ValueError, match="切片"):
+        json_path({"rows": [1, 2, 3]}, "$.rows[0:]")
+    with pytest.raises(ValueError, match="切片"):
+        json_path({"rows": [1, 2, 3]}, "$.rows[::2]")
+
+
+def test_colon_outside_brackets_is_not_a_slice() -> None:
+    """★ 反向判据：冒号只在方括号内才是切片。
+
+    裸 key 里含冒号是既有用法（`a:b`），URL 式字符串也在同类值里出现；
+    一刀切按 `:` 判会把这些正常路径误伤成语法错误。
+    """
+    assert json_path({"a:b": 1}, "a:b") == [1]
+    assert json_path({"links": {"next:href": "u"}}, "links.next:href") == ["u"]
+
+
+def test_normal_paths_survive_the_new_guards() -> None:
+    """★ 加了拒绝逻辑不许误伤正常路径（与 `..` 那次同样的反向断言）。"""
+    assert json_path(_SAMPLE, "$.data.author.name") == ["nested"]
+    assert json_path(_SAMPLE, "$.data.items[*].title") == ["A"]
+    assert json_path(_SAMPLE, "$.data.items[0].title") == ["A"]
+    assert json_path({"rows": [1, 2, 3]}, "$.rows[*]") == [1, 2, 3]
+
+
+def test_missing_key_still_returns_empty_not_error() -> None:
+    """★ 关键区别：真实缺失的字段仍返回空，只有不支持的语法才报错。
+
+    这条是引号键/切片修复的边界 —— 把它们判错，不能顺手把『字段缺失』也判错，
+    否则所有可选字段路径都会被当成配置错误。
+    """
+    assert json_path(_SAMPLE, "$.no_such_key") == []
+    assert json_path({"rows": [1, 2, 3]}, "$.rows[99]") == []
+
+
+def test_engine_and_validator_agree_on_quoted_key_and_slice() -> None:
+    """★ 两边必须一致：校验器拒绝的，引擎也必须拒绝。
+
+    修复前 `compile_path` 拒绝、`json_path` 静默返回空 —— 用户被夹在中间。
+    """
+    from omnicrawler.core.jsonpath import JsonPathSyntaxError, compile_path
+
+    for path in ("$['data']", '$.data["items"]', "$.rows[1:3]"):
+        with pytest.raises(JsonPathSyntaxError):
+            compile_path(path)
+        with pytest.raises(ValueError):
+            json_path(_SAMPLE, path)
