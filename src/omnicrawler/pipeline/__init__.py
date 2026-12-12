@@ -9,19 +9,19 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .core import Pipeline, PipelineDependencies
-    from .registry import build_registry
+    from .registry import build_registry, close_failed_registry
 
-__all__ = ["Pipeline", "PipelineDependencies", "build_registry"]
+__all__ = ["Pipeline", "PipelineDependencies", "build_registry", "close_failed_registry"]
 
 
 def __getattr__(name: str) -> Any:
     # Discovery tools can import build_registry (or a leaf, e.g. exporters)
     # without constructing the entire orchestration module tree. Expose the
     # original classes/functions, never wrappers that change identity/signatures.
-    if name == "build_registry":
-        from .registry import build_registry
+    if name in {"build_registry", "close_failed_registry"}:
+        from . import registry
 
-        result: Any = build_registry
+        result: Any = getattr(registry, name)
     elif name in {"Pipeline", "PipelineDependencies"}:
         from . import core
 

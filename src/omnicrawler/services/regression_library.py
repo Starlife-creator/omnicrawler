@@ -132,8 +132,7 @@ class RegressionLibrary:
 
 
 def verify_regression_fixtures(config: AppConfig) -> dict[str, Any]:
-    from ..pipeline import build_registry
-    from ..pipeline.registry import close_failed_registry
+    from ..pipeline import build_registry, close_failed_registry
 
     try:
         fixtures = RegressionLibrary(config).load()
