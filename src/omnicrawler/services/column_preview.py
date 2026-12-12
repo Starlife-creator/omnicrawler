@@ -56,7 +56,9 @@ def _source_path(path: str) -> tuple[str | None, ...]:
                  for kind, part in split_path(path))
 
 
-def _protect_aliases(config: AppConfig, fields: dict[str, Any], *requested: str) -> None:
+def _protect_aliases(
+    config: AppConfig, fields: dict[str, Any], *requested: str, direct_field: str | None = None,
+) -> None:
     """Translate field-level privacy to source coordinates, including fallback paths."""
     targets = [_source_path(path) for path in requested]
     rules = (config.section("outputs").get("privacy") or {}).get("rules", [])
@@ -64,6 +66,9 @@ def _protect_aliases(config: AppConfig, fields: dict[str, Any], *requested: str)
     for rule in rules:
         if rule["action"] != "keep":
             first, *rest = rule["path"]
+            if (first == direct_field and not rest and first in config.section("updates").get("identity_fields", [])
+                    and rule["action"] in {"label", "mask", "alias"}):
+                continue  # Caller has already applied this exact key's sharing rule; no exemption for aliases.
             masked.setdefault(first, []).append(tuple(rest))
     for name in fields.keys() | masked.keys():
         entry = fields.get(name, name)

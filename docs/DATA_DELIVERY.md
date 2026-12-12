@@ -134,3 +134,17 @@ omnicrawler delivery revision-preview revisions.json --json
 适用于更正公告、统计数据重估、商品状态修订等。JSON 含 `schema_version: 1`、人工明确选定的 `base_revision` 和 `revisions`。每轮包含 `revision`、`parent`（基线为 null）、`evidence`（`source`、`sha256`）及 `writes`。写入项用字符串数组 `key` 表示稳定业务身份，`values` 声明本轮修改的原始字段，`locators` 一一对应原文位置。可选 `selection.keys` 和 `selection.fields` 只决定预览的范围，不会隐藏修订链冲突。空列表明确表示不选。change_counts 分别报告无争议前缀的全局变化与所选变化，未订阅不代表未改变；input_sha256 对应本次实际输入的字节，不是来源真实性认证。
 
 报告保留每个有效值的来源、摘要、定位符和生效修订 ID。原始日期不自动换时区，显式 null 区别于遗漏；没有写入的字段与未出现的实体不会自动删除。重复内容幂等，乱序输入按明确前驱重新排序；断链、同版冲突和分叉只保留无争议的前缀，其余必须人工核对。可传 --materials 显式选择一份本地 JSON（修订 ID 到相对文件名），按清单所在目录限制读取并复验摘要。摘要一致不等于发布机构身份可信。该命令只输出本地预览，不下载原件、不发通知、不改主数据或发布。
+
+## 单独分享已确认的一格新值
+
+已用 `column-accept` 明确确认后，可先在发件端用 `column-show` 核对，再指定一个不存在的新文件：
+
+    omnicrawler delivery column-show -c job.yaml --run-id RUN_ID --record-id RECORD_ID --revision REVISION_ID
+    omnicrawler delivery column-share -c job.yaml --run-id RUN_ID --record-id RECORD_ID --revision REVISION_ID --field sku --field price -o correction.zip
+    omnicrawler delivery verify correction.zip
+
+例如原记录为 `{"sku":"001","price":"orig"}`，已确认将 `price` 改为 `"modified"`，则这个新包只有一行 `{"sku":"001","price":"modified"}`（若 sku 需要掩码则按实际策略处理）。只选 `--field price` 就只交付这一格。必须明确选入修订列；额外字段只能是任务明确声明的业务键，不自动附加来源、其他列、同页记录、旧值或确认材料。
+
+此操作仅在归档仍可核验时从原任务的原生 JSON 重建，不重抓，不改原数据库、原交付或默认导出。独立数据包沿用 v3 和正常分享脱敏策略。策略未启用、字段受保护无法按要求交付、证据过期、目标值被编辑或复验前后不一致时拒绝生成；不降级为普通导出。请在静止工作区中使用受信任的本地目录和独立的新文件名。程序会在封包前和验包后复核证据与分享策略，发布时使用独占文件名；这不是跨数据库与文件系统的联合事务，不能防护任意进程在最后核对和文件操作之间的恶意替换。原有无关列的编辑不会自动混入交付；发送端 `base_changed_unrelated` 提示原记录其他内容已变化。
+
+发送端 JSON 将确认的 `revision_id` 与文件 `archive_sha256`、单行内容 `records_sha256` 对应起来。收件端可校验整个文件的 SHA-256，再比对 `delivery verify` 的 `resource.sha256` 和 1 行计数；这些摘要只用于完整性核对，不证明发送人身份或修订真实性。修订回执不随包发送，不能据此反查原始记录。

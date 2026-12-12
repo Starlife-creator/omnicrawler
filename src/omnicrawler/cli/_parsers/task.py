@@ -74,7 +74,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     view_preview.add_argument("--offset", type=int, default=0, help="跳过的匹配记录数，默认 0")
     accept = commands.add_parser("column-accept", help="明确确认一条归档 JSON 的单个字段；不改原记录、不发布")
     show = commands.add_parser("column-show", help="只读核对并查看一条原始字段的已接受修订")
-    for command in (accept, show):
+    share = commands.add_parser("column-share", help="从已确认修订单独分享一行指定字段（不改变原交付）")
+    for command in (accept, show, share):
         command.add_argument("--config", "-c", required=True, help="原任务的配置文件")
         command.add_argument("--run-id", required=True, help="原运行 ID")
         command.add_argument("--record-id", required=True, help="要核对的单个记录 ID")
@@ -82,7 +83,10 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     accept.add_argument("--json-path", required=True, help="预演时的单值 JSON 路径")
     accept.add_argument("--confirm", required=True, help="从该记录的预演候选复制 confirm_token，明确接受这一格")
     accept.add_argument("--reason", required=True, help="简短的非敏感确认原因，只保存摘要")
-    show.add_argument("--revision", required=True, help="已接受的修订 ID")
+    for command in (show, share):
+        command.add_argument("--revision", required=True, help="已接受的修订 ID")
+    share.add_argument("--field", required=True, action="append", help="须选中修订字段；可重复选择原业务键")
+    share.add_argument("-o", "--output", required=True, help="新数据 ZIP 的路径，不覆盖已有文件")
     revision = commands.add_parser("revision-preview", help="按显式前驱离线预览字段修订，不发布")
     revision.add_argument("fixture", help="格式 1 修订输入 JSON")
     revision.add_argument("--materials", help="可选：修订 ID 到本地相对材料路径的清单 JSON")

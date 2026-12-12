@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager
 from itertools import islice
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import IO, Any
 from zipfile import ZIP_STORED, ZipFile
 
 from ..core.run_state import TERMINAL_RUN_STATES
@@ -125,6 +125,20 @@ class _PreviewScanLimitError(Exception):
     """The next preview source record exceeds the scan budget."""
 
 
+def _projected_row(
+    data: dict[str, Any], evidence: dict[str, Any] | None, selection: tuple[tuple[str, ...], ...],
+    privacy: DeliveryPrivacy, redactions: Counter[str] | None, *, preview: bool = False,
+) -> tuple[dict[str, Any], bytes]:
+    source = privacy.prepare_aliases_for_projection(data, evidence)
+    selected = privacy.sanitize(project_fields(source, selection), counts=redactions)
+    line = (json.dumps(selected, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    if len(line) > _MAX_ROW:
+        if preview:
+            raise _PreviewScanLimitError
+        raise ValueError("交付记录超过单行限额")
+    return selected, line
+
+
 def _projected_rows(
     conn: sqlite3.Connection, run_id: str, selection: tuple[tuple[str, ...], ...], quality: tuple[str, ...], *,
     privacy: DeliveryPrivacy, preview: bool = False, redactions: Counter[str] | None = None,
@@ -161,14 +175,8 @@ def _projected_rows(
                 raise ValueError("原始交付记录或质量证据超过读取限额")
             if statuses and classify_record_quality(evidence) not in statuses:
                 continue
-            source = privacy.prepare_aliases_for_projection(_row(data), _row(evidence) if evidence and privacy.enabled else None)
-            selected = privacy.sanitize(project_fields(source, selection), counts=redactions)
-            line = (json.dumps(selected, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
-            if len(line) > _MAX_ROW:
-                if preview:
-                    raise _PreviewScanLimitError
-                raise ValueError("交付记录超过单行限额")
-            yield selected, line
+            yield _projected_row(_row(data), _row(evidence) if evidence and privacy.enabled else None,
+                                 selection, privacy, redactions, preview=preview)
 
 
 def preview_bundle(
@@ -210,38 +218,69 @@ def create_bundle(
     redactions: Counter[str] = Counter()
     if policy.enabled:
         profile = "omnicrawler-delivery-v3"
-    if target.exists():
-        raise FileExistsError(target)
-    with NamedTemporaryFile(dir=target.parent, prefix=".delivery-", suffix=".zip", delete=False) as staging:
-        temporary = Path(staging.name)
-    try:
-        with _delivery_run(database, run_id) as (conn, receipt), ZipFile(temporary, "w", ZIP_STORED) as bundle:
-            with bundle.open(_RECORDS, "w") as destination:
-                def records() -> Iterator[tuple[dict[str, Any], bytes]]:
-                    rows = _projected_rows(conn, run_id, selection, quality, privacy=policy, redactions=redactions)
-                    with closing(rows) as projected:
-                        for row, line in projected:
-                            yield row, line
-                            destination.write(line)
+    with _new_delivery_target(target) as (_, stream), _delivery_run(database, run_id) as (conn, receipt):
+        rows = _projected_rows(conn, run_id, selection, quality, privacy=policy, redactions=redactions)
+        with closing(rows):
+            return _write_delivery(stream, rows, selection, profile, receipt, policy, redactions)
 
-                # _projected_rows has already validated the original record,
-                # applied field/privacy filters and encoded canonical JSONL.
-                # Use its object for profiling rather than parsing our own bytes.
-                resource = _profile_entries(records(), selection)
-            manifest: dict[str, Any] = {"profile": profile, "run": receipt, "resources": [resource]}
-            if policy.enabled:
-                manifest["privacy"] = {"policy_sha256": policy.fingerprint(), "counts": dict(redactions)}
-            manifest_bytes = json_text(manifest).encode("utf-8")
-            if len(manifest_bytes) > _MAX_MANIFEST:
-                raise ValueError("交付清单超过大小限制")
-            bundle.writestr(_MANIFEST, manifest_bytes)
+
+@contextmanager
+def _new_delivery_target(target: Path) -> Iterator[tuple[Path, IO[bytes]]]:
+    """Write through the handle we created; publish exclusively, never unlink a replacement."""
+    directory = target.parent.resolve(strict=True)
+    destination = directory / target.name
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(target)
+    staging = NamedTemporaryFile(dir=directory, prefix=".delivery-", suffix=".zip", delete=False)
+    temporary = Path(staging.name)
+    original = os.fstat(staging.fileno())
+
+    def ours() -> bool:
+        try:
+            # One non-following stat, not a check-then-stat pair. If another
+            # writer moved it, never let cleanup mask the original error.
+            return (temporary.parent == directory and directory.resolve(strict=True) == directory
+                    and os.path.samestat(original, temporary.stat(follow_symlinks=False)))
+        except OSError:
+            return False
+
+    try:
+        with staging:
+            yield temporary, staging.file
+        if not ours() or target.parent.resolve(strict=True) != directory:
+            raise ValueError("交付暂存路径或目标目录已变化")
         if os.name == "nt":
-            temporary.rename(target)
+            temporary.rename(destination)
         else:
-            os.link(temporary, target)
-        return manifest
+            os.link(temporary, destination)
     finally:
-        temporary.unlink(missing_ok=True)
+        if ours():
+            temporary.unlink(missing_ok=True)
+
+
+def _write_delivery(
+    stream: IO[bytes], rows: Iterable[tuple[dict[str, Any], bytes]], selection: tuple[tuple[str, ...], ...],
+    profile: str, receipt: dict[str, str], policy: DeliveryPrivacy, redactions: Counter[str],
+) -> dict[str, Any]:
+    """Both ordinary and revision handoffs use the same two-member writer."""
+    with ZipFile(stream, "w", ZIP_STORED) as bundle:
+        with bundle.open(_RECORDS, "w") as destination:
+            def records() -> Iterator[tuple[dict[str, Any], bytes]]:
+                for row, line in rows:
+                    yield row, line
+                    destination.write(line)
+
+            # The projection already validated input and encoded canonical JSONL.
+            # Do not decode the writer's own output again for profiling.
+            resource = _profile_entries(records(), selection)
+        manifest: dict[str, Any] = {"profile": profile, "run": receipt, "resources": [resource]}
+        if policy.enabled:
+            manifest["privacy"] = {"policy_sha256": policy.fingerprint(), "counts": dict(redactions)}
+        manifest_bytes = json_text(manifest).encode("utf-8")
+        if len(manifest_bytes) > _MAX_MANIFEST:
+            raise ValueError("交付清单超过大小限制")
+        bundle.writestr(_MANIFEST, manifest_bytes)
+    return manifest
 
 
 @contextmanager

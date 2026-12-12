@@ -1304,6 +1304,12 @@ def _run_delivery(args: argparse.Namespace) -> None:
 
         _json(show_column(config, run_id=args.run_id, record_id=args.record_id, revision=args.revision))
         return
+    if args.delivery_action == "column-share":
+        from ..services.column_revisions import share_column
+
+        _json(share_column(config, Path(args.output), run_id=args.run_id, record_id=args.record_id,
+                           revision=args.revision, fields=args.field))
+        return
     if args.delivery_action == "page-markdown" and args.retry_auto:
         from ..services.page_markdown_stage import retry_auto_delivery
         if args.record_id:
