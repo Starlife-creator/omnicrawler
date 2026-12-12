@@ -39,6 +39,13 @@ def _install(root, binary):
     return manager
 
 
+@pytest.fixture(autouse=True)
+def _isolate_ocr_data_root(tmp_path, monkeypatch):
+    root = tmp_path / "isolated-ocr-data"
+    root.mkdir()
+    monkeypatch.setattr(component_ocr_execution, "portable_data_root", lambda: root)
+
+
 def _call(*, permissions=("component:ocr",)):
     broker = CapabilityBroker(permissions=set(permissions), system_info={})
     return broker.dispatch("component.ocr.recognize", {"engine": "paddle", "component": "signed-ocr",
@@ -78,7 +85,10 @@ def test_broker_rejects_stale_or_invalid_ocr_results(tmp_path, monkeypatch, chan
     manager = _install(tmp_path, b"fixture")
     monkeypatch.setattr(component_runtime, "default_component_manager", lambda: manager)
 
+    calls = []
+
     def run(argv, **opts):
+        calls.append(argv)
         reply = {"format": 1, "text": "OK", "confidence": 1, "input_sha256": hashlib.sha256(_PNG).hexdigest()}
         reply.update(change)
         Path(argv[4]).write_text(json.dumps(reply), encoding="utf8")
@@ -87,6 +97,7 @@ def test_broker_rejects_stale_or_invalid_ocr_results(tmp_path, monkeypatch, chan
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(CapabilityError):
         _call()
+    assert len(calls) == 1  # A setup failure is not proof that a bad reply was rejected.
 
 
 def test_signed_cli_runs_as_real_process(tmp_path, monkeypatch):

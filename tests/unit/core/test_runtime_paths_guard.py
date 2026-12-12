@@ -176,7 +176,7 @@ def test_relative_cli_path_inside_project_venv_is_trusted(monkeypatch) -> None:
     assert rp._is_trusted_cli_path(Path(".venv314/bin/omnicrawler")) is True
 
 
-def test_symlink_escaping_the_project_is_still_rejected(tmp_path: Path) -> None:
+def test_symlink_escaping_the_project_is_still_rejected(tmp_path: Path, monkeypatch) -> None:
     """★ 反向判据：resolve 之后比落点 ⇒ 指向项目根外的软链必须被拒。
 
     这条钉住「放宽目录名」没有顺手把「真实落点」这条判据也放宽掉。
@@ -186,5 +186,12 @@ def test_symlink_escaping_the_project_is_still_rejected(tmp_path: Path) -> None:
     (outside / "bin" / "omnicrawler").write_text("")
     project = tmp_path / "project"
     project.mkdir()
-    (project / ".venv").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(rp, "__file__", str(project / "src" / "omnicrawler" / "core" / "runtime_paths.py"))
+    assert rp._is_trusted_cli_path(project / ".venv" / "bin" / "omnicrawler") is True
+    try:
+        (project / ".venv").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows runner cannot create a filesystem symlink (WinError 1314)")
+        raise
     assert rp._is_trusted_cli_path(project / ".venv" / "bin" / "omnicrawler") is False
