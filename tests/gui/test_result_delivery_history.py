@@ -247,6 +247,68 @@ def test_capsule_run_picker_changes_the_log_not_just_the_label(qapp, tmp_path):
     view.close()
 
 
+def _select_delivery_row(window, workspace):
+    window._auto_load_results(workspace)
+    table = window._result_table
+    _wait(lambda: table._model.has_index and window._chart_view._worker is None)
+    table._table.setCurrentIndex(table._proxy.index(0, 0))
+    _wait(lambda: not table._reading_evidence)
+    table._open_evidence_btn.click()
+    return table
+
+
+def test_csv_only_receipt_does_not_reuse_a_leftover_jsonl(window, tmp_path):
+    csv = _output(tmp_path, "current", "csv")
+    csv.write_text("record_id,title\nr,current\n", encoding="utf-8")
+    # Even the same run may be re-exported without JSONL; a previous export is not authority.
+    csv.with_suffix(".jsonl").write_text(
+        '{"record_id":"r","run_id":"current","data":{"title":"old-export"}}\n', encoding="utf-8",
+    )
+    table = _select_delivery_row(window, tmp_path)
+    assert not table._open_evidence_btn.isEnabled()
+    assert window._evidence_view._raw_record is None
+    assert "old-export" not in table._evidence.toPlainText()
+    assert "JSONL" in table._evidence.toPlainText()
+
+
+def test_drill_down_uses_receipt_filename_and_owner_not_first_matching_id(window, tmp_path):
+    csv = _output(tmp_path, "current", "csv")
+    csv.write_text("record_id,title\nr,current\n", encoding="utf-8")
+    csv.with_suffix(".jsonl").write_text(
+        '{"record_id":"r","run_id":"current","data":{"title":"stale-default"}}\n', encoding="utf-8",
+    )
+    jsonl = csv.with_name("declared.jsonl")
+    expected = {"record_id": "r", "run_id": "current", "data": {"title": "current"}}
+    jsonl.write_text('{"record_id":"r","run_id":"other","data":{"title":"wrong-run"}}\n'
+                     + json.dumps(expected) + "\n", encoding="utf-8")
+    export = {"run_id": "current", "files": {"csv": csv.name, "jsonl": jsonl.name}}
+    (csv.parent / "pipeline_summary.json").write_text(
+        json.dumps({"run_id": "current", "export": export}), encoding="utf-8",
+    )
+    table = _select_delivery_row(window, tmp_path)
+    assert table._open_evidence_btn.isEnabled()
+    assert window._nav.currentRow() == window._nav_row_by_key[NavKey.EVIDENCE]
+    assert window._evidence_view._raw_record == expected
+    assert "未核实运行归属" not in table._evidence.toPlainText()
+
+
+@pytest.mark.parametrize(("owner", "other_run"), [("current", "different"), ("current", None), (None, None)])
+def test_declared_jsonl_cannot_open_a_different_or_unknown_run(window, tmp_path, owner, other_run):
+    csv = _output(tmp_path, "current", "csv")
+    csv.write_text("record_id,title\nr,current\n", encoding="utf-8")
+    jsonl = csv.with_suffix(".jsonl")
+    jsonl.write_text(json.dumps({"record_id": "r", "run_id": other_run, "data": {"title": "other"}}),
+                     encoding="utf-8")
+    export = {"run_id": owner, "files": {"csv": csv.name, "jsonl": jsonl.name}}
+    (csv.parent / "pipeline_summary.json").write_text(
+        json.dumps({"run_id": owner, "export": export}), encoding="utf-8",
+    )
+    table = _select_delivery_row(window, tmp_path)
+    assert not table._open_evidence_btn.isEnabled()
+    assert window._evidence_view._raw_record is None
+    assert "other" not in table._evidence.toPlainText()
+
+
 def test_evidence_follows_delivered_workspace_and_detached_csv_has_no_workspace(window, tmp_path):
     editor, delivered = tmp_path / "editor", tmp_path / "delivery"
     window._config.workspace = str(editor)
@@ -287,6 +349,7 @@ def test_evidence_follows_delivered_workspace_and_detached_csv_has_no_workspace(
     assert detail._cap_run_combo.count() == detail._cap_table.rowCount() == 0
     drill_down()
     assert detail._raw_record == record
+    assert "未核实运行归属" in table._evidence.toPlainText()
     assert detail._capsule_box.isHidden() and not detail._reprocess_btn.isEnabled()
     detail._btn_cap_refresh.click()
     assert detail._cap_run_combo.count() == detail._cap_table.rowCount() == 0
@@ -311,6 +374,7 @@ def test_late_evidence_never_opens_the_wrong_record(window, tmp_path, row):
     assert table._open_evidence_btn.isEnabled() == (row == 0)
     table._open_evidence_btn.click()
     if row == 0:
+        assert "未核实运行归属" in table._evidence.toPlainText()  # Cache hits carry the same warning.
         assert window._nav.currentRow() == window._nav_row_by_key[NavKey.EVIDENCE]
         assert window._evidence_view._raw_record["record_id"] == "A"
     else:

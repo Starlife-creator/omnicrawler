@@ -216,7 +216,8 @@ class ResultDelivery(_WindowDelegate[_DeliveryHost]):
         self._clear(message, workspace=ws, database=database, run_id=run_id or None)
         if message:
             return message
-        mw._result_table.load_csv(files["csv"])
+        # Only the receipt can associate a workspace CSV with a JSONL and an owning run.
+        mw._result_table.load_csv(files["csv"], delivery_evidence=(owner, files.get("jsonl")))
         mw._chart_view.load_csv(files["csv"])
         # The downloads folder belongs to the workspace, not to a particular run.
         if run_id is None:

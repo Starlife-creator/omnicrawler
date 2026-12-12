@@ -687,6 +687,8 @@ class ResultTable(QWidget):
         # A retired worker may still be reading; only the newest requested row should follow it.
         self._reading_evidence = False
         self._queued_evidence: tuple[Path, str] | None = None
+        # None means a stand-alone import. A workspace without JSONL still has a binding.
+        self._delivery_evidence: tuple[str, Path | None] | None = None
         self._current_evidence_record: dict | None = None  # 当前选中的 JSONL 记录
         #: 全文检索 worker（每次检索一个；旧任务未结束时先中断它）。
         self._search_worker: RecordSearchWorker | None = None
@@ -1062,6 +1064,7 @@ class ResultTable(QWidget):
     def clear(self, message: str, *, database: Path | None = None, run_id: str | None = None) -> None:
         """Forget all rows, derived data and actions from the previous result."""
         self._filepath = None
+        self._delivery_evidence = None
         self._scope_database, self._scope_run_id = database, run_id
         self._model.clear()
         self._clear_page_context()
@@ -1089,7 +1092,9 @@ class ResultTable(QWidget):
         self._evidence.clear()
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
 
-    def load_csv(self, filepath: Path) -> bool:
+    def load_csv(
+        self, filepath: Path, *, delivery_evidence: tuple[str, Path | None] | None = None,
+    ) -> bool:
         """异步加载 CSV 文件。
 
         立即返回 True 表示已派发索引任务。
@@ -1101,6 +1106,7 @@ class ResultTable(QWidget):
         if self._filepath is not None and self._filepath != filepath:
             self.clear("")
         self._filepath = filepath
+        self._delivery_evidence = delivery_evidence
         self._current_page = 0
         self._info_label.setText(_("正在加载结果…"))
         self._model.load_file_async(filepath)
@@ -1195,17 +1201,23 @@ class ResultTable(QWidget):
             self._render_inspector()
             return
 
-        # 命中缓存则立即展示
-        record = self._evidence_cache.get(record_id)
-        if record is not None:
-            self._render_inspector(json.dumps(record, ensure_ascii=False, indent=2, default=str))
-            self._current_evidence_record = record
-            self._open_evidence_btn.setEnabled(True)
+        if self._delivery_evidence is not None:
+            owner, jsonl = self._delivery_evidence
+            if not owner.strip():
+                self._render_inspector(_("交付清单缺少运行 ID，无法确认字段证据归属。"))
+                return
+            if jsonl is None:
+                self._render_inspector(_("本次交付清单没有可用的 JSONL 证据文件。"))
+                return
+        else:
+            jsonl = self._filepath.with_name("records.jsonl")
+        if not jsonl.is_file():
+            self._render_inspector(_("未找到配套的 JSONL 证据文件。"))
             return
 
-        jsonl = self._filepath.with_name("records.jsonl")
-        if not jsonl.is_file():
-            self._render_inspector(_(f"记录 {record_id}\n未找到配套 records.jsonl 证据文件。"))
+        record = self._evidence_cache.get(record_id)
+        if record is not None:
+            self._display_evidence(record)
             return
 
         # 异步查找证据，避免大 JSONL 阻塞 UI
@@ -1220,7 +1232,8 @@ class ResultTable(QWidget):
         jsonl, record_id = self._queued_evidence
         self._queued_evidence = None
         self._reading_evidence = True
-        self._evidence_worker = JsonlSearchWorker(jsonl, record_id, parent=self)
+        owner = self._delivery_evidence[0] if self._delivery_evidence is not None else None
+        self._evidence_worker = JsonlSearchWorker(jsonl, record_id, expected_run_id=owner, parent=self)
         self._evidence_worker.found.connect(self._on_evidence_found)
         self._evidence_worker.not_found.connect(self._on_evidence_not_found)
         self._evidence_worker.failed.connect(self._on_evidence_failed)
@@ -1243,9 +1256,15 @@ class ResultTable(QWidget):
         while len(self._evidence_cache) > _EVIDENCE_CACHE_MAX:
             # FIFO：淘汰最早写入的那条。
             self._evidence_cache.pop(next(iter(self._evidence_cache)), None)
+        self._display_evidence(record)
+
+    def _display_evidence(self, record: dict) -> None:
         self._current_evidence_record = record
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
-        self._render_inspector(json.dumps(record, ensure_ascii=False, indent=2, default=str))
+        text = json.dumps(record, ensure_ascii=False, indent=2, default=str)
+        if self._delivery_evidence is None:
+            text = _("手动导入的配套 JSONL，未核实运行归属。") + "\n" + text
+        self._render_inspector(text)
         self._open_evidence_btn.setEnabled(True)
 
     def _on_evidence_not_found(self, record_id: str) -> None:
@@ -1255,7 +1274,9 @@ class ResultTable(QWidget):
         self._current_evidence_record = None
         self._open_evidence_btn.setEnabled(False)
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
-        self._render_inspector(_(f"记录 {record_id}\n未找到配套 records.jsonl 证据文件。"))
+        message = (_("未找到与交付运行和记录 ID 均匹配的 JSONL 证据。")
+                   if self._delivery_evidence is not None else _("配套 JSONL 中未找到此记录。"))
+        self._render_inspector(message)
 
     def _on_evidence_failed(self, message: str) -> None:
         """证据查找失败回调（主线程）。"""
@@ -1341,7 +1362,7 @@ class ResultTable(QWidget):
         if self.refresh_from_origin is not None:
             self.refresh_from_origin()
         elif self._filepath:
-            self.load_csv(self._filepath)
+            self.load_csv(self._filepath, delivery_evidence=self._delivery_evidence)
 
     # ---- 分页 ----
 

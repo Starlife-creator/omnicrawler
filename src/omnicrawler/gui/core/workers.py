@@ -323,11 +323,13 @@ class JsonlSearchWorker(BackgroundWorker):
         jsonl_path: str | Path,
         record_id: str,
         *,
+        expected_run_id: str | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._path = Path(jsonl_path)
         self._record_id = record_id
+        self._expected_run_id = expected_run_id
 
     def work(self) -> tuple[str, dict[str, Any] | None]:
         if not self._path.is_file():
@@ -355,6 +357,10 @@ class JsonlSearchWorker(BackgroundWorker):
                     candidate = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(candidate, dict):
+                    continue
+                if self._expected_run_id is not None and candidate.get("run_id") != self._expected_run_id:
+                    continue  # A later row in the declared file can still match this run.
                 if str(candidate.get("record_id", "")) == self._record_id:
                     return self._record_id, candidate
         return self._record_id, None
