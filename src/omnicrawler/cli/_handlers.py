@@ -1256,6 +1256,32 @@ def _run_delivery(args: argparse.Namespace) -> None:
     from ..services.delivery_bundle import create_bundle, preview_bundle, verify_bundle
     from ..services.delivery_views import load_unique_json, load_view, save_view
 
+    if args.delivery_action == "revision-preview":
+        from ..review.revision_projection import preview_revisions
+
+        with Path(args.fixture).open("rb") as stream:
+            raw = stream.read(2 * 1024 * 1024 + 1)
+        if len(raw) > 2 * 1024 * 1024:
+            raise ValueError("修订预览输入超过 2 MiB")
+        import hashlib
+
+        bundle = load_unique_json(raw)
+        report = preview_revisions(bundle)
+        if args.materials:
+            from ..services.revision_materials import verify_revision_materials
+
+            manifest = Path(args.materials)
+            with manifest.open("rb") as stream:
+                materials = stream.read(128 * 1024 + 1)
+            if len(materials) > 128 * 1024:
+                raise ValueError("修订材料清单超过 128 KiB")
+            verified = verify_revision_materials(bundle, load_unique_json(materials), manifest.parent.resolve())
+            report["material_verification"] = verified
+            report["source_bytes_verified"] = not verified["issues"]
+            if verified["issues"] and report["status"] == "ready_for_review":
+                report["status"] = "materials_unverified"
+        _json({**report, "input_sha256": hashlib.sha256(raw).hexdigest()})
+        return
     if args.delivery_action == "verify":
         _json(verify_bundle(Path(args.bundle)))
         return
