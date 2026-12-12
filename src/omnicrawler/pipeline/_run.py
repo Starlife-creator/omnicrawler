@@ -461,7 +461,8 @@ class _PipelineRun(_PipelineBase):
                         max_requests - attempted,
                     )
                     batch = self.state.claim(want, strategy, domain_scope=_resolve_scope,
-                                             domain_capacity=domain_capacity, pagination=pagination)
+                                             domain_capacity=domain_capacity, pagination=pagination,
+                                             host_stable=True)
                     if not batch:
                         # Domain slots can be occupied while pending work remains.
                         # A temporary admission gap must not end the crawl after

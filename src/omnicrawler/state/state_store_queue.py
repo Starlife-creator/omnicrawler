@@ -18,7 +18,7 @@ from typing import Any
 from ..core.errors import SessionExpiredError
 from ..core.models import CrawlRequest
 from ..core.utils import canonicalize_url, json_text, redact_headers, utcnow
-from .claim_index import head_query, prepare_heads
+from .claim_index import claim_batch, prepare_heads
 
 LOGGER = logging.getLogger(__name__)
 
@@ -213,8 +213,12 @@ class QueueMixin:
     def claim(self, limit: int, strategy: str = "bfs", *,
               domain_capacity: Callable[[str], int] | None = None,
               domain_scope: Callable[[str], str] | None = None,
-              worker: str | None = None, pagination: PaginationTurns | None = None) -> list[CrawlRequest]:
+              worker: str | None = None, pagination: PaginationTurns | None = None,
+              host_stable: bool = False) -> list[CrawlRequest]:
         """原子认领 pending 请求为 in_progress。
+
+        仅在一次认领中同一 hostname 总是解析到同一域、同一域的可用容量一致时，
+        调用方才可指定 ``host_stable=True`` 以复用桶头。默认按 URL 逐行评估回调。
 
         A-P3-10：认领只记录 ``claimed_at`` / ``worker`` 在途元数据，**不再递增
         ``attempts``**——attempts 是真实失败计数，仅在 :meth:`mark_failed` 时 +1；
@@ -231,8 +235,8 @@ class QueueMixin:
         with self._lock, self.conn:
             recent: dict[str, int] = getattr(self, "_claim_domain_recent", {})
             claimed_by_domain: dict[str, int] = {}
-            indexed = strategy != "random" and domain_capacity is not None and domain_scope is not None
-            initial_recent = recent.copy()
+            indexed = (host_stable is True and strategy != "random"
+                       and domain_capacity is not None and domain_scope is not None)
             if indexed:
                 if not self.conn.in_transaction:
                     self.conn.execute("BEGIN IMMEDIATE")
@@ -254,24 +258,11 @@ class QueueMixin:
                 predicate = "status='pending'" + (f" AND {_NEXT_SQL}" if due else "")
                 pick_order = "id ASC" if due else order
                 if indexed and domain_capacity is not None and domain_scope is not None:
-                    # One head per raw host. Aliases still share a live quota and a
-                    # fairness rank. Fetch body/headers only for the selected row.
-                    candidates = []
-                    for head in self.conn.execute(head_query(dfs=strategy == "dfs", due=due)):
-                        scope = domain_scope(head["url"])
-                        served = claimed_by_domain.get(scope, 0)
-                        if served >= domain_capacity(head["url"]):
-                            continue
-                        key = (-head["priority"], head["depth"], head["id"])
-                        if due:
-                            key = (0, 0, head["id"])
-                        elif strategy == "dfs":
-                            key = (-head["depth"], -head["priority"], -head["id"])
-                        candidates.append((served, initial_recent.get(scope, 0), key, head["id"]))
-                    rows = []
-                    if candidates:
-                        rows = self.conn.execute("SELECT * FROM frontier WHERE id=? AND status='pending'",
-                                                 (min(candidates)[-1],)).fetchall()
+                    rows = claim_batch(
+                        self.conn, dfs=strategy == "dfs", due=due, wanted=wanted,
+                        domain_scope=domain_scope, domain_capacity=domain_capacity,
+                        recent=recent, claimed_by_domain=claimed_by_domain,
+                    )
                 elif domain_capacity is not None and domain_scope is not None:
                     query = (f"WITH eligible AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY claim_scope(url) ORDER BY {pick_order}) AS domain_rank "
                              f"FROM frontier WHERE {predicate}) SELECT * FROM eligible WHERE domain_rank<=claim_available(url) "
