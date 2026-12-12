@@ -80,12 +80,15 @@ def window(qapp, tmp_path, monkeypatch):
 
 def _wait_for_draft(window, project_name=None, description=None):
     for _ in range(100):
-        drafts = window._autosave.check_for_drafts()
-        for draft in drafts:
-            config = config_serializer.load_yaml(draft)
-            if ((project_name is None or config.project_name == project_name)
-                    and (description is None or config.task_description == description)):
-                return draft
+        # The writer atomically replaces the draft while holding this lock.
+        # Observe a completed file instead of racing Windows' transient replace handle.
+        with window._autosave._draft_lock:
+            drafts = window._autosave.check_for_drafts()
+            for draft in drafts:
+                config = config_serializer.load_yaml(draft)
+                if ((project_name is None or config.project_name == project_name)
+                        and (description is None or config.task_description == description)):
+                    return draft
         QTest.qWait(20)
     pytest.fail("No crash draft contained the expected document revision")
 
