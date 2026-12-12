@@ -63,7 +63,7 @@ def _scrub_token_like(text: str) -> str:
     return text
 
 
-def _read_error_body(exc: urllib.error.HTTPError) -> str:
+def _read_error_body(exc: urllib.error.HTTPError, api_key: str = "") -> str:
     """读取 HTTPError 响应体前 1KB，用于透出 429/余额/密钥 等详情（C6）。"""
     try:
         data = exc.read(1024)
@@ -71,7 +71,10 @@ def _read_error_body(exc: urllib.error.HTTPError) -> str:
         return ""
     if not data:
         return ""
-    return _scrub_token_like(data.decode("utf-8", errors="replace").strip()[:800])
+    text = data.decode("utf-8", errors="replace").strip()
+    if len(api_key) >= 8:
+        text = text.replace(api_key, "[REDACTED]")
+    return _scrub_token_like(text)[:800]
 
 
 def _format_http_error(name: str, exc: urllib.error.HTTPError, body: str) -> str:
@@ -311,7 +314,10 @@ class OpenAICompatibleProvider:
                         self._remaining(deadline)
                         raw = read_bounded(response, maximum, egress=self.egress, label="AI响应")
                         self._remaining(deadline)
-                        value = json.loads(raw.decode("utf-8"))
+                        wire = raw.decode("utf-8")
+                        if len(self.api_key) >= 8 and self.api_key in wire:
+                            raise RuntimeError("AI 响应回显了认证凭据，已拒绝使用该响应")
+                        value = json.loads(wire)
                         if not isinstance(value, dict):
                             raise RuntimeError("AI 响应必须是 JSON 对象")
                         settled = True
@@ -321,7 +327,7 @@ class OpenAICompatibleProvider:
                 raise
             except urllib.error.HTTPError as exc:
                 try:
-                    body = _read_error_body(exc)
+                    body = _read_error_body(exc, self.api_key)
                     retryable = exc.code in {408, 429} or 500 <= exc.code <= 599
                     if not retryable or attempt + 1 >= AI_RETRY_ATTEMPTS:
                         raise RuntimeError(_format_http_error(self.name, exc, body)) from exc

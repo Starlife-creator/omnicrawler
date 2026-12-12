@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -154,18 +155,27 @@ class AdaptiveExtractor:
         except Exception as exc:  # noqa: BLE001
             LOGGER.warning("LLM 重新生成选择器失败: %s", exc)
             return ""
-        parsed = safe_json_loads(raw)
+        if not isinstance(raw, str) or len(raw) > 16_384:
+            LOGGER.warning("LLM 选择器输出格式不明或超长")
+            return ""
+        # Gateways sometimes wrap a valid object in one Markdown JSON block.
+        # Accept only the complete block, never extract JSON from arbitrary prose.
+        wrapped = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", raw.strip(), re.S | re.I)
+        parsed = safe_json_loads(wrapped.group(1) if wrapped else raw)
         if not isinstance(parsed, dict):
-            LOGGER.warning("LLM 选择器输出不是 JSON 对象: %.200s", raw)
+            LOGGER.warning("LLM 选择器输出不是 JSON 对象")
             return ""
         try:
             validated = validate_ai_output(parsed, {"rule_type": str, "selector": str})
         except ValueError as exc:
             LOGGER.warning("LLM 选择器输出校验未通过: %s", exc)
             return ""
+        if validated.get("rule_type") != rule_type:
+            LOGGER.warning("LLM 选择器类型与任务要求不一致")
+            return ""
         selector = str(validated.get("selector", "")).strip()
         if not selector or len(selector) > MAX_RULE_LENGTH:
-            LOGGER.warning("LLM 选择器为空或超长，拒绝: %.100s", selector)
+            LOGGER.warning("LLM 选择器为空或超长，拒绝")
             return ""
         return selector
 

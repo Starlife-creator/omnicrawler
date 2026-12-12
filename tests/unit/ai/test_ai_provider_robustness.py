@@ -160,3 +160,21 @@ def test_c5_non_json_response_surfaced_with_guidance(monkeypatch) -> None:
     with patch("omnicrawler.services.ai_providers.build_safe_opener", return_value=_HtmlOpener()):
         with pytest.raises(RuntimeError, match="不是合法 JSON"):
             provider.generate([{"role": "user", "content": "hi"}])
+
+
+def test_custom_provider_error_body_redacts_configured_credential():
+    key = "custom-provider-fixture-value"
+    response = io.BytesIO(f"Unauthorized: {key}; details available".encode())
+    error = urllib.error.HTTPError("https://api.example.com", 401, "", {}, response)
+    assert ai_providers._read_error_body(error, key) == "Unauthorized: [REDACTED]; details available"
+
+
+def test_custom_provider_response_does_not_admit_configured_credential():
+    provider = _make_provider()
+    provider.api_key = "custom-provider-fixture-value"
+    body = {"choices": [{"message": {"content": provider.api_key}}]}
+    opener = type("FakeOpener", (), {"open": lambda *_args, **_kwargs: _FakeResponse(json.dumps(body).encode())})()
+    with patch.object(ai_providers, "build_safe_opener", return_value=opener):
+        with pytest.raises(RuntimeError, match="回显了认证凭据") as rejection:
+            provider.generate([{"role": "user", "content": "fixture"}])
+    assert provider.api_key not in str(rejection.value)

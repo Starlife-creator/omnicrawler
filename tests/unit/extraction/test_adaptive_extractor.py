@@ -149,3 +149,13 @@ class TestProposeRepairs:
         proposals = extractor.propose_repairs(_HTML, records, fields)
         assert len(proposals) == 1
         assert proposals[0].rule_type == "xpath"
+
+
+def test_single_json_fence_is_allowed_but_not_a_preface_or_wrong_selector_kind():
+    valid = '```json\n{"rule_type":"css","selector":"time.deadline"}\n```'
+    generator = AdaptiveExtractor(llm_generate=lambda _: valid)
+    assert generator._generate_rule("deadline", ".old", "<time>14:00</time>") == "time.deadline"
+    generator.llm_generate = lambda _: "Here is the answer:\n" + valid
+    assert generator._generate_rule("deadline", ".old", "<time>14:00</time>") == ""
+    generator.llm_generate = lambda _: '{"rule_type":"xpath","selector":"//time"}'
+    assert generator._generate_rule("deadline", ".old", "<time>14:00</time>") == ""

@@ -2,7 +2,7 @@
 
 > 适用版本：1.3.2 · 配置协议：v5 · 维护状态：现行
 
-生产入口为 `omnicrawler repair preview/apply/observe/rollback/close`，继续使用 LLMCandidateGenerator、生产 HTMLProcessor、L0–L3、ObservationStore 与 ConfigHistory。页面不会触发无限模型重试，默认无网络；命令明确选择 --generate 时才使用配置的 AI，并检查 allow_page_text。只向模型发送训练快照，留出和历史样本留在本地确定性比较。
+生产入口为 `omnicrawler repair preview/apply/observe/rollback/close`，继续使用 LLMCandidateGenerator、生产 HTMLProcessor、L0–L3、ObservationStore 与 ConfigHistory。页面不会触发无限模型重试，默认无网络；命令明确选择 --generate 时才使用配置的 AI，并检查 allow_page_text。只向模型发送训练快照和用户选中的训练标注；小样本可附与标注值匹配的标签和简短类名，不附其他 HTML 属性。留出和历史样本留在本地确定性比较。
 
 证据 JSON 为格式 1，含 training 对象、current 留出列表、historical 已验收历史列表。每个样本含 sample_id、url、html、expected；expected 为生产提取器完整记录列表。训练样本可以没有 expected。身份和正文不得在三组中重复；列表必须非空。标注须由人工/已核验交付提供，不能取模型自评分。
 

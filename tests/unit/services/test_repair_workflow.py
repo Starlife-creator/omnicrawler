@@ -194,3 +194,10 @@ def test_stability_requires_three_new_consecutive_observations(tmp_path, monkeyp
     assert observe("fourth") == ("observing", 2)
     assert observe("fifth") == ("stable", 3)
     assert workflow.execute("close", config_path=config)["status"] == "closed"
+
+
+def test_training_selector_hint_uses_only_labeled_values_and_small_dom_clues():
+    sample = workflow._sample({"sample_id": "selected", "url": "https://example.test/",
+        "html": '<h3>Wrong heading</h3><time class="deadline" data-private="not-a-clue">2030-01-12 14:00</time>',
+        "expected": [{"deadline": "2030-01-12 14:00", "absent": "not-a-clue"}]})
+    assert workflow._training_selector_hints(sample) == {"deadline": ["time.deadline"]}
