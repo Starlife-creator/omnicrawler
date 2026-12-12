@@ -59,15 +59,21 @@ def _row(raw: str | bytes) -> dict[str, Any]:
 
 
 def _profile(rows: Iterable[bytes], fields: tuple[tuple[str, ...], ...]) -> dict[str, Any]:
+    # An archive on disk is never trusted as already parsed.
+    return _profile_entries(((None, line) for line in rows), fields)
+
+
+def _profile_entries(rows: Iterable[tuple[dict[str, Any] | None, bytes]],
+                     fields: tuple[tuple[str, ...], ...]) -> dict[str, Any]:
     types: dict[tuple[str, ...], set[str]] = {field: set() for field in fields}
     present = dict.fromkeys(fields, 0)
     digest = hashlib.sha256()
     count = size = 0
-    for line in rows:
+    for projected, line in rows:
         size += len(line)
         if len(line) > _MAX_ROW or size > _MAX_BYTES or not line.endswith(b"\n"):
             raise ValueError("交付内容超过限额或不是逐行 JSON")
-        row = _row(line)
+        row = _row(line) if projected is None else projected
         if row != project_fields(row, fields):
             raise ValueError("结果存在未声明字段")
         for path in fields:
@@ -211,14 +217,17 @@ def create_bundle(
     try:
         with _delivery_run(database, run_id) as (conn, receipt), ZipFile(temporary, "w", ZIP_STORED) as bundle:
             with bundle.open(_RECORDS, "w") as destination:
-                def records() -> Iterator[bytes]:
+                def records() -> Iterator[tuple[dict[str, Any], bytes]]:
                     rows = _projected_rows(conn, run_id, selection, quality, privacy=policy, redactions=redactions)
                     with closing(rows) as projected:
-                        for _, line in projected:
-                            yield line
+                        for row, line in projected:
+                            yield row, line
                             destination.write(line)
 
-                resource = _profile(records(), selection)
+                # _projected_rows has already validated the original record,
+                # applied field/privacy filters and encoded canonical JSONL.
+                # Use its object for profiling rather than parsing our own bytes.
+                resource = _profile_entries(records(), selection)
             manifest: dict[str, Any] = {"profile": profile, "run": receipt, "resources": [resource]}
             if policy.enabled:
                 manifest["privacy"] = {"policy_sha256": policy.fingerprint(), "counts": dict(redactions)}

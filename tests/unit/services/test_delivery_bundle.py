@@ -91,3 +91,33 @@ def test_handoff_keeps_known_unfinished_legacy_frontier_partial(tmp_path: Path, 
         state.finish_run(run_id, "succeeded", {"frontier": {"done": 4, queue_state: 1}})
     manifest = create_bundle(db, tmp_path / "records.zip", run_id, ["id"])
     assert manifest["run"] == {"id": run_id, "status": "succeeded", "coverage": "partial"}
+
+
+def test_creation_does_not_reparse_its_jsonl_but_verifier_still_does(tmp_path, monkeypatch):
+    from omnicrawler.services import delivery_bundle
+
+    database = tmp_path / "records.db"
+    with StateStore(database) as state:
+        run_id = state.start_run("test delivery", "task.yaml")
+        with state.conn:
+            state.conn.executemany(
+                "INSERT INTO records(record_id,source_url,record_type,created_at,data_json,"
+                "evidence_json,run_id,request_fingerprint) VALUES(?,?,?,?,?,?,?,?)",
+                [(str(i), "https://fixture.invalid/", "row", "2030-01-01", json.dumps({"id": i, "value": None}),
+                  "{}", run_id, str(i)) for i in range(12)],
+            )
+        state.finish_run(run_id, "succeeded", {})
+    raw_row = delivery_bundle._row
+    calls = []
+
+    def read_row(raw):
+        calls.append(type(raw))
+        return raw_row(raw)
+
+    monkeypatch.setattr(delivery_bundle, "_row", read_row)
+    path = tmp_path / "verified.zip"
+    create_bundle(database, path, run_id, ["id", "value"])
+    assert calls == [str] * 12
+    calls.clear()
+    assert verify_bundle(path)["ok"]
+    assert calls == [bytes] * 13  # The archive manifest plus all twelve rows.
