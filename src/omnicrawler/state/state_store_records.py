@@ -523,6 +523,19 @@ class RecordsMixin:
             # 不是"发生了变化"。只标事实，不在数据层判断"要不要提示用户"。
             first_cycle = self._is_first_record_cycle(run_id)
             task_key, scope = self._observation_context(run_id)
+            # The current-run constraint is independent of scope (setup can change).
+            # Only narrow an explicit key by source after proving the run has no
+            # other source. Two range seeks avoid scanning the equal-source rows.
+            single_source: str | None = None
+            if identity_fields and records and self.conn.in_transaction:
+                source = records[0].source_url
+                if type(source) is str and self.conn.execute(
+                    "SELECT 1 FROM entity_observations WHERE run_id=?1 AND source_url<?2 "
+                    "UNION ALL SELECT 1 FROM entity_observations WHERE run_id=?1 AND source_url>?2 "
+                    "UNION ALL SELECT 1 FROM entity_observations WHERE run_id=?1 AND source_url IS NULL LIMIT 1",
+                    (run_id, source),
+                ).fetchone() is None:
+                    single_source = source
             for record in records:
                 identity = stored_record_identity(record.data, record.source_url, identity_fields=identity_fields)
                 digest = semantic_hash(record.data, ignored_fields=ignored_fields)
@@ -546,11 +559,22 @@ class RecordsMixin:
                             observed = prior
                         elif prior["identity"] not in inferred_legacy_keys(prior_data):
                             raise ValueError("Cannot verify historical identity: key disagrees with stored record")
-                else:
+                elif identity_fields and (
+                    single_source is None or type(record.source_url) is not str or record.source_url != single_source
+                ):
+                    # Once another source arrives, later rows must see it too.
+                    single_source = None
                     observed = self.conn.execute(
                         "SELECT data_json FROM entity_observations WHERE run_id=? AND record_type=? "
                         "AND identity=? AND (source_url=? OR ?) LIMIT 1",
-                        (run_id, record.record_type, identity, record.source_url, bool(identity_fields)),
+                        (run_id, record.record_type, identity, record.source_url, True),
+                    ).fetchone()
+                else:
+                    # Full UNIQUE(run_id, source_url, record_type, identity) point lookup.
+                    observed = self.conn.execute(
+                        "SELECT data_json FROM entity_observations WHERE run_id=? AND record_type=? "
+                        "AND identity=? AND source_url=? LIMIT 1",
+                        (run_id, record.record_type, identity, record.source_url),
                     ).fetchone()
                 if observed is not None:
                     if not same_record_data(json.loads(observed["data_json"]), record.data, ignored_fields=ignored_fields):
