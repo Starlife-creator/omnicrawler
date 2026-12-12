@@ -30,6 +30,32 @@ class PreflightCheck:
         return asdict(self)
 
 
+def _check_chromium_asset(config: AppConfig) -> PreflightCheck | None:
+    from ..core.capability_slots import playwright_chromium_asset
+    from ..fetching.browser_launch import PLAYWRIGHT_CHROMIUM_CHANNEL, resolve_browser_runtime
+
+    try:
+        spec = resolve_browser_runtime(config)
+    except (TypeError, ValueError):
+        return None  # Invalid selections belong to configuration validation.
+    if spec.driver_kind != "playwright" or spec.engine_family != "chromium" or (
+        spec.executable_path or spec.channel != PLAYWRIGHT_CHROMIUM_CHANNEL
+    ):
+        return None
+    state, revision = playwright_chromium_asset()
+    if state == "unknown":
+        status, message = "warning", "无法核实当前 Playwright 所需的 Chromium 构建，请检查本机运行环境。"
+    elif state == "present":
+        status, message = "ok", f"已找到 Chromium 构建 {revision} 的可执行文件，未启动浏览器。"
+    else:
+        problem = "已有构建与当前 Playwright 不匹配" if state == "mismatch" else "缺少可用的完整内核"
+        status, message = "error", (
+            f"{problem}。当前 Playwright 需要 Chromium 构建 {revision}；"
+            "请检查 PLAYWRIGHT_BROWSERS_PATH 或在当前 Python 环境修复配套 Chromium 后重新预检。"
+        )
+    return PreflightCheck("browser_chromium_asset", status, "浏览器：Chromium 内核", message)
+
+
 def run_preflight(config: AppConfig) -> dict[str, Any]:
     checks: list[PreflightCheck] = []
     errors, warnings = validate_config(config)
@@ -111,6 +137,10 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
                 ),
             )
         )
+        if available and module == "playwright" and config.source_kind == "browser":
+            asset = _check_chromium_asset(config)
+            if asset is not None:
+                checks.append(asset)
     # 插件声明依赖（#75 §D）：manifest 声明的是依赖**全集**，不等于本次配置一定都用到
     # （实测 playwright 只在 level 3 需要）⇒ 预检这里报 warning + 明确清单 + 安装选项。
     #

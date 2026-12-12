@@ -130,3 +130,37 @@ def test_browser_slot_reports_truthfully() -> None:
         assert "playwright-firefox" not in available_ids, (
             "没装 Firefox 二进制却报告 playwright-firefox 可用"
         )
+
+
+def test_default_chromium_asset_tracks_the_active_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    import sys
+    from types import SimpleNamespace
+
+    from omnicrawler.core.capability_slots import playwright_chromium_asset
+
+    package = tmp_path / "playwright"
+    driver = package / "driver/package"
+    driver.mkdir(parents=True)
+    manifest = driver / "browsers.json"
+    manifest.write_text('{"browsers":[{"name":"chromium","revision":"1234"}]}', encoding="utf8")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: SimpleNamespace(origin=str(package / "__init__.py")))
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+    cache = driver / ".local-browsers"
+    (cache / "chromium_headless_shell-1234").mkdir(parents=True)
+    assert playwright_chromium_asset() == ("missing", "1234")
+    relative = {"win32": "chrome-win64/chrome.exe", "linux": "chrome-linux64/chrome",
+                "darwin": "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"}
+    executable = cache / "chromium-1234" / relative[sys.platform]
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    assert playwright_chromium_asset() == ("missing", "1234")
+    executable.write_bytes(b"fixture - never run")
+    executable.chmod(0o755)
+    assert playwright_chromium_asset() == ("present", "1234")
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "unrelated"))
+    assert playwright_chromium_asset() == ("missing", "1234")
+    for invalid in ('{}', '[]', 'not-json', '{"browsers":[{"name":"chromium","revision":"*"}]}',
+                    '{"browsers":[{"name":"chromium","revision":"1234","revisionOverrides":{"mac":"4321"}}]}'):
+        manifest.write_text(invalid, encoding="utf8")
+        assert playwright_chromium_asset() == ("unknown", "")

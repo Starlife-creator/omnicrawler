@@ -70,3 +70,58 @@ def test_aggressive_rate_warning_with_patch_suggestion(tmp_path: Path) -> None:
     assert warning["status"] == "warning"
     assert warning["fix"]["patch"]["crawl.concurrency"] == 4
     assert warning["fix"]["patch"]["http.delay_seconds"] == 1.0
+
+
+def test_browser_preflight_needs_matching_chromium_not_just_python(tmp_path: Path, monkeypatch) -> None:
+    import importlib.util
+    from types import SimpleNamespace
+
+    original = importlib.util.find_spec
+    package = tmp_path / "playwright"
+    manifest = package / "driver/package/browsers.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"browsers":[{"name":"chromium","revision":"1234"}]}', encoding="utf8")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *args, **kwargs:
+                        SimpleNamespace(origin=str(package / "__init__.py")) if name == "playwright"
+                        else original(name, *args, **kwargs))
+    root = tmp_path / "assets"
+    root.mkdir()
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(root))
+    cfg = _make_config(tmp_path, source={"kind": "browser", "seeds": ["http://127.0.0.1:1/x"]})
+
+    def missing() -> str:
+        report = run_preflight(cfg)
+        by_code = {item["code"]: item for item in report["checks"]}
+        assert by_code["dependency_Playwright"]["status"] == "ok"
+        assert report["ok"] is False
+        check = by_code["browser_chromium_asset"]
+        assert check["status"] == "error" and check["fix"] is None
+        assert "1234" in check["message"] and str(root) not in check["message"]
+        return check["message"]
+
+    assert "缺少" in missing()
+    (root / "chromium-1228").mkdir()
+    assert "不匹配" in missing()
+    manifest.write_text("{}", encoding="utf8")
+    checks = run_preflight(cfg)["checks"]
+    assert any(item["code"] == "browser_chromium_asset" and item["status"] == "warning" for item in checks)
+
+
+def test_chromium_preflight_does_not_gate_other_routes(tmp_path: Path, monkeypatch) -> None:
+    from omnicrawler.core import capability_slots
+
+    def unexpected():
+        raise AssertionError("must not inspect the default Chromium for this task")
+
+    monkeypatch.setattr(capability_slots, "playwright_chromium_asset", unexpected)
+    for source, options in (
+        ("crawl", {}),
+        ("rest", {}),
+        ("browser", {"channel": "chrome"}),
+        ("browser", {"executable_path": "custom-engine"}),
+        ("browser", {"engine": "selenium"}),
+        ("browser", {"provider_id": "playwright-firefox"}),
+        ("browser", {"kernel_family": "webkit"}),
+    ):
+        report = run_preflight(_make_config(tmp_path, source={"kind": source, "seeds": ["http://127.0.0.1:1/x"]}, browser=options))
+        assert not any(row["code"] == "browser_chromium_asset" for row in report["checks"])

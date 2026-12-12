@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -223,22 +224,57 @@ _PLAYWRIGHT_ENGINE_DIRS = {
 }
 
 
-def _playwright_browser_root() -> Path | None:
-    """定位 Playwright 的浏览器缓存目录（与 Playwright 自身同样的查找顺序）。"""
+def _playwright_browser_root(*, package: Path | None = None) -> Path | None:
+    """Resolve only the active Playwright cache, not a different platform's leftovers."""
     override = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
-    if override:
-        candidate = Path(override)
-        return candidate if candidate.is_dir() else None
-    # 默认位置：Windows / macOS / Linux
-    home = Path.home()
-    for candidate in (
-        home / "AppData" / "Local" / "ms-playwright",
-        home / "Library" / "Caches" / "ms-playwright",
-        home / ".cache" / "ms-playwright",
-    ):
-        if candidate.is_dir():
-            return candidate
-    return None
+    if override == "0":
+        if package is None:
+            return None
+        candidate = package / ".local-browsers"
+    elif override:
+        candidate = Path(os.environ.get("INIT_CWD", "")) / override
+    elif sys.platform == "win32":
+        candidate = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "ms-playwright"
+    elif sys.platform == "darwin":
+        candidate = Path.home() / "Library/Caches/ms-playwright"
+    else:
+        candidate = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright"
+    return candidate if candidate.is_dir() else None
+
+
+def playwright_chromium_asset() -> tuple[Literal["present", "missing", "mismatch", "unknown"], str]:
+    """Check the default full Chromium build without importing or starting Playwright.
+
+    A registered kernel (or a generic Chrome version probe) does not identify
+    the build this interpreter's driver will use. Never guess platform overrides.
+    """
+    from .runtime_paths import chromium_executable
+
+    try:
+        spec = importlib.util.find_spec("playwright")
+        if not spec or not spec.origin or sys.platform not in {"win32", "darwin", "linux"}:
+            return "unknown", ""
+        package = Path(spec.origin).parent / "driver/package"
+        manifest = package / "browsers.json"
+        if manifest.stat().st_size > 131072:
+            return "unknown", ""
+        entries = json.loads(manifest.read_text(encoding="utf8"))["browsers"]
+        [entry] = [row for row in entries if isinstance(row, dict) and row.get("name") == "chromium"]
+        revision = entry["revision"]
+        if entry.get("revisionOverrides") or not isinstance(revision, str) or not (
+            revision.isascii() and revision.isdecimal() and len(revision) <= 10
+        ):
+            return "unknown", ""
+        root = _playwright_browser_root(package=package)
+        if root is None:
+            return "missing", revision
+        if chromium_executable(root, revision=revision):
+            return "present", revision
+        if any(p.is_dir() and p.name != f"chromium-{revision}" for p in root.glob("chromium-[0-9]*")):
+            return "mismatch", revision
+        return "missing", revision
+    except (ImportError, OSError, TypeError, ValueError, KeyError, RecursionError):
+        return "unknown", ""
 
 
 def _playwright_engine_available(engine: str) -> bool:

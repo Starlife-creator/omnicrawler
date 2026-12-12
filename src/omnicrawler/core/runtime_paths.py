@@ -344,28 +344,30 @@ def bundled_browser_available() -> bool:
 
 def bundled_browser_executable() -> Path | None:
     """Return the bundled Chromium executable, if present."""
-    browsers = browsers_root()
-    if not browsers.is_dir():
+    return chromium_executable(browsers_root())
+
+
+def chromium_executable(browsers: Path, *, revision: str | None = None) -> Path | None:
+    """Inventory all layouts for a bundle, or check one host-specific Playwright build."""
+    if not browsers.is_dir() or (revision is not None and not (revision.isascii() and revision.isdecimal())):
         return None
-    # 三平台 Playwright Chromium 可执行路径（此前仅匹配 Windows chrome-win，
-    # Linux/macOS 产物内是 chrome-linux/chrome 与 chrome-mac/Chromium → 探测失败）。
-    # 新版 Playwright 在 macOS 下载 chrome-mac-arm64.zip，可执行文件是
-    # Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing。
-    patterns = (
-        "chromium-*/chrome-win/chrome.exe",
-        "chromium-*/chrome-win64/chrome.exe",
-        "chromium-*/chrome-linux/chrome",
-        # 新版 Playwright（1.62+）Linux Chrome 目录为 chrome-linux64（非旧版
-        # chrome-linux），漏配导致 bundled_browser_executable 探测失败——
-        # "内置 Chromium 缺失"（v0.9.1 Linux CI 实测）。
-        "chromium-*/chrome-linux64/chrome",
-        "chromium-*/chrome-mac/Chromium",
-        "chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    )
-    for pattern in patterns:
-        match = next(browsers.glob(pattern), None)
-        if match is not None:
-            return match
+    # Both old Chromium and Chrome for Testing layouts. The default channel needs
+    # the full executable, not a chromium_headless_shell directory.
+    layouts = {
+        "win32": ("chrome-win/chrome.exe", "chrome-win64/chrome.exe"),
+        "linux": ("chrome-linux/chrome", "chrome-linux64/chrome"),
+        "darwin": ("chrome-mac/Chromium", "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+                   "chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
+    }
+    for platform, patterns in layouts.items():
+        if revision is not None and platform != sys.platform:
+            continue
+        for pattern in patterns:
+            for candidate in browsers.glob(f"chromium-{revision or '*'}/{pattern}"):
+                if candidate.is_file() and (revision is None or (
+                    candidate.stat().st_size > 0 and os.access(candidate, os.X_OK)
+                )):
+                    return candidate
     return None
 
 
