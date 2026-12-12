@@ -1257,7 +1257,7 @@ def _run_delivery(args: argparse.Namespace) -> None:
     from ..services.delivery_views import load_unique_json, load_view, save_view
 
     if args.delivery_action == "revision-preview":
-        from ..review.revision_projection import preview_revisions
+        from ..services.document_facade import preview_revisions
 
         with Path(args.fixture).open("rb") as stream:
             raw = stream.read(2 * 1024 * 1024 + 1)

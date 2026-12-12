@@ -637,6 +637,13 @@ def compare_runs(*args: Any, **kwargs: Any) -> Any:
     return _compare(*args, **kwargs)
 
 
+def preview_revisions(bundle: Any) -> dict[str, Any]:
+    """Preview a review bundle using the built-in projection, without a document plugin."""
+    from ..review.revision_projection import preview_revisions as _preview
+
+    return _preview(bundle)
+
+
 def ocr_backend_class() -> Any:
     """取组件式 OCR 后端类（经插件）。
 
