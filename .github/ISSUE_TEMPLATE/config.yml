@@ -1,1 +1,8 @@
 blank_issues_enabled: false
+contact_links:
+  - name: "使用问题（Q&A）"
+    url: https://github.com/Starlife-creator/omnicrawler/discussions/categories/q-a
+    about: 提问、求助与使用问题先在这里问，不要开 Issue
+  - name: 贡献指南（门禁与提交规范）
+    url: https://github.com/Starlife-creator/omnicrawler/blob/main/CONTRIBUTING.md
+    about: 提 PR 前先读：质量门禁、提交流程、PR 行为约束与架构原则

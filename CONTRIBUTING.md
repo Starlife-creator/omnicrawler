@@ -111,6 +111,20 @@ pre-commit hooks 会在提交时自动运行 ruff 和 mypy，从源头防止退�
 
 详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 
+## 问题反馈与讨论入口
+
+仓库的 Issues 与 Discussions 一直是开着的，但「发现问题该去哪说」此前没有写在本文档里。
+按下面的分流选入口；不确定时先开 Discussion，不直接提 PR。
+
+| 你要反馈的 | 去哪里 | 写法要点 |
+|---|---|---|
+| 可复现的 Bug | Issue（`Bug 报告` 模板） | 填版本、操作系统、Python 版本、安装方式；附脱敏后的最小配置片段与错误日志 |
+| 功能或改进想法 | 先开 Discussion（Ideas），有共识后再开 Issue 或提 PR | 说清要解决的问题与使用场景，不只写「希望加个 X」 |
+| 使用问题 | Discussion 的 Q&A | 写明试过什么、期望什么结果 |
+| 安全漏洞 | **不要**开公开 Issue，按 [`SECURITY.md`](SECURITY.md) 私下报告 | 见该文件给出的私密报告通道 |
+
+Issue 模板在 `.github/ISSUE_TEMPLATE/` 下；新开 Issue 时按模板逐项填写即可。
+
 ## 提交流程
 
 1. **创建分支**：`feat/`、`fix/`、`refactor/`、`docs/`、`test/` 前缀
