@@ -88,6 +88,7 @@ def test_reprocess_failed_summary_declares_a_nonretryable_reason(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     from omnicrawler.cli import _handlers
+    from omnicrawler.cli._main import build_parser
 
     summary = {"status": "failed", "failures": 1, "export_refreshed": False}
     pipeline = MagicMock()
@@ -97,10 +98,9 @@ def test_reprocess_failed_summary_declares_a_nonretryable_reason(
 
     handler = _handlers.lookup("reprocess")
     assert handler is not None
+    args = build_parser().parse_args(["reprocess", "-c", "unused.yaml"])
     with pytest.raises(SystemExit) as caught:
-        envelope.run_with_envelope(
-            "reprocess", handler, argparse.Namespace(config="unused.yaml", run_id=None, record_id=None),
-        )
+        envelope.run_with_envelope("reprocess", handler, args)
     assert caught.value.code == 1
     payload = json.loads(capsys.readouterr().out)
     reason = payload.pop("exit_reason")
