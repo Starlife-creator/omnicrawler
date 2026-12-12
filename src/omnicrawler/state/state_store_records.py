@@ -15,13 +15,14 @@ import sqlite3
 import uuid
 from dataclasses import replace
 from itertools import chain
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProjectedRecordRequest
 from ..core.record_storage_identity import ProjectionConflictError, storage_identity_payload
 from ..core.utils import json_text, utcnow
-from ..quality.business_events import mapped_events
 from ..quality.semantic_changes import (
+    classify_observed_fields,
     compare_record_data,
     entity_checkpoint_key,
     historical_record_data,
@@ -33,10 +34,11 @@ from ..quality.semantic_changes import (
     semantic_hash,
     stored_record_identity,
 )
+from .field_observations import FieldHistory, observation_scope, stable_pair
 from .notification_queue import enqueue_event
 from .record_fts import records_fts_ready
 from .record_fts import search_records as fts_search
-from .record_notification_policy import evaluate_policy
+from .record_notification_policy import evaluate_policy, policy_events
 
 # Two conflict policies × two fixed shapes: varying source sizes never grow
 # the statement cache. Each bound row contains eight strings. Four bytes per
@@ -118,6 +120,8 @@ class RecordsMixin:
     fts_enabled: bool
 
     if TYPE_CHECKING:
+        path: Path
+
         @staticmethod
         def _require_run_id(run_id: str | None) -> str | None: ...
         def add_audit_event(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -377,6 +381,7 @@ class RecordsMixin:
         records: list[ExtractedRecord],
         identity_fields: tuple[str, ...] = (),
         *, prior_keys: dict[tuple[str, str, str], tuple[str, str]] | None = None,
+        prior_runs: dict[tuple[str, str, str], str] | None = None,
     ) -> dict[tuple[str, str, str], str | None]:
         """Batch-load previous record_versions to eliminate N+1 queries.
 
@@ -480,6 +485,8 @@ class RecordsMixin:
                     continue  # A different JSON type genuinely shared this old string.
             seen_results.add(key)
             result[key] = row["data_json"]
+            if prior_runs is not None:
+                prior_runs[key] = row["run_id"]
             if ambiguous and prior_keys is not None:
                 prior_keys[key] = (row["run_id"], old_key)
         return result
@@ -518,11 +525,21 @@ class RecordsMixin:
         now = utcnow()
         with self._lock, self.conn:
             prior_keys: dict[tuple[str, str, str], tuple[str, str]] = {}
-            version_cache = self._preload_versions(run_id, records, identity_fields, prior_keys=prior_keys)
+            task_key, scope = self._observation_context(run_id)
+            history = None
+            if identity_fields and scope and task_key.startswith("id:"):
+                setup = self.checkpoint(run_id, "setup", "setup") or {}
+                if setup.get("status") == "succeeded" and observation_scope(
+                    task_key, setup["payload"], identity_fields,
+                ) == scope:
+                    history = FieldHistory(self.conn, task_key, scope, identity_fields, run_id, self.path.parent)
+            prior_runs: dict[tuple[str, str, str], str] = {}
+            version_cache = self._preload_versions(
+                run_id, records, identity_fields, prior_keys=prior_keys, prior_runs=prior_runs if history else None,
+            )
             # 首轮同步：本次是该任务的第一个产出记录的周期 ⇒ 初始记录的 added 属"基线"，
             # 不是"发生了变化"。只标事实，不在数据层判断"要不要提示用户"。
             first_cycle = self._is_first_record_cycle(run_id)
-            task_key, scope = self._observation_context(run_id)
             # The current-run constraint is independent of scope (setup can change).
             # Only narrow an explicit key by source after proving the run has no
             # other source. Two range seeks avoid scanning the equal-source rows.
@@ -582,6 +599,20 @@ class RecordsMixin:
                     before = record.data
                 change = compare_record_data(before, record.data, identity=public_record_identity(identity),
                                              ignored_fields=ignored_fields)
+                earlier = None
+                previous_run = prior_runs.get(cache_key)
+                if (history is not None and before is not None and observed is None
+                        and (notification or change.removed_fields or change.added_fields)
+                        and stable_pair(before, record.data, identity_fields)):
+                    # Explicit keys normally follow records across URLs. Only a same-source
+                    # pair can use the narrower partial-field contract.
+                    if previous_run and record.source_url.strip() and self.conn.execute(
+                        "SELECT 1 FROM entity_observations WHERE run_id=? AND source_url=? AND record_type=? "
+                        "AND identity=? AND task_key=? AND comparison_scope=?",
+                        (previous_run, *cache_key, task_key, scope),
+                    ).fetchone():
+                        earlier = history.earlier(previous_run, *cache_key, before, change.added_fields)
+                        change = classify_observed_fields(change, earlier_values=earlier)
                 if first_cycle and change.change_type == "added":
                     change = replace(change, baseline=True)
                 change_data = change.to_dict()
@@ -628,7 +659,8 @@ class RecordsMixin:
                         self.conn, run_id, record, task_key=task_key, scope=scope, identity=identity,
                         before=before, notification=notification, ignored_fields=ignored_fields,
                         cross_page=bool(identity_fields), now=now, baseline=change.baseline,
-                        prior_key=prior_keys.get(cache_key),
+                        prior_key=prior_keys.get(cache_key), earlier_values=earlier,
+                        history=history, previous_run=previous_run,
                     )
                 if (notification and observed is None and not change.baseline
                         and (not suppression or change.change_type in {"added", "modified"})):
@@ -649,9 +681,8 @@ class RecordsMixin:
                         "details": notice_change.to_dict(), "observed_change_type": change.change_type,
                     }
                     if notification.get("policy", {}).get("semantic_fields"):
-                        event["details"]["business_events"] = mapped_events(
-                            notice_change.before, record.data, notification["policy"]["semantic_fields"],
-                            identity=change.identity, source_url=record.source_url, observed_at=now,
+                        event["details"]["business_events"] = policy_events(
+                            notice_change, record, notification["policy"]["semantic_fields"], now, earlier,
                         )
                     enqueue_event(self.conn, notification["rule_id"], event,
                                   targets=[notification["target_id"]], desktop=False)

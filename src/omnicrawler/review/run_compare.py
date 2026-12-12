@@ -5,8 +5,15 @@ from typing import Any
 
 from ..core.plugin_record_batch import IDENTITY_FIELD
 from ..core.run_state import COMPLETE_RUN_STATES, STATUS_ALIASES
-from ..quality.semantic_changes import compare_record_data, record_identity, same_record_data
+from ..quality.semantic_changes import (
+    ObservedFieldChange,
+    classify_observed_fields,
+    compare_record_data,
+    record_identity,
+    same_record_data,
+)
 from ..state import StateStore
+from ..state.field_observations import FieldHistory, observation_scope, stable_pair
 
 
 def compare_runs(
@@ -22,8 +29,10 @@ def compare_runs(
         raise ValueError("运行不存在或历史任务身份未映射，不能确认比较归属")
     if task_keys[before_run] != task_keys[after_run]:
         raise ValueError("不能比较不同任务的运行")
-    before_settings = (state.checkpoint(before_run, "setup", "setup") or {}).get("payload", {}).get("semantic_settings", {})
-    after_settings = (state.checkpoint(after_run, "setup", "setup") or {}).get("payload", {}).get("semantic_settings", {})
+    before_setup = state.checkpoint(before_run, "setup", "setup") or {}
+    after_setup = state.checkpoint(after_run, "setup", "setup") or {}
+    before_settings = before_setup.get("payload", {}).get("semantic_settings", {})
+    after_settings = after_setup.get("payload", {}).get("semantic_settings", {})
     before_missing = _has_unobserved_responses(state, before_run)
     before_projected = _projected_records(state, before_run)
     before = _records(state, before_run, before_settings, before_missing, before_projected)
@@ -51,6 +60,14 @@ def compare_runs(
         (set(reasons) | set(baseline_reasons)) - {observation_reason}
     )
     changes: list[dict[str, Any]] = []
+    columns: list[dict[str, Any]] = []
+    identity_fields = tuple(after_settings.get("identity_fields", ()))
+    task = task_keys[after_run]
+    scope = observation_scope(task, after_setup.get("payload", {}), identity_fields)
+    history = None
+    if (scope and not context_changed and before_setup.get("status") == after_setup.get("status") == "succeeded"
+            and observation_scope(task, before_setup.get("payload", {}), identity_fields) == scope):
+        history = FieldHistory(state.conn, task, scope, identity_fields, after_run, state.path.parent)
     possible_removed = 0
     for key in keys:
         old = before.get(key)
@@ -65,6 +82,19 @@ def compare_runs(
         )
         change = compare_record_data(old[0] if old else None, new[0] if new else None,
                                      identity=f"{record_type}|{identity}", ignored_fields=ignored)
+        if (history is not None and not projected and not legacy_projected and old and new
+                and (change.added_fields or change.removed_fields) and old[1] == new[1] and len(old[1]) == 1
+                and next(iter(old[1])).strip() and stable_pair(old[0], new[0], identity_fields)):
+            source = next(iter(old[1]))
+            with state._lock:
+                earlier = history.earlier(
+                    before_run, source, record_type, identity, old[0], change.added_fields, completed_row=new[0],
+                )
+            change = classify_observed_fields(change, earlier_values=earlier)
+            if isinstance(change, ObservedFieldChange):
+                columns.append({"identity": change.identity, "unobserved_fields": change.unobserved_fields,
+                                "observed_again_after_gap": change.observed_again_after_gap,
+                                "unknown_fields": change.unknown_fields})
         if change.change_type != "unchanged":
             item = change.to_dict()
             before_urls = sorted(old[1]) if old else []
@@ -101,8 +131,10 @@ def compare_runs(
         "addition_baseline_reasons": baseline_reasons,
         **counts,
         "changes": changes,
+        **({"field_observations": columns} if columns else {}),
         "notification_summary": {"total": len(changes), **counts,
-                                 "requires_review": any(not item["confirmed"] for item in changes) or context_changed,
+                                 "requires_review": (any(not item["confirmed"] for item in changes) or context_changed
+                                                     or any(row["unknown_fields"] for row in columns)),
                                  "changed_fields": sorted({field for item in changes for field in item.get("modified_fields", [])})},
     }
 

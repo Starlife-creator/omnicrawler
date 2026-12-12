@@ -11,7 +11,9 @@ from ..core.utils import json_text, parse_iso_utc
 from ..quality.business_events import mapped_events
 from ..quality.notification_rules import threshold_reason, validate_policy
 from ..quality.semantic_changes import (
+    ObservedFieldChange,
     SemanticChange,
+    classify_observed_fields,
     compare_record_data,
     entity_checkpoint_key,
     historical_record_data,
@@ -19,13 +21,16 @@ from ..quality.semantic_changes import (
     semantic_hash,
     stored_record_identity,
 )
+from .field_observations import FieldHistory
 
 
 def evaluate_policy(connection: sqlite3.Connection, run_id: str, record: ExtractedRecord, *,
                     task_key: str, scope: str, identity: str, before: dict[str, Any] | None,
                     notification: dict[str, Any], ignored_fields: set[str] | None,
                     cross_page: bool, now: str, baseline: bool,
-                    prior_key: tuple[str, str] | None = None) -> tuple[SemanticChange, str]:
+                    prior_key: tuple[str, str] | None = None,
+                    earlier_values: dict[str, Any] | None = None,
+                    history: FieldHistory | None = None, previous_run: str | None = None) -> tuple[SemanticChange, str]:
     policy = notification.get("policy", {})
     errors = validate_policy(policy)
     if errors:
@@ -72,18 +77,34 @@ def evaluate_policy(connection: sqlite3.Connection, run_id: str, record: Extract
         if not ambiguous:
             # Old untyped policy keys could have merged, for instance, 42 and "42".
             # Examine only this indexed alias at its one-time upgrade transition.
-            history = connection.execute(
+            aliases = connection.execute(
                 "SELECT data_json FROM entity_observations WHERE task_key=? AND comparison_scope=? AND source_url=? "
                 "AND record_type=? AND identity=?", (task_key, scope, record.source_url, record.record_type, prior_key[1]),
             )
             ambiguous = any(stored_record_identity(historical_record_data(r["data_json"]), record.source_url) != identity
-                            for r in history)
+                            for r in aliases)
         if ambiguous:
             prior = _initial_state(record.data)
+    # Carry only the two run references of a pending candidate, not a copy of old fields.
+    # Recheck the same response receipts when another cycle confirms the notification.
+    pending = prior.get("field_candidate_runs")
+    if history and previous_run and earlier_values is not None:
+        if earlier_values:
+            pending = [previous_run, run_id]
+        elif (isinstance(pending, list) and len(pending) == 2 and all(isinstance(item, str) for item in pending)
+              and isinstance(prior.get("baseline"), dict)):
+            wanted = tuple(name for name in record.data if name not in prior["baseline"])
+            earlier_values.update(history.earlier(
+                pending[0], record.source_url, record.record_type, identity, record.data, wanted, pending_run=pending[1],
+            ))
     state, change, reason = _advance(prior, record, policy, identity=public_record_identity(identity),
-                                     ignored_fields=ignored_fields, now=now)
+                                     ignored_fields=ignored_fields, now=now, earlier_values=earlier_values)
     if ambiguous:
         reason = "historical_identity_unverified"
+    state.pop("field_candidate_runs", None)
+    if (pending and earlier_values and reason in {"awaiting_confirmation", "cooldown"}
+            and isinstance(change, ObservedFieldChange) and change.observed_again_after_gap):
+        state["field_candidate_runs"] = pending
     connection.execute(
         "INSERT INTO stage_checkpoints(run_id,stage,idempotency_key,status,payload_json,updated_at) "
         "VALUES(?,'record_notification_policy',?,'succeeded',?,?) "
@@ -97,8 +118,27 @@ def _initial_state(baseline: dict[str, Any] | None) -> dict[str, Any]:
     return {"baseline": baseline, "candidate_hash": "", "candidate": None, "candidate_count": 0, "last_enqueued_at": None}
 
 
+def _policy_before(change: SemanticChange, earlier_values: dict[str, Any] | None) -> dict[str, Any] | None:
+    """An internal comparison only. Never merge earlier values into either recorded snapshot."""
+    if isinstance(change, ObservedFieldChange) and earlier_values:
+        return {**{name: earlier_values[name] for name in change.observed_again_after_gap}, **(change.before or {})}
+    return change.before
+
+
+def policy_events(
+    change: SemanticChange, record: ExtractedRecord, mappings: dict[str, Any], now: str,
+    earlier_values: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    before = _policy_before(change, earlier_values)
+    if earlier_values is not None and before is not None:
+        mappings = {name: rule for name, rule in mappings.items() if name in before and name in record.data}
+    return mapped_events(before, record.data, mappings, identity=change.identity, source_url=record.source_url,
+                         observed_at=now)
+
+
 def _advance(prior: dict[str, Any], record: ExtractedRecord, policy: dict[str, Any], *,
-             identity: str, ignored_fields: set[str] | None, now: str) -> tuple[dict[str, Any], SemanticChange, str]:
+             identity: str, ignored_fields: set[str] | None, now: str,
+             earlier_values: dict[str, Any] | None = None) -> tuple[dict[str, Any], SemanticChange, str]:
     """Calculate the next checkpoint without changing the input or performing I/O."""
     state = prior.copy()
     fields = policy.get("fields", {})
@@ -109,14 +149,18 @@ def _advance(prior: dict[str, Any], record: ExtractedRecord, policy: dict[str, A
     state["candidate_hash"] = digest
     state["candidate"] = projected
     change = compare_record_data(state["baseline"], record.data, identity=identity, ignored_fields=ignored_fields)
+    if earlier_values is not None:
+        change = classify_observed_fields(change, earlier_values=earlier_values)
     reason = ""
     if change.change_type == "unchanged":
         reason = "no_change"
     elif fields:
-        reason = threshold_reason(state["baseline"] or {}, record.data, fields)
+        before = _policy_before(change, earlier_values)
+        if earlier_values is not None and before is not None:
+            fields = {name: rule for name, rule in fields.items() if name in before and name in record.data}
+        reason = threshold_reason(before or {}, record.data, fields)
     if not reason and policy.get("event_types"):
-        events = mapped_events(state["baseline"], record.data, policy.get("semantic_fields", {}),
-                               identity=identity, source_url=record.source_url, observed_at=now)
+        events = policy_events(change, record, policy.get("semantic_fields", {}), now, earlier_values)
         if not any(event["event_type"] in policy["event_types"] for event in events):
             reason = "business_event_not_matched"
     if not reason and state["candidate_count"] < policy.get("confirmations", 1):

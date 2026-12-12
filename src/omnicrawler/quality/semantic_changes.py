@@ -30,6 +30,40 @@ class SemanticChange:
         return asdict(self)
 
 
+@dataclass(frozen=True, slots=True)
+class ObservedFieldChange(SemanticChange):
+    """Coverage diagnostics about partial rows, never additional change events."""
+
+    unobserved_fields: tuple[str, ...] = ()
+    observed_again_after_gap: tuple[str, ...] = ()
+    unknown_fields: tuple[str, ...] = ()
+
+
+def classify_observed_fields(
+    change: SemanticChange, *, earlier_values: dict[str, Any] | None = None,
+) -> SemanticChange:
+    """Reclassify *only* a caller-verified, same-source observation pair.
+
+    The caller owns coverage, identity, source and historical evidence checks.
+    A field absent from a partial row is not a removal. A field newly visible
+    after a gap is comparable only to a proven earlier value, including null.
+    Keep the two original snapshots intact, even when that comparison succeeds.
+    """
+    if (change.change_type != "modified" or change.before is None or change.after is None
+            or not (change.added_fields or change.removed_fields)):
+        return change
+    prior = earlier_values or {}
+    seen_again = tuple(name for name in change.added_fields if name in prior)
+    unknown = tuple(name for name in change.added_fields if name not in prior)
+    modified = list(change.modified_fields)
+    modified.extend(name for name in seen_again if not values_equal(prior[name], change.after[name]))
+    return ObservedFieldChange(
+        "modified" if modified else "unchanged", change.identity, change.similarity,
+        modified_fields=tuple(sorted(modified)), before=change.before, after=change.after, baseline=change.baseline,
+        unobserved_fields=change.removed_fields, observed_again_after_gap=seen_again, unknown_fields=unknown,
+    )
+
+
 def entity_checkpoint_key(record_type: str, identity: str) -> str:
     """Address a presence tombstone without scanning checkpoint payloads."""
     return "entity:" + hashlib.sha256(json.dumps([record_type, identity], ensure_ascii=False).encode()).hexdigest()
