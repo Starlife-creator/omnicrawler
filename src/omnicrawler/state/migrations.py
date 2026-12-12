@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
-from .schema import ARTIFACT_RECEIPT_DDL, RECORDS_DELIVERY_INDEX
+from .schema import ARTIFACT_RECEIPT_DDL, COLUMN_REVISION_DDL, RECORDS_DELIVERY_INDEX
 
 SCHEMA_VERSION = 2
 
@@ -58,7 +58,7 @@ def initialize_schema(conn: sqlite3.Connection, path: Path, schema: str) -> None
             if not any(row[1] == "charset" for row in conn.execute("PRAGMA table_info(responses)")):
                 conn.execute("ALTER TABLE responses ADD COLUMN charset TEXT")
             conn.execute(RECORDS_DELIVERY_INDEX)
-            for ddl in ARTIFACT_RECEIPT_DDL:
+            for ddl in (*ARTIFACT_RECEIPT_DDL, *COLUMN_REVISION_DDL):
                 conn.execute(ddl)
             conn.commit()
             return

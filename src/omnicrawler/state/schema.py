@@ -326,4 +326,30 @@ ARTIFACT_RECEIPT_DDL = (
         SELECT id, run_id, request_fingerprint, source_url, local_path, content_type, size_bytes, sha256, created_at
         FROM artifact_run_receipts;""",
 )
-SCHEMA += RECORDS_DELIVERY_INDEX + DELIVERY_SCHEMA + "\n" + "\n".join(ARTIFACT_RECEIPT_DDL) + "\n"
+# One immutable successor of an archived base cell. Do not cascade an expiring
+# record into deletion of the decision or retain any copies of its old/new values.
+COLUMN_REVISION_DDL = (
+    """CREATE TABLE IF NOT EXISTS column_revisions (
+        revision_id TEXT PRIMARY KEY NOT NULL,
+        run_id TEXT NOT NULL REFERENCES runs(run_id),
+        record_id TEXT NOT NULL,
+        field_name TEXT NOT NULL,
+        json_path TEXT NOT NULL,
+        base_sha256 TEXT NOT NULL,
+        cell_sha256 TEXT NOT NULL,
+        token TEXT NOT NULL UNIQUE,
+        reason_sha256 TEXT NOT NULL,
+        accepted_at TEXT NOT NULL,
+        UNIQUE(run_id, record_id, field_name)
+    );""",
+    """CREATE TRIGGER IF NOT EXISTS column_revision_no_update BEFORE UPDATE ON column_revisions
+        BEGIN SELECT RAISE(ABORT, 'immutable column revision'); END;""",
+    """CREATE TRIGGER IF NOT EXISTS column_revision_no_delete BEFORE DELETE ON column_revisions
+        BEGIN SELECT RAISE(ABORT, 'immutable column revision'); END;""",
+    # REPLACE can bypass delete triggers on connections without recursive_triggers.
+    """CREATE TRIGGER IF NOT EXISTS column_revision_no_replace BEFORE INSERT ON column_revisions
+        WHEN EXISTS (SELECT 1 FROM column_revisions WHERE revision_id=NEW.revision_id OR token=NEW.token
+                     OR (run_id=NEW.run_id AND record_id=NEW.record_id AND field_name=NEW.field_name))
+        BEGIN SELECT RAISE(ABORT, 'column revision already exists'); END;""",
+)
+SCHEMA += RECORDS_DELIVERY_INDEX + DELIVERY_SCHEMA + "\n" + "\n".join((*ARTIFACT_RECEIPT_DDL, *COLUMN_REVISION_DDL)) + "\n"

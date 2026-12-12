@@ -242,6 +242,9 @@ transformers:
   - **只读预演一列**：`omnicrawler reprocess -c task.yaml --run-id RUN --record-id ID --preview-field price --json-path "offer.price"`。配置文件保持原样；新路径相对于原 `extract.item_path` 下的单个条目。用已有列名预演替换，或用新列名预演新增。两个预演开关和两个 ID 须配齐；任一预演开关出现即禁止进入普通重提取。
   - 仅限已成功结束、写入端已关闭的原生 `extract.mode: json` 任务。原任务必须声明提取字段和 `updates.identity_fields`，且所选行所属的同一响应中每个业务键均完整、唯一。只读本次运行匹配版本的 `application/json` 本地 `.json` 原件，大小不超过 `http.max_response_bytes` 和 8 MiB 两者中的较小值。校验摘要和观察回执后，只按键和目标列提取，不按行号匹配。不会重访网址、读取新输入、调用插件、写回记录或重新导出。
   - 返回 `status: preview` 和**同来源全部记录**的目标列候选（原件摘要、记录 ID、基准版本摘要、旧值是否存在及新旧值），不是已应用或已验收。JSON 的显式 `null` 不等于缺失；任一新路径缺失、非单值、主键冲突、目标列或主键已人工修改、隐私或证据检查未通过时，整组返回 `status: blocked` 和原因，候选为空。非目标人工编辑不被替换。不得把预演当作活动数据库的锁定快照；非空 WAL、回滚日志或检测到的并发变化会拒绝预演。
+  - **明确接受一格**：从候选中找到要接受的那条记录，复制其 `record_id` 和 `confirm_token`，运行 `omnicrawler delivery column-accept -c task.yaml --run-id RUN --record-id ID --field price --json-path offer.price --confirm TOKEN --reason "纠正价格取值路径"`。这是独立的人工确认步骤；不要自动把预演结果逐条回送。令牌是本地候选版本摘要，并非身份认证。运行、记录、字段、原件、规则、记录版本或候选变化时须重新预演。字段名限 128 字，单值路径限 256 字，预演与确认使用同一规则。含点号的字面键可用 `$['unit.price']`，不同于嵌套路径 `unit.price`；字段别名、备用路径与数组下标不会解除原来源的敏感标记或屏蔽规则。业务键、`extract.deduplicate_by` 及 `extract.unique_by` 的字段不能作为修订目标。原因限 160 字以内的非敏感短文本，不要填原值、新值、凭据或网址。
+  - 成功返回 `accepted` 和 `revision_id`，完全相同的请求重试返回 `already_accepted`；同一运行中，一个原始记录的一个字段仅接受一个修订，其他选择会被拒绝。确认在原工作区内追加独立的修订回执，只存坐标、路径、摘要和确认时间，不备份字段值或原因原文。不覆盖主记录，不改变普通导出、既有文件或交付回执；`published: false` 表示没有发布。
+  - **只读核对一格**：`omnicrawler delivery column-show -c task.yaml --run-id RUN --record-id ID --revision REV`。仅从仍可核对的原件重建此格。确认后，同来源其他行的非键列被编辑或单独过期，不妨碍本格按原件独立核验；全来源业务键仍须无歧义。若本行只有非目标列被人工编辑且主键、目标和证据均未变，仍可核对，`base_changed_unrelated: true`；目标修改、材料过期或无法重建时只给 `expired` 和摘要，不返回旧值或新值；坐标不符或无法验证回执时为 `blocked`。保留策略不变；工作区快照可包含当时的回执，显式回滚到较早快照不保留此后的修订，恢复时仍需要可核对的原件。
 
 ## processors.pdf
 

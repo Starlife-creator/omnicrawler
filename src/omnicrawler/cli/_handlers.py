@@ -1293,6 +1293,17 @@ def _run_delivery(args: argparse.Namespace) -> None:
         _json(save_view(Path(args.view_dir), load_unique_json(definition)).to_dict())
         return
     config = load_config(args.config)
+    if args.delivery_action == "column-accept":
+        from ..services.column_revisions import accept_column
+
+        _json(accept_column(config, run_id=args.run_id, record_id=args.record_id, field=args.field,
+                            json_path=args.json_path, confirm=args.confirm, reason=args.reason))
+        return
+    if args.delivery_action == "column-show":
+        from ..services.column_revisions import show_column
+
+        _json(show_column(config, run_id=args.run_id, record_id=args.record_id, revision=args.revision))
+        return
     if args.delivery_action == "page-markdown" and args.retry_auto:
         from ..services.page_markdown_stage import retry_auto_delivery
         if args.record_id:
