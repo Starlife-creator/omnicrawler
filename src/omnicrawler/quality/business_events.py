@@ -2,12 +2,28 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import datetime
 from typing import Any
 
 from .temporal_facts import TemporalFact, infer_business_event
 
 EVENT_TYPES = {"created", "unchanged", "withdrawn", "reappeared", "advanced", "postponed", "amount_changed",
                "status_changed", "field_changed", "field_removed"}
+
+
+def _has_explicit_offset(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    # RFC 3339 negative zero denotes an unknown local offset.
+    if text.endswith("-00:00"):
+        return False
+    if text.endswith("z"):
+        text = text[:-1] + "Z"
+    try:
+        return datetime.fromisoformat(text).utcoffset() is not None
+    except ValueError:
+        return False
 
 
 def mapped_events(before: dict[str, Any] | None, after: dict[str, Any], mappings: dict[str, Any], *,
@@ -25,6 +41,15 @@ def mapped_events(before: dict[str, Any] | None, after: dict[str, Any], mappings
         prior = fact(before) if before is not None and name in before else None
         event = asdict(infer_business_event(prior, fact(after)))
         event["field"] = name
+        if rule.get("require_explicit_offset") is True and prior is not None and name in after:
+            explicit = _has_explicit_offset(prior.value) and _has_explicit_offset(after[name])
+            event["time_basis"] = "explicit_offsets" if explicit else "offset_unverified"
+            if not explicit and event["event_type"] in {"advanced", "postponed", "unchanged"}:
+                # Unchanged raw text is not a change, but an assumed instant
+                # must not suppress or manufacture a directional event.
+                from .semantic_changes import values_equal
+
+                event["event_type"] = "unchanged" if values_equal(prior.value, after[name]) else "field_changed"
         event["before_present"] = before is not None and name in before
         event["after_present"] = name in after
         if name not in after:

@@ -24,8 +24,12 @@ def validate_policy(policy: Any) -> list[str]:
             if not isinstance(name, str) or not name.strip() or not isinstance(rule, dict):
                 errors.append("通知语义字段须使用非空字段名和对象")
                 continue
-            if set(rule) - {"kind", "unit_field", "currency_field"} or rule.get("kind") not in ("deadline", "date", "status", "amount", "price", "budget"):
+            if set(rule) - {"kind", "unit_field", "currency_field", "require_explicit_offset"} or rule.get("kind") not in ("deadline", "date", "status", "amount", "price", "budget"):
                 errors.append(f"通知语义字段{name}的kind或规则无效")
+            if "require_explicit_offset" in rule and (
+                type(rule["require_explicit_offset"]) is not bool or rule.get("kind") not in ("deadline", "date")
+            ):
+                errors.append(f"通知语义字段{name}的require_explicit_offset仅适用于截止日期或日期，且必须是布尔值")
             for key in ("unit_field", "currency_field"):
                 if key in rule and (not isinstance(rule[key], str) or not rule[key].strip() or rule.get("kind") not in ("amount", "price", "budget")):
                     errors.append(f"通知语义字段{name}的{key}无效")

@@ -82,3 +82,35 @@ def test_unknown_status_does_not_prove_reappearance(tmp_path):
         observe(state, {"life": "unknown"}, policy)
         assert not events(state)
         assert events(state, "suppressed")[0]["details"]["business_events"][0]["event_type"] == "status_changed"
+
+
+def test_explicit_offset_policy_suppresses_direction_but_keeps_raw_observation(tmp_path):
+    policy = {"semantic_fields": {"due": {"kind": "deadline", "require_explicit_offset": True}},
+              "event_types": ["postponed", "advanced"]}
+    assert not validate_policy(policy)
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        observe(state, {"due": "2025-07-24T14:00:00+02:00"}, policy)
+        observe(state, {"due": "2025-08-08T14:00:00"}, policy)
+        assert not events(state)
+        uncertain = events(state, "suppressed")[0]["details"]["business_events"][0]
+        assert uncertain["event_type"] == "field_changed" and uncertain["time_basis"] == "offset_unverified"
+        assert uncertain["before"] == "2025-07-24T14:00:00+02:00" and uncertain["after"] == "2025-08-08T14:00:00"
+        observe(state, {"due": "2025-08-08T14:00:00-00:00"}, policy)
+        assert not events(state)
+        assert events(state, "suppressed")[-1]["details"]["business_events"][0]["time_basis"] == "offset_unverified"
+        observe(state, {"due": "2025-08-08T14:00:00+02:00"}, policy)
+        assert len(events(state)) == 1
+        observe(state, {"due": "2025-08-08T12:00:00Z"}, policy)
+        assert len(events(state)) == 1
+        equivalent = events(state, "suppressed")[-1]["details"]["business_events"][0]
+        assert equivalent["event_type"] == "unchanged" and equivalent["time_basis"] == "explicit_offsets"
+        observe(state, {"due": "2025-08-08T13:00:00Z"}, policy)
+        assert len(events(state)) == 2
+        match = events(state)[-1]["details"]["business_events"][0]
+        assert match["event_type"] == "postponed" and match["time_basis"] == "explicit_offsets"
+
+
+def test_explicit_offset_policy_is_only_a_boolean_date_option():
+    for field in ({"kind": "status", "require_explicit_offset": True},
+                  {"kind": "deadline", "require_explicit_offset": "true"}):
+        assert validate_policy({"semantic_fields": {"field": field}})
