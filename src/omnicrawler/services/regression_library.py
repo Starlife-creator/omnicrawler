@@ -132,17 +132,37 @@ class RegressionLibrary:
 
 
 def verify_regression_fixtures(config: AppConfig) -> dict[str, Any]:
-    from ..extraction import extractors
     from ..pipeline import build_registry
+    from ..pipeline.registry import close_failed_registry
 
-    library = RegressionLibrary(config)
-    registry = build_registry(config)
-    results: list[dict[str, Any]] = []
     try:
-        fixtures = library.load()
+        fixtures = RegressionLibrary(config).load()
     except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
         return {"ok": False, "fixtures": 0, "passed": 0, "status": "invalid_fixture",
                 "error_type": type(exc).__name__, "results": []}
+    # Match task participation without granting an offline replay a network broker.
+    registry = build_registry(config, for_task=True)
+    try:
+        report = _compare_fixtures(config, registry.processors, fixtures)
+    except BaseException as error:
+        close_failed_registry(registry, error)
+        raise
+    try:
+        registry.close()
+    except Exception as cleanup_error:
+        # Retain any failed fixture and its original diagnostic.
+        report.update(ok=False, cleanup_error=type(cleanup_error).__name__)
+    return report
+
+
+def _compare_fixtures(
+    config: AppConfig,
+    processors: dict[str, Any],
+    fixtures: list[tuple[dict[str, Any], FetchResult]],
+) -> dict[str, Any]:
+    from ..extraction import extractors
+
+    results: list[dict[str, Any]] = []
     for manifest, result in fixtures:
         baseline = manifest.get("baseline", {})
         extraction = config.section("extract")
@@ -153,10 +173,11 @@ def verify_regression_fixtures(config: AppConfig) -> dict[str, Any]:
                             "reason": "legacy_count_only_or_unsupported_processor_scope"})
             continue
         mode = str(extraction.get("mode", "auto")).lower()
-        processor_name = mode if mode in registry.processors else extractors.choose_processor(result)
-        factory = registry.processors.get(processor_name)
+        processor_name = extractors.choose_processor(result) if mode == "auto" else mode
+        factory = processors.get(processor_name)
         if factory is None:
-            results.append({"url": result.final_url, "ok": False, "error": f"missing processor {processor_name}"})
+            results.append({"url": result.final_url, "ok": False, "status": "failed",
+                            "processor": processor_name, "error": f"missing processor {processor_name}"})
             continue
         try:
             records = factory(config).process(result).records

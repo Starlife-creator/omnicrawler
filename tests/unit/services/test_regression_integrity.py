@@ -84,3 +84,97 @@ def test_response_change_creates_separate_historical_input(tmp_path):
     assert first != second
     assert verify_regression_fixtures(config)["ok"]
     assert verify_regression_fixtures(config)["fixtures"] == 2
+
+
+def test_unknown_explicit_processor_never_falls_back_to_a_matching_html_replay(tmp_path):
+    config, response = setup_fixture(tmp_path)
+    expected = HTMLProcessor(config).process(response).records
+    RegressionLibrary(config).capture(response, records=expected, processor="html")
+    config.raw["extract"]["mode"] = "auto"
+    assert verify_regression_fixtures(config)["ok"]
+    config.raw["extract"]["mode"] = "missing-processor"
+    report = verify_regression_fixtures(config)
+    assert not report["ok"] and report["passed"] == 0
+    assert report["results"][0]["processor"] == "missing-processor"
+
+
+def test_replay_honors_selected_processor_and_closes_registry(tmp_path, monkeypatch):
+    from omnicrawler import pipeline
+    from omnicrawler.plugins.plugin_registry import Registry
+
+    config, response = setup_fixture(tmp_path)
+    RegressionLibrary(config).capture(response, records=HTMLProcessor(config).process(response).records,
+                                     processor="fixture-processor")
+    config.raw["extract"]["mode"] = "fixture-processor"
+    events = []
+
+    class Selected:
+        def process(self, result):
+            events.append("process")
+            return HTMLProcessor(config).process(result)
+
+        def close(self):
+            events.append("close")
+
+    def build(cfg, *, for_task=False):
+        assert for_task and cfg is config
+        registry = Registry()
+        resource = Selected()
+        registry.track_resource(resource)
+        registry.register_processor("fixture-processor", lambda cfg: resource)
+        return registry
+
+    monkeypatch.setattr(pipeline, "build_registry", build)
+    report = verify_regression_fixtures(config)
+    assert report["ok"] and report["results"][0]["processor"] == "fixture-processor"
+    assert events == ["process", "close"]
+
+
+def test_registry_construction_keeps_first_error_and_closes_prior_resources(tmp_path, monkeypatch):
+    from omnicrawler.pipeline import registry as module
+
+    config, _ = setup_fixture(tmp_path)
+    events = []
+
+    class Tracked:
+        def __init__(self, label):
+            self.label = label
+
+        def close(self):
+            events.append(self.label)
+            if self.label == "second":
+                raise ValueError("secondary close failure")
+
+    def broken(registry, *args, **kwargs):
+        registry.track_resource(Tracked("first"))
+        registry.track_resource(Tracked("second"))
+        raise RuntimeError("required guard refused")
+
+    monkeypatch.setattr(module, "load_local_plugins", broken)
+    with pytest.raises(RuntimeError, match="^required guard refused"):
+        module.build_registry(config, for_task=True)
+    assert events == ["second", "first"]
+
+
+def test_replay_cleanup_failure_keeps_the_processor_failure(tmp_path, monkeypatch):
+    from omnicrawler import pipeline
+    from omnicrawler.plugins.plugin_registry import Registry
+
+    config, response = setup_fixture(tmp_path)
+    RegressionLibrary(config).capture(response, records=HTMLProcessor(config).process(response).records,
+                                     processor="html")
+    config.raw["extract"]["mode"] = "missing-processor"
+
+    class Unclosable:
+        def close(self):
+            raise ValueError("secondary close failure")
+
+    def build(*args, **kwargs):
+        registry = Registry()
+        registry.track_resource(Unclosable())
+        return registry
+
+    monkeypatch.setattr(pipeline, "build_registry", build)
+    report = verify_regression_fixtures(config)
+    assert not report["ok"] and report["cleanup_error"] == "RuntimeError"
+    assert report["results"][0]["error"] == "missing processor missing-processor"

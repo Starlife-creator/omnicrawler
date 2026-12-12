@@ -137,3 +137,50 @@ def test_missing_automatic_guard_stops_task_before_any_publication(tmp_path):
     with pytest.raises(RuntimeError, match="validate-items"):
         ApplicationService(_task(tmp_path, plugins=plugins)).run()
     assert not (tmp_path / "work/output/records.jsonl").exists()
+
+
+def test_signed_unrelated_paper_does_not_break_offline_regression_or_replace_selected_mode(tmp_path):
+    from omnicrawler.services.regression_library import verify_regression_fixtures
+
+    paper = "academic-paper-downloader"
+    plugins = _activate(tmp_path, paper)
+    task = _task(tmp_path, plugins=plugins)
+    assert ApplicationService(task).run()["status"] == "succeeded"
+    report = verify_regression_fixtures(load_config(task))
+    assert report["ok"] and report["results"][0]["processor"] == "json"
+    # The network-capable processor itself must still be refused in an offline replay.
+    with pytest.raises(RuntimeError, match="Egress Broker"):
+        verify_regression_fixtures(load_config(_task(tmp_path, plugins=plugins, mode=paper)))
+    disabled = {**plugins, "enabled_market_plugins": []}
+    report = verify_regression_fixtures(load_config(_task(tmp_path, plugins=disabled, mode=paper)))
+    assert not report["ok"] and report["results"][0]["processor"] == paper
+
+
+def test_later_missing_guard_releases_signed_paper_capability(tmp_path, monkeypatch):
+    from omnicrawler.pipeline import build_registry
+    from omnicrawler.security.egress import EgressBroker
+
+    paper = "academic-paper-downloader"
+    plugins = _activate(tmp_path, paper, "validate-items")
+    # Only the earlier unit is discovered. The required guard remains enabled.
+    plugins["paths"] = [f"plugins_installed/{paper}"]
+    config = load_config(_task(tmp_path, plugins=plugins, mode=paper))
+    broker = EgressBroker(config)
+    issue = broker.issue_capability
+    issued = []
+
+    def observe(*args, **kwargs):
+        capability = issue(*args, **kwargs)
+        issued.append(capability)
+        return capability
+
+    monkeypatch.setattr(broker, "issue_capability", observe)
+    try:
+        with pytest.raises(RuntimeError, match="validate-items"):
+            build_registry(config, egress=broker, for_task=True)
+        issued_count = len(issued)
+        active_count = len(broker._capability_counts)
+        assert (issued_count, active_count) == (1, 0)
+    finally:
+        for capability in issued:
+            broker.revoke_capability(capability)

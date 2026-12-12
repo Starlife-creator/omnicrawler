@@ -29,10 +29,35 @@ def build_registry(
     S4.1 ⑥：重量级 fetcher（浏览器/异步）延迟到本函数内导入——
     import pipeline 与构建纯 HTTP 注册表不全量加载浏览器栈。
     """
+    registry = Registry()
+    try:
+        _populate_registry(registry, config, egress, trust_prompter, for_task=for_task)
+    except BaseException as error:
+        # The caller cannot own (or close) a registry that never returned.
+        close_failed_registry(registry, error)
+        raise
+    return registry
+
+
+def close_failed_registry(registry: Registry, error: BaseException) -> None:
+    """Release prior units without replacing the original failure with a close error."""
+    try:
+        registry.close()
+    except Exception as cleanup_error:
+        error.add_note(f"Registry cleanup failed: {type(cleanup_error).__name__}")
+
+
+def _populate_registry(
+    registry: Registry,
+    config: AppConfig | None,
+    egress: EgressBroker | None,
+    trust_prompter: TrustPrompter | None,
+    *,
+    for_task: bool,
+) -> None:
     from ..fetching import async_fetcher, browser_fetcher
     from ..fetching.http_client import HTTPFetcher
 
-    registry = Registry()
     sources.register(registry)
     site_adapters.register(registry)
     extractors.register(registry)
@@ -77,4 +102,3 @@ def build_registry(
             egress=egress,
             for_task=for_task,
         )
-    return registry

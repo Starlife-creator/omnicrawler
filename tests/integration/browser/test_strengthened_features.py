@@ -68,6 +68,7 @@ def test_plugin_static_inspection_and_compatibility(tmp_path: Path) -> None:
 
 def test_offline_regression_fixture_capture_and_verify(tmp_path: Path) -> None:
     config = _config(tmp_path)
+    config.raw["extract"]["mode"] = "html"
     result = FetchResult(
         CrawlRequest("https://example.com/"),
         "https://example.com/",
