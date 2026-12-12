@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from dataclasses import replace
+from itertools import chain
 from typing import TYPE_CHECKING, Any
 
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
@@ -31,11 +33,29 @@ from ..quality.semantic_changes import (
     stored_record_identity,
 )
 from .notification_queue import enqueue_event
+from .record_fts import records_fts_ready
 from .record_fts import search_records as fts_search
 from .record_notification_policy import evaluate_policy
 
-if TYPE_CHECKING:
-    import sqlite3
+# Two conflict policies × two fixed shapes: varying source sizes never grow
+# the statement cache. Each bound row contains eight strings. Four bytes per
+# Unicode code point is a conservative UTF-8 bound, without encoding a large
+# JSON string a second time. Oversized rows still use the original single write.
+_RECORD_BATCH_ROWS = 64
+_RECORD_BATCH_BYTES = 1 << 20
+_RECORD_CHARS_PER_ROW = _RECORD_BATCH_BYTES // (4 * _RECORD_BATCH_ROWS)
+_RECORD_VALUES = "(?,?,?,?,?,?,?,?)"
+_RECORD_PREFIX = {
+    stable: f"INSERT OR {action} INTO records("
+    "record_id,run_id,request_fingerprint,source_url,record_type,data_json,evidence_json,created_at) VALUES"
+    for stable, action in ((False, "REPLACE"), (True, "IGNORE"))
+}
+_RECORD_SINGLE = {key: sql + _RECORD_VALUES for key, sql in _RECORD_PREFIX.items()}
+_RECORD_MULTI = {key: sql + ",".join([_RECORD_VALUES] * _RECORD_BATCH_ROWS) for key, sql in _RECORD_PREFIX.items()}
+
+
+def _write_record_tail(conn: sqlite3.Connection, stable: bool, rows: list[tuple[str, ...]]) -> int:
+    return sum(conn.execute(_RECORD_SINGLE[stable], row).rowcount for row in rows)
 
 
 def _record_event_id(conn: sqlite3.Connection, parts: list[str], *, source_url: str | None, target_id: str,
@@ -225,28 +245,40 @@ class RecordsMixin:
             return 0
         inserted = 0
         with self._lock, self.conn:
+            # Multi-VALUES helps active FTS triggers, but can regress on a
+            # file-backed database without FTS. Keep its scalar writer.
+            batch = (
+                self.fts_enabled and len(records) >= _RECORD_BATCH_ROWS
+                and self.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) >= 8 * _RECORD_BATCH_ROWS
+                and self.conn.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) >= len(_RECORD_MULTI[False])
+                and records_fts_ready(self.conn)  # A historical table alone is not an active index.
+            )
+            pending: list[tuple[str, ...]] = []
+            mode = bool(deduplicate_by)
             for index, record in enumerate(records, 1):
                 record_id, stable = storage_identity(run_id, request, record, index, deduplicate_by)
-                sql = "INSERT OR IGNORE" if stable else "INSERT OR REPLACE"
-                cursor = self.conn.execute(
-                    f"""{sql} INTO records(
-                        record_id, run_id, request_fingerprint, source_url, record_type,
-                        data_json, evidence_json, created_at
-                    ) VALUES(?,?,?,?,?,?,?,?)""",
-                    (record_id, run_id, request.fingerprint,
-                     record.source_url, record.record_type, json_text(record.data),
-                     json_text(record.evidence), utcnow()),
-                )
-                # ★ B4-1：**不能**再用 `conn.total_changes` 的差值。
-                #
-                # `total_changes` 是**连接级**计数，触发器里的写入也算进去 ——
-                # 加上 FTS5 同步触发器后，一条记录会额外产生若干次变更。
-                # 实测（10 条记录）：`save_records` 返回 **66** 而不是 10，
-                # 直接把「写了多少条」这个对外契约改坏了。
-                #
-                # `cursor.rowcount` 只统计**这条语句本身**影响的主表行数，
-                # 触发器的写入不计入 —— 正是这里要的语义，且不多发一条查询。
-                inserted += cursor.rowcount
+                row = (record_id, run_id, request.fingerprint, record.source_url, record.record_type,
+                       json_text(record.data), json_text(record.evidence), utcnow())
+                # A change of policy writes the boundary row directly. Alternating
+                # keys never create a buffer of one or reorder conflicting rows.
+                if (batch and stable == mode and isinstance(record.source_url, str)
+                        and isinstance(record.record_type, str) and sum(map(len, row)) <= _RECORD_CHARS_PER_ROW):
+                    pending.append(row)
+                    if len(pending) == _RECORD_BATCH_ROWS:
+                        inserted += self.conn.execute(
+                            _RECORD_MULTI[mode], tuple(chain.from_iterable(pending)),
+                        ).rowcount
+                        pending.clear()
+                    continue
+                if pending:
+                    inserted += _write_record_tail(self.conn, mode, pending)
+                    pending.clear()
+                mode = stable
+                inserted += self.conn.execute(_RECORD_SINGLE[stable], row).rowcount
+            if pending:
+                inserted += _write_record_tail(self.conn, mode, pending)
+        # Only cursor.rowcount measures primary records. total_changes also
+        # includes FTS trigger writes and would inflate the receipt.
         return inserted
 
     def _observation_context(self, run_id: str) -> tuple[str, str]:

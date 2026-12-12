@@ -1,6 +1,6 @@
 """Comprehensive tests for StateStore batch operations.
 
-Covers executemany-based batch paths:
+Covers transactional batch paths:
   - save_records (batch insert)
   - add_quality_stats (batch upsert with ON CONFLICT)
   - claim (batch claim with executemany status update)
@@ -12,9 +12,12 @@ Covers executemany-based batch paths:
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 from omnicrawler.core.models import CrawlRequest, ExtractedRecord, FetchResult
 from omnicrawler.state import StateStore
@@ -33,7 +36,7 @@ def _make_record(url: str, rtype: str = "article", data: dict | None = None) -> 
 
 
 class TestSaveRecordsBatch(unittest.TestCase):
-    """save_records uses executemany for batch insert."""
+    """save_records preserves identity, affected-row counts and transaction boundaries."""
 
     def test_batch_insert_multiple_records(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -78,6 +81,119 @@ class TestSaveRecordsBatch(unittest.TestCase):
                 stored = state.rows("SELECT data_json FROM records WHERE run_id=?", (run_id,))
                 self.assertEqual(len(stored), 1)
                 self.assertEqual(json.loads(stored[0]["data_json"])["v"], 2)
+
+    def test_without_fts_preserves_the_scalar_file_writer(self):
+        with tempfile.TemporaryDirectory() as temp, StateStore(Path(temp) / "state.sqlite3", records_fts_enabled=False) as state:
+            run = state.start_run("batch", "fixture")
+            req = _make_request("https://example.test/items")
+            rows = [_make_record(req.url, data={"i": i}) for i in range(130)]
+            with patch.object(state.conn, "execute", wraps=state.conn.execute) as execute:
+                self.assertEqual(state.save_records(run, req, rows), 130)
+            self.assertEqual(sum(" INTO records(" in c.args[0] for c in execute.call_args_list), 130)
+
+    def test_bounded_values_and_single_row_fallbacks(self):
+        with tempfile.TemporaryDirectory() as temp, StateStore(Path(temp) / "state.sqlite3", records_fts_enabled=True) as state:
+            if not state.fts_enabled:
+                self.skipTest("SQLite build lacks FTS5/trigram")
+            run = state.start_run("batch", "fixture")
+            req = _make_request("https://example.test/items")
+            records = [_make_record(req.url, data={"i": i}) for i in range(129)]
+
+            def writes(rows, keys=()):
+                # Count driver calls, not trace callbacks (FK cascades and FTS replay the SQL text).
+                with patch.object(state.conn, "execute", wraps=state.conn.execute) as execute:
+                    self.assertEqual(state.save_records(run, req, rows, deduplicate_by=keys), len(rows))
+                return sum(" INTO records(" in call.args[0] for call in execute.call_args_list)
+
+            self.assertEqual(writes(records[:63]), 63)
+            self.assertEqual(writes(records), 3)  # Two groups of 64, then the original single-row statement.
+            self.assertEqual(writes(records[:31] + [_make_record(req.url, data={"huge": "文" * 30000})] + records[32:64]), 64)
+            for category, limit in ((sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 511), (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 280)):
+                original = state.conn.setlimit(category, limit)
+                try:
+                    self.assertEqual(writes(records), 129)
+                finally:
+                    state.conn.setlimit(category, original)
+            mixed = [_make_record(req.url, data={"sku": i if i % 2 else None}) for i in range(129)]
+            self.assertEqual(writes(mixed, ("sku",)), 129)
+
+            # A disabled index keeps its table. Even a stale positive flag
+            # must not opt in after the sync triggers have been removed.
+            from omnicrawler.state.record_fts import disable_records_fts, records_fts_present
+
+            disable_records_fts(state.conn)
+            self.assertTrue(state.fts_enabled and records_fts_present(state.conn))
+            self.assertEqual(writes(records), 129)
+
+    def test_batch_preserves_absolute_positions_ignored_evidence_and_fts(self):
+        from omnicrawler.core.record_storage_identity import storage_identity
+
+        for fts in (False, True):
+            with self.subTest(fts=fts), tempfile.TemporaryDirectory() as temp, StateStore(
+                Path(temp) / "state.sqlite3", records_fts_enabled=fts,
+            ) as state:
+                if fts and not state.fts_enabled:
+                    self.skipTest("SQLite build lacks FTS5/trigram")
+                run = state.start_run("batch", "fixture")
+                req = _make_request("https://example.test/items")
+                rows = [_make_record(req.url, data={"sku": i % 67}) for i in range(135)]
+                rows += [_make_record(req.url, data={"text": "oldmarker", "i": i}) for i in range(135)]
+                rows += [_make_record(req.url, data={"sku": i}) for i in range(129)]
+                keys = ("sku",)
+                for i, row in enumerate(rows):
+                    row.evidence["line"] = i
+                self.assertEqual(state.save_records(run, req, rows, deduplicate_by=keys), 129 + 135)
+                for row in rows[135:270]:
+                    row.data["text"] = "newmarker"
+                self.assertEqual(state.save_records(run, req, rows, deduplicate_by=keys), 135)
+                expected: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+                for i, row in enumerate(rows, 1):
+                    rid, _stable = storage_identity(run, req, row, i, keys)
+                    expected.setdefault(rid, (row.data, row.evidence))
+                actual = state.rows("SELECT record_id, data_json, evidence_json FROM records ORDER BY rowid")
+                self.assertEqual(
+                    {r["record_id"]: (json.loads(r["data_json"]), json.loads(r["evidence_json"])) for r in actual},
+                    expected,
+                )
+                self.assertEqual([json.loads(r["evidence_json"])["line"] for r in actual[-135:]], list(range(135, 270)))
+                if fts:
+                    sql = "SELECT COUNT(*) AS n FROM records_fts WHERE records_fts MATCH ?"
+                    self.assertEqual(state.rows(sql, ("oldmarker",))[0]["n"], 0)
+                    self.assertEqual(state.rows(sql, ("newmarker",))[0]["n"], 135)
+                    with state.conn:
+                        state.conn.execute("INSERT INTO records_fts(records_fts, rank) VALUES('integrity-check', 1)")
+
+    def test_late_batch_failure_restores_nested_savepoint_and_outer_write(self):
+        with tempfile.TemporaryDirectory() as temp, StateStore(Path(temp) / "state.sqlite3", records_fts_enabled=True) as state:
+            run = state.start_run("batch", "fixture")
+            req = _make_request("https://example.test/items")
+            rows = [_make_record(req.url, data={"i": i}) for i in range(145)]
+            state.conn.execute(
+                "CREATE TRIGGER reject_row BEFORE INSERT ON records WHEN NEW.record_type='blocked' "
+                "BEGIN SELECT RAISE(ABORT,'injected failure'); END"
+            )
+            state.save_records(run, req, [_make_record(req.url, data={"old": True})])
+            before = state.rows("SELECT * FROM records")
+            with state.record_stage_transaction():
+                state.save_checkpoint(run, "batch", "outer", {"preserve": True})
+                rows[90].record_type = "blocked"
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "injected failure"):
+                    state.save_records(run, req, rows)
+                self.assertTrue(state.conn.in_transaction)
+                self.assertEqual(state.rows("SELECT * FROM records"), before)
+            checkpoint = state.checkpoint(run, "batch", "outer")
+            assert checkpoint is not None
+            self.assertTrue(checkpoint["payload"]["preserve"])
+            rows[90].record_type = "article"
+            with self.assertRaisesRegex(RuntimeError, "outer"):
+                with state.record_stage_transaction():
+                    self.assertEqual(state.save_records(run, req, rows), 145)
+                    raise RuntimeError("outer")
+            self.assertEqual(state.rows("SELECT * FROM records"), before)
+            rows[-1].data["not_json"] = float("nan")
+            with self.assertRaises(ValueError):
+                state.save_records(run, req, rows)
+            self.assertEqual(state.rows("SELECT * FROM records"), before)
 
 
 class TestAddQualityStatsBatch(unittest.TestCase):
@@ -428,7 +544,8 @@ class TestExportCommitBatch(unittest.TestCase):
                     self.assertTrue(state.begin_export(run_id, exporter, key))
                     state.finish_export(key, {"path": f"/tmp/{exporter}"})
                     commit = state.export_commit(key)
-                    self.assertIsNotNone(commit)
+                    if commit is None:
+                        self.fail("Missing export commit")
                     self.assertEqual(commit["status"], "succeeded")
 
     def test_batch_export_idempotent_begin(self):
