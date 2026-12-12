@@ -568,16 +568,19 @@ mirrors:
 
 `extract.deduplicate_by: [链接地址]` 指定稳定实体字段。一次运行内只有实体标识和完整数据都相同的记录才合并；标识缺失时保留原请求记录，不按标题猜测实体。相同实体的不同内容仍保留。多值字段使用 `all: true`，例如全部标签可作为数组交付 Excel。
 
-## updates：记录身份与噪声
+## updates：记录身份、噪声与覆盖范围
 
 ```yaml
 updates:
   enabled: false           # 默认 false；启用改注释下的示例值为 true
   identity_fields: [sku]
   ignored_fields: [fetched_at, updated_at, crawl_time, timestamp, noise]
+  coverage: snapshot       # snapshot（默认）或 observations
 ```
 
 `identity_fields` 默认为空，沿用既有身份规则；显式字段组成稳定业务身份，任何字段缺失都报错，避免悄悄退回内容哈希。字段列表必须非空字符串且无重复。`ignored_fields` 缺省忽略 fetched_at、updated_at、crawl_time、timestamp（字段名不区分大小写）；显式 `[]` 表示所有字段参与比较。只在完整且可比运行后判断删除，分页中断或范围不完整不会据此批量删除。比较报告保存变化类型、变化字段及复核摘要；调整身份规则后应重新建立可比基线。
+
+对更正公告、局部更新源或事件流这类不会每轮列出所有现行记录的数据源，可设 `updates.coverage: observations`。即使采集成功，本轮缺席的记录也只列为待核实，不确认为删除；从这种历史基线新看到的数据只列为首次观察，不当成已确认新增。两轮都有证据的字段变化仍可确认。此选项约束运行间比较和由该比较产生的删除通知，不把每轮导出的增量内容改成全量数据集。
 
 同一轮重复出现同一业务身份时，按跨轮相同的字段规则核对内容。例如，同一 SKU 的价格分别写成 JSON 数字 `100` 与 `100.0`，不会导致采集或历史对比失败；数字 `100` 与字符串 `"100"` 不相等，布尔值 `true` 也不等于数字 `1`。同一身份的业务字段确有差异时仍会报错。
 

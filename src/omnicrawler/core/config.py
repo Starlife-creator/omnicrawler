@@ -1031,6 +1031,8 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     if (not isinstance(reviewed, list) or len(reviewed) > 10
             or any(not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest) for digest in reviewed)):
         errors.append("data_quality.confirmed_empty_sha256 必须是已人工复核的空样本摘要列表，最多 10 项")
+    if config.section("updates").get("coverage", "snapshot") not in ("snapshot", "observations"):
+        errors.append("updates.coverage 必须是 snapshot 或 observations")
     for key in ("identity_fields", "ignored_fields"):
         value = config.section("updates").get(key, [])
         if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value) or len(set(value)) != len(value):

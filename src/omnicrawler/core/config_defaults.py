@@ -301,6 +301,7 @@ DEFAULTS: dict[str, Any] = {
     "updates": {
         "enabled": False, "revisit_completed": False,
         "identity_fields": [],
+        "coverage": "snapshot",
         "notifications": {"enabled": False, "include_removed": False, "webhook_url": "", "webhook_token_ref": ""},
         "ignored_fields": ["fetched_at", "updated_at", "crawl_time", "timestamp"],
         "detect_same_url_changes": True, "keep_versions": True,

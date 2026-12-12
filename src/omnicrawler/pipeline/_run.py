@@ -47,6 +47,9 @@ def _comparison_scope(config: Any) -> str:
         "source", "extract", "selection", "browser", "http", "session", "updates", "quality",
     )}
     scope["updates"] = {key: value for key, value in scope["updates"].items() if key != "notifications"}
+    if scope["updates"].get("coverage") == "snapshot":
+        # Keep the historical scope for the default full-snapshot contract.
+        scope["updates"].pop("coverage")
     scope["crawl_scope"] = {
         key: config.section("crawl").get(key) for key in (
             "allow_patterns", "deny_patterns", "same_host", "max_depth",

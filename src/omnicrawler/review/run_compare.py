@@ -223,6 +223,8 @@ def _deletion_reasons(
         reasons.append("collection_errors")
     before_setup = (state.checkpoint(before_run, "setup", "setup") or {}).get("payload", {})
     after_setup = (state.checkpoint(after_run, "setup", "setup") or {}).get("payload", {})
+    if after_setup.get("semantic_settings", {}).get("coverage") == "observations":
+        reasons.append("observation_only_coverage")
     if before_setup.get("comparison_scope") != after_setup.get("comparison_scope"):
         reasons.append("scope_changed_or_unknown")
     if after_setup.get("resume"):
