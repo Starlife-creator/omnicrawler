@@ -1,7 +1,10 @@
 """Confirm missing entities only after a complete, comparable collection finishes."""
 from __future__ import annotations
 
+import sqlite3
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from ..core.config import AppConfig
@@ -55,6 +58,33 @@ def _removal_evidence(
     return result, evidence
 
 
+@contextmanager
+def _removal_transaction(state: StateStore) -> Iterator[None]:
+    """Own a fresh writer transaction or only a savepoint in the caller's snapshot."""
+    with state._lock:
+        db = state.conn
+        if not db.in_transaction:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                yield
+            return
+
+        # A plain 'with db' would commit the caller's BEGIN even on a cached return.
+        db.execute("SAVEPOINT finalize_removed")
+        try:
+            yield
+            db.execute("RELEASE finalize_removed")
+        except BaseException as exc:
+            # RAISE(ROLLBACK) can already have removed the entire transaction.
+            if db.in_transaction:
+                try:
+                    db.execute("ROLLBACK TO finalize_removed")
+                    db.execute("RELEASE finalize_removed")
+                except sqlite3.Error as cleanup:
+                    exc.add_note(f"删除确认保存点清理失败，请回滚外层事务: {cleanup}")
+            raise
+
+
 def finalize_removed(
     config: AppConfig, state: StateStore, run_id: str, *,
     provisional_collection_status: str | None = None,
@@ -63,14 +93,11 @@ def finalize_removed(
     binding = notification_binding(config)
     if not binding or config.section("updates").get("notifications", {}).get("include_removed") is not True:
         return {"removed": 0, "reasons": ["disabled"]}
-    task_key, scope = state._observation_context(run_id)
-    if not task_key.startswith("id:") or not scope or not config.section("updates").get("identity_fields"):
-        return {"removed": 0, "reasons": ["stable_identity_required"]}
-    with state._lock, state.conn:
-        # Hold a single database snapshot from coverage verification through the
-        # tombstone, event and receipt writes, including with other connections.
-        if not state.conn.in_transaction:
-            state.conn.execute("BEGIN IMMEDIATE")
+    with _removal_transaction(state):
+        # Bind history selection, comparison, event identity and tombstones to the same snapshot.
+        task_key, scope = state._observation_context(run_id)
+        if not task_key.startswith("id:") or not scope or not config.section("updates").get("identity_fields"):
+            return {"removed": 0, "reasons": ["stable_identity_required"]}
         saved = state.checkpoint(run_id, "record_removal", "finalize")
         if saved is not None:
             return saved["payload"]
