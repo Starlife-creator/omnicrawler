@@ -28,6 +28,7 @@ from ..quality.llm_candidate_generator import LLMCandidateGenerator
 from ..quality.observation_store import ObservationStore
 from ..quality.shadow_repair import RepairCandidate, candidate_rule, config_digest, shadow_config
 from ..security.egress import EgressBroker
+from ..security.paths import require_workspace_path
 from .ai_providers import build_provider
 from .ai_safety import AIBudget
 from .config_history import ConfigHistory
@@ -108,11 +109,46 @@ def _baseline(config: AppConfig, state: dict[str, Any]) -> AppConfig:
         temporary.unlink(missing_ok=True)
 
 
+def _close_stable_repair(config: AppConfig, state: dict[str, Any], state_path: Path,
+                         store: ObservationStore) -> dict[str, Any]:
+    if state.get("phase") == "closed":
+        return {"status": "already_closed", "candidate_id": state["candidate_id"]}
+    repair = config.raw.get("_repair")
+    candidate = state.get("candidate") or {}
+    candidate_id = candidate.get("candidate_id")
+    if (state.get("phase") != "applied" or not isinstance(repair, dict)
+            or not candidate_id or repair.get("candidate_id") != candidate_id or repair.get("status") != "stable"):
+        raise ValueError("只有已稳定且仍在当前配置中的修复才能结案")
+    if config_digest(config.raw) != state.get("active_sha256"):
+        raise ValueError("活跃配置已被编辑，不能结案；请先核对修复与配置历史")
+    observations = store.snapshot(candidate_id)
+    if (len(observations) != 1 or observations[0]["observation_rounds"] < 3
+            or observations[0]["false_positive_risk"] > 0.1
+            or observations[0]["regression_count"] or observations[0]["rollback_required"]):
+        raise ValueError("修复缺少稳定观察，或有未处理的退化，不能结案")
+    _baseline(config, state)  # Require the original recoverable snapshot.
+    closed = {**state, "phase": "closed", "observations": observations}
+    payload = json.dumps(closed, ensure_ascii=False, sort_keys=True).encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    archive = require_workspace_path(config.workspace / ".repair-history" / f"{digest}.json", root=config.workspace)
+    # Archive before replacing the active pointer. If interrupted between the
+    # two writes, retry can reuse the identical content-addressed receipt.
+    if archive.is_file():
+        if archive.read_bytes() != payload:
+            raise ValueError("已存的修复结案记录摘要不一致")
+    else:
+        atomic_write(archive, payload)
+    pointer = {"format": 1, "config_path": state["config_path"], "phase": "closed",
+               "candidate_id": candidate_id, "archive_sha256": digest}
+    atomic_write(state_path, json.dumps(pointer, ensure_ascii=False).encode())
+    return {"status": "closed", "candidate_id": candidate_id, "archive_sha256": digest}
+
+
 def execute(
     action: str, *, config_path: Path, evidence: Path | None = None,
     candidate_path: Path | None = None, generate: bool = False, max_rounds: int = 1,
 ) -> dict[str, Any]:
-    if action not in {"preview", "apply", "observe", "rollback"} or not 1 <= max_rounds <= 3:
+    if action not in {"preview", "apply", "observe", "rollback", "close"} or not 1 <= max_rounds <= 3:
         raise ValueError("修复动作或轮次无效；轮次限 1–3")
     config = load_config(config_path)
     state_path = config.workspace / ".repair-active.json"
@@ -125,8 +161,10 @@ def execute(
             # Interrupted applications are recoverable, never silently adopted.
             if state.get("phase") == "prepared" and action != "rollback":
                 raise ValueError("前次应用未完整提交，请先执行 repair rollback")
+            if action == "close":
+                return _close_stable_repair(config, state, state_path, store)
             if action == "rollback":
-                if not state or state.get("phase") in {"rolled_back", "not_applied"}:
+                if not state or state.get("phase") in {"rolled_back", "not_applied", "closed"}:
                     return {"status": "no_active_repair"}
                 _baseline(config, state)
                 if state.get("phase") == "applied" and config_digest(config.raw) != state["active_sha256"]:

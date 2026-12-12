@@ -15,8 +15,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     analysis.add_argument("--ai", action="store_true", help="显式发送选定证据片段，按隐私和预算分析")
     repair = sub.add_parser("repair", help="用独立本地快照比较、应用、观察或回滚提取候选")
     repair.add_argument(
-        "action", choices=("preview", "apply", "observe", "rollback"),
-        help="修复动作：preview=预览差异；apply=应用；observe=观察结果；rollback=回滚",
+        "action", choices=("preview", "apply", "observe", "rollback", "close"),
+        help="修复动作：preview=预览差异；apply=应用；observe=观察；rollback=回滚；close=结案已稳定修复",
     )
     repair.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     repair.add_argument("--evidence", help="明确选择的格式 1 本地快照 JSON")

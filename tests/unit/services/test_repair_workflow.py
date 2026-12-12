@@ -124,3 +124,49 @@ def test_disabling_llm_blocks_persisted_stable_llm_candidate():
     candidate = replace(candidate_rule("title", "css", "old", "new", ("one",)), origin="llm", observation_rounds=9)
     comparison = ShadowComparison(1, 1, .1, .9, 0, True)
     assert classify_tier(candidate, comparison, AutoApplyPolicy(llm_enabled=False)) is AutomationTier.L0
+
+
+def test_stable_repair_can_close_and_next_rollback_keeps_it(tmp_path, monkeypatch, capsys):
+    import hashlib
+
+    from omnicrawler.cli import main
+
+    config, candidate, evidence, bundle = _fixture(tmp_path, count=14)
+    provider = SimpleNamespace(
+        check_content_allowed=lambda *_: None,
+        generate=lambda _: SimpleNamespace(text='{"rule_type":"css","selector":".new"}'),
+    )
+    monkeypatch.setattr(workflow, "build_provider", lambda *args, **kwargs: provider)
+    assert workflow.execute("apply", config_path=config, evidence=evidence, generate=True)["tier"] == 2
+    with pytest.raises(ValueError, match="已稳定"):
+        workflow.execute("close", config_path=config)
+    for index in range(3):
+        bundle["current"][0]["html"] += f"<!--close observation {index}-->"
+        evidence.write_text(json.dumps(bundle), encoding="utf-8")
+        result = workflow.execute("observe", config_path=config, evidence=evidence)
+    assert result["status"] == "stable"
+    stable_config = config.read_bytes()
+    config.write_bytes(stable_config + b"crawl: {max_pages: 7}\n")
+    with pytest.raises(ValueError, match="已被编辑"):
+        workflow.execute("close", config_path=config)
+    config.write_bytes(stable_config)
+    main(["repair", "close", "-c", str(config)])
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "closed" and config.read_bytes() == stable_config
+    assert workflow.execute("close", config_path=config)["status"] == "already_closed"
+    assert workflow.execute("rollback", config_path=config)["status"] == "no_active_repair"
+    archive = tmp_path / "work/.repair-history" / f"{receipt['archive_sha256']}.json"
+    data = archive.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == receipt["archive_sha256"]
+    assert json.loads(data)["observations"][0]["observation_rounds"] == 3
+
+    candidate.write_text('{"field":"title","new_rule":".later"}', encoding="utf-8")
+    for item in (bundle["training"], *bundle["current"]):
+        item["html"] = item["html"].replace('class="new"', 'class="later"')
+    bundle["historical"][0]["html"] = bundle["historical"][0]["html"].replace('class="old new"', 'class="new later"')
+    evidence.write_text(json.dumps(bundle), encoding="utf-8")
+    applied = workflow.execute("apply", config_path=config, evidence=evidence, candidate_path=candidate)
+    assert applied["status"] == "applied"
+    assert load_config(config).section("extract")["fields"]["title"]["selector"] == ".later"
+    assert workflow.execute("rollback", config_path=config)["status"] == "rolled_back"
+    assert config.read_bytes() == stable_config and archive.read_bytes() == data
