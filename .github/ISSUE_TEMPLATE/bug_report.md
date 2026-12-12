@@ -28,7 +28,7 @@ assignees: ""
 
 - 操作系统：[例如 Windows 11, Ubuntu 22.04]
 - Python 版本：[例如 3.13]
-- OmniCrawler 版本：[例如 0.1.0]
+- OmniCrawler 版本：[例如 1.3.2]
 - 安装方式：[源码 pip install / Windows 便携版]
 
 ## 附加信息
