@@ -63,3 +63,128 @@ def test_cli_candidates_rejects_untrusted_file_if_exists(tmp_path: Path) -> None
     untrusted.write_text("")
     command, _candidates = rp.resolve_cli_candidates(str(untrusted))
     assert "evil-cli" not in command
+
+# ── 并行虚拟环境（.venv313 / .venv314 …），2026-12-11 补 ──────────────
+#
+# B05-017 的白名单原先只认字面量 `.venv`，于是并行 venv 里自己装的 CLI
+# 一律被判为不可信并静默回退。放开的只是**目录名**，位置判据不变：
+# 仍要求 `Scripts/`、`bin/` 直接位于项目根下那一层。
+
+
+def _project_root() -> Path:
+    return Path(rp.__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("venv_name", [".venv", ".venv313", ".venv314"])
+@pytest.mark.parametrize("subdir", ["bin", "Scripts"])
+def test_project_venv_entry_is_trusted_for_parallel_environments(venv_name: str, subdir: str) -> None:
+    """★ 核心判据：项目根下任意 `.venv*` 目录里的 CLI 都可信。"""
+    name = "omnicrawler.exe" if subdir == "Scripts" else "omnicrawler"
+    candidate = _project_root() / venv_name / subdir / name
+    assert rp._is_trusted_cli_path(candidate) is True
+
+
+def test_unrelated_venv_like_dir_under_project_root_is_trusted_only_at_top_level() -> None:
+    """只认项目根**下一层**的 `.venv*`，更深的嵌套不算。"""
+    nested = _project_root() / "sub" / ".venv" / "bin" / "omnicrawler"
+    assert rp._is_trusted_cli_path(nested) is False
+
+
+def test_non_venv_directory_is_not_trusted() -> None:
+    """★ 反向判据：放宽目录名不等于允许任意目录名。"""
+    other = _project_root() / "other" / "bin" / "omnicrawler"
+    assert rp._is_trusted_cli_path(other) is False
+
+
+def test_basename_whitelist_still_applies_in_parallel_venv() -> None:
+    """★ 反向判据：目录对了但名字不在白名单，仍必须拒绝。"""
+    evil = _project_root() / ".venv313" / "bin" / "evil-cli"
+    assert rp._is_trusted_cli_path(evil) is False
+
+
+def test_traversal_and_outside_paths_still_rejected() -> None:
+    """★ 安全边界不变：穿越与项目根外的路径照旧拒绝。"""
+    root = _project_root()
+    assert rp._is_trusted_cli_path(root / "../evil" / "omnicrawler") is False
+    assert rp._is_trusted_cli_path(Path("/tmp") / "omnicrawler") is False
+    assert rp._is_trusted_cli_path(root / ".venv" / ".." / ".." / "evil" / "omnicrawler") is False
+
+# ── 自动探测：并行 venv 也要能发现 CLI ───────────────────────────
+
+
+def test_candidate_venv_roots_prefers_dot_venv() -> None:
+    """`.venv` 必须排在最前 —— 惯用名优先，其余按名字排序保证确定性。"""
+    roots = rp._candidate_venv_roots(_project_root())
+    names = [item.name for item in roots]
+    if names:
+        assert names[0] == ".venv"
+    assert names == sorted(names, key=lambda n: (n != ".venv", n))
+
+
+def test_candidate_venv_roots_scans_only_one_level(tmp_path: Path) -> None:
+    """★ 只扫项目根下一层：嵌套的 venv 不能被探测到，否则会与白名单判据矛盾。"""
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv314" / "bin").mkdir(parents=True)
+    (tmp_path / "sub" / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / "notvenv" / "bin").mkdir(parents=True)
+
+    names = [item.name for item in rp._candidate_venv_roots(tmp_path)]
+    assert names == [".venv", ".venv314"]
+    assert "sub" not in names
+    assert "notvenv" not in names
+
+
+def test_candidate_venv_roots_empty_when_none_exist(tmp_path: Path) -> None:
+    """没有 venv 时返回空列表（调用方据此回退裸命令名），不抛异常。"""
+    assert rp._candidate_venv_roots(tmp_path) == []
+
+
+def test_candidate_venv_roots_is_stable_across_calls(tmp_path: Path) -> None:
+    """★ 确定性：多次调用顺序一致（不依赖 iterdir 的任意顺序）。"""
+    for name in (".venv314", ".venv313", ".venv"):
+        (tmp_path / name / "bin").mkdir(parents=True)
+    first = [item.name for item in rp._candidate_venv_roots(tmp_path)]
+    second = [item.name for item in rp._candidate_venv_roots(tmp_path)]
+    assert first == second
+    assert first == [".venv", ".venv313", ".venv314"]
+
+def test_every_discovered_venv_cli_is_also_whitelisted() -> None:
+    """★ 口径一致性：探测得到的路径，白名单必须认可。
+
+    两条判据分居两个函数（`_candidate_venv_roots` 决定「去哪找」、
+    `_is_trusted_cli_path` 决定「信不信」），各改各的就会造出
+    「能探测到、但被白名单拒」这种自相矛盾 —— 本用例把二者钉在一起。
+    """
+    root = _project_root()
+    for venv_root in rp._candidate_venv_roots(root):
+        for subdir in ("Scripts", "bin"):
+            candidate = venv_root / subdir / "omnicrawler"
+            assert rp._is_trusted_cli_path(candidate) is True, candidate
+
+# ── 相对路径与符号链接：白名单比的是**真实落点** ──────────────────
+
+
+def test_relative_cli_path_inside_project_venv_is_trusted(monkeypatch) -> None:
+    """★ 相对路径也必须可信（2026-12-11 订正）。
+
+    `project_root` 是绝对路径，而 path 原样参与比较 ⇒ 配置里写
+    `.venv/bin/omnicrawler` 会被**永远**判不可信，哪怕它就在项目根内。
+    两侧都 resolve 之后比较，才与用户的实际写法一致。
+    """
+    monkeypatch.chdir(_project_root())
+    assert rp._is_trusted_cli_path(Path(".venv/bin/omnicrawler")) is True
+    assert rp._is_trusted_cli_path(Path(".venv314/bin/omnicrawler")) is True
+
+
+def test_symlink_escaping_the_project_is_still_rejected(tmp_path: Path) -> None:
+    """★ 反向判据：resolve 之后比落点 ⇒ 指向项目根外的软链必须被拒。
+
+    这条钉住「放宽目录名」没有顺手把「真实落点」这条判据也放宽掉。
+    """
+    outside = tmp_path / "outside"
+    (outside / "bin").mkdir(parents=True)
+    (outside / "bin" / "omnicrawler").write_text("")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".venv").symlink_to(outside, target_is_directory=True)
+    assert rp._is_trusted_cli_path(project / ".venv" / "bin" / "omnicrawler") is False

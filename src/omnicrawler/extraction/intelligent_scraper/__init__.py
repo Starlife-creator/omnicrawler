@@ -19,6 +19,9 @@ from omnicrawler.extraction.item_path import (
     ItemPathCandidate as ItemPathCandidate,
 )
 from omnicrawler.extraction.item_path import (
+    _segment as _segment,
+)
+from omnicrawler.extraction.item_path import (
     is_close_call as is_close_call,
 )
 from omnicrawler.extraction.item_path import (
@@ -380,10 +383,13 @@ def _json_fields(sample: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     too_deep: list[str] = []
     omitted: list[str] = []
 
-    def label_for(path: str) -> str:
-        """优先用叶子键的中文标签；重名则退回完整路径（保证列名唯一）。"""
-        leaf = path.rsplit(".", 1)[-1]
-        label = _JSON_FIELD_NAMES.get(leaf.casefold(), leaf)
+    def label_for(path: str, key: str) -> str:
+        """优先用叶子键的中文标签；重名则退回完整路径（保证列名唯一）。
+
+        ★ 2026-12-12：叶子键名改为**显式传入**，不再从路径字符串里 `rsplit(".")`
+        反推 —— 引号键（`['a.b']`）里有点，反推会切出半个键名。
+        """
+        label = _JSON_FIELD_NAMES.get(key.casefold(), key)
         if label not in fields:
             return label
         candidate, index = path, 2
@@ -392,36 +398,41 @@ def _json_fields(sample: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             index += 1
         return candidate
 
-    def add_column(path: str, value: Any) -> None:
+    def add_column(path: str, value: Any, key: str) -> None:
         if len(fields) >= _JSON_FIELDS_CAP:
             omitted.append(path)
             return
-        fields[label_for(path)] = {"path": path}
+        fields[label_for(path, key)] = {"path": path}
 
-    def visit(path: str, value: Any, depth: int) -> None:
+    def visit(path: str, value: Any, depth: int, key: str) -> None:
         if isinstance(value, dict):
             if depth >= _JSON_NESTING_CAP:
                 too_deep.append(path)
                 return
-            for key, child in value.items():
-                segment = str(key)
-                if not is_representable(segment):
-                    continue  # 无法表达成 JSONPath ⇒ 由 _json_configs 统一提醒
-                visit(f"{path}.{segment}", child, depth + 1)
+            for child_key, child in value.items():
+                # ★ 2026-12-12：键名含点 / 方括号时必须走引号键。此前这里按
+                #   `f"{path}.{key}"` 拼，含点键会生成**取不到值**的列，而
+                #   `unrepresentable_path_keys()` 已不再提醒 ⇒ 静默空列。
+                segment = _segment(str(child_key))
+                if segment is None:
+                    continue  # 空键名无法表达成 JSONPath ⇒ 由 _json_configs 统一提醒
+                visit(f"{path}{segment}", child, depth + 1, str(child_key))
             return
         if isinstance(value, list):
             if value and all(isinstance(item, dict) for item in value[:5]):
                 nested_arrays.append(path)
                 return
-            add_column(path, value)
+            add_column(path, value, key)
             return
-        add_column(path, value)
+        add_column(path, value, key)
 
     for key, value in sample.items():
-        segment = str(key)
-        if not is_representable(segment):
+        segment = _segment(str(key))
+        if segment is None:
             continue
-        visit(segment, value, 0)
+        # 顶层沿用既有的裸 key 写法（`id` 而不是 `.id`）；引号键原样保留。
+        root = segment[1:] if segment.startswith(".") else segment
+        visit(root, value, 0, str(key))
 
     if nested_arrays:
         notes.append(
@@ -513,7 +524,7 @@ def _json_configs(
         unrepresentable = unrepresentable_path_keys(sample)
         if unrepresentable:
             advisories.append(
-                "样本里这些键名含 `.` 或 `[]`，现有 JSONPath 无法表达，已跳过："
+                "样本里这些键名为空，无法用 JSONPath 表达，已跳过："
                 + "、".join(unrepresentable[:5])
             )
         advisories.extend(notes)

@@ -18,8 +18,9 @@ from ..core.json_path_syntax import (
     UNSUPPORTED_JSON_PATH_SYNTAX as _UNSUPPORTED_JSON_PATH_SYNTAX,  # noqa: F401 - re-export（配置校验读同一份）
 )
 from ..core.json_path_syntax import (
-    reject_unsupported_json_path as _reject_unsupported_json_path,
+    reject_unsupported_json_path as _reject_unsupported_json_path,  # noqa: F401 - re-export（配置校验读同一份）
 )
+from ..core.json_path_syntax import split_path as _split_path
 from ..core.models import ExtractedRecord, FetchResult, ProcessResult
 from ..core.safe_data import safe_json_loads, safe_regex_search
 from ..core.utils import absolutize_resource_url
@@ -747,27 +748,36 @@ class HTMLProcessor:
         return ProcessResult(records=records)
 
 
-_PATH_TOKEN = re.compile(r"([^.[\]]+)|\[(\*|\d+)\]")
+#: 引号键 / 切片的分词逻辑在 `core/json_path_syntax.py`（与校验器共用一份，
+#: 已在模块顶部以 `_split_path` 别名导入）：两套分词一旦只在一边支持新语法，
+#: 就会回到「校验说行、运行说不行」。
+
 
 def json_path(value: Any, path: str) -> list[Any]:
-    if path in {"", "$", "."}:
+    if path in {'', '$', '.'}:
         return [value]
-    # ★ 2026-11-28：不支持的语法必须**显式拒绝**。静默跳过 `..` 会得出「只命中
-    #   顶层」的错误结果 —— 用户看到非空输出，无从发现递归根本没生效。
-    _reject_unsupported_json_path(path)
-    tokens = [a or b for a, b in _PATH_TOKEN.findall(path.lstrip("$."))]
+    # 分词同时完成「不支持语法 / 无法解析」判定（与在线校验器、配置校验同一份）。
+    segments = _split_path(path)
     current = [value]
-    for token in tokens:
+    for kind, payload in segments:
         next_values: list[Any] = []
         for item in current:
-            if token == "*" and isinstance(item, list):
-                next_values.extend(item)
-            elif str(token).isdigit() and isinstance(item, list):
-                index = int(token)
-                if 0 <= index < len(item):
-                    next_values.append(item[index])
-            elif isinstance(item, dict) and token in item:
-                next_values.append(item[token])
+            if kind == 'star':
+                if isinstance(item, list):
+                    next_values.extend(item)
+            elif kind == 'index':
+                if isinstance(item, list):
+                    position = int(payload)
+                    if 0 <= position < len(item):
+                        next_values.append(item[position])
+                elif isinstance(item, dict) and payload in item:
+                    # 数字段对 dict 按**原始数字串**当键命中（`$.00` 取键 `00`）。
+                    next_values.append(item[payload])
+            elif kind == 'slice':
+                if isinstance(item, list):
+                    next_values.extend(item[slice(*payload)])
+            elif isinstance(item, dict) and payload in item:
+                next_values.append(item[payload])
         current = next_values
     return current
 

@@ -58,9 +58,14 @@ def test_css_selector_flagged_when_type_is_xpath() -> None:
     assert any("XPath" in e for e in errors)
 
 
-def test_jsonpath_must_start_with_dollar() -> None:
-    errors = validate_selector_format(_field(selector="data.items", selector_type="jsonpath"))
-    assert any("$" in e for e in errors)
+def test_jsonpath_bare_key_is_accepted() -> None:
+    """裸 key 与引擎一致放行（2026-12-11 订正）。
+
+    此前断言「必须以 $ 开头」，但引擎 `json_path()` 与配置校验都接受裸 key
+    （`sources/site_adapters.py` 内部就写 `links.next.href`），GUI 要求 $ 会把
+    能跑通的路径判成非法。判据现在统一交给 `compile_path`。
+    """
+    assert validate_selector_format(_field(selector="data.items", selector_type="jsonpath")) == []
 
 
 def test_empty_selector_reported() -> None:

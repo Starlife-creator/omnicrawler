@@ -132,3 +132,32 @@ def test_config_module_does_not_pull_the_dom_stack() -> None:
     assert result.stdout.strip() == "False False", (
         f"core.config 把抽取栈拖进来了：{result.stdout.strip()}"
     )
+
+
+def test_stray_closing_bracket_fails_at_config_load(tmp_path: Path) -> None:
+    """★ `$.a]` 必须在**加载配置**时就失败（此前配置校验会死循环）。"""
+    from omnicrawler.core.config import ConfigParseError, load_config
+
+    config = _write_config(tmp_path, "$.a]")
+    with pytest.raises(ConfigParseError, match=r"\]"):
+        load_config(config)
+
+
+def test_quoted_key_with_syntax_like_characters_still_loads(tmp_path: Path) -> None:
+    """★ 反方向：引号键里的 `..` / `]` / `[` 不是语法，配置必须能加载。"""
+    from omnicrawler.core.config import load_config
+
+    for index, good in enumerate(("$['a..b']", "$['a]b']", "$['a[b']", "$['a[?(x']")):
+        target = tmp_path / f"quoted{index}"
+        target.mkdir(parents=True, exist_ok=True)
+        config = _write_config(target, good)
+        loaded = load_config(config)
+        assert loaded.section("extract").get("fields"), good
+
+
+def test_slice_step_zero_fails_at_config_load(tmp_path: Path) -> None:
+    from omnicrawler.core.config import ConfigParseError, load_config
+
+    config = _write_config(tmp_path, "$.items[::0]")
+    with pytest.raises(ConfigParseError, match="步长"):
+        load_config(config)

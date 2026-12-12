@@ -271,12 +271,18 @@ def test_desktop_validator_covers_schema_and_selector_errors():
     from omnicrawler.gui.core.config_model import CrawlConfig, FieldDef
     from omnicrawler.gui.core.validator import validate_full_config, validate_schema, validate_selector_format
 
+    # ★ 2026-12-11（两轮）：jsonpath 那条先由裸 key `item.title` 换成引号键，
+    #   引号键实现后又换成了**仍在语法上非法**的过滤条件 `[?(...)]`。
+    #   本用例的目的是「校验器能对各类错误各报一条」；每次换的都是当时
+    #   真正非法的写法，覆盖面不缩水。
     cases = (
         FieldDef("css_json", "$.item", "css"), FieldDef("css_xpath", "//h1", "css"),
         FieldDef("xpath_json", "$.item", "xpath"), FieldDef("xpath_css", ".title", "xpath"),
-        FieldDef("json", "item.title", "jsonpath"), FieldDef("empty", "", "css"),
+        FieldDef("json", "$.items[?(@.x>1)]", "jsonpath"), FieldDef("empty", "", "css"),
     )
     assert all(validate_selector_format(field) for field in cases)
+    # 裸 key 与引擎同口径放行（此前被误拒）。
+    assert validate_selector_format(FieldDef("json_bare", "item.title", "jsonpath")) == []
     errors, warnings = validate_schema({"unknown": 1, "project": [], "source": [], "extract": [], "crawl": {}, "http": {}})
     assert errors and warnings
     errors, warnings = validate_schema({"project": {}, "source": {"kind": "bad", "seeds": "x"}, "extract": {"fields": {}}, "crawl": {}, "http": {}})

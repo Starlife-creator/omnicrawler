@@ -51,19 +51,31 @@ def test_compile_rejects_recursive_search() -> None:
         compile_path("$.a..b")
 
 
-def test_compile_rejects_filter_and_slice() -> None:
+def test_compile_rejects_filter_expression() -> None:
+    """过滤条件仍未实现（与 `..` 同列）。"""
     with pytest.raises(JsonPathSyntaxError, match="过滤条件"):
         compile_path("$.items[?(@.price<100)]")
-    with pytest.raises(JsonPathSyntaxError, match="切片"):
-        compile_path("$.list[0:10]")
+
+
+def test_compile_accepts_slices_and_quoted_keys() -> None:
+    """★ 2026-12-11：切片与引号键已实现，不再报错。
+
+    此前这里断言 `compile_path("$.list[0:10]")` 与 `$.a['key']` 都必须抛
+    `JsonPathSyntaxError`。实现落地后它们成为合法语法，故改为正向断言 ——
+    同时保留「阶跃缺失会静默切错」的边界（见下面 `[abc]` 那条）。
+    """
+    assert compile_path("$.list[0:10]") == ("list", "0:10")
+    assert compile_path("$.list[:2]") == ("list", ":2")
+    assert compile_path("$.list[::2]") == ("list", "::2")
+    assert compile_path("$.a['key']") == ("a", "key")
+    assert compile_path("$['a.b']") == ("a.b",)
+    assert compile_path('$.a["k k"]') == ("a", "k k")
 
 
 def test_compile_rejects_unclosed_and_unexpected_brackets() -> None:
     with pytest.raises(JsonPathSyntaxError, match="未闭合"):
         compile_path("$.a[0")
-    with pytest.raises(JsonPathSyntaxError, match="方括号内仅支持"):
-        compile_path("$.a['key']")
-    with pytest.raises(JsonPathSyntaxError, match="方括号内仅支持"):
+    with pytest.raises(JsonPathSyntaxError, match="无法识别"):
         compile_path("$.a[abc]")
     with pytest.raises(JsonPathSyntaxError, match="意外的 ']'"):
         compile_path("$.a]")
@@ -146,3 +158,120 @@ def test_validate_max_samples_truncation() -> None:
 
 def test_describe_syntax_is_nonempty() -> None:
     assert "支持语法" in describe_syntax()
+
+# ── 与引擎求值一致性（2026-12-11 补）──────────────────────────
+#
+# `core/jsonpath.py` 是「在线验证」用的求值器，`extraction/extractors.py` 是
+# 真正的提取引擎。两者若不一致，用户会看到「验证通过、提取为空」。
+# 2026-12-11 发现切片正是这种情形：引擎支持、校验器静默返回空。
+# 现在两边共用 `split_path()`，下面两条用例把结果一致性钉死。
+
+
+def test_evaluation_matches_extraction_engine() -> None:
+    "★ 同一份样本、同一批路径，两个求值器必须给出逐字相同的结果。"
+    from omnicrawler.extraction.extractors import json_path as engine_path
+
+    payload = {
+        "data": {"items": [{"t": 1}, {"t": 2}]},
+        "rows": [0, 1, 2, 3, 4],
+        "a.b": {"x": 9},
+    }
+    paths = (
+        "$.data.items[*].t",
+        "$.data.items[0].t",
+        "$.rows",
+        "$.rows[1:3]",
+        "$.rows[-2:]",
+        "$.rows[::2]",
+        "$.rows[:]",
+        "$['a.b'].x",
+        "$['a.b']",
+        "$.missing",
+    )
+    for path in paths:
+        assert json_path(payload, path) == engine_path(payload, path), path
+
+
+def test_slice_and_quoted_key_have_no_silent_divergence() -> None:
+    "★ 点名的两条：切片与引号键 —— 修复前校验器返回空、引擎返回数据。"
+    from omnicrawler.extraction.extractors import json_path as engine_path
+
+    payload = {"rows": [1, 2, 3], "a.b": 7}
+    slice_path = "$.rows[1:]"
+    quoted_path = "$['a.b']"
+    assert json_path(payload, slice_path) == [2, 3]
+    assert engine_path(payload, slice_path) == [2, 3]
+    assert json_path(payload, quoted_path) == [7]
+    assert engine_path(payload, quoted_path) == [7]
+# ── 维护者审查（2026-12-12）：分词边界 ──────────────────────────────
+#
+# 这批用例守的是「同一个 split_path 既给引擎、也给校验器」之后最容易退化的边界：
+# 解析器一旦改窄，引号键里的 `..`/`]`/`[` 会重新变成语法错误；
+# 解析器一旦改宽，`$.a]` 又会回到「原地打转」。
+
+
+def test_stray_closing_bracket_raises_instead_of_looping() -> None:
+    """★ `$.a]` 必须在三处**立刻**报错（此前 split_path 会在 `]` 上死循环）。"""
+    import omnicrawler.core.json_path_syntax as syntax
+
+    for path in ("$.a]", "$.rows[0]]", "$.a[0]b]", "$.a[["):
+        with pytest.raises(ValueError) as engine_exc:
+            json_path({"a": 1, "rows": [1]}, path)
+        with pytest.raises(JsonPathSyntaxError) as compile_exc:
+            compile_path(path)
+        with pytest.raises(ValueError):
+            syntax.split_path(path)
+        assert "方括号" in str(engine_exc.value), path
+        assert str(compile_exc.value) == str(engine_exc.value)
+    assert validate("$.a]").ok is False
+
+
+def test_quoted_key_may_contain_syntax_like_characters() -> None:
+    """★ 引号键是**字面量**：里面的 `..`、`]`、`[`、`[?(` 都不是语法。"""
+    payload = {"a..b": 1, "a]b": 2, "a[b": 3, "a[?(x": 4, "a.b": 5}
+    for key, expected in (("a..b", 1), ("a]b", 2), ("a[b", 3), ("a[?(x", 4), ("a.b", 5)):
+        path = f"$['{key}']"
+        assert json_path(payload, path) == [expected], path
+        assert compile_path(path) == (key,), path
+
+
+def test_slice_step_zero_is_a_syntax_error_everywhere() -> None:
+    """★ `[::0]` 之前是裸 ValueError，绕过了 validate()；现在统一成语法错误。"""
+    with pytest.raises(JsonPathSyntaxError, match="步长"):
+        compile_path("$.rows[::0]")
+    with pytest.raises(ValueError, match="步长"):
+        json_path({"rows": [1, 2]}, "$.rows[::0]")
+    result = validate("$.rows[::0]")
+    assert result.ok is False
+    assert "步长" in result.error
+
+
+def test_surrounding_whitespace_is_rejected() -> None:
+    """★ 路径按原样求值，首尾空白会让 `.a` 变成 ` a `，必须报错而不是猜。"""
+    for path in (" $.a", "$.a ", " $.a "):
+        with pytest.raises(JsonPathSyntaxError, match="空白"):
+            compile_path(path)
+    # 键名本身含空白 ⇒ 引号键是唯一写法。
+    assert json_path({" a ": 7}, "$[' a ']") == [7]
+
+
+def test_dollar_prefixed_key_is_a_normal_key() -> None:
+    """★ 只剥一个前导 `$`：`$.$date` 取的是键 `$date`，不是语法错误。"""
+    assert json_path({"$date": 6}, "$.$date") == [6]
+    assert compile_path("$.$date") == ("$date",)
+
+
+def test_leading_zero_index_hits_the_literal_dict_key() -> None:
+    """★ 索引 payload 保留原串：dict 按原文命中键 `00`，不折成 `0`。"""
+    payload = {"00": "zz", "0": "zero"}
+    assert json_path(payload, "$.00") == ["zz"]
+    assert json_path(payload, "$.0") == ["zero"]
+
+
+def test_non_ascii_digits_are_not_array_indexes() -> None:
+    """★ 全角数字不是索引；方括号里只认 ASCII 数字，其余一律语法错误。"""
+    with pytest.raises(JsonPathSyntaxError, match="方括号"):
+        compile_path("$.a[１]")
+    with pytest.raises(JsonPathSyntaxError, match="方括号"):
+        compile_path("$.a[0１]")
+

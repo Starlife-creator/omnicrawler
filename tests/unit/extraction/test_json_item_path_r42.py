@@ -32,6 +32,7 @@ from omnicrawler.extraction.extractors import json_path
 from omnicrawler.extraction.intelligent_scraper import analyze_to_config
 from omnicrawler.extraction.item_path import (
     ItemPathCandidate,
+    _segment,
     choose_item_path,
     is_close_call,
     rank_item_paths,
@@ -256,13 +257,27 @@ def test_object_array_inside_a_record_is_reported_not_silently_dropped() -> None
     assert "reviews[*]." in text, "没给出可取子字段的实际写法"
 
 
-def test_unrepresentable_keys_are_reported() -> None:
-    """键名含 `.`/`[]` 时现有 JSONPath 无法表达 ⇒ 跳过**并报出来**。"""
+def test_formerly_unrepresentable_keys_now_use_quoted_paths() -> None:
+    """★ 2026-12-11：键名含 `.`/`[]` 现在**可以表达**了（引号键）。
+
+    此前这些键被 `unrepresentable_path_keys()` 判为「无法表达」并跳过，
+    用户只能看到一句「无法表达」。引号键实现后，它们改走 `$['a.b']`，
+    真正的不可表达只剩空键名。
+    """
+    from omnicrawler.extraction.extractors import json_path
+
     sample = {"id": 1, "a.b": 2, "c[0]": 3}
-    assert set(unrepresentable_path_keys(sample)) == {"a.b", "c[0]"}
-    notes: list[str] = []
-    analyze_to_config(json.dumps(sample), "https://example.com/x/1", advisories=notes)
-    assert any("无法表达" in line for line in notes)
+    assert unrepresentable_path_keys(sample) == ()
+    # 而且这套路径**真的能取到值**（不是「换了个写法但仍然拿不到」）。
+    for key, expected in (("a.b", 2), ("c[0]", 3)):
+        segment = _segment(key)
+        assert segment is not None
+        assert json_path(sample, f"${segment}") == [expected]
+
+
+def test_empty_key_remains_unrepresentable() -> None:
+    """★ 边界：空键名仍然不可表达（`$['']` 合法却毫无意义，生成出来只会误导）。"""
+    assert unrepresentable_path_keys({"": 1}) == ("",)
 
 
 # ── 5. 拿不准要说出来，但别把提醒变噪声 ─────────────────────────────────
@@ -390,3 +405,35 @@ def test_cli_handler_forwards_the_override_flag(monkeypatch) -> None:
     )
     _handlers._run_auto_analyze(args)
     assert captured["argv"] == ["auto-analyze", "page.json", "--item-path", "$.a[*]"]
+
+# ── 7. 自动分析产出的路径必须**真的取得到值**（2026-12-12 维护者审查）──
+
+
+def test_generated_quoted_paths_resolve_against_the_sample() -> None:
+    """★ 引号键路径不是「换个写法仍然拿不到」：生成完就用引擎验一遍。"""
+    from omnicrawler.extraction.extractors import json_path
+
+    sample = {"a.b": 2, "c[0]": 3, "dotted": {"e.f": 4}}
+    fields = _fields_of(sample)
+    assert fields, "一个字段都没生成"
+    for name, rule in fields.items():
+        generated = rule["path"]
+        assert json_path(sample, "$" + generated) != [], (
+            f"字段 {name} 的路径 {generated!r} 在样本上取不到值"
+        )
+    assert {rule["path"] for rule in fields.values()} == {
+        "['a.b']",
+        "['c[0]']",
+        "dotted['e.f']",
+    }
+
+
+def test_empty_key_is_reported_not_silently_dropped() -> None:
+    """★ 空键名仍不可表达，但必须**说出来**（旧文案已随引号键实现而过时）。"""
+    notes: list[str] = []
+    analyze_to_config(
+        json.dumps({"id": 1, "": 5}), "https://example.com/x/1", advisories=notes
+    )
+    text = "".join(notes)
+    assert "键名为空" in text, f"空键名被静默丢了：{text}"
+

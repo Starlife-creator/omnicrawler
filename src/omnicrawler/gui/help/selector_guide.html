@@ -130,7 +130,10 @@ table.data-table td:nth-child(2)
   <tr><td><code>[*]</code></td><td>所有数组元素</td><td><code>$.data.list[*].title</code></td></tr>
   <tr><td><code>..key</code></td><td>递归搜索（<strong>暂不支持</strong>，在线验证会直接报错）</td><td><code>$..title</code></td></tr>
   <tr><td><code>[?(@.key=='val')]</code></td><td>过滤条件（<strong>暂不支持</strong>）</td><td><code>$.items[?(@.price&lt;100)]</code></td></tr>
-  <tr><td><code>[start:end]</code></td><td>数组切片（<strong>暂不支持</strong>，请改用逐项导航）</td><td><code>$.list[0:10]</code></td></tr>
+  <tr><td><code>[start:end]</code></td><td>数组切片（已支持，可省略两端或带步长）</td><td><code>$.list[0:10]</code></td></tr>
+  <tr><td><code>[start:end:step]</code></td><td>带步长的数组切片（步长不能为 0）</td><td><code>$.list[0:10:2]</code></td></tr>
+  <tr><td><code>['key'] / ["key"]</code></td><td>引号键（键名含 <code>.</code>、<code>[</code>、<code>]</code> 时必须用它）</td><td><code>$['a.b']</code></td></tr>
+  <tr><td><code>[-1]</code></td><td>负索引（<strong>暂不支持</strong>，在线验证会直接报错）</td><td><code>$.list[-1]</code></td></tr>
 </table>
 
 <h3>真实示例</h3>
@@ -142,6 +145,12 @@ $.store.book[0].title
 
 # 数组展开后取属性
 $.products[*].name
+
+# 键名里带点或方括号时，用引号键
+$['a.b']
+
+# 数组切片
+$.list[0:10:2]
 </pre>
 
 <div class="tip">
