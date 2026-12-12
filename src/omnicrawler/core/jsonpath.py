@@ -4,15 +4,15 @@
 - 提取引擎（``extraction.extractors.json_path``）实际支持的子集为：
   ``$`` 根、``.key`` 属性、``[n]`` 数组索引、``[*]`` 数组展开（裸 key 亦允许，
   兼容 ``sources`` 内部的 ``links.next.href`` 用法）。
-- 帮助文档宣传的 ``..`` 递归、``[?(...)]`` 过滤、``[a:b]`` 切片、``['key']`` 引号键
-  当前**不被引擎支持**（引擎静默按 key 导航、或直接丢弃方括号，结果为空却无提示）。
-  本模块的 compile_path 对这些语法显式抛出 JsonPathSyntaxError，让「在线验证」
-  如实反映引擎能力，避免「验证通过但提取为空」的困惑。
-- ★ 2026-12-11：引号键与切片此前**只有校验器拒绝、引擎静默返回空**，两边口径
-  不一致。现由 ``core/json_path_syntax.py`` 的同一份登记表统一拦截（引擎与
-  配置校验共用），本模块继续按自己的 token 语义给出更具体的修复提示。
-- 求值逻辑与提取引擎逐 token 等价（见 test_jsonpath 的等价性用例），
-  本模块**不迁移**提取引擎（最小改动），仅提供严格校验 + 样本验证。
+- 引擎与校验器共用 ``core/json_path_syntax.py`` 的同一份语法登记表：``..`` 递归、
+  ``[?(...)]`` 过滤、负索引 ``[-1]`` 等不支持写法一律抛 JsonPathSyntaxError。
+- `['key']` 引号键与 `[a:b]` 数组切片自 2026-12-11 起已实现（此前只有校验器
+  拒绝、引擎静默返回空）。
+- ★ 2026-12-12（维护者审查）：语法判据不再由本模块自持 —— 分词与判定都交给
+  ``split_path()``，本模块只把段序列转成 token，并把 ValueError 转成
+  JsonPathSyntaxError，避免「验证通过但提取为空」。
+- 求值逻辑与提取引擎共用 `split_path()` 的段序列（见 test_jsonpath 的一致性用例），
+  本模块只提供严格校验 + 样本验证。
 - 无第三方依赖（不引 jmespath），自包含。
 """
 
@@ -72,27 +72,12 @@ def compile_path(path: str) -> tuple[str, ...]:
       此前这里自带一套方括号解析，新语法（引号键 / 切片）只在引擎支持时，
       就会造出「校验说不行、运行说行」的分裂，正是本模块要避免的。
     """
-    raw = path.strip()
-    if raw in {"", "$", "."}:
+    if path in {"", "$", "."}:
         return ()
-    if raw.startswith("$"):
-        body = raw[1:]
-    else:
-        body = raw
-    if ".." in body:
-        raise JsonPathSyntaxError("递归搜索 '..' 暂不支持，请改用 '.' 逐层导航（如 $.data.list[0].title）")
-    if "[?(" in body:
-        raise JsonPathSyntaxError("过滤条件 '[?(...)]' 暂不支持")
-    if body.endswith("."):
-        raise JsonPathSyntaxError("路径以 '.' 结尾，缺少字段名")
-    # 配对判据分两种情形，报文不同：多出来的 `]`（意外出现）与缺失 `]`（未闭合）。
-    # 只看首尾会漏掉 `$.a]` 这类「中途多一个」的写法（实测踩到过）。
-    closing = body.count("]")
-    opening = body.count("[")
-    if closing > opening:
-        raise JsonPathSyntaxError("意外的 ']'，请检查方括号配对")
-    if body.endswith("[") or closing < opening:
-        raise JsonPathSyntaxError("缺少 ']'：方括号索引未闭合")
+    # ★ 2026-12-12（维护者审查）：语法判定全部交给 split_path。此前的整串判据
+    #   （`".." in body`、方括号计数）会把引号键里的 `..` / `]` / `[` 当成语法，
+    #   误拒 `$['a..b']` 这类合法路径；而 `$.a]` 虽被计数拦住，引擎与配置校验却
+    #   都不走这里，分词会原地打转。
     try:
         segments = split_path(path)
     except ValueError as exc:
@@ -102,14 +87,16 @@ def compile_path(path: str) -> tuple[str, ...]:
         if kind == "star":
             tokens.append("*")
         elif kind == "index":
-            tokens.append(str(payload))
+            # 原始数字串：dict 的数字键按原样命中（`$.00` -> 键 `00`，不是 `0`）。
+            tokens.append(payload)
         elif kind == "slice":
             start, stop, step = payload
             # 统一成 ``a:b`` 或 ``a:b:c``：``step`` 缺省时省略末段，
             # 不写出字面量 ``None``（那会让 token 看起来像路径的一部分）。
-            tokens.append(f"{start}:{stop}" + (f":{step}" if step else ""))
+            head = f"{'' if start is None else start}:{'' if stop is None else stop}"
+            tokens.append(head + (f":{step}" if step is not None else ""))
         else:
-            tokens.append(str(payload))
+            tokens.append(payload)
     return tuple(tokens)
 
 
@@ -135,24 +122,18 @@ def json_path(value: Any, path: str) -> list[Any]:
                 if isinstance(item, list):
                     next_values.extend(item)
             elif kind == "index":
-                if isinstance(item, list) and 0 <= payload < len(item):
-                    next_values.append(item[payload])
-                elif isinstance(item, dict) and str(payload) in item:
+                if isinstance(item, list):
+                    position = int(payload)
+                    if 0 <= position < len(item):
+                        next_values.append(item[position])
+                elif isinstance(item, dict) and payload in item:
                     # B05-026：数字 token 对 list 按索引、对 dict 按数字键双命中——
                     # 与引擎语义一致，属预期行为，非 bug。
-                    next_values.append(item[str(payload)])
+                    # 数字键按**原始数字串**命中（`$.00` 取键 `00`）。
+                    next_values.append(item[payload])
             elif kind == "slice":
                 if isinstance(item, list):
-                    start, stop, step = payload
-                    next_values.extend(
-                        item[
-                            slice(
-                                int(start) if start else None,
-                                int(stop) if stop else None,
-                                int(step) if step else None,
-                            )
-                        ]
-                    )
+                    next_values.extend(item[slice(*payload)])
             elif isinstance(item, dict) and payload in item:
                 next_values.append(item[payload])
         current = next_values
@@ -203,14 +184,15 @@ def describe_syntax() -> str:
     return (
         "支持语法:\n"
         "  $                    根对象\n"
-        "  .key                 访问属性（$.data.title）\n"
+        "  .key                 访问属性（$.data.title；裸 key 也可，如 data.title）\n"
         "  [n]                  数组索引（$.list[0]）\n"
         "  [*]                  全部数组元素（$.list[*].title）\n"
         "  ['key'] / [\\\"key\\\"]  字面量键名（键含点、方括号、空格时必须用它，\n"
         "                       如 $['a.b']；点号写法会把 a.b 当成两层）\n"
         "  [a:b] / [:b] / [::c] 数组切片（Python 语义，负下标可用，如 $.rows[-2:]）\n"
         "暂不支持（验证会报错）:\n"
-        "  .. 递归搜索、[?(...)] 过滤条件"
+        "  .. 递归搜索、[?(...)] 过滤条件、[-1] 负下标单索引\n"
+        "注意：路径按原样求值 —— 首尾不能带空白；数字下标只认 ASCII 数字。"
     )
 
 

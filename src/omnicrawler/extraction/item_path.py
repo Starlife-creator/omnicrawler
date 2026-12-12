@@ -67,8 +67,9 @@ _URL_NOISE = frozenset({
     "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9",
 })
 
-#: JSONPath 求值器（`extractors.json_path`）按 `.` 与 `[]` 切分，因此键名里
-#: 含这些字符时**无法表达**。这类键必须显式跳过并报出来（不静默写一个错路径）。
+#: 键名里含这些字符时，**点号写法**（`.key`）会改变语义 —— 点是分层、
+#: 方括号是索引 —— 不能直接内联；必须改用引号键 `$['a.b']` 表达（2026-12-11 起
+#: 引擎支持）。`is_representable()` 只把**空键名**判为不可表达。
 _UNREPRESENTABLE = re.compile(r"[.\[\]]")
 
 
@@ -173,8 +174,14 @@ def _segment(key: str) -> str | None:
     if not is_representable(key):
         return None
     text = str(key)
-    if _UNREPRESENTABLE.search(text) or text[0].isdigit() or text != text.strip():
-        # 含点 / 方括号、以数字开头、首尾带空白 —— 直接内联进 `.key` 会改变语义。
+    if (
+        _UNREPRESENTABLE.search(text)
+        or text == "*"
+        or text[0].isdigit()
+        or text != text.strip()
+    ):
+        # 含点 / 方括号、恰为 `*`、以数字开头、首尾带空白 —— 直接内联进 `.key` 会
+        # 改变语义（`*` 会变成通配、数字会变成索引）。
         # 转义规则与 `json_path_syntax.split_path()` 的解转义一一对应。
         escaped = text.replace(chr(92), chr(92) * 2).replace("'", chr(92) + "'")
         return f"['{escaped}']"

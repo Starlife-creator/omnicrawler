@@ -56,3 +56,27 @@ def test_jsonpath_accepts_quoted_key_and_slice_like_the_engine() -> None:
     assert validate_selector_format(_field('$.data["items"]')) == []
     assert validate_selector_format(_field("$.items[1:3]")) == []
     assert validate_selector_format(_field("$.items[::2]")) == []
+
+# ── 维护者审查（2026-12-12）：放行裸 key 之后补回类型错配信号 ──────
+
+
+def test_xpath_shaped_selector_flagged_when_type_is_jsonpath() -> None:
+    errors = validate_selector_format(_field("//div[@id='main']"))
+    assert any("XPath" in item for item in errors)
+
+
+def test_css_shaped_selector_flagged_when_type_is_jsonpath() -> None:
+    assert any("CSS" in item for item in validate_selector_format(_field("#main")))
+    assert any("CSS" in item for item in validate_selector_format(_field("div > a")))
+
+
+def test_quoted_key_containing_css_or_xpath_shapes_is_not_flagged() -> None:
+    """★ 反方向：引号键里出现 `//` / `#` / ` > ` 是合法字面量。"""
+    assert validate_selector_format(_field("$['a > b']")) == []
+    assert validate_selector_format(_field("$['#hash']")) == []
+    assert validate_selector_format(_field("$['//x']")) == []
+
+
+def test_bare_key_still_passes_the_cross_check() -> None:
+    assert validate_selector_format(_field("links.next.href")) == []
+

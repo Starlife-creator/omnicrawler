@@ -221,3 +221,35 @@ def test_dot_digit_token_is_an_array_index() -> None:
     assert json_path(payload, "title.0") == ["A Title"]
     assert json_path(payload, "$.title[0]") == ["A Title"]
     assert json_path(payload, "$.title['0']") == []
+
+# ── 维护者审查（2026-12-12）────────────────────────────────────────
+
+
+def test_stray_closing_bracket_raises_instead_of_looping() -> None:
+    """★ `$.a]` 之前让 split_path 原地打转（引擎与配置校验都走这条路）。"""
+    for path in ("$.a]", "$.rows[0]]", "$.a[0]b]"):
+        with pytest.raises(ValueError, match=r"\]"):
+            json_path({"a": 1, "rows": [1]}, path)
+
+
+def test_quoted_key_may_contain_syntax_like_characters() -> None:
+    """★ 引号键里的 `..` / `]` / `[` / `[?(` 都是字面量。"""
+    payload = {"a..b": 1, "a]b": 2, "a[b": 3, "a[?(x": 4}
+    for key, expected in payload.items():
+        assert json_path(payload, f"$['{key}']") == [expected], key
+
+
+def test_slice_step_zero_is_rejected() -> None:
+    """★ 步长为 0 没有意义，必须报错而不是返回空。"""
+    with pytest.raises(ValueError, match="步长"):
+        json_path({"rows": [1, 2, 3]}, "$.rows[::0]")
+    assert json_path({"rows": [1, 2, 3]}, "$.rows[::2]") == [1, 3]
+
+
+def test_negative_single_index_is_rejected_with_a_fix_hint() -> None:
+    """★ `[-1]` 不支持，但报错必须给出可用的替代写法。"""
+    with pytest.raises(ValueError, match="切片") as excinfo:
+        json_path({"rows": [1, 2, 3]}, "$.rows[-1]")
+    assert "[-1:]" in str(excinfo.value)
+    assert json_path({"rows": [1, 2, 3]}, "$.rows[-1:]") == [3]
+

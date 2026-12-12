@@ -215,6 +215,9 @@ JSON 字段使用 `selector` 或 `path` 与 `type: jsonpath`。质量属性可�
 - `cross_field`：`equals/not_equals/gt/gte/lt/lte`。
 - `duplicate_key` 与 `anomaly`（字段、z-score、最小样本）。
 
+JSONPath 支持的语法：`$` 根、`.key` / `['key']` 键（键名含 `.`、`[`、`]` 时必须用引号）、`[n]` 索引、`[*]` 展开、`[start:end[:step]]` 切片（步长不能为 0）。
+不支持的写法一律在配置校验阶段报错：递归 `..`、过滤 `[?(...)]`、负索引 `[-1]`、路径首尾空白、非 ASCII 数字。
+
 ## transformers
 
 ```yaml

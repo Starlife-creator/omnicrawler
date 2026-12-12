@@ -111,12 +111,25 @@ def validate_selector_format(field: FieldDef) -> list[str]:
         #   GUI 单方面要求 `$` 会把一条**能正常跑通**的路径判成非法，属于
         #   「校验说不行、运行说行」——正是本文件开头要避免的那类分裂。
         #   判据统一交给 compile_path：它能接受什么，GUI 就接受什么。
-        from ...core.jsonpath import JsonPathSyntaxError, compile_path
+        # ★ 2026-12-12：放行裸 key 之后 `$` 不再是「类型选错」的信号，补与 CSS /
+        #   XPath 分支同形的快速检查 —— 只抓**不可能是 JSON 键**的写法，
+        #   不误伤 `links.next.href` 这类合法裸 key。
+        looks_like_other = (
+            "['" not in selector and '["' not in selector
+            and (selector.startswith("//") or selector.startswith("#") or " > " in selector)
+        )
+        if looks_like_other:
+            if selector.startswith("//"):
+                errors.append(_(f"字段 '{field.name}': 选择器看起来像 XPath，但类型设为 JSONPath"))
+            else:
+                errors.append(_(f"字段 '{field.name}': 选择器看起来像 CSS，但类型设为 JSONPath"))
+        else:
+            from ...core.jsonpath import JsonPathSyntaxError, compile_path
 
-        try:
-            compile_path(selector)
-        except JsonPathSyntaxError as exc:
-            errors.append(_(f"字段 '{field.name}': JSONPath 语法错误: {exc}"))
+            try:
+                compile_path(selector)
+            except JsonPathSyntaxError as exc:
+                errors.append(_(f"字段 '{field.name}': JSONPath 语法错误: {exc}"))
 
     return errors
 

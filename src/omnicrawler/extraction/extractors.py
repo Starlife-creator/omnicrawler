@@ -18,7 +18,7 @@ from ..core.json_path_syntax import (
     UNSUPPORTED_JSON_PATH_SYNTAX as _UNSUPPORTED_JSON_PATH_SYNTAX,  # noqa: F401 - re-export（配置校验读同一份）
 )
 from ..core.json_path_syntax import (
-    reject_unsupported_json_path as _reject_unsupported_json_path,
+    reject_unsupported_json_path as _reject_unsupported_json_path,  # noqa: F401 - re-export（配置校验读同一份）
 )
 from ..core.json_path_syntax import split_path as _split_path
 from ..core.models import ExtractedRecord, FetchResult, ProcessResult
@@ -756,23 +756,26 @@ class HTMLProcessor:
 def json_path(value: Any, path: str) -> list[Any]:
     if path in {'', '$', '.'}:
         return [value]
-    _reject_unsupported_json_path(path)
+    # 分词同时完成「不支持语法 / 无法解析」判定（与在线校验器、配置校验同一份）。
+    segments = _split_path(path)
     current = [value]
-    for kind, payload in _split_path(path):
+    for kind, payload in segments:
         next_values: list[Any] = []
         for item in current:
             if kind == 'star':
                 if isinstance(item, list):
                     next_values.extend(item)
             elif kind == 'index':
-                if isinstance(item, list) and 0 <= payload < len(item):
+                if isinstance(item, list):
+                    position = int(payload)
+                    if 0 <= position < len(item):
+                        next_values.append(item[position])
+                elif isinstance(item, dict) and payload in item:
+                    # 数字段对 dict 按**原始数字串**当键命中（`$.00` 取键 `00`）。
                     next_values.append(item[payload])
-                elif isinstance(item, dict) and str(payload) in item:
-                    next_values.append(item[str(payload)])
             elif kind == 'slice':
                 if isinstance(item, list):
-                    start, stop, step = payload
-                    next_values.extend(item[slice(int(start) if start else None, int(stop) if stop else None, int(step) if step else None)])
+                    next_values.extend(item[slice(*payload)])
             elif isinstance(item, dict) and payload in item:
                 next_values.append(item[payload])
         current = next_values

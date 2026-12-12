@@ -203,3 +203,75 @@ def test_slice_and_quoted_key_have_no_silent_divergence() -> None:
     assert engine_path(payload, slice_path) == [2, 3]
     assert json_path(payload, quoted_path) == [7]
     assert engine_path(payload, quoted_path) == [7]
+# ── 维护者审查（2026-12-12）：分词边界 ──────────────────────────────
+#
+# 这批用例守的是「同一个 split_path 既给引擎、也给校验器」之后最容易退化的边界：
+# 解析器一旦改窄，引号键里的 `..`/`]`/`[` 会重新变成语法错误；
+# 解析器一旦改宽，`$.a]` 又会回到「原地打转」。
+
+
+def test_stray_closing_bracket_raises_instead_of_looping() -> None:
+    """★ `$.a]` 必须在三处**立刻**报错（此前 split_path 会在 `]` 上死循环）。"""
+    import omnicrawler.core.json_path_syntax as syntax
+
+    for path in ("$.a]", "$.rows[0]]", "$.a[0]b]", "$.a[["):
+        with pytest.raises(ValueError) as engine_exc:
+            json_path({"a": 1, "rows": [1]}, path)
+        with pytest.raises(JsonPathSyntaxError) as compile_exc:
+            compile_path(path)
+        with pytest.raises(ValueError):
+            syntax.split_path(path)
+        assert "方括号" in str(engine_exc.value), path
+        assert str(compile_exc.value) == str(engine_exc.value)
+    assert validate("$.a]").ok is False
+
+
+def test_quoted_key_may_contain_syntax_like_characters() -> None:
+    """★ 引号键是**字面量**：里面的 `..`、`]`、`[`、`[?(` 都不是语法。"""
+    payload = {"a..b": 1, "a]b": 2, "a[b": 3, "a[?(x": 4, "a.b": 5}
+    for key, expected in (("a..b", 1), ("a]b", 2), ("a[b", 3), ("a[?(x", 4), ("a.b", 5)):
+        path = f"$['{key}']"
+        assert json_path(payload, path) == [expected], path
+        assert compile_path(path) == (key,), path
+
+
+def test_slice_step_zero_is_a_syntax_error_everywhere() -> None:
+    """★ `[::0]` 之前是裸 ValueError，绕过了 validate()；现在统一成语法错误。"""
+    with pytest.raises(JsonPathSyntaxError, match="步长"):
+        compile_path("$.rows[::0]")
+    with pytest.raises(ValueError, match="步长"):
+        json_path({"rows": [1, 2]}, "$.rows[::0]")
+    result = validate("$.rows[::0]")
+    assert result.ok is False
+    assert "步长" in result.error
+
+
+def test_surrounding_whitespace_is_rejected() -> None:
+    """★ 路径按原样求值，首尾空白会让 `.a` 变成 ` a `，必须报错而不是猜。"""
+    for path in (" $.a", "$.a ", " $.a "):
+        with pytest.raises(JsonPathSyntaxError, match="空白"):
+            compile_path(path)
+    # 键名本身含空白 ⇒ 引号键是唯一写法。
+    assert json_path({" a ": 7}, "$[' a ']") == [7]
+
+
+def test_dollar_prefixed_key_is_a_normal_key() -> None:
+    """★ 只剥一个前导 `$`：`$.$date` 取的是键 `$date`，不是语法错误。"""
+    assert json_path({"$date": 6}, "$.$date") == [6]
+    assert compile_path("$.$date") == ("$date",)
+
+
+def test_leading_zero_index_hits_the_literal_dict_key() -> None:
+    """★ 索引 payload 保留原串：dict 按原文命中键 `00`，不折成 `0`。"""
+    payload = {"00": "zz", "0": "zero"}
+    assert json_path(payload, "$.00") == ["zz"]
+    assert json_path(payload, "$.0") == ["zero"]
+
+
+def test_non_ascii_digits_are_not_array_indexes() -> None:
+    """★ 全角数字不是索引；方括号里只认 ASCII 数字，其余一律语法错误。"""
+    with pytest.raises(JsonPathSyntaxError, match="方括号"):
+        compile_path("$.a[１]")
+    with pytest.raises(JsonPathSyntaxError, match="方括号"):
+        compile_path("$.a[0１]")
+

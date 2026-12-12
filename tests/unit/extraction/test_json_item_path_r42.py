@@ -405,3 +405,35 @@ def test_cli_handler_forwards_the_override_flag(monkeypatch) -> None:
     )
     _handlers._run_auto_analyze(args)
     assert captured["argv"] == ["auto-analyze", "page.json", "--item-path", "$.a[*]"]
+
+# ── 7. 自动分析产出的路径必须**真的取得到值**（2026-12-12 维护者审查）──
+
+
+def test_generated_quoted_paths_resolve_against_the_sample() -> None:
+    """★ 引号键路径不是「换个写法仍然拿不到」：生成完就用引擎验一遍。"""
+    from omnicrawler.extraction.extractors import json_path
+
+    sample = {"a.b": 2, "c[0]": 3, "dotted": {"e.f": 4}}
+    fields = _fields_of(sample)
+    assert fields, "一个字段都没生成"
+    for name, rule in fields.items():
+        generated = rule["path"]
+        assert json_path(sample, "$" + generated) != [], (
+            f"字段 {name} 的路径 {generated!r} 在样本上取不到值"
+        )
+    assert {rule["path"] for rule in fields.values()} == {
+        "['a.b']",
+        "['c[0]']",
+        "dotted['e.f']",
+    }
+
+
+def test_empty_key_is_reported_not_silently_dropped() -> None:
+    """★ 空键名仍不可表达，但必须**说出来**（旧文案已随引号键实现而过时）。"""
+    notes: list[str] = []
+    analyze_to_config(
+        json.dumps({"id": 1, "": 5}), "https://example.com/x/1", advisories=notes
+    )
+    text = "".join(notes)
+    assert "键名为空" in text, f"空键名被静默丢了：{text}"
+
