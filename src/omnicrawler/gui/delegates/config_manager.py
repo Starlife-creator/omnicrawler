@@ -35,6 +35,7 @@ from ._base import _BaseDelegate
 
 if TYPE_CHECKING:
     from ...services.browser_kernels import KernelOption
+    from ...templates.template_catalog import TemplateRecord
     from ..core.config_model import CrawlConfig
 
 
@@ -43,6 +44,19 @@ def _safe_int(value: object, default: int) -> int:
         return int(str(value))
     except (TypeError, ValueError):
         return default
+
+
+def _formal_merge_notice(record: TemplateRecord) -> str:
+    # render() strips metadata. Trial templates also say historical_reference_only.
+    metadata = record.config.get("template")
+    reference = metadata.get("acceptance_reference") if isinstance(metadata, dict) else None
+    if not isinstance(reference, dict) or reference.get("kind") != "formal_rest_cursor_v1":
+        return ""
+    return _(
+        "正式交付生成的方法不能合并到当前任务。请用 omnicrawler templates render "
+        "重新绑定原接口、授权域名和参数，另存为新任务。确认访问授权后先用 sample 试跑，"
+        "再用 run --require-sample-match 运行。"
+    )
 
 
 class ConfigManager(_BaseDelegate):
@@ -477,6 +491,13 @@ class ConfigManager(_BaseDelegate):
             from ...templates.template_catalog import TemplateCatalog
             from ..views.template_parameters import TemplateParametersDialog
 
+            catalog = TemplateCatalog(template.filepath.parent)
+            record = next((item for item in catalog.discover() if item.path == template.filepath.resolve()), None)
+            if record is None:
+                raise ValueError(_("所选模板记录不可用"))
+            if notice := _formal_merge_notice(record):
+                QMessageBox.information(mw, _("请另存为新任务"), notice)
+                return
             if not self._flush_editor(title=_("未应用模板")):
                 return
             # Parameter and preview dialogs run nested event loops. Bind the edit to
@@ -484,10 +505,6 @@ class ConfigManager(_BaseDelegate):
             base_path = mw._config_path
             revision = self._document_snapshot(mw._config)
             current = yaml.safe_load(revision[1]) or {}
-            catalog = TemplateCatalog(template.filepath.parent)
-            record = next((item for item in catalog.discover() if item.path == template.filepath.resolve()), None)
-            if record is None:
-                raise ValueError(_("所选模板记录不可用"))
             recipe = dict(record.config)
             if record.metadata.placeholders:
                 initial: dict[str, Any] = {}
@@ -606,6 +623,10 @@ class ConfigManager(_BaseDelegate):
             QMessageBox.information(mw, _("智能识别结果"), "\n".join(lines))
             return
         best_id = str(recommendations[0].get("id", ""))
+        record = catalog.get(best_id)
+        if record is not None and (notice := _formal_merge_notice(record)):
+            QMessageBox.information(mw, _("智能识别结果"), "\n".join(lines) + "\n\n" + notice)
+            return
         reply = QMessageBox.question(
             mw,
             _("智能识别结果"),
@@ -614,11 +635,13 @@ class ConfigManager(_BaseDelegate):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        record = catalog.get(best_id)
         if record is None:
             QMessageBox.warning(mw, _("模板不可用"), best_id)
             return
-        origin = QUrl(url).adjusted(QUrl.UrlFormattingOption.RemovePath).toString().rstrip("/")  # type: ignore[arg-type]
+        # PySide 6.11 rejects UrlFormattingOption in adjusted(); remove only the path.
+        site = QUrl(url)
+        site.setPath("")
+        origin = site.toString().rstrip("/")
         values: dict[str, str] = {}
         for key in record.metadata.placeholders:
             lowered = key.casefold()
