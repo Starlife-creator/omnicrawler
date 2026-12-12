@@ -239,6 +239,9 @@ transformers:
 - `download.enabled/extensions/media`：附件扩展名白名单和媒体下载。
 - `incremental.skip_unchanged`：内容哈希不变时跳过派生阶段。
 - `incremental.archive_raw`：保留原始响应；阶段级 `reprocess` 依赖此项。
+  - **只读预演一列**：`omnicrawler reprocess -c task.yaml --run-id RUN --record-id ID --preview-field price --json-path "offer.price"`。配置文件保持原样；新路径相对于原 `extract.item_path` 下的单个条目。用已有列名预演替换，或用新列名预演新增。两个预演开关和两个 ID 须配齐；任一预演开关出现即禁止进入普通重提取。
+  - 仅限已成功结束、写入端已关闭的原生 `extract.mode: json` 任务。原任务必须声明提取字段和 `updates.identity_fields`，且所选行所属的同一响应中每个业务键均完整、唯一。只读本次运行匹配版本的 `application/json` 本地 `.json` 原件，大小不超过 `http.max_response_bytes` 和 8 MiB 两者中的较小值。校验摘要和观察回执后，只按键和目标列提取，不按行号匹配。不会重访网址、读取新输入、调用插件、写回记录或重新导出。
+  - 返回 `status: preview` 和**同来源全部记录**的目标列候选（原件摘要、记录 ID、基准版本摘要、旧值是否存在及新旧值），不是已应用或已验收。JSON 的显式 `null` 不等于缺失；任一新路径缺失、非单值、主键冲突、目标列或主键已人工修改、隐私或证据检查未通过时，整组返回 `status: blocked` 和原因，候选为空。非目标人工编辑不被替换。不得把预演当作活动数据库的锁定快照；非空 WAL、回滚日志或检测到的并发变化会拒绝预演。
 
 ## processors.pdf
 

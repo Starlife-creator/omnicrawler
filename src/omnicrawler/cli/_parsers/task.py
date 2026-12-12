@@ -114,6 +114,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     reprocess.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     reprocess.add_argument("--run-id", help="要重处理的运行 id（缺省最近一次）")
     reprocess.add_argument("--record-id", help="仅重算该记录所属归档响应，保留当前记录并生成复核候选")
+    reprocess.add_argument("--preview-field", help="只读预演同源 JSON 的一个字段，须同时指定 --run-id、--record-id、--json-path")
+    reprocess.add_argument("--json-path", help="预演字段在每个原始 JSON 条目内的单值路径；不落库、不导出")
     preflight = sub.add_parser("preflight", help="运行前检查依赖、磁盘、配置和资源估算")
     preflight.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     sample = sub.add_parser("sample", help="在独立工作区执行 1-10 页小样本试跑")

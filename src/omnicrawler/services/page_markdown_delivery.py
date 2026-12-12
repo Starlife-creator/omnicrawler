@@ -37,30 +37,38 @@ class _Snapshot:
 
 
 def _source(root: Path, workspace: Path, row: dict[str, Any], budget: int) -> FetchResult:
+    result, _ = read_archived_source(root, workspace, row, budget, label="HTML", suffixes={".htm", ".html", ".xht", ".xhtml"})
+    return result
+
+
+def read_archived_source(
+    root: Path, workspace: Path, row: dict[str, Any], budget: int, *, label: str, suffixes: set[str],
+) -> tuple[FetchResult, os.stat_result]:
+    """Read only a matching bounded raw object. Each consumer selects its own allowed type."""
     fingerprint, digest = row["request_fingerprint"], row["content_sha256"]
     if not isinstance(fingerprint, str) or not _HEX.fullmatch(fingerprint) or not isinstance(digest, str) or not _HEX.fullmatch(digest):
         raise PageMarkdownError("归档来源标识或摘要无效")
     if not row["raw_path"]:
-        raise PageMarkdownError("所选 HTML 没有本次版本的本地归档；未重新下载，请检查 incremental.archive_raw")
+        raise PageMarkdownError(f"所选 {label} 没有本次版本的本地归档；未重新下载，请检查 incremental.archive_raw")
     path = Path(row["raw_path"])
-    # Only the host's allowlisted raw/<request>_<hash> HTML object is eligible, never
+    # Only the host's allowlisted raw/<request>_<hash> object is eligible, never
     # another path supplied by SQLite (even one leading to an otherwise readable file).
     if (not root.is_relative_to(workspace) or root.resolve() != root or path.parent != root
-            or path.stem != f"{fingerprint}_{digest[:12]}" or path.suffix.lower() not in {".htm", ".html", ".xht", ".xhtml"}
+            or path.stem != f"{fingerprint}_{digest[:12]}" or path.suffix.lower() not in suffixes
             or path.is_symlink() or getattr(path, "is_junction", lambda: False)() or not path.is_file()):
-        raise PageMarkdownError("HTML 归档路径无效、非普通文件或不在本工作区的原始响应目录")
+        raise PageMarkdownError(f"{label} 归档路径无效、非普通文件或不在本工作区的原始响应目录")
     with os.fdopen(
         os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
                 | getattr(os, "O_BINARY", 0)), "rb",
     ) as handle:
         file_stat = os.fstat(handle.fileno())
         if (not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size > budget or row["size_bytes"] > budget):
-            raise PageMarkdownError("HTML 来源超过读取限额；没有截断交付")
+            raise PageMarkdownError(f"{label} 来源超过读取限额；没有截断交付")
         data = handle.read(budget + 1)
     if len(data) != row["size_bytes"] or len(data) > budget or hashlib.sha256(data).hexdigest() != digest:
-        raise PageMarkdownError("HTML 归档长度或 SHA-256 与该次来源回执不符")
+        raise PageMarkdownError(f"{label} 归档长度或 SHA-256 与该次来源回执不符")
     return FetchResult(CrawlRequest(str(row["url"])), str(row["final_url"]), int(row["status_code"]),
-                       {"content-type": archived_content_type(row)}, data, 0.0)
+                       {"content-type": archived_content_type(row)}, data, 0.0), file_stat
 
 
 def export_page_markdown(

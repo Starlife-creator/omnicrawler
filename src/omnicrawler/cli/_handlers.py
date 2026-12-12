@@ -1375,6 +1375,15 @@ def _run_search(args: argparse.Namespace) -> None:
 
 @_register("reprocess")
 def _run_reprocess(args: argparse.Namespace) -> None:
+    if args.preview_field is not None or args.json_path is not None:
+        if not all(value and value.strip() for value in (args.run_id, args.record_id, args.preview_field, args.json_path)):
+            raise ValueError("单列只读预演必须同时指定 --run-id、--record-id、--preview-field 和 --json-path")
+        from ..services.column_preview import preview_column
+
+        _json(preview_column(load_config(args.config), run_id=args.run_id, record_id=args.record_id,
+                             field=args.preview_field, json_path=args.json_path))
+        return
+
     from ..pipeline import Pipeline  # 惰性：见模块 docstring
 
     config = load_config(args.config)
