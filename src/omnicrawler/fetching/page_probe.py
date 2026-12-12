@@ -10,7 +10,7 @@ from ..core.models import CrawlRequest, FetchResult
 from ..core.utils import user_agent
 from ..security.policy import RobotsPolicy
 from .http_client import HTTPFetcher
-from .routing import needs_browser
+from .routing import browser_decision
 
 
 def build_inspection_config(
@@ -72,7 +72,10 @@ def fetch_analysis_page(
         allow_private_network=allow_private_network,
     )
     result = _guarded_fetch(url, config, fetcher=fetcher)
-    reason = browser_reason(result) if browser_reason is not None else needs_browser(result)[1]
+    decision = browser_decision(result)
+    if decision.code in {"challenge_signature", "challenge_visible", "http_error"}:
+        return result, False, decision.reason
+    reason = browser_reason(result) if browser_reason is not None else decision.reason
     if not reason and not force_browser:
         return result, False, ""
     from ..fetching.browser_fetcher import BrowserFetcher

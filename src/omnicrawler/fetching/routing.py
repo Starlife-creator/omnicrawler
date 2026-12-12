@@ -30,6 +30,8 @@ class BrowserDecision:
 
 def browser_decision(result: FetchResult) -> BrowserDecision:
     """Bounded reason codes; page contents are never included in diagnostics."""
+    if result.status >= 400:
+        return BrowserDecision(False, "http_error", f"HTTP {result.status}，不自动切换浏览器")
     if result.request.kind == "asset" or result.content_type not in {"", "text/html", "application/xhtml+xml"}:
         return BrowserDecision(False, "non_html_or_asset")
     # B03-012：挑战标记只扫前 200KB（响应体开头）——已知权衡：绝大多数验证页
@@ -37,7 +39,7 @@ def browser_decision(result: FetchResult) -> BrowserDecision:
     # 会漏判，可接受。
     prefix = result.body[:200_000].lower()
     if any(marker in prefix for marker in _STRONG_CHALLENGE_MARKERS):
-        return BrowserDecision(True, "challenge_signature", "检测到验证页或访问挑战")
+        return BrowserDecision(False, "challenge_signature", "检测到验证页或访问挑战，未自动切换浏览器")
     text = prefix.decode("utf-8", errors="ignore")
     # 弱特征词只在可见文本内匹配（脚本/样式内出现不算）
     visible_text = re.sub(
@@ -48,9 +50,9 @@ def browser_decision(result: FetchResult) -> BrowserDecision:
     visible = re.sub(r"\s+", " ", visible).strip()
     if (
         any(marker.decode() in visible for marker in _WEAK_CHALLENGE_MARKERS)
-        and (len(visible) < 500 or result.status in {403, 429, 503})
+        and len(visible) < 500
     ):
-        return BrowserDecision(True, "challenge_visible", "检测到验证页或访问挑战")
+        return BrowserDecision(False, "challenge_visible", "检测到验证页或访问挑战，未自动切换浏览器")
     scripts = len(re.findall(r"<script\b", text, flags=re.I))
     app_roots = _APP_ROOT_RE.search(text) is not None
     if len(visible) < 80 and scripts >= 3 and app_roots:
