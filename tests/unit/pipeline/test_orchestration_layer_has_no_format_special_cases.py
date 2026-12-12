@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -57,6 +58,13 @@ def test_pipeline_layer_has_no_format_special_cases() -> None:
 def test_pdf_stage_is_defined_outside_the_orchestration_layer() -> None:
     """阶段定义必须在 pipeline_ops，编排层只调用它。"""
     runner = (PIPELINE_DIR / "_run.py").read_text(encoding="utf-8")
-    assert "from ..pipeline_ops.pdf_stage import run_pdf_stage" in runner
+    imports = [
+        name.name
+        for node in ast.walk(ast.parse(runner))
+        if isinstance(node, ast.ImportFrom) and node.level == 2
+        and node.module == "pipeline_ops.pdf_stage"
+        for name in node.names
+    ]
+    assert "run_pdf_stage" in imports
     stage_module = PIPELINE_DIR.parent / "pipeline_ops" / "pdf_stage.py"
     assert stage_module.is_file()
