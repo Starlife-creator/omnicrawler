@@ -79,8 +79,17 @@ def test_cancelled_batch_keeps_old_delivery_and_custody(tmp_path, monkeypatch, c
     service = ApplicationService(task)
     result = service.run(callback=on_event)
 
-    result_without_plan_hash = {k: v for k, v in result.items() if k != "plan_hash"}
-    assert ("completed", result_without_plan_hash) in events
+    # ApplicationService wraps the pipeline summary only after the completion event.
+    expected_execution = {
+        "max_pages": load_config(task).section("crawl").get("max_pages"),
+        "resume": False,
+        "retry_failed": False,
+        "bound_to_trial": False,
+    }
+    assert result["execution"] == expected_execution
+    assert len(result["plan_hash"]) == 64
+    pipeline_summary = {key: value for key, value in result.items() if key not in {"plan_hash", "execution"}}
+    assert ("completed", pipeline_summary) in events
     assert result["status"] == "cancelled"
     assert result["batch_delivery"]["status"] == "not_published"
     assert result["batch_delivery"]["reason"] == "cancelled"
@@ -89,7 +98,7 @@ def test_cancelled_batch_keeps_old_delivery_and_custody(tmp_path, monkeypatch, c
     text = capsys.readouterr().out
     assert "任务 cancelled" in text
     assert "已保留旧导出" in text
-    assert json.loads(Path(result["pipeline_summary"]).read_bytes()) == result_without_plan_hash
+    assert json.loads(Path(result["pipeline_summary"]).read_bytes()) == pipeline_summary
     assert 0 < result["processed"] < 8
     assert [p.read_bytes() for p in destinations] == before
     with StateStore(db) as state:
