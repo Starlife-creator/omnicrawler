@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from omnicrawler.core.config import AppConfig
 from omnicrawler.core.models import CrawlRequest, ExtractedRecord, FetchResult
+from omnicrawler.extraction import extractors
 from omnicrawler.extraction.extractors import HTMLProcessor
 from omnicrawler.pipeline.exporters import _export_delivery
 from omnicrawler.state import StateStore
@@ -55,6 +56,57 @@ def _export_raw(workspace) -> dict:
         "extract": {"mode": "html", "fields": {"标题": {"selector": "h1"}}},
         "outputs": {"jsonl": True, "csv": True, "xlsx": False},
     }
+
+
+def test_fallback_headings_are_scanned_once_per_page(tmp_path, monkeypatch) -> None:
+    """Count actual full-document lookups, not elapsed time on a shared runner."""
+    lookups = []
+    select = extractors.select_nodes
+
+    def counted(context, selector):
+        if selector in {"title", "h1"}:
+            lookups.append(selector)
+        return select(context, selector)
+
+    monkeypatch.setattr(extractors, "select_nodes", counted)
+    processor = HTMLProcessor(_config(tmp_path, {}))
+    html = (
+        "<title>Page</title><h1>First</h1><h1>Second</h1>"
+        '<div class="item">short</div><div class="item">' + "x" * 5001 + "</div>"
+    )
+    page = _result(html)
+    rows = processor.process(page).records
+    assert rows == [
+        ExtractedRecord(
+            page.final_url, "html_item",
+            {"url": page.final_url, "title": "Page", "heading": "First", "text": text},
+            {"item": i},
+        )
+        for i, text in enumerate(("short", "x" * 5000), 1)
+    ]
+    assert sorted(lookups) == ["h1", "title"]
+
+    # A second page at the same URL has no headings; do not reuse the first one's text.
+    lookups.clear()
+    rows = processor.process(_result(_HTML)).records
+    assert len(rows) == 3
+    assert all(r.data["title"] == r.data["heading"] == "" for r in rows)
+    assert sorted(lookups) == ["h1", "title"]
+
+
+def test_fallback_headings_are_not_scanned_without_fallback_rows(tmp_path, monkeypatch) -> None:
+    select = extractors.select_nodes
+
+    def guarded(context, selector):
+        assert selector not in {"title", "h1"}
+        return select(context, selector)
+
+    monkeypatch.setattr(extractors, "select_nodes", guarded)
+    empty = HTMLProcessor(_config(tmp_path, {})).process(_result("<h1>No rows</h1>"))
+    assert not empty.records
+    explicit = HTMLProcessor(_config(tmp_path, {"name": ".title"})).process(_result(_HTML))
+    assert len(explicit.records) == 3
+    assert all(set(row.data) == {"name"} for row in explicit.records)
 
 
 def test_document_field_is_not_broadcast_into_listing_rows(tmp_path) -> None:

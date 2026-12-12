@@ -669,6 +669,13 @@ class HTMLProcessor:
                     doc_fields[str(_name)] = _rule
         if doc_fields:
             fields = {k: v for k, v in fields.items() if str(k) not in doc_fields}
+        # 默认行里的标题来自整页，不必为每条记录重新遍历整棵树。
+        page_title = page_heading = ""
+        if items and not fields:
+            title_nodes = select_nodes(document, "title")
+            heading_nodes = select_nodes(document, "h1")
+            page_title = node_text(title_nodes[0]) if title_nodes else ""
+            page_heading = node_text(heading_nodes[0]) if heading_nodes else ""
         records: list[ExtractedRecord] = []
         for index, item in enumerate(items, 1):
             data: dict[str, Any] = {}
@@ -702,12 +709,10 @@ class HTMLProcessor:
                         data[str(name)] = value
                     evidence[str(name)] = {"source_url": result.final_url, **trace}
             else:
-                title_nodes = select_nodes(document, "title")
-                heading_nodes = select_nodes(document, "h1")
                 data = {
                     "url": result.final_url,
-                    "title": node_text(title_nodes[0]) if title_nodes else "",
-                    "heading": node_text(heading_nodes[0]) if heading_nodes else "",
+                    "title": page_title,
+                    "heading": page_heading,
                     "text": node_text(item)[:5000],
                 }
                 if structured["jsonld"]:
