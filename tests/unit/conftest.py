@@ -16,31 +16,14 @@
 市场安装**只有 GUI 入口、没有 CLI**，测试环境无法在一条命令里准备好它。
 将来若有 CLI 安装路径，这个 skip 会自动消失（判据随之变真）。
 
-## 二、`work/` 共享目录隔离
+## 二、工作区隔离
 
-多个测试的 task.yaml 写的是 `project: {workspace: work}` —— **相对路径**，
-解析到**项目根**的 `work/`。于是同一进程内的测试共用一个工作区：
-
-* `state.sqlite3` 里的 records 跨测试累积 → `Record does not belong to the requested run`
-* `.repair-active.json` 残留 → `工作区修复记录属于其他配置`
-* 登录态目录残留 → `reset_login()["moved"]` 期望 0 却得到 3
-
-**特征**：单独跑能过、整目录跑就失败。
-
-### 为什么不用 chdir
-
-试过 `monkeypatch.chdir(tmp_path)`：无效。`Pipeline` 在 **config 加载时**
-就把 workspace 解析成绝对路径并缓存，chdir 发生在之后再改已经晚了。
-
-### 为什么删目录本身而不是清内容
-
-有测试用 `config.workspace.mkdir(parents=True)`（**没有 `exist_ok`**），
-目录残留会报 `FileExistsError`。所以整体删掉，session 结束时恢复 `.gitkeep`。
+对指向仓库 work/ 的 AppConfig 使用当前用例的独立临时目录。
+不创建、不清理、不替换仓库真实的 work/ 或其占位文件。
 """
 from __future__ import annotations
 
-import os
-import shutil
+from functools import wraps
 from pathlib import Path
 
 import pytest
@@ -69,53 +52,27 @@ requires_document_workbench = pytest.mark.skipif(
 )
 
 
-def remove_work_dir() -> None:
-    """删掉 `work/` 整个目录（不重建 —— 有测试要求它不存在）。"""
-    if _WORK.is_dir():
-        shutil.rmtree(_WORK, ignore_errors=True)
-
-
-def _ensure_work_gitkeep() -> None:
-    """把 `work/.gitkeep` 放回去（仓库依赖这个 0 字节占位）。
-
-    ★ 幂等且失败静默：这是**清理**动作，不该因为权限/并发而让测试失败。
-    """
-    # ★ 用**标准库 os + 内建 open**，不用 `Path.mkdir` / `Path.write_bytes`：
-    #   有测试会把 `pathlib` 的方法换成"读追踪器"（`test_runtime_manifest_streaming` 的
-    #   `test_manifest_does_not_read_whole_files_into_memory` 就是），
-    #   那时 `Path.write_bytes` 会抛 `AttributeError: _Tracked has no attribute write`，
-    #   而这是**清理动作**，绝不能反过来让测试失败。
+def _unit_workspace(workspace: Path, checkout_work: Path, isolated_work: Path) -> Path:
+    """Map only the checkout's work tree; leave explicit outside paths alone."""
     try:
-        os.makedirs(str(_WORK), exist_ok=True)
-        target = os.path.join(str(_WORK), ".gitkeep")
-        if not os.path.isfile(target):
-            with open(target, "wb"):
-                pass
-    except Exception:  # noqa: BLE001 - 清理失败不得影响测试结果
-        pass
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _restore_work_dir_after_session() -> None:
-    """session 结束后把 `work/.gitkeep` 放回去（仓库依赖这个空目录）。"""
-    yield
-    _ensure_work_gitkeep()
+        relative = workspace.resolve().relative_to(checkout_work)
+    except ValueError:
+        return workspace
+    return isolated_work / relative
 
 
 @pytest.fixture(autouse=True)
-def _isolate_shared_workspace() -> None:
-    """每个测试前后重置共享的 `work/`。
+def _isolate_shared_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Redirect repository-relative AppConfig workspaces; never remove a real directory."""
+    from omnicrawler.core.config import AppConfig
 
-    autouse：这组测试全部依赖它，逐个声明容易漏。
-    """
-    remove_work_dir()
-    yield
-    remove_work_dir()
-    # ★ 2026-11-27：**每个测试**结束后都要把 `.gitkeep` 放回去，不能只等 session 结束。
-    #
-    #   实测事故：某次在"测试刚删掉 work/、还没到 session 结束"的窗口里跑了
-    #   `git add -A` ⇒ 把 `work/.gitkeep` 的**删除**一起提交了 ⇒ CI 的
-    #   `check_test_cleanliness` 判红（它看到工作区里 `.gitkeep` 是删除状态）。
-    #   这两次提交都是"我的操作时机"造成的，不是产品缺陷；但从"仓库依赖这个空占位"
-    #   这条约束看，**缩窄不一致窗口**才是真修法。
-    _ensure_work_gitkeep()
+    checkout_work = _WORK.resolve()
+    isolated_work = tmp_path / "unit-workspace"
+    original = AppConfig.__init__
+
+    @wraps(original)
+    def configured(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        self.workspace = _unit_workspace(self.workspace, checkout_work, isolated_work)
+
+    monkeypatch.setattr(AppConfig, "__init__", configured)
