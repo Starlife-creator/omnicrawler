@@ -8,7 +8,10 @@ import pytest
 from omnicrawler.cli import main
 from omnicrawler.core.config import load_config
 from omnicrawler.core.errors import ConfigParseError
+from omnicrawler.pipeline import Pipeline
+from omnicrawler.review.run_compare import compare_runs
 from omnicrawler.services.application_service import ApplicationService
+from omnicrawler.state import StateStore
 
 _FIELDS = ("procedure_id", "lot_id", "deadline", "notice_id", "previous_notice")
 
@@ -76,3 +79,39 @@ def test_correction_feed_keeps_unseen_lot_unconfirmed(tmp_path, coverage):
     _write(config, raw)
     with pytest.raises(ConfigParseError, match=r"updates\.coverage"):
         load_config(config)
+
+
+def test_failed_observation_delivery_is_not_a_confirmed_revision(tmp_path):
+    source = tmp_path / "notice.json"
+    task = tmp_path / "task.json"
+    _write(task, {
+        "project": {"name": "Observed notice", "task_id": "observed-notice", "root": ".", "workspace": "work"},
+        "source": {"kind": "file", "local_files": [source.name]},
+        "extract": {"mode": "json", "item_path": "$[*]", "fields": {
+            "lot_id": {"path": "lot_id"}, "deadline": {"path": "deadline"},
+        }},
+        "updates": {"enabled": True, "revisit_completed": True, "identity_fields": ["lot_id"],
+                    "coverage": "observations"},
+        "outputs": {"jsonl": True, "csv": False, "xlsx": False},
+    })
+    _write(source, [{"lot_id": "LOT-0001", "deadline": "2026-11-11T10:00:00Z"}])
+    baseline = ApplicationService(task).run()
+
+    def failed_export(*_args, **_kwargs):
+        raise OSError("test export destination unavailable")
+
+    _write(source, [{"lot_id": "LOT-0001", "deadline": "2026-11-21T10:00:00Z"}])
+    config = load_config(task)
+    with Pipeline(config) as pipeline:
+        pipeline.registry.exporters["default"] = failed_export
+        with pytest.raises(OSError, match="test export destination"):
+            pipeline.run()
+        failed = pipeline.state.latest_run()["run_id"]
+    with StateStore(config.workspace / "state.sqlite3") as state:
+        report = compare_runs(state, baseline["run_id"], failed)
+        assert report["after_run_status"] == "failed"
+        assert report["notification_summary"]["requires_review"]
+        change, = report["changes"]
+        assert change["change_type"] == "modified" and change["modified_fields"] == ("deadline",)
+        assert change["confirmed"] is False
+        assert change["confirmation_reason"] == "observation_comparison_unverified"

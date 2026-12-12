@@ -45,6 +45,11 @@ def compare_runs(
         reasons.append("identity_contract_changed")
     context_changed = identity_changed or "scope_changed_or_unknown" in reasons
     after_complete = not reasons
+    observation_reason = "observation_only_coverage"
+    observation_only = observation_reason in reasons or observation_reason in baseline_reasons
+    observation_change_unverified = observation_only and bool(
+        (set(reasons) | set(baseline_reasons)) - {observation_reason}
+    )
     changes: list[dict[str, Any]] = []
     possible_removed = 0
     for key in keys:
@@ -76,7 +81,9 @@ def compare_runs(
                     item["confirmation_reason"] = "projected_source_coverage_unverified"
                 possible_removed += 1
             else:
-                item["confirmed"] = not context_changed
+                item["confirmed"] = not context_changed and not observation_change_unverified
+                if change.change_type == "modified" and observation_change_unverified:
+                    item["confirmation_reason"] = "observation_comparison_unverified"
             changes.append(item)
     counts = {
         "added": sum(item["change_type"] == "added" for item in changes),
@@ -94,7 +101,8 @@ def compare_runs(
         "addition_baseline_reasons": baseline_reasons,
         **counts,
         "changes": changes,
-        "notification_summary": {"total": len(changes), **counts, "requires_review": bool(possible_removed or counts["first_seen"]) or context_changed,
+        "notification_summary": {"total": len(changes), **counts,
+                                 "requires_review": any(not item["confirmed"] for item in changes) or context_changed,
                                  "changed_fields": sorted({field for item in changes for field in item.get("modified_fields", [])})},
     }
 
