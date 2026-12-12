@@ -45,6 +45,29 @@ def test_progress_is_bound_to_current_trial_and_run_and_keeps_review_pending(tmp
     assert changed["next_step"]["step"] == "trial" and changed["next_step"]["state"] == "stale"
 
 
+def test_declared_json_object_list_goes_directly_to_trial_then_real_review(tmp_path):
+    config = load_config(create_starter(tmp_path))
+    extract = config.section("extract")
+    extract.update(fields={}, processor_options={"collection_contract": {"object_array": True}})
+    assert progress(config)["next_step"]["step"] == "trial"
+    trial = run_sample(config, pages=1)
+    assert trial["ok"] and trial["sample"]["records"] == 3
+    assert progress(config)["next_step"]["step"] == "run"
+    with Pipeline(config) as pipeline:
+        assert pipeline.run()["status"] == "succeeded"
+    rows = [json.loads(line)["data"] for line in
+            (config.workspace / "output/records.jsonl").read_text(encoding="utf8").splitlines()]
+    assert rows == json.loads((config.path.parent / "items.json").read_text(encoding="utf8"))["items"]
+    current = progress(config)
+    assert current["next_step"]["step"] == "delivery"
+    assert current["next_step"]["state"] == "awaiting_user_review"
+    config.raw["task"] = {"requested_fields": ["unknown"]}
+    assert progress(config)["next_step"]["step"] == "fields"
+    config.raw.pop("task")
+    extract.pop("processor_options")
+    assert progress(config)["next_step"]["step"] == "fields"
+
+
 def test_local_import_does_not_allow_undeclared_or_escaping_files(tmp_path):
     config = load_config(create_starter(tmp_path))
     unrelated = config.path.parent / "private.json"

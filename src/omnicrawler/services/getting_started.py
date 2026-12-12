@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from ..core.collection_contract import collection_reference
 from ..core.config import AppConfig, load_config
 from ..core.utils import atomic_write_text
 from .workflow_diagnostics import describe
@@ -39,8 +40,14 @@ def progress(config: AppConfig) -> dict[str, Any]:
     runtime, trial = observed["runtime"], observed["trial"]
     trial_state = "passed" if trial["state"] == "matching_history" else "stale" if trial["state"] == "stale_or_incomplete" else "pending"
     run_state = "passed" if runtime.get("status") == "succeeded" and runtime.get("config_match") == "matching" else "stale" if runtime.get("config_match") == "stale" else "pending"
+    extract = config.section("extract")
+    # An explicit JSON object-array contract selects complete records, not
+    # unfinished selectors. Never let this replace a request for named fields.
+    whole_objects = (extract.get("mode") == "json" and not extract.get("fields")
+                     and not config.section("task").get("requested_fields")
+                     and collection_reference(extract) is not None)
     steps = [
-        {"step": "fields", "state": "passed" if config.section("extract").get("fields") else "pending", "action": "在工作台检查来源、范围、字段与交付设置，并保存配置。"},
+        {"step": "fields", "state": "passed" if extract.get("fields") or whole_objects else "pending", "action": "在工作台检查来源、范围、字段与交付设置，并保存配置。"},
         {"step": "trial", "state": trial_state, "action": "点击小样本试跑，核对字段样例；修改规则后重新试跑。"},
         {"step": "run", "state": run_state, "action": "试跑通过后开始全量运行；失败时按诊断修复或登录后恢复。"},
         {"step": "delivery", "state": "awaiting_user_review" if run_state == "passed" else "pending", "action": "到结果页核对记录，再打开 CSV / Excel；仅运行成功不代表人工核对完成。"},

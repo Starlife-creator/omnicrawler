@@ -411,16 +411,45 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
             )
             self._switch_kernel_btn.setVisible(False)
 
+    @staticmethod
+    def _trial_coverage(coverage: dict[str, Any]) -> tuple[list[str], bool]:
+        total, fields = coverage.get("records", 0), coverage.get("fields", [])
+        if not total or not fields:
+            return [], False
+        # Bring the gaps to the top, even when they are outside the three visible examples.
+        ordered = sorted(fields, key=lambda row: (row["valid"] == total, not row["required"], not row["requested"]))
+        lines = [_("本次留存 {0} 条，字段检查不代表整站或交付验收。").format(total)]
+        for field in ordered[:6]:
+            role = _("必填") if field["required"] else _("选填")
+            line = _("{0}（{1}）：出现 {2}/{3}，缺键 {4}，null {5}，规则有效 {6}/{3}").format(
+                field["name"], role, field["present"], total, field["missing"], field["nulls"], field["valid"])
+            if field["unassessed"]:
+                line += _("，未核验 {0}").format(field["unassessed"])
+            lines.append(line)
+        if len(ordered) > 6:
+            remaining = sum(item["valid"] < total for item in ordered[6:])
+            lines.append(_("另有 {0} 个字段未展开，其中 {1} 个未全部通过。").format(len(ordered) - 6, remaining))
+        return lines, ordered[0]["valid"] < total
+
     def _render_trial_details(self, details: dict[str, Any] | None) -> None:
         self._trial_preview.clear()
         self._trial_preview.hide()
         if not details:
+            self._trial_metrics_label.setText(_("完成试跑后，这里会显示页面数、记录数和诊断建议。"))
+            self._trial_diagnosis_label.clear()
+            self._trial_diagnosis_label.hide()
+            self._fix_fields_btn.hide()
+            self._fix_scope_btn.hide()
+            self._switch_kernel_btn.hide()
             return
+        lines, has_gap = self._trial_coverage(details.get("field_coverage", {}))
         preview = details.get("preview", [])
         if preview:
             rows = ["  ·  ".join(f"{key} = {str(value)[:60]}" for key, value in list(row.items())[:6])
                     for row in preview[:3]]
-            self._trial_preview.setText(_("字段样例（仅本次试跑）") + "\n" + "\n".join(rows))
+            lines.extend([_("字段样例（仅本次试跑）"), *rows])
+        if lines:
+            self._trial_preview.setText("\n".join(lines))
             self._trial_preview.show()
         status = str(details.get("status") or _("未知"))
         processed = int(details.get("processed", 0) or 0)
@@ -454,6 +483,9 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         elif error:
             diagnosis = _("试跑报告了错误：{0}").format(error)
             show_scope = True
+        elif has_gap and details.get("decision") == "matched":
+            diagnosis = _("本次试跑有选填字段缺值、校验未过或尚未核验，可按需修正，不阻止全量运行。")
+            show_fields = True
 
         # 换内核建议：只在该症状与渲染层相关时出现
         from ...services.browser_kernel_advice import advise_switch
@@ -542,7 +574,8 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         if self._locked:
             return
         self._dirty_domains.add(domain)
-        if self._trial_ok and domain in {self._DOMAIN_SCOPE, self._DOMAIN_FIELD}:
+        if domain in {self._DOMAIN_SCOPE, self._DOMAIN_FIELD} and (self._trial_ok or not self._trial_preview.isHidden()):
+            self._render_trial_details(None)
             self._set_trial_state(False, _("采集范围或字段规则已变更，请重新试跑"))
         self.config_changed.emit()
 
@@ -766,9 +799,12 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
 
         if details and "accepted" in details:
             ok = ok and details["accepted"] is True
-        if ok and not trial_result_is_current(ok, input_fingerprint, crawl_fingerprint(self._config)):
+        if not trial_result_is_current(True, input_fingerprint, crawl_fingerprint(self._config)):
+            # Even an old failed trial must not offer repairs for the new configuration.
+            if ok:
+                summary = _("试跑输入已改变，旧结果仅供参考，请按当前配置重新试跑。") + "\n" + summary
             ok = False
-            summary = _("试跑输入已改变，旧结果仅供参考，请按当前配置重新试跑。") + "\n" + summary
+            details = None
         if ok:
             self._trial_field_hash = self._field_fingerprint()
             self._trial_config_hash = crawl_fingerprint(self._config)

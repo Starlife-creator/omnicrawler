@@ -200,7 +200,7 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
     from ..templates.capture import trial_reference
     from .plan_compiler import compile_task_plan
     from .task_ir import TaskIR
-    from .trial import assess_trial, preview_rows, trial_config
+    from .trial import assess_trial, trial_config, trial_feedback
 
     plan = compile_task_plan(TaskIR.from_config(config.raw))
     if plan.conflicts:
@@ -223,11 +223,12 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
                 samples = [dict(row) for row in pipeline.state.conn.execute(
                     "SELECT request_fingerprint, content_sha256, fetched_at FROM responses WHERE run_id=? ORDER BY id",
                     (run_id,))]
-                preview = preview_rows(config, pipeline.state, run_id) if result.get("records") and hasattr(pipeline.state, "rows") else []
+                feedback = (trial_feedback(config, pipeline.state, run_id)
+                            if result.get("records") and hasattr(pipeline.state, "rows") else {"preview": []})
         after = ComponentManager(component_root).list() if component_root.is_dir() else []
         consistent = sorted((item["name"], item["version"]) for item in components) == sorted(
             (item["name"], item["version"]) for item in after)
-        decision = assess_trial(config, result, samples, consistent)
+        decision = assess_trial(config, result, samples, consistent, coverage=feedback.get("field_coverage"))
         ok = decision in {"matched", "confirmed_empty"}
         result.update(decision=decision, accepted=ok, limit=limit, scope="read_only_extraction",
                       excluded=["login", "external_storage", "notifications", "plugins", "ai", "attachments", "pdf", "exports"])
@@ -235,7 +236,7 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
         reference.update(decision=decision, plan_hash=plan.plan_hash, limit=limit)
         atomic_write(output, json.dumps(result, ensure_ascii=False, indent=2, default=str).encode())
         atomic_write(reference_path, json.dumps(reference, ensure_ascii=False, indent=2).encode())
-    return {"ok": ok, "sample": {**result, "preview": preview}, "plan_hash": plan.plan_hash,
+    return {"ok": ok, "sample": {**result, **feedback}, "plan_hash": plan.plan_hash,
             "report": str(output), "acceptance_reference": str(reference_path)}
 
 

@@ -86,7 +86,10 @@ def trial_config(config: AppConfig, workspace: Path, pages: int) -> AppConfig:
     return AppConfig(config.path, config.root, raw, workspace, trial=True)
 
 
-def assess_trial(config: AppConfig, result: dict[str, Any], samples: list[dict[str, Any]], consistent: bool) -> str:
+def assess_trial(
+    config: AppConfig, result: dict[str, Any], samples: list[dict[str, Any]], consistent: bool, *,
+    coverage: dict[str, Any] | None = None,
+) -> str:
     if result.get("status") != "succeeded":
         return str(result.get("status", "failed"))
     if not consistent or result.get("errors") or result.get("failed"):
@@ -105,21 +108,61 @@ def assess_trial(config: AppConfig, result: dict[str, Any], samples: list[dict[s
                 if isinstance(rule, dict) and rule.get("required") is True}
     valid = {row["field_name"] for row in result.get("quality", [])
              if row.get("valid") == result["records"] and row.get("present") == result["records"]}
+    if coverage:
+        kept = coverage["records"]
+        if any(row["required"] and (not kept or row["valid"] != kept) for row in coverage["fields"]):
+            return "missing_required"
     return "missing_required" if required - valid else "matched"
 
 
-def preview_rows(config: AppConfig, state: Any, run_id: str) -> list[dict[str, Any]]:
-    """Bounded, redacted display values. Never put raw rows in the proof or logs."""
+def trial_feedback(config: AppConfig, state: Any, run_id: str) -> dict[str, Any]:
+    """Count retained rows, not the first examples or the pre-deduplication quality totals."""
     privacy = delivery_privacy(config)
-    rows = state.conn.execute(
-        "SELECT data_json FROM records WHERE run_id=? ORDER BY rowid LIMIT 5", (run_id,))
+    rules = config.section("extract").get("fields", {})
+    requested = config.section("task").get("requested_fields")
+    goals = [key for key in requested if isinstance(key, str)] if isinstance(requested, list) else []
+    fields: dict[str, dict[str, Any]] = {}
+    for key in dict.fromkeys([*goals, *rules]):
+        rule = rules.get(key)
+        label = _SAFE_LABELS.sanitize(redact_plan_output(" ".join(key.split())))
+        if privacy.sensitive_key(key) or _SAFE_LABELS.sensitive_key(key):
+            label = "<redacted>"
+        fields[key] = {"name": str(label)[:80], "requested": key in goals,
+                       "required": isinstance(rule, dict) and rule.get("required") is True,
+                       "present": 0, "nulls": 0, "valid": 0, "unassessed": 0}
+
+    # Keep the cheap, bounded preview for whole-object tasks. For configured
+    # fields only, read each kept row once, never retaining its source evidence.
+    query = ("SELECT data_json,json_extract(evidence_json,'$._quality.field_checks') FROM records "
+             "WHERE run_id=? ORDER BY rowid" if fields else
+             "SELECT data_json,NULL FROM records WHERE run_id=? ORDER BY rowid LIMIT 5")
+    retained = 0
     preview = []
-    for (payload,) in rows:
-        values = _SAFE_LABELS.sanitize(redact_plan_output(privacy.sanitize(json.loads(payload))))
-        if isinstance(values, dict):
-            preview.append({name[:80]: (str(value)[:240] if isinstance(value, (str, list, dict)) else value)
-                            for name, value in list(values.items())[:20]})
-    return preview
+    for payload, checks_json in state.conn.execute(query, (run_id,)):
+        data = json.loads(payload)
+        retained += 1
+        checks = json.loads(checks_json) if checks_json else {}
+        for name, counts in fields.items():
+            # A stored null is a present key. Only the original quality contract
+            # decides whether it is usable; never test the truthiness of a value.
+            present = name in data
+            counts["present"] += int(present)
+            counts["nulls"] += int(present and data[name] is None)
+            check = checks.get(name) if isinstance(checks, dict) else None
+            if not isinstance(check, dict) or check.get("presence") not in ("present", "missing"):
+                counts["unassessed"] += 1
+            elif present and check["presence"] == "present" and check.get("validation_errors") == []:
+                counts["valid"] += 1
+        if retained <= 5:
+            values = _SAFE_LABELS.sanitize(redact_plan_output(privacy.sanitize(data)))
+            if isinstance(values, dict):
+                preview.append({name[:80]: (str(value)[:240] if isinstance(value, (str, list, dict)) else value)
+                                for name, value in list(values.items())[:20]})
+    if not fields:
+        return {"preview": preview}
+    for counts in fields.values():
+        counts["missing"] = retained - counts["present"]
+    return {"preview": preview, "field_coverage": {"records": retained, "fields": list(fields.values())}}
 
 
 def require_matching_trial(config: AppConfig, plan_hash: str) -> None:
