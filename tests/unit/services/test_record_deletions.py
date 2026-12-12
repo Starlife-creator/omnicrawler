@@ -152,3 +152,38 @@ def test_changed_domain_scope_or_unversioned_scope_cannot_confirm_absence(tmp_pa
         assert compare_runs(state, old, new)["possibly_removed"] == 1
         assert "scope_changed_or_unknown" in finalize_removed(cfg, state, new)["reasons"]
         assert not state.rows("SELECT 1 FROM target_deliveries")
+
+
+@pytest.mark.parametrize(("kind", "previous_scope"), [
+    ("crawl", "6841d5514e72a0fa5eb21a661b638c3350de2b7669e5c1245f23a3fd97124cba"),
+    ("browser", "0775247b0e1ff35d900d21200dcd6c3e6a63a630da85eea65c2c8e0a23ef11c7"),
+])
+def test_api_capture_scope_cannot_convert_filtered_evidence_to_deletion(tmp_path, kind, previous_scope):
+    from omnicrawler.pipeline._run import _comparison_scope
+    from omnicrawler.review.run_compare import compare_runs
+
+    cfg = setup(tmp_path)
+
+    def scope(origins=None):
+        # Frozen before this change: only these two keys, no other defaults.
+        raw = {"source": {"kind": kind}, "http": {"auto_browser_fallback": True}}
+        if origins is not None:
+            raw["browser"] = {"api_capture_origins": origins}
+        before = json.dumps(raw)
+        digest = _comparison_scope(replace(cfg, raw=raw))
+        assert json.dumps(raw) == before
+        return digest
+
+    current = scope()
+    assert current == scope([]) != previous_scope
+    partner = scope(["https://api.example", "https://data.example:8443"])
+    assert partner == scope(["https://data.example:8443/", "https://API.example:443", "https://api.example"])
+    assert partner != scope(["https://api.example", "https://data.example:8444"])
+    assert current != partner
+    with StateStore(tmp_path / "scope.sqlite3") as state:
+        before = cycle(state, scope=previous_scope)
+        after = cycle(state, empty=True, scope=current)
+        report = compare_runs(state, before, after)
+        assert (report["removed"], report["possibly_removed"]) == (0, 1)
+        assert "scope_changed_or_unknown" in finalize_removed(cfg, state, after)["reasons"]
+        assert not state.rows("SELECT 1 FROM target_deliveries")

@@ -12,6 +12,7 @@ from typing import Any
 from ..security import tls_scope
 from .article_contract import article_selector_conflict
 from .auth_policy import login_transport_error, validate_auth_check
+from .browser_capture import api_capture_origins
 from .builtin_references import (
     DEFAULT_PDF_TEMPLATE,
     LEGACY_DEFAULT_PDF_TEMPLATE,
@@ -473,6 +474,10 @@ def _validate_policy_sections(config: AppConfig, errors: list[str]) -> None:
             errors.append("tuning.run_control_poll 区间非法（min >= 0 且 min <= max）")
     except (TypeError, ValueError):
         errors.append("tuning.run_control_poll 必须是数值")
+    try:
+        api_capture_origins(config.section("browser").get("api_capture_origins", []))
+    except ValueError as exc:
+        errors.append(str(exc))
     if config.section("browser").get("selenium_fallback_engine") not in {"none", "playwright"}:
         errors.append("browser.selenium_fallback_engine只能是none或playwright")
     if config.source_kind == "browser" and not config.section("browser").get("engine"):

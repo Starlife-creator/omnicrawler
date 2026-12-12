@@ -392,28 +392,28 @@ class _ResponseInfo:
 def test_api_capture_json_text_size_limits_and_redaction(tmp_path: Path) -> None:
     pool = _pool(_config(tmp_path, capture_limit=64))
     output = []
-    pool._capture_response(_ResponseInfo(), output)
+    pool._capture_response(_ResponseInfo(), output, document_url="https://example.org/")
     assert output[0]["json"] == {"items": [1]}
     assert output[0]["request_payload"] == {"page": 2}
     assert "Authorization" not in output[0]["request_headers"]
 
     pool._capture_response(
         _ResponseInfo(b"plain", "text/plain", _RequestInfo(method="GET", resource_type="fetch")),
-        output,
+        output, document_url="https://example.org/",
     )
     assert output[1]["text"] == "plain"
 
-    pool._capture_response(_ResponseInfo(b"x" * 100), output)
+    pool._capture_response(_ResponseInfo(b"x" * 100), output, document_url="https://example.org/")
     assert output[2]["capture_skipped"] == "size_limit"
 
     invalid = _ResponseInfo(b"not-json")
     invalid.request = _RequestInfo(post_data="raw-payload")
-    pool._capture_response(invalid, output)
+    pool._capture_response(invalid, output, document_url="https://example.org/")
     assert output[3]["text"] == "not-json"
     assert output[3]["request_payload"] == "raw-payload"
 
     ignored = _ResponseInfo(b"html", "text/html", _RequestInfo(method="GET", resource_type="document"))
-    pool._capture_response(ignored, output)
+    pool._capture_response(ignored, output, document_url="https://example.org/")
     assert len(output) == 4
 
 

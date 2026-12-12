@@ -15,9 +15,11 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
+from ..core.browser_capture import api_capture_origins, capture_origin
 from ..core.config import AppConfig
 from ..core.errors import EgressBudgetExceededError, ResponseTooLargeError
 from ..core.models import CrawlRequest, FetchResult
@@ -58,6 +60,7 @@ class PlaywrightPool:
         egress: EgressBroker | None = None,
     ) -> None:
         self.config = config
+        self._api_origins = api_capture_origins(config.section("browser").get("api_capture_origins", []))
         self.target_policy = target_policy
         self.egress = egress or EgressBroker(config, policy=target_policy)
         self.trial_resources: TrialResources | None = None
@@ -199,11 +202,24 @@ class PlaywrightPool:
                 context = contexts[context_key] = self._new_context(browser, context_key, request)
             page = context.new_page()
             api_candidates: list[dict[str, Any]] = []
+            readiness_signal: list[dict[str, Any]] = []
             try:
                 page.route(
                     "**/*", lambda route, req=request: self._guard_route(route, target_url=req.url)
                 )
-                page.on("response", lambda response, ac=api_candidates: self._capture_response(response, ac))
+                # A navigation response may arrive before Playwright commits the first URL.
+                # Use the requested page (never the response itself) until that commit.
+                def capture(
+                    response: Any, current: Any = page, ac: list[dict[str, Any]] = api_candidates,
+                    ready: list[dict[str, Any]] = readiness_signal,
+                ) -> None:
+                    document_url = current.url
+                    self._capture_response(
+                        response, ac, document_url=request.url if document_url == "about:blank" else document_url,
+                        readiness=ready,
+                    )
+
+                page.on("response", capture)
                 started = time.monotonic()
                 browser_config = self.config.section("browser")
                 wait_until = str(browser_config.get("wait_until", "networkidle"))
@@ -245,7 +261,7 @@ class PlaywrightPool:
                 def read(expression: str, current_page: Any = page) -> Any:
                     return current_page.evaluate(expression)
                 readiness = wait_for_data(read, browser_config.get("readiness", {}),
-                                          responses=api_candidates, should_stop=should_stop)
+                                          responses=readiness_signal, should_stop=should_stop)
                 collection = browser_config.get("collection", {})
                 collection_status: dict[str, Any] = {}
                 if collection:
@@ -269,6 +285,9 @@ class PlaywrightPool:
                 if not self.config.trial:
                     self.egress.record_response(len(body), url=final_url)
                     self._save_context(context, context_key)
+                # An action or redirect may have replaced the document. Freeze only evidence
+                # belonging to its final origin (or an explicitly declared API origin).
+                captured = [item for item in api_candidates if self._capture_allowed(item["url"], final_url)]
                 headers = {
                     "content-type": "text/html; charset=utf-8",
                     "x-omnicrawler-navigation-status": (
@@ -277,7 +296,7 @@ class PlaywrightPool:
                     "x-omnicrawler-api-candidates": json.dumps(
                         [
                             {key: value for key, value in item.items() if key not in {"json", "text"}}
-                            for item in api_candidates[:100]
+                            for item in captured[:100]
                         ],
                         ensure_ascii=False,
                     ),
@@ -292,7 +311,7 @@ class PlaywrightPool:
                     body,
                     time.monotonic() - started,
                     {
-                        "api_responses": api_candidates,
+                        "api_responses": captured,
                         "navigation_timed_out": navigation_timed_out,
                         "data_readiness": readiness,
                         "collection": collection_status,
@@ -465,8 +484,27 @@ class PlaywrightPool:
         else:
             route.continue_()
 
-    def _capture_response(self, response: Any, output: list[dict[str, Any]]) -> None:
+    def _capture_allowed(self, url: str, document_url: str) -> bool:
+        origin = capture_origin(url)
+        return origin is not None and (origin == capture_origin(document_url) or origin in self._api_origins)
+
+    def _capture_response(
+        self, response: Any, output: list[dict[str, Any]], *, document_url: str,
+        readiness: list[dict[str, Any]] | None = None,
+    ) -> None:
         try:
+            browser = self.config.section("browser")
+            # wait_for_data tests any matching 2xx response. Retain only that first
+            # transient signal, without authorizing headers, payloads or discovery.
+            if readiness is not None and not readiness:
+                pattern = (browser.get("readiness") or {}).get("response_url")
+                if pattern and fnmatch(response.url, str(pattern)) and 200 <= response.status < 300:
+                    if response.request.resource_type in {"xhr", "fetch"} or (
+                        "json" in (response.header_value("content-type") or "")
+                    ):
+                        readiness.append({"url": response.url, "status": response.status})
+            if not self._capture_allowed(response.url, document_url):
+                return
             resource_type = response.request.resource_type
             content_type = response.headers.get("content-type", "")
             if resource_type in {"xhr", "fetch"} or "json" in content_type:
@@ -494,7 +532,6 @@ class PlaywrightPool:
                                 entry["request_payload"] = post_data
                     except Exception as exc:
                         LOGGER.info("Evidence capture failed, skipping: %s", exc)
-                browser = self.config.section("browser")
                 if browser.get("capture_api_responses", True):
                     per_response = max(0, int(browser.get("max_api_response_bytes", 1_000_000)))
                     total_limit = max(0, int(browser.get("max_api_capture_bytes", 10_000_000)))

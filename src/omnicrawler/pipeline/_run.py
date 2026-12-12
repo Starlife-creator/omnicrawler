@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+from ..core.browser_capture import api_capture_origins
 from ..core.errors import (
     ExtractionError,
     PolicyBlockedError,
@@ -46,6 +47,13 @@ def _comparison_scope(config: Any) -> str:
     scope = {key: config.section(key) for key in (
         "source", "extract", "selection", "browser", "http", "session", "updates", "quality",
     )}
+    # Ordinary HTTP tasks may also upgrade to a browser. An older unrestricted
+    # capture cannot prove that data absent under the new policy was deleted.
+    origins = api_capture_origins(scope["browser"].get("api_capture_origins", []))
+    scope["browser"] = {
+        **scope["browser"],
+        "api_capture_origins": {"contract": "document-origin-v1", "additional": sorted(origins)},
+    }
     scope["updates"] = {key: value for key, value in scope["updates"].items() if key != "notifications"}
     if scope["updates"].get("coverage") == "snapshot":
         # Keep the historical scope for the default full-snapshot contract.

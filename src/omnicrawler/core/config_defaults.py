@@ -199,6 +199,7 @@ DEFAULTS: dict[str, Any] = {
         "capture_api_responses": True, "max_api_response_bytes": 1_000_000,
         "max_api_capture_bytes": 10_000_000,
         "auto_generate_api_templates": True,
+        "api_capture_origins": [],
         # 呈现层修正开关（2026-12-05 收敛）：off=不注入任何脚本（默认）；
         # low/medium/high=注入 stealth.min.js + navigator.webdriver 覆盖（三个值等价）。
         # 它只让无头浏览器呈现为正常有头浏览器，**不做**指纹伪造、不做行为模拟。
