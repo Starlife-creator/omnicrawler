@@ -21,6 +21,7 @@ def state(tmp_path):
 def test_production_escalation_preserves_reason_and_http_cost(tmp_path, enabled, state):
     pipeline = _PipelineFetch()
     pipeline.config = AppConfig(tmp_path / "c.yaml", tmp_path, {
+        "source": {"kind": "crawl"},
         "http": {"auto_browser_fallback": enabled},
     }, tmp_path)
     pipeline._auth_provider = None

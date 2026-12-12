@@ -101,21 +101,32 @@ def test_runtime_read_keys_are_declared(section: str, key: str, expected: object
     )
 
 
-def test_bundled_browser_example_passes_strict_validation() -> None:
+def _load_bundled_example(tmp_path: Path, name: str) -> AppConfig:
+    # Copy the exact shipped YAML into a disposable project so strict path
+    # validation checks the real relative layout without using checkout work/.
+    relative = Path("examples") / "configs" / name
+    destination = tmp_path / relative
+    destination.parent.mkdir(parents=True)
+    (tmp_path / "pyproject.toml").touch()
+    destination.write_bytes((_REPO / relative).read_bytes())
+    return load_config(destination)
+
+
+def test_bundled_browser_example_passes_strict_validation(tmp_path: Path) -> None:
     """★ 核心：随包示例在 strict 下必须零 error。
 
     修前实测：`errors == ["配置段 'browser' 包含未知字段 'wait_until'…"]`，
     而这个键在示例第 8 行、文档第 122 行 —— 用户照抄示例即被告知「拼写错误」。
     """
-    config = load_config(_REPO / "examples" / "configs" / "browser.yaml")
+    config = _load_bundled_example(tmp_path, "browser.yaml")
     errors, warnings = validate_config(config, strict=True)
     assert errors == [], f"随包示例 strict 校验失败：{errors}"
     assert warnings == [], f"随包示例 strict 校验有告警：{warnings}"
 
 
-def test_bundled_table_example_passes_strict_validation() -> None:
+def test_bundled_table_example_passes_strict_validation(tmp_path: Path) -> None:
     """★ 第二个随包示例：`extract.table_selector` 同样是「被读却未声明」。"""
-    config = load_config(_REPO / "examples" / "configs" / "table.yaml")
+    config = _load_bundled_example(tmp_path, "table.yaml")
     errors, _warnings = validate_config(config, strict=True)
     assert errors == [], f"随包示例 strict 校验失败：{errors}"
 
