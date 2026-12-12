@@ -33,7 +33,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING, Any
+
+from .pdf_outcomes import checked_reply
 
 if TYPE_CHECKING:
     from ..core.config import AppConfig
@@ -52,6 +55,8 @@ OPERATIONS: tuple[str, ...] = (
     "pdf.validate",
     "pdf.status",
     "pdf.apply_review",
+    "pdf.process",
+    "pdf.extract",
     "processor.process",
     "exporter.export",
 )
@@ -351,7 +356,15 @@ def _verify_plugin_signature_gate(entry: Any) -> bytes:
     )
 
 
+_IMPORT_LOCK = RLock()
+
+
 def _plugin_handle() -> Any:
+    with _IMPORT_LOCK:
+        return _load_workbench()
+
+
+def _load_workbench() -> Any:
     """取已安装插件的模块句柄（in_process 模式：与宿主同进程）。
 
     模块名带插件 id 前缀，避免与 `plugin_loader` 加载其它插件时的
@@ -369,6 +382,7 @@ def _plugin_handle() -> Any:
             "请在「OmniCrawler 市场」中安装后重试。"
         )
 
+    directory = Path(directory).resolve()
     entry = directory / "plugin.py"
     # Verify once per invocation, before consulting the cache. Never fall back to
     # re-reading different bytes when the verifier returned no payload.
@@ -376,7 +390,18 @@ def _plugin_handle() -> Any:
 
     active = _ACTIVE_PROJECT.get()
     scope = str(active.path) if active is not None else ""
-    digest = hashlib.sha256(verified_bytes + b"\0" + scope.encode()).hexdigest()
+    # omnicrawler_docs is an absolute import in native workbench releases. Never
+    # bind a verified entry to a previous project's installation or stale payload.
+    manifest = directory / "package.manifest.json"
+    identity = hashlib.sha256(manifest.read_bytes() if manifest.is_file() else verified_bytes).digest()
+    package = sys.modules.get("omnicrawler_docs")
+    package_root = directory / "omnicrawler_docs"
+    if package is not None and package_root.is_dir():
+        origins = {Path(item).resolve() for item in getattr(package, "__path__", ())}
+        if (origins != {package_root}
+                or getattr(package, "_host_manifest_digest", identity) != identity):
+            raise RuntimeError("已加载其他版本的文档工作台，请重启应用后再打开此项目")
+    digest = hashlib.sha256(verified_bytes + identity + b"\0" + scope.encode()).hexdigest()
     module_name = f"_pdf_workbench_{uuid.uuid5(uuid.NAMESPACE_URL, str(directory)).hex}_{digest}"
     if module_name in sys.modules:
         cached = sys.modules[module_name]
@@ -388,8 +413,9 @@ def _plugin_handle() -> Any:
     module = types.ModuleType(module_name)
     module.__file__ = str(entry)
     # 插件包（omnicrawler_pdf）在插件目录下，须先入 path 才能 import。
-    if str(directory) not in sys.path:
-        sys.path.insert(0, str(directory))
+    if str(directory) in sys.path:
+        sys.path.remove(str(directory))
+    sys.path.insert(0, str(directory))
     sys.modules[module_name] = module
     try:
         code = compile(verified_bytes, str(entry), "exec")
@@ -412,6 +438,9 @@ def _plugin_handle() -> Any:
                     access = None
                 module._host_ocr_access = access  # type: ignore[attr-defined]
                 bind(access)
+        package = sys.modules.get("omnicrawler_docs")
+        if package is not None and package_root.is_dir():
+            package._host_manifest_digest = identity  # type: ignore[attr-defined]
     except Exception:
         sys.modules.pop(module_name, None)
         raise
@@ -458,6 +487,44 @@ def migrated_packages_absent() -> dict[str, bool]:
 # 这样挂点代码不用再改一遍（它们已经正确指向 facade）。
 
 
+def _check_project_writes(module: Any, config_path: Any) -> None:
+    """Templates in an installed plugin are read-only, including the implicit default."""
+    value = str(config_path or "").strip()
+    if not value or value.casefold().startswith("builtin:"):
+        raise ValueError("请先从内置模板创建独立的 PDF 项目，再指定项目配置运行")
+    config = checked_reply(module.run_operation("pdf.load_config", {"config_path": value}))
+    directory = Path(module.__file__).resolve().parent
+    if any(Path(path).resolve().is_relative_to(directory)
+           for path in (config.database, config.work_dir, config.output_dir)):
+        raise ValueError("不能向工作台插件安装目录写入项目结果，请另选工作目录")
+
+
+def _document_call(operation: str, *args: Any, **kwargs: Any) -> Any:
+    module = require_document(operation)
+    if operation in {"pdf.process", "pdf.extract"}:
+        _check_project_writes(module, args[0] if args else kwargs.get("config_path"))
+    if getattr(module, "DOCUMENT_OPERATIONS_VERSION", 1) < 2:
+        # 1.0.2 exposes these functions but maps processor.process to *extraction*
+        # and decodes the review file as a mapping. Only use its verified package.
+        legacy = {"pdf.process": ("service", "run_processing"), "pdf.apply_review": ("review", "apply_review")}
+        if operation in legacy:
+            import importlib
+
+            if getattr(module, "PLUGIN_METADATA", {}).get("version") != "1.0.2":
+                raise RuntimeError("请升级文档工作台后继续处理或复核")
+            name, method = legacy[operation]
+            expected = Path(module.__file__).parent / "omnicrawler_docs" / "pdfx" / f"{name}.py"
+            api = importlib.import_module(f"omnicrawler_docs.pdfx.{name}")
+            if not api.__file__ or Path(api.__file__).resolve() != expected:
+                raise RuntimeError("工作台模块来源不匹配，请重启应用")
+            return checked_reply(getattr(api, method)(*args, **kwargs))
+        # Source selection is negotiated. Legacy readers still validate the
+        # current source hashes at the host projection boundary.
+        if operation == "pdf.extract":
+            kwargs.pop("selected_sources", None)
+    return checked_reply(module.run_operation(operation, {"args": list(args), "kwargs": kwargs}))
+
+
 def load_pdf_config(path: Any) -> Any:
     """加载 PDF 项目配置（经插件）。
 
@@ -465,63 +532,65 @@ def load_pdf_config(path: Any) -> Any:
     所以可直接传递。这也是契约 1 的一个实际便利。
     """
     module = require_document("pdf.validate")
-    return module.run_operation("pdf.load_config", {"config_path": str(path)})
+    return checked_reply(module.run_operation("pdf.load_config", {"config_path": str(path)}))
 
 
 def create_project_config(*args: Any, **kwargs: Any) -> Any:
     """创建 PDF 项目配置（经插件）。"""
-    module = require_document("pdf.create_project")
-    return module.run_operation(
-        "pdf.create_project", {"args": list(args), "kwargs": dict(kwargs)}
-    )
+    return _document_call("pdf.create_project", *args, **kwargs)
 
 
 def run_pdf_extraction(*args: Any, **kwargs: Any) -> Any:
     """运行 PDF 抽取（经插件）。"""
-    module = require_document("pdf.extract")
-    return module.run_operation(
-        "pdf.extract", {"args": list(args), "kwargs": dict(kwargs)}
-    )
+    return _document_call("pdf.extract", *args, **kwargs)
 
 
 def run_pdf_processing(*args: Any, **kwargs: Any) -> Any:
     """运行 PDF 处理（经插件）。"""
-    module = require_document("processor.process")
-    return module.run_operation(
-        "processor.process", {"args": list(args), "kwargs": dict(kwargs)}
-    )
+    return _document_call("pdf.process", *args, **kwargs)
 
 
 def pdf_database_status(database: Any) -> Any:
     """查询 PDF 数据库状态（经插件）。"""
     module = require_document("pdf.status")
-    return module.run_operation("pdf.database_status", {"database": database})
+    return checked_reply(module.run_operation("pdf.database_status", {"database": database}))
 
 
 def apply_pdf_review(*args: Any, **kwargs: Any) -> Any:
     """应用人工复核（经插件）。"""
-    module = require_document("pdf.apply_review")
-    return module.run_operation(
-        "pdf.apply_review", {"args": list(args), "kwargs": dict(kwargs)}
-    )
+    result = _document_call("pdf.apply_review", *args, **kwargs)
+    if not isinstance(result, dict) or not any(result.get(key) for key in ("accepted", "rejected", "unchanged")):
+        raise ValueError("没有可应用的复核决定，请核对项目、记录 ID 和复核决定列")
+    return result
 
 
 def pdf_main(argv: list[str] | None = None) -> Any:
     """转发到 PDF 子命令（经插件）。"""
     module = require_document("pdf.cli")
-    return module.run_operation("pdf.cli", {"argv": list(argv or [])})
+    values = list(argv or [])
+    writing = {"run", "ingest", "parse", "process", "ocr", "extract", "export", "export-text",
+               "status", "reset", "apply-review"}
+    if set(values) & writing and not set(values) & {"--help", "-h"}:
+        project = ""
+        for index, item in enumerate(values):
+            if item == "--config" and index + 1 < len(values):
+                project = values[index + 1]
+            elif item.startswith("--config="):
+                project = item.partition("=")[2]
+        _check_project_writes(module, project)
+    return checked_reply(module.run_operation("pdf.cli", {"argv": values}))
 
 
 def pdf_processor_main(argv: list[str] | None = None) -> Any:
     """转发到 PDF 处理命令（经插件）。"""
     module = require_document("pdf.processor")
-    return module.run_operation("pdf.processor", {"argv": list(argv or [])})
+    return checked_reply(module.run_operation("pdf.processor", {"argv": list(argv or [])}))
 
 
 def field_extractor_main(argv: list[str] | None = None) -> Any:
     """转发到字段抽取命令（经插件）。"""
     module = require_document("pdf.field_extractor")
-    return module.run_operation("pdf.field_extractor", {"argv": list(argv or [])})
+    return checked_reply(module.run_operation("pdf.field_extractor", {"argv": list(argv or [])}))
 
 
 def convertx_module() -> Any:
@@ -575,7 +644,10 @@ def ocr_backend_class() -> Any:
 def open_pdf_database(path: Any) -> Any:
     """打开 PDF 项目数据库（经插件）。"""
     module = require_document("pdf.database")
-    return module.open_pdf_database(str(path))
+    database = Path(path).expanduser().resolve()
+    if database.is_relative_to(Path(module.__file__).resolve().parent):
+        raise ValueError("项目数据库不能写入工作台安装目录")
+    return module.open_pdf_database(database)
 
 
 def pdf_views() -> Any:

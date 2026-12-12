@@ -34,6 +34,7 @@ from .browser_launch import (
     launch_playwright_browser,
     resolve_browser_runtime,
 )
+from .browser_trial import TrialResources
 
 LOGGER = logging.getLogger(__name__)
 
@@ -59,6 +60,11 @@ class PlaywrightPool:
         self.config = config
         self.target_policy = target_policy
         self.egress = egress or EgressBroker(config, policy=target_policy)
+        self.trial_resources: TrialResources | None = None
+        if config.trial and (config.section("browser").get("persist_profile")
+                             or config.section("browser").get("launch_args")
+                             or config.section("session").get("persist_cookies")):
+            raise PermissionError("浏览器试跑不允许持久会话或自定义启动参数")
         self._queues: list[queue.Queue[_PoolTask | None]] = [queue.Queue() for _ in range(size)]
         self._threads: list[threading.Thread] = []
         self._counter = 0
@@ -169,8 +175,11 @@ class PlaywrightPool:
             return
         try:
             task.result = self._render(browser, contexts, task.request, should_stop=task.discarded.is_set)
-            if task.discarded.is_set():
-                # 渲染期间被标记丢弃：关闭该 context 并移除，防资源滞留
+        except BaseException as exc:
+            task.error = exc
+        finally:
+            if task.discarded.is_set() or self.config.trial:
+                # A timed-out page can still mutate a context even when rendering raised.
                 context_key = self._context_key(task.request)
                 context = contexts.pop(context_key, None)
                 if context is not None:
@@ -178,9 +187,6 @@ class PlaywrightPool:
                         context.close()
                     except Exception as exc:
                         LOGGER.debug("Browser cleanup error: %s", exc)
-        except BaseException as exc:
-            task.error = exc
-        finally:
             task.done.set()
 
     def _render(self, browser: Any, contexts: dict[str, Any], request: CrawlRequest, *, should_stop: Any = None) -> FetchResult:
@@ -258,8 +264,11 @@ class PlaywrightPool:
                 maximum = int(self.config.section("http").get("max_response_bytes", 50_000_000))
                 if len(body) > maximum:
                     raise ResponseTooLargeError(f"浏览器页面超过大小限制: {human_bytes(len(body))} > {human_bytes(maximum)}")
-                self.egress.record_response(len(body), url=final_url)
-                self._save_context(context, context_key)
+                if should_stop and should_stop():
+                    raise InterruptedError("browser render cancelled")
+                if not self.config.trial:
+                    self.egress.record_response(len(body), url=final_url)
+                    self._save_context(context, context_key)
                 headers = {
                     "content-type": "text/html; charset=utf-8",
                     "x-omnicrawler-navigation-status": (
@@ -290,7 +299,7 @@ class PlaywrightPool:
                     },
                 )
             except Exception as exc:
-                if attempt == 0 and not (should_stop and should_stop()):
+                if attempt == 0 and not self.config.trial and not (should_stop and should_stop()):
                     LOGGER.warning("浏览器渲染第 1 次尝试失败: %s", exc)
                     try:
                         context.close()
@@ -311,6 +320,8 @@ class PlaywrightPool:
         return session_state.context_key_for_request(self.config, request)
 
     def _state_path(self, context_key: str) -> Path | None:
+        if self.config.trial:
+            return None
         # U1：路径规则收口到 session_state —— 此前是本类私有的两行内联规则，
         # 登录会话管理器若各写一份必然漂移（登录保存的会话与爬取复用的会话
         # 指向两个文件 ⇒ 登录了也白登录）。
@@ -345,6 +356,8 @@ class PlaywrightPool:
     def _new_context(self, browser: Any, context_key: str, request: CrawlRequest) -> Any:
         state_path = self._state_path(context_key)
         options: dict[str, Any] = {"user_agent": self.config.section("http").get("user_agent"), "service_workers": "block"}
+        if self.config.trial:
+            options.update(offline=True, accept_downloads=False)
         viewport = self.config.section("browser").get("viewport")
         if viewport is not None:
             if not isinstance(viewport, dict) or set(viewport) != {"width", "height"}:
@@ -367,6 +380,21 @@ class PlaywrightPool:
             self.target_policy.require(endpoint.server)
             options["proxy"] = endpoint.browser_options()
         context = browser.new_context(**options)
+        if self.config.trial:
+            # The page route below handles permitted reads. Anything else (e.g.
+            # a popup's very first request) has only a deny-all context route.
+            try:
+                context.route("**/*", lambda route: route.abort("blockedbyclient"))
+                # A handled socket has no upstream until connect_to_server().
+                # Calling sync close() here can deadlock the dispatch loop.
+                context.route_web_socket("**/*", lambda _socket: None)
+                context.add_init_script(
+                    "Object.defineProperty(globalThis,'WebSocket',{value:class WebSocket {"
+                    "constructor(){throw new DOMException('Read-only trial','SecurityError')}}});"
+                )
+            except Exception as exc:
+                context.close()
+                raise PermissionError("当前驱动不能限制试跑的浏览器出网") from exc
         # -- 呈现层修正（2026-12-05 收敛）：只让无头浏览器呈现为正常有头浏览器 --
         # 注入 vendored stealth.min.js（puppeteer-extra extract-stealth-evasions，MIT）
         # 与 navigator.webdriver 覆盖。**不做**指纹伪造：没有 Canvas/WebGL/Audio 噪声、
@@ -404,6 +432,17 @@ class PlaywrightPool:
         session_crypto.save_storage_state(context.storage_state(), state_path)
 
     def _guard_route(self, route: Any, *, target_url: str = "") -> None:
+        if self.config.trial:
+            try:
+                if route.request.method not in {"GET", "HEAD"} or self.trial_resources is None:
+                    raise PermissionError("试跑拒绝写入或未授权请求")
+                self.trial_resources.fulfill(route, target_url)
+            except Exception as exc:
+                if isinstance(exc, EgressBudgetExceededError):
+                    self.egress.disconnect_task()
+                LOGGER.debug("试跑浏览器请求未放行 (%s)", type(exc).__name__)
+                route.abort("blockedbyclient")
+            return
         try:
             headers = getattr(route.request, "headers", {}) or {}
             headers = headers if isinstance(headers, dict) else {}
@@ -473,7 +512,7 @@ class PlaywrightPool:
                         body = response.body()
                         if len(body) <= per_response and captured + len(body) <= total_limit:
                             egress = getattr(self, "egress", None)
-                            if egress is not None:
+                            if egress is not None and not self.config.trial:
                                 egress.record_response(len(body), url=response.url)
                             entry["captured_bytes"] = len(body)
                             text = body.decode("utf-8", errors="replace")

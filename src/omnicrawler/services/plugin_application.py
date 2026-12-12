@@ -31,6 +31,7 @@ class PluginActivationPreview:
     artifact_sha256: str
     creator_fingerprint: str
     permissions: tuple[str, ...]
+    task_scope: str = ""
 
 
 class PluginApplicationService:
@@ -54,6 +55,15 @@ class PluginApplicationService:
         if not inspection.compatible:
             detail = "；".join(inspection.errors) or "插件不兼容"
             raise PluginApplicationError(detail)
+        scope = ""
+        if getattr(inspection, "contract_shape", 0) == 2:
+            from ..plugins.plugin_selection import entry_scope
+
+            entry = self.dest_root / plugin_id / "plugin.py"
+            try:
+                scope = entry_scope(entry, entry.read_bytes())
+            except (OSError, TypeError, ValueError, SyntaxError) as exc:
+                raise PluginApplicationError("无法确认插件的运行角色，请检查入口声明") from exc
         return PluginActivationPreview(
             plugin_id=plugin_id,
             name=str(inspection.name or plugin_id),
@@ -61,6 +71,7 @@ class PluginApplicationService:
             artifact_sha256=str(inspection.artifact_sha256),
             creator_fingerprint=str(inspection.creator_fingerprint),
             permissions=tuple(str(item) for item in inspection.permissions),
+            task_scope=scope,
         )
 
     def authorize_activation(self, preview: PluginActivationPreview) -> PluginActivationPreview:
@@ -93,6 +104,8 @@ class PluginApplicationService:
             "creator_fingerprint": preview.creator_fingerprint,
             "permissions": list(preview.permissions),
         }
+        if preview.task_scope:
+            grants[preview.name]["task_scope"] = preview.task_scope
         result["permission_grants"] = grants
         result.pop("approved_permissions", None)
 

@@ -163,9 +163,11 @@ class ApplicationService:
         plan = compile_task_plan(TaskIR.from_config(config.raw))
         self._require_runnable(plan)
         if require_sample_match:
-            binding = self._read_binding(config)
-            if binding.get("sample_plan_hash") != plan.plan_hash:
-                raise ValueError("正式运行计划与最近一次试跑计划不一致，请重新试跑或明确取消绑定检查")
+            from ..pipeline_ops.trial import require_matching_trial
+
+            if max_pages is not None and max_pages != config.section("crawl")["max_pages"]:
+                raise ValueError("页数覆盖与最近一次试跑计划不一致，请保存新预算后重新试跑")
+            require_matching_trial(config, plan.plan_hash)
         self._emit("stage", "run_started", {"plan_hash": plan.plan_hash})
         pipeline_cls = _lazy("Pipeline")
         status = "unknown"
@@ -192,7 +194,9 @@ class ApplicationService:
             self._write_binding(config, formal_plan_hash=plan.plan_hash)
             result_status = result.get("status")
             status = result_status if isinstance(result_status, str) else "unknown"
-            return {**result, "plan_hash": plan.plan_hash}
+            return {**result, "plan_hash": plan.plan_hash,
+                    "execution": {"max_pages": config.section("crawl").get("max_pages") if max_pages is None else max_pages,
+                                  "resume": resume, "retry_failed": retry_failed, "bound_to_trial": require_sample_match}}
         finally:
             # S2.5.36：异常路径也发 run_finished，监听方不再永久等待
             self._emit("stage", "run_finished", {"plan_hash": plan.plan_hash, "status": status})
@@ -202,8 +206,8 @@ class ApplicationService:
         plan = compile_task_plan(TaskIR.from_config(config.raw))
         self._require_runnable(plan)
         result = _lazy("run_sample")(config, pages=pages)
-        self._write_binding(config, sample_plan_hash=plan.plan_hash)
-        self._emit("progress", "sample_finished", {"plan_hash": plan.plan_hash, "pages": pages})
+        self._emit("progress", "sample_finished", {"plan_hash": plan.plan_hash, "pages": pages,
+                                                    "accepted": result.get("ok") is True})
         return {**result, "plan_hash": plan.plan_hash}
 
     def pause(self) -> dict[str, Any]:

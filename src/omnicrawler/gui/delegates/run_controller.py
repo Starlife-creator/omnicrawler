@@ -419,8 +419,10 @@ class RunController(_BaseDelegate):
             status = str(sample.get("status") or "")
             processed = int(sample.get("processed", 0) or 0)
             records = int(sample.get("records", 0) or 0)
-            ok = bool(status) and status != "failed" and processed > 0
-            summary = _(f"状态：{status}\n处理页面：{processed}\n提取记录：{records}")
+            ok = result.get("ok") is True and sample.get("accepted") is True
+            summary = _("只读试跑处理了 {0} 页，提取了 {1} 条记录。").format(processed, records)
+            if not ok:
+                summary += _(" 运行状态为 {0}，未通过试跑判定。").format(status)
             current = mw._config is input_config and crawl_fingerprint(mw._config) == input_fingerprint
             mw._task_canvas.set_trial_result(
                 ok and current,

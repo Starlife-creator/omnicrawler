@@ -20,6 +20,7 @@
     "compile_task_plan",
     "query",
     "run",
+    "sample",
     "validate"
   ],
   "stability": {
@@ -30,6 +31,7 @@
     "compile": "stable",
     "run": "preview",
     "query": "preview",
+    "sample": "preview",
     "protocols": "preview"
   },
   "plugin_sdk_exports": [

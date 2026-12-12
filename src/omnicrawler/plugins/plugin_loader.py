@@ -5,12 +5,14 @@ plugin_preflight.py，注册表见 plugin_registry.py；本模块是加载路径
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import inspect
 import logging
 import os
 import re
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -41,13 +43,13 @@ from .plugin_registry import Registry
 from .plugin_signature import (
     SIGNATURE_POLICY_STRICT,
     _verify_plugin_signature,
+    verify_market_entry,
 )
 from .plugin_trust_prompt import TrustPrompter
 
 LOGGER = logging.getLogger(__name__)
 
-# S2.5.41：插件模块加载缓存——同一文件（mtime 未变）只 exec_module 一次，
-# 多 Pipeline 不再重复编译执行插件代码。键 = (路径, mtime_ns)。
+# 同一份已验证字节只编译一次。保留 mtime 不能让替换前的旧代码复活。
 #
 # ★ 2026-12-02 修：**这张表必须有上限**。键里带 ``mtime_ns`` 意味着「改一次插件就多一条」，
 #   而且旧条目永远不会被再次命中、也不会被回收：实测一个文件改 50 版
@@ -56,7 +58,7 @@ LOGGER = logging.getLogger(__name__)
 #   —— 这是真正的泄漏。同一仓其他缓存（`_SPEC_CACHE` / `_EXECUTABLE_CACHE` / DNS /
 #   熔断器）都有 `_bound_fifo` 上限，只有这一张漏了。淘汰的是**最旧插入**的条目：
 #   正在使用的模块在每次命中时重新插入尾部，所以不会被淘汰。
-_PLUGIN_MODULE_CACHE: dict[tuple[Path, int], Any] = {}
+_PLUGIN_MODULE_CACHE: dict[tuple[Path, bytes], Any] = {}
 _PLUGIN_CACHE_LOCK = threading.Lock()
 
 #: 插件模块缓存上限。真实部署里并存的插件数远小于它；
@@ -143,6 +145,7 @@ def load_local_plugins(
     trust_prompter: TrustPrompter | None = None,
     config: AppConfig | None = None,
     egress: EgressBroker | None = None,
+    for_task: bool = False,
 ) -> None:
     """加载本地插件。
 
@@ -198,28 +201,55 @@ def load_local_plugins(
                 )
             continue
         expanded.append(value)
+    from .plugin_selection import TaskPlugins
+
+    task = TaskPlugins(config, verify_market_entry) if for_task and config is not None else None
+    guards = task.required_guards() if task else set()
     for index, value in enumerate(expanded):
+        scope = ""
+        plugin_id = ""
+        entry = Path(value)
+        if task is not None and entry.name == "plugin.py" and entry.parent.parent == task.root:
+            plugin_id = entry.parent.name
+            if entry.resolve() != entry:
+                raise PermissionError(f"市场插件入口路径已重定向: {plugin_id}")
+            scope = task.scope(plugin_id, entry)
+            if scope == "disabled":
+                continue
+            registry.task_plugins[plugin_id] = {
+                "selection": scope, "references": sorted(task.references.get(plugin_id, ())),
+                "registration": "not_requested",
+            }
+            if scope == "unused":
+                continue
         try:
-            _load_local_plugin(
-                registry,
-                value,
-                root,
-                index,
-                allow_external_paths,
-                approved_permissions,
-                permission_grants,
-                enabled_market_plugins,
-                len(expanded) == 1,
-                ast_allowed_patterns,
-                signature_policy,
-                trust_prompter,
-                config,
-                egress,
-            )
+            with registry.registration() as stage:
+                _load_local_plugin(
+                    stage, value, root, index, allow_external_paths, approved_permissions,
+                    permission_grants, enabled_market_plugins, len(expanded) == 1,
+                    ast_allowed_patterns, signature_policy, trust_prompter, config, egress,
+                )
+                if plugin_id:
+                    added = stage.plugins[len(registry.plugins):]
+                    if len(added) != 1 or added[0].name != plugin_id:
+                        raise ValueError(f"市场插件注册身份不匹配: {plugin_id}")
+                    if plugin_id in guards and "hook" not in added[0].plugin_types:
+                        raise ValueError(f"已启用的自动钩子缺失: {plugin_id}")
+                    if scope == "optional" and "hook" in added[0].plugin_types:
+                        scope = "automatic"
+                    guards.discard(plugin_id)
+                    stage.task_plugins[plugin_id].update(registration="registered", version=added[0].version)
         except Exception as exc:
-            if not fail_open:
+            if scope == "optional":
+                reason = "E_PERMISSION" if isinstance(exc, PermissionError) else "exporter_unavailable"
+                registry.task_plugins[plugin_id].update(registration="refused", reason=reason)
+                registry.record_error(plugin_id, f"{reason}: 可选附加导出器未通过加载检查")
+                continue
+            if not fail_open or scope in {"automatic", "required"}:
                 raise
             registry.record_error(str(value), f"{type(exc).__name__}: {exc}")
+    if guards:
+        raise RuntimeError("已启用的自动钩子未安装或未注册: " + ", ".join(sorted(guards)))
 
 def _load_local_plugin(
     registry: Registry,
@@ -556,6 +586,9 @@ def _load_local_plugin(
                 purposes=("plugin",),
                 maximum_requests=maximum,
             )
+            release = ExitStack()
+            release.callback(egress.revoke_capability, capability)
+            registry.track_resource(release)
             # ★ 不变式（钉死）：插件**永远**没有直连 socket 的路径。
             #   network.fetch 只经 CapabilityBroker._cap_network_fetch →
             #   PluginNetworkClient.fetch → egress.request(capability=...)，
@@ -672,6 +705,7 @@ def _load_local_plugin(
             dependency_roots=dep_roots.roots,
         )
         audit_box["host"] = host
+        registry.track_resource(host)
         # 按 plugin_types 注册对应槽位的适配器工厂（缺省按 source 处理）。
         # 只对已经具备契约 2 adapter 的类型接线；其余官方预留类型给出明确诊断，
         # 避免“元数据声明成功”等同于“运行时已经支持”。
@@ -738,7 +772,6 @@ def _load_local_plugin(
             registry.resource_providers[plugin_id] = SubprocessResourceProviderAdapter(host)
         if "view" in effective_types:
             registry.declarative_views[plugin_id] = SubprocessViewAdapter(host)
-        registry.track_resource(host)
         unsupported_types = set(effective_types) - SUBPROCESS_ADAPTER_PLUGIN_TYPES
         if unsupported_types:
             message = (
@@ -760,7 +793,7 @@ def _load_local_plugin(
         path,
     )
     name = f"omnicrawler_user_plugin_{index}_{path.stem}"
-    mtime_key = (path, path.stat().st_mtime_ns)
+    mtime_key = (path, hashlib.sha256(plugin_bytes).digest())
     with _PLUGIN_CACHE_LOCK:
         cached = _PLUGIN_MODULE_CACHE.pop(mtime_key, None)
         if cached is not None:

@@ -80,7 +80,7 @@ class _PipelineExports(_PipelineBase):
             name: {"required": name not in optional, "status": "not_attempted"} for name in selected}
 
         for name in selected:
-            if name not in self.registry.exporters:
+            if name not in self.registry.exporters and (name not in optional or retry_exporter is not None):
                 raise KeyError(f"Unknown exporter plugin: {name}")
             if not isinstance(options_by_name.get(name, {}), dict):
                 raise TypeError(f"Exporter options must be a mapping: {name}")
@@ -147,7 +147,12 @@ class _PipelineExports(_PipelineBase):
                 else:
                     raise RuntimeError(f"导出器{name}已有未完成提交，拒绝重复提交")
             exporter_raised = False
+            unavailable = name not in self.registry.exporters
             try:
+                if unavailable:
+                    # Still create an export ledger entry, so installing or
+                    # repairing this extra later does not force a new crawl.
+                    raise RuntimeError("附加导出器未安装、未启用或未通过加载检查")
                 if privacy.enabled:
                     from ..plugins.plugin_subprocess_adapter import SubprocessExporterAdapter
                     from .exporters import export_all
@@ -178,8 +183,11 @@ class _PipelineExports(_PipelineBase):
                 attempts[name]["status"] = "succeeded"
             except Exception as exc:
                 # Never downgrade custody/privacy/integrity or ledger failures.
-                tolerated = exporter_raised and name in optional and retry_exporter is None
+                tolerated = (exporter_raised or unavailable) and name in optional and retry_exporter is None
                 code = _export_error_code(exc)
+                if unavailable:
+                    detail = self.registry.task_plugins.get(name, {})
+                    code = "E_PERMISSION" if detail.get("reason") == "E_PERMISSION" else "exporter_unavailable"
                 attempts[name].update(status="failed", reason=code)
                 self.state.fail_export(idempotency_key, f"{code}: 附加导出器未能完成交付" if tolerated else str(exc))
                 if not tolerated:
@@ -189,7 +197,8 @@ class _PipelineExports(_PipelineBase):
                         saved["files"] = results[primary].get("files", {})
                     self._failed_delivery = (run_id, saved)
                     raise
-                self.registry.record_error(f"exporter:{name}", "附加交付失败；请检查该导出器的配置与输入格式")
+                hint = "请检查安装、启用状态和项目授权" if unavailable else "请检查该导出器的配置与输入格式"
+                self.registry.record_error(f"exporter:{name}", "附加交付失败；" + hint)
         if guard is not None:
             try:
                 guard.promote(self.state, results[primary])
@@ -232,6 +241,13 @@ class _PipelineExports(_PipelineBase):
     ) -> dict[str, Any]:
         """Run exporters, assemble summary, emit lifecycle hooks and persist."""
         export_started = time.monotonic()
+        if self.config.trial:
+            trial = {"run_id": run_id, "status": status, "processed": processed, **self.state.stats(run_id),
+                     "delivery_outcome": {"status": "not_published", "reason": "trial"}}
+            self.state.finish_run(run_id, status, trial)
+            if callback:
+                callback("completed", trial)
+            return trial
         if "plugin_batch" in self.config.section("extract"):
             from ..pipeline_ops.record_batch_delivery import BatchDeliveryIncompleteError, seal_batch_delivery
 

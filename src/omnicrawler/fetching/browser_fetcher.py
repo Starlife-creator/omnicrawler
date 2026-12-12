@@ -42,6 +42,7 @@ from .browser_pool import PlaywrightPool
 from .browser_pool import (
     _PoolTask as _PoolTask,
 )
+from .browser_trial import TrialResources
 from .selenium_bidi import SeleniumBiDiAdapter
 
 LOGGER = logging.getLogger(__name__)
@@ -73,6 +74,7 @@ class BrowserFetcher:
         self.target_policy = NetworkTargetPolicy(config)
         self.egress = egress or EgressBroker(config, policy=self.target_policy)
         self._playwright_pool: PlaywrightPool | None = None
+        self.trial_resources: TrialResources | None = None
         self._pool_lock = threading.Lock()
 
     def close(self) -> None:
@@ -110,6 +112,9 @@ class BrowserFetcher:
             ):
                 self.limiter.wait(request.url)
                 engine = resolve_browser_runtime(self.config).driver_kind
+                if self.config.trial and (engine != "playwright" or self.trial_resources is None
+                                          or request.method != "GET" or request.body):
+                    raise PermissionError("浏览器试跑仅允许由任务管线授权的 Playwright GET 页面")
                 if engine == "playwright":
                     result = self._playwright(request)
                 elif engine == "selenium":
@@ -145,6 +150,8 @@ class BrowserFetcher:
                 self._playwright_pool = PlaywrightPool(
                     self.config, self.target_policy, max(1, min(size, 8)), self.egress
                 )
+                if self.config.trial:
+                    self._playwright_pool.trial_resources = self.trial_resources
         return self._playwright_pool.fetch(request)
 
     @staticmethod

@@ -123,7 +123,7 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
                 if dependencies.egress is not None
                 else EgressBroker(config)
             )
-            self.registry = track(build_registry(config, self.egress))
+            self.registry = track(build_registry(config, self.egress, for_task=True))
             state_injected = dependencies.state is not None
             self._manage_state = not state_injected or dependencies.close_injected
             state = (

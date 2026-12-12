@@ -107,3 +107,18 @@ def import_root_of(spec: Any) -> Path | None:
     if origin and origin not in ("built-in", "frozen", "namespace"):
         return Path(origin).resolve().parent
     return None
+
+
+def import_name_candidates(name: str) -> tuple[str, ...]:
+    """把声明的依赖名归一成**可探测的模块名候选**。
+
+    生态约定写 import 名（``httpx``/``yaml``/``openpyxl``），但分发名（``PyYAML``、
+    ``scikit-learn``）也时有出现 ⇒ 返回多个候选，**全部探测不到**才算缺失（避免误报）。
+    """
+    raw = name.strip()
+    if not raw:
+        return ()
+    candidates = [raw, raw.replace("-", "_")]
+    if raw.isupper() or any(char.isupper() for char in raw):
+        candidates.append(raw.lower())
+    return tuple(dict.fromkeys(item for item in candidates if item))

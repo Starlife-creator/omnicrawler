@@ -92,7 +92,8 @@ class TaskIR:
         capabilities = infer_capabilities(raw)
         return cls(
             identity={"name": project.get("name", task.get("name", "新采集任务")), "workspace": project.get("workspace", "")},
-            goal={"intent": project.get("intent", task.get("intent", "auto")), "description": task.get("description", "")},
+            goal={"intent": project.get("intent", task.get("intent", "auto")),
+                  "description": project.get("description", task.get("description", ""))},
             source=source,
             scope={key: copy.deepcopy(crawl.get(key)) for key in ("same_host", "allow_domains", "deny_patterns", "allow_patterns", "max_pages", "max_depth") if key in crawl},
             authorization=copy.deepcopy(raw.get("auth", {})) if isinstance(raw.get("auth"), dict) else {},
@@ -138,6 +139,8 @@ class TaskIR:
         project = deep_merge(config.get("project", {}), self.identity)
         if self.goal.get("intent"):
             project["intent"] = self.goal["intent"]
+        if self.goal.get("description") or "description" in project:
+            project["description"] = self.goal.get("description", "")
         crawl = deep_merge(config.get("crawl", {}), self.scope)
         browser = deep_merge(config.get("browser", {}), {"actions": copy.deepcopy(self.actions)})
         processors = deep_merge(config.get("processors", {}), {"pdf": copy.deepcopy(self.pdf)})

@@ -45,6 +45,8 @@ def capture(config: AppConfig, proof_path: Path, output: Path, *, template_id: s
     if not isinstance(proof, dict) or proof.get("format") != 1 or proof.get("config_sha256") != config_digest(config):
         raise ValueError("试跑摘要缺少当前配置绑定，请重新 sample")
     summary = proof.get("summary", {})
+    if proof.get("decision", "legacy") not in {"legacy", "matched", "confirmed_empty"}:
+        raise ValueError("试跑未通过字段核验，请更正配置并重新试跑")
     samples = proof.get("samples", [])
     if not isinstance(proof.get("versions"), dict) or proof["versions"].get("components_consistent") is not True:
         raise ValueError("试跑期间组件版本不一致或旧摘要缺少版本绑定，请重新 sample")

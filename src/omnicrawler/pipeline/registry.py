@@ -21,6 +21,8 @@ def build_registry(
     config: AppConfig | None = None,
     egress: EgressBroker | None = None,
     trust_prompter: TrustPrompter | None = None,
+    *,
+    for_task: bool = False,
 ) -> Registry:
     """注册所有内置组件并按配置加载本地插件。
 
@@ -73,5 +75,6 @@ def build_registry(
             trust_prompter=trust_prompter,
             config=config,
             egress=egress,
+            for_task=for_task,
         )
     return registry

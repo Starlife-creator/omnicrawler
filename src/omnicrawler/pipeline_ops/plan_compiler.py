@@ -133,12 +133,11 @@ def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | Non
         explanation.append("AI只执行声明的增强步骤，网络和费用仍受任务预算约束。")
     if conflicts:
         warnings.append("计划存在冲突，解决前不能正式运行。")
-    payload = {
-        "plan_version": 1, "ir": _redact_for_hash(ir.to_mapping()), "config": _redact_for_hash(config),
-        "capabilities": required, "permissions": _redact_for_hash(permissions), "estimates": estimates,
-        "conflicts": conflicts, "warnings": warnings, "explanation": explanation,
-    }
-    plan_hash = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # Hash executable settings once. Translated text, estimates and a duplicated IR
+    # snapshot cannot affect execution. This public identifier is NOT authorization.
+    payload = {"binding_version": 2, "config": _redact_for_hash(config), "capabilities": required}
+    plan_hash = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                         separators=(",", ":"), default=str).encode()).hexdigest()
     return TaskPlan(1, ir.to_mapping(), config, required, permissions, estimates, tuple(conflicts), tuple(warnings), tuple(explanation), plan_hash)
 
 
@@ -148,11 +147,21 @@ def diff_plans(before: TaskPlan, after: TaskPlan) -> list[dict[str, Any]]:
     return changes
 
 
+_ABSENT = object()
+
+
 def _diff(path: str, before: Any, after: Any, changes: list[dict[str, Any]]) -> None:
     if isinstance(before, dict) and isinstance(after, dict):
         for key in sorted(set(before) | set(after)):
-            _diff(f"{path}.{key}".lstrip("."), before.get(key), after.get(key), changes)
-    elif before != after:
+            _diff(f"{path}.{key}".lstrip("."), before.get(key, _ABSENT), after.get(key, _ABSENT), changes)
+    elif isinstance(before, list) and isinstance(after, list):
+        for index in range(max(len(before), len(after))):
+            _diff(f"{path}[{index}]", before[index] if index < len(before) else _ABSENT,
+                  after[index] if index < len(after) else _ABSENT, changes)
+    elif type(before) is not type(after) or before != after:
+        presence = {"before_present": before is not _ABSENT, "after_present": after is not _ABSENT}
+        before = None if before is _ABSENT else before
+        after = None if after is _ABSENT else after
         # A diff row stores the original key in its path, outside the value
         # mapping where normal plan redaction would see it.
         if _sensitive_plan_key(path):
@@ -160,7 +169,7 @@ def _diff(path: str, before: Any, after: Any, changes: list[dict[str, Any]]) -> 
             after = "<redacted>" if after is not None else None
         else:
             before, after = redact_plan_output((before, after))
-        changes.append({"path": path, "before": before, "after": after})
+        changes.append({"path": path, "before": before, "after": after, **presence})
 
 
 _REDACT_TOKENS = (

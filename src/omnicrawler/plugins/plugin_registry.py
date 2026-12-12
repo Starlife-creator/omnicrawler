@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from copy import copy
 from typing import Any
 
 from .plugin_contracts import (
@@ -61,7 +63,34 @@ class Registry:
         # 同上：逆生开关事件也是只追加的审计台账。
         self.escape_hatch_events: list[dict[str, Any]] = []
         self._resources: list[Any] = []
+        self.task_plugins: dict[str, dict[str, Any]] = {}
         self._error_lock = threading.Lock()
+
+    @contextmanager
+    def registration(self) -> Iterator[Registry]:
+        """Build one extension off-registry. Publish all its slots together.
+
+        Registrations happen before the registry is exposed to workers. Error
+        and escape-hatch ledgers remain shared even when the unit is refused.
+        """
+        stage = copy(self)
+        for key, value in vars(self).items():
+            if isinstance(value, dict):
+                setattr(stage, key, value.copy())
+        stage.hooks = {name: list(callbacks) for name, callbacks in self.hooks.items()}
+        stage.plugins = self.plugins.copy()
+        stage.status_widgets = self.status_widgets.copy()
+        stage._resources = []
+        try:
+            yield stage
+        except BaseException:
+            try:
+                stage.close()
+            except Exception as cleanup_error:
+                self.record_error("registration", f"cleanup failed: {type(cleanup_error).__name__}")
+            raise
+        stage._resources = [*self._resources, *stage._resources]
+        vars(self).update(vars(stage))
 
     def register_source(self, name: str, factory: Factory) -> None:
         self._register(self.sources, name, factory)
@@ -268,6 +297,7 @@ class Registry:
                 "backgrounds": sorted(self.backgrounds),
             },
             "plugins": [f"{item.name}@{item.version}" for item in self.plugins],
+            "task_plugins": {name: dict(info) for name, info in self.task_plugins.items()},
             "plugin_details": [
                 {
                     "name": item.name,

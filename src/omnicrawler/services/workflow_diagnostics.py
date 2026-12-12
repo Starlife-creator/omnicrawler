@@ -41,7 +41,9 @@ def describe(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
                 raise ValueError("oversized trial")
             proof = json.loads(payload)
             matched = proof.get("config_sha256") == config_digest(config)
-            complete = proof.get("summary", {}).get("status") == "succeeded" and bool(proof.get("samples"))
+            complete = (proof.get("summary", {}).get("status") == "succeeded" and bool(proof.get("samples"))
+                        and proof.get("decision", "legacy") in {"legacy", "matched", "confirmed_empty"})
+            trial["decision"] = proof.get("decision", "legacy")
             trial.update(state="matching_history" if matched and complete else "stale_or_incomplete", captured_at=proof.get("captured_at", ""))
         except (ValueError, OSError, AttributeError):
             trial["state"] = "invalid"

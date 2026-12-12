@@ -175,3 +175,10 @@ def _verify_plugin_signature(
             )
         return decision
     raise signing.PluginSignatureError(f"插件签名校验失败，拒绝加载: {path}（{decision.reason}）")
+
+def verify_market_entry(path: Path, config: AppConfig, payload: bytes) -> None:
+    """Verify the exact entry without prompting or executing plugin code."""
+    _verify_plugin_signature(
+        path, config, signature_policy=SIGNATURE_POLICY_STRICT,
+        trust_prompter=None, plugin_bytes=payload, is_market=True,
+    )

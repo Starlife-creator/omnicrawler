@@ -14,6 +14,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core.config import AppConfig
+from ..services.pdf_outcomes import pdf_outcome
 from ..state import StateStore
 from .pdf_integration import EventCallback, run_pdf_pipeline
 
@@ -23,6 +24,16 @@ PDF_GAUGE_KEYS: tuple[str, ...] = ("processed", "succeeded", "failed", "ocr_page
 #: PDF 阶段不跑的终态。取消时不出网也不读盘，其余终态（含失败、部分成功）照跑，
 #: 因为已落盘的 PDF 附件仍值得被处理。
 _SKIPPED_STATUSES = frozenset({"cancelled"})
+
+
+def after_pdf_stage(status: str, summary: dict[str, Any] | None) -> str:
+    """Keep earlier failures and propagate interruptions before promoting records."""
+    if summary is None or status in ("failed", "cancelled"):
+        return status
+    outcome = pdf_outcome(summary)
+    if outcome == "cancelled":
+        return "cancelled"
+    return status if outcome == "succeeded" else "partial_success"
 
 
 def pdf_stage_enabled(config: AppConfig, override: bool | None) -> bool:

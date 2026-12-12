@@ -37,8 +37,11 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-from .plugin_dependency_check import import_name_candidates
-from .plugin_dependency_versions import declared_dependencies, distribution_version_issue
+from .plugin_dependency_versions import (
+    declared_dependencies,
+    distribution_version_issue,
+    import_name_candidates,
+)
 
 __all__ = ["DependencyRoots", "allowed_bases", "resolve_dependency_roots"]
 

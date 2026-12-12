@@ -94,6 +94,27 @@ def _frontier_by_status(pipeline: Pipeline) -> dict[str, int]:
     return {row["status"]: row["n"] for row in rows}
 
 
+def test_last_request_slot_is_available_while_another_is_in_flight(tmp_path: Path) -> None:
+    config = _make_config(tmp_path, concurrency=2, max_pages=8)
+    config.raw["crawl"]["max_requests"] = 3
+    config.raw["resources"]["adaptive_concurrency"] = False
+    last_started = threading.Event()
+    overlap = []
+
+    def fetch(run_id, request):
+        if request.meta["index"] == 1:
+            overlap.append(last_started.wait(3))
+        if request.meta["index"] == 2:
+            last_started.set()
+        return _fake_result(request)
+
+    with Pipeline(config) as pipeline:
+        _install_frontier(pipeline, total=5, fetch=fetch)
+        assert pipeline.run()["processed"] == 3
+        assert overlap == [True]
+        assert _frontier_by_status(pipeline) == {"done": 3, "pending": 2}
+
+
 def test_occupied_domain_then_failed_inflight_does_not_drop_pending(tmp_path: Path) -> None:
     import threading
 

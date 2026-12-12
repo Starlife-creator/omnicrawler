@@ -15,6 +15,7 @@ def execute(
     max_pages: int | None = None,
     retry_failed: bool = False,
     retry_batch_from: str | None = None,
+    require_sample_match: bool = False,
     progress: bool = False,
     strict: bool = False,
 ) -> dict[str, Any]:
@@ -93,6 +94,7 @@ def execute(
         max_pages=max_pages,
         callback=callback,
         retry_batch_from=retry_batch_from,
+        require_sample_match=require_sample_match,
     )
 
     if progress:

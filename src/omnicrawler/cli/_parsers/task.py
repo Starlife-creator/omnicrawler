@@ -23,6 +23,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         item = sub.add_parser(name, help=help_text)
         item.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
         item.add_argument("--max-pages", type=int, help="本次最多抓取多少页（覆盖配置里的上限）")
+        item.add_argument("--require-sample-match", action="store_true", help="只运行当前配置下已通过只读试跑的任务")
         item.add_argument("--progress", action="store_true", help="显示实时采集进度条")
         item.add_argument(
             "--strict", action="store_true",

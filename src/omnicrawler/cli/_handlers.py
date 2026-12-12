@@ -973,8 +973,10 @@ def _run_preflight(args: argparse.Namespace) -> None:
 def _run_sample(args: argparse.Namespace) -> None:
     from ..services.application_service import ApplicationService
 
-    load_config(args.config)
-    _json(ApplicationService(args.config).sample(pages=args.pages))
+    result = ApplicationService(args.config).sample(pages=args.pages)
+    _json(result)
+    if not result["ok"]:
+        raise SystemExit(1) from command_exit(reason="config_invalid")
 
 
 @_register("control")
@@ -1220,6 +1222,7 @@ def _run_run_or_resume(args: argparse.Namespace) -> None:
         max_pages=args.max_pages,
         retry_failed=bool(getattr(args, "retry_failed", False)),
         retry_batch_from=getattr(args, "retry_batch_from", None),
+        require_sample_match=bool(getattr(args, "require_sample_match", False)),
         progress=bool(getattr(args, "progress", False)),
         strict=bool(getattr(args, "strict", False)),
     )

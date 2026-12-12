@@ -1,0 +1,147 @@
+"""Read-only sample execution policy shared by desktop, CLI and SDK."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from ..core.config import AppConfig
+from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy
+from ..templates.capture import config_digest
+from .plan_compiler import redact_plan_output
+
+_READ_ACTIONS = {"wait_for", "wait_ms", "wait_for_data", "scroll_bottom", "scroll_until_stable", "scroll"}
+_READ_SOURCES = {"file", "static_html", "crawl", "focused", "incremental", "url_list", "rest", "sitemap",
+                 "feed", "browser", "media", "sse", "long_poll"}
+_SAFE_LABELS = DeliveryPrivacy(enabled=True, kinds=frozenset({"email", "phone", "id_card", "bank_card", "secret_token"}))
+
+
+def _cap(settings: dict[str, Any], key: str, maximum: int) -> None:
+    current = settings.get(key, 0)
+    settings[key] = min(current, maximum) if current > 0 else maximum
+
+
+def trial_config(config: AppConfig, workspace: Path, pages: int) -> AppConfig:
+    """Keep input resolution and all deny rules. Replace every output destination."""
+    if type(pages) is not int or not 1 <= pages <= 10:
+        raise ValueError("试跑页数须为 1 到 10 之间的整数")
+    raw = copy.deepcopy(config.raw)
+    source, browser, http = raw["source"], raw["browser"], raw["http"]
+    if config.source_kind not in _READ_SOURCES or (config.source_kind == "file" and not source.get("local_files")):
+        raise ValueError("只读试跑不执行外部程序、插件输入、订阅发送或表单提交。可先导入公开样本。")
+    if (str(source.get("method", "GET")).upper() not in {"GET", "HEAD"} or source.get("payload")
+            or source.get("login") or raw["auth"].get("provider") or raw["auth"].get("options")
+            or source.get("subscribe") or raw["crawl"].get("allow_write_patterns")):
+        raise ValueError("只读试跑不能提交数据、登录或使用写操作例外。请提供只读样本。")
+    if "plugin_batch" in raw["extract"] or raw.get("transformers") or raw["extract"].get("parser") or raw["extract"].get("extractor"):
+        raise ValueError("当前提取规则要求插件执行，无法在只读试跑中安全重现。请使用无插件样本。")
+    if source.get("seed_template_overrides"):
+        raise ValueError("只读试跑不加载外部网址模板。请先展开模板设置。")
+    if config.source_kind == "browser" or browser.get("actions"):
+        if (browser.get("engine") != "playwright" or browser.get("launch_args") or browser.get("executable_path")
+                or browser.get("persist_profile") or browser.get("provider_id")
+                or source.get("headers") or http.get("headers") or raw["session"].get("persist_cookies")
+                or any(not isinstance(step, dict) or step.get("action", step.get("type")) not in _READ_ACTIONS
+                       for step in browser.get("actions", []))):
+            raise ValueError("浏览器试跑仅支持内置 Playwright 的匿名只读等待与滚动。")
+    http.update(auto_browser_fallback=False, keep_alive=False, engine="urllib")
+    browser.update(selenium_fallback_engine="none", capture_api_responses=False, auto_generate_api_templates=False)
+    raw["session"] = {"persist_cookies": False, "bridge_to_http": False, "name": "trial"}
+    raw["project"]["workspace"] = str(workspace)
+    raw["audit"]["chain_path"] = str(workspace / "logs" / "trial-audit.jsonl")
+    raw["storage"] = {"objects": {"backend": "local", "local_directory": "."}, "records": {"backends": []}}
+    raw["updates"]["notifications"] = {"enabled": False}
+    raw["ai"] = {"mode": "disabled", "providers": {}}
+    raw["plugins"].update(paths=[], workspace_paths=[], enabled_market_plugins=[], permission_grants={},
+                          approved_permissions=[], hook_options={}, in_process_allowlist=[])
+    raw["outputs"] = {"exporter": "default", "privacy": {}, "jsonl": False, "csv": False, "xlsx": False}
+    raw["download"] = {"enabled": False, "verified_pdf_manifest": False}
+    raw["processors"] = {"pdf": {"enabled": False, "main_records": "none"}}
+    raw["regression"]["enabled"] = False
+    # A trial can narrow the task's budget, never enlarge it.
+    crawl = raw["crawl"]
+    if crawl["max_pages"] < 1:
+        raise ValueError("任务的页面预算为零，不能发起试跑")
+    limit = min(pages, crawl["max_pages"])
+    crawl.update(max_pages=limit, concurrency=1)
+    _cap(crawl, "max_requests", limit * 3)
+    _cap(raw["resources"], "maximum_runtime_seconds", 60)
+    _cap(raw["egress"], "maximum_runtime_seconds", 60)
+    _cap(raw["egress"], "maximum_requests", 10 + limit * (40 if config.source_kind == "browser" else 4))
+    _cap(raw["egress"], "maximum_bytes", 32 * 1024 * 1024)
+    _cap(http, "max_response_bytes", 16 * 1024 * 1024)
+    _cap(http, "timeout_seconds", 15)
+    if config.source_kind in {"sse", "long_poll"}:
+        _cap(source, "max_messages", limit)
+        _cap(source, "duration_seconds", 15)
+    # Prevent a page range from expanding to a huge list before admission.
+    pagination = source.get("pagination", {})
+    if pagination.get("type") == "page":
+        start = int(pagination.get("start", 1))
+        step = max(1, int(pagination.get("step", 1)))
+        pagination["end"] = min(int(pagination.get("end", start)), start + (limit - 1) * step)
+    return AppConfig(config.path, config.root, raw, workspace, trial=True)
+
+
+def assess_trial(config: AppConfig, result: dict[str, Any], samples: list[dict[str, Any]], consistent: bool) -> str:
+    if result.get("status") != "succeeded":
+        return str(result.get("status", "failed"))
+    if not consistent or result.get("errors") or result.get("failed"):
+        return "incomplete"
+    if not result.get("processed") or not samples:
+        return "no_observation"
+    if not result.get("records"):
+        # An absent selector is not evidence of a genuinely empty page. Only an
+        # exact set of explicitly reviewed response digests can confirm absence.
+        reviewed = config.section("data_quality").get("confirmed_empty_sha256", [])
+        digests = [row["content_sha256"] for row in samples]
+        if isinstance(reviewed, list) and reviewed and sorted(digests) == sorted(reviewed):
+            return "confirmed_empty"
+        return "no_match"
+    required = {key for key, rule in config.section("extract").get("fields", {}).items()
+                if isinstance(rule, dict) and rule.get("required") is True}
+    valid = {row["field_name"] for row in result.get("quality", [])
+             if row.get("valid") == result["records"] and row.get("present") == result["records"]}
+    return "missing_required" if required - valid else "matched"
+
+
+def preview_rows(config: AppConfig, state: Any, run_id: str) -> list[dict[str, Any]]:
+    """Bounded, redacted display values. Never put raw rows in the proof or logs."""
+    privacy = delivery_privacy(config)
+    rows = state.conn.execute(
+        "SELECT data_json FROM records WHERE run_id=? ORDER BY rowid LIMIT 5", (run_id,))
+    preview = []
+    for (payload,) in rows:
+        values = _SAFE_LABELS.sanitize(redact_plan_output(privacy.sanitize(json.loads(payload))))
+        if isinstance(values, dict):
+            preview.append({name[:80]: (str(value)[:240] if isinstance(value, (str, list, dict)) else value)
+                            for name, value in list(values.items())[:20]})
+    return preview
+
+
+def require_matching_trial(config: AppConfig, plan_hash: str) -> None:
+    """Bind the execution to an actual successful observation, never a plan hash alone."""
+    try:
+        with (config.workspace / "preflight_acceptance.json").open("rb") as handle:
+            proof = json.loads(handle.read(1024 * 1024 + 1))
+        if (proof.get("config_sha256") == config_digest(config) and proof.get("plan_hash") == plan_hash
+                and proof.get("decision") in {"matched", "confirmed_empty"}
+                and proof.get("versions", {}).get("components_consistent") is True
+                and proof.get("summary", {}).get("status") == "succeeded" and proof.get("samples")):
+            if config.source_kind == "file":
+                from ..sources.local_files import declared_files, seed
+
+                inputs = declared_files(config)
+                observed = {row["request_fingerprint"]: row["content_sha256"] for row in proof["samples"]}
+                paths = {request.fingerprint: inputs[request.url] for request in seed(config)}
+                for fp, digest in observed.items():
+                    with paths[fp].open("rb") as handle:
+                        if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
+                            raise ValueError("本地输入已改变")
+            return
+    except (OSError, AttributeError, ValueError, KeyError, TypeError):
+        pass
+    raise ValueError("正式运行计划与最近一次试跑计划不一致，或试跑缺少有效结果。请重新试跑。")

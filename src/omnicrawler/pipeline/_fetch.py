@@ -28,6 +28,12 @@ class _PipelineFetch(_PipelineBase):
                     self._shared_fetchers[name] = self.registry.fetchers[name](
                         self.config, self.limiter, self.egress
                     )
+                    if self.config.trial:
+                        from ..fetching.browser_trial import TrialResources
+
+                        self._shared_fetchers[name].trial_resources = TrialResources(
+                            self.config, self.scope, self.robots, self.limiter, self.egress
+                        )
                 return self._shared_fetchers[name]
         fetchers = getattr(self._local, "fetchers", None)
         if fetchers is None:
@@ -69,6 +75,8 @@ class _PipelineFetch(_PipelineBase):
 
     def _fetch_checked_impl(self, run_id: str, request: CrawlRequest, observation: dict) -> FetchResult:
         # === Stage: Fetch ===
+        if self.config.trial and (request.method not in {"GET", "HEAD"} or request.body):
+            raise PermissionError("只读试跑禁止发送带正文或有写入效果的请求")
         if self._auth_provider is not None:
             request = prepare_request(self._auth_provider, request)
         hook_results = self._emit("before_fetch", run_id=run_id, request=request)

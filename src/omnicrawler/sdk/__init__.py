@@ -20,7 +20,7 @@ SDK_VERSION = "1.0-preview"
 API_STABILITY = {
     "TaskSpec": "stable", "TaskIR": "stable", "TaskPlan": "stable",
     "validate": "stable", "compile": "stable", "run": "preview",
-    "query": "preview", "protocols": "preview",
+    "query": "preview", "sample": "preview", "protocols": "preview",
 }
 
 
@@ -66,6 +66,17 @@ def compile(config_path: str | Path, *, capabilities: list[str] | None = None) -
     return ApplicationService(config_path).compile(available_capabilities=capabilities)
 
 
+def sample(config_path: str | Path, *, pages: int = 3) -> dict[str, Any]:
+    """Collect a small read-only sample and check the extraction rules.
+
+    Inspect ``ok``, ``sample.decision`` and ``sample.preview``. Successful trials
+    can be required by ``run(require_sample_match=True)``. No delivery is made.
+
+    Stability: preview
+    """
+    return ApplicationService(config_path).sample(pages=pages)
+
+
 def run(config_path: str | Path, *, resume: bool = False, require_sample_match: bool = False) -> dict[str, Any]:
     """Execute a crawl task defined by *config_path*.
 
@@ -73,8 +84,8 @@ def run(config_path: str | Path, *, resume: bool = False, require_sample_match: 
         config_path: Path to the YAML configuration file.
         resume: If *True*, attempt to resume a previously interrupted run
             using the seven-state recovery center.
-        require_sample_match: If *True*, abort when the first fetched page
-            does not match the field selectors defined in the config.
+        require_sample_match: If *True*, require a successful read-only sample
+            of this exact configuration. Live content may subsequently change.
             S2.5.39：默认 False，与 CLI/GUI 入口语义一致。
 
     Returns:
@@ -83,8 +94,8 @@ def run(config_path: str | Path, *, resume: bool = False, require_sample_match: 
 
     Raises:
         RuntimeError: If the pipeline encounters a fatal error.
-        ValueError: If *require_sample_match* is *True* and the sample
-            page does not match the configured selectors.
+        ValueError: If *require_sample_match* is *True* and a current
+            successful sample is missing.
 
     Stability: preview
     """
@@ -111,5 +122,5 @@ def query(config_path: str | Path) -> dict[str, Any]:
 __all__ = [
     "API_STABILITY", "SDK_VERSION", "ApplicationService", "ArtifactInfo", "CredentialProvider", "DatasetReader", "Exporter", "Extractor",
     "Fetcher", "Processor", "Source", "TaskIR", "TaskPlan", "TaskSpec", "compile", "compile_task_plan",
-    "query", "run", "validate",
+    "query", "run", "sample", "validate",
 ]

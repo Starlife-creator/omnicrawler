@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import copy
 import importlib.util
 import json
 import re
+import tempfile
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig, validate_config
@@ -190,36 +191,52 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
 
 
 def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
-    """Run a disposable small crawl without changing the main task state."""
-
-    from ..pipeline import Pipeline
-
-    raw = copy.deepcopy(config.raw)
-    sample_workspace = config.workspace / "preflight_samples" / "latest"
-    raw.setdefault("project", {})["workspace"] = str(sample_workspace)
-    raw.setdefault("crawl", {})["max_pages"] = max(1, min(10, int(pages)))
-    sample_config = AppConfig(config.path, config.root, raw, sample_workspace)
+    """Run a disposable read-only trial, returning only bounded redacted observations."""
+    from ..core.file_lock import file_lock
     from ..core.runtime_paths import portable_data_root
+    from ..core.utils import atomic_write
+    from ..pipeline import Pipeline
     from ..services.component_manager import ComponentManager
     from ..templates.capture import trial_reference
+    from .plan_compiler import compile_task_plan
+    from .task_ir import TaskIR
+    from .trial import assess_trial, preview_rows, trial_config
+
+    plan = compile_task_plan(TaskIR.from_config(config.raw))
+    if plan.conflicts:
+        raise ValueError("、".join(plan.conflicts))
+    config.workspace.mkdir(parents=True, exist_ok=True)
     component_root = portable_data_root() / ".omnicrawler/components"
-    components = ComponentManager(component_root).list() if component_root.is_dir() else []
-    with Pipeline(sample_config) as pipeline:
-        result = pipeline.run(max_pages=max(1, min(10, int(pages))))
-        samples = [dict(row) for row in pipeline.state.conn.execute(
-            "SELECT request_fingerprint, content_sha256, fetched_at FROM responses WHERE run_id=? ORDER BY id",
-            (result.get("run_id", ""),)).fetchall()]
+    reference_path = config.workspace / "preflight_acceptance.json"
+    output = config.workspace / "preflight_sample.json"
+    # Invalidate before executing. A failed attempt cannot leave an earlier green
+    # trial usable. Keep the proof and the report from interleaving across clients.
+    with file_lock(config.workspace / ".trial.lock", timeout=0, busy_message="本工作区已有试跑正在进行"):
+        atomic_write(reference_path, b'{"decision":"pending"}')
+        components = ComponentManager(component_root).list() if component_root.is_dir() else []
+        with tempfile.TemporaryDirectory(prefix=".trial-", dir=config.workspace) as scratch:
+            isolated = trial_config(config, Path(scratch), pages)
+            limit = isolated.section("crawl")["max_pages"]
+            with Pipeline(isolated) as pipeline:
+                result = pipeline.run(max_pages=limit)
+                run_id = result.get("run_id", "")
+                samples = [dict(row) for row in pipeline.state.conn.execute(
+                    "SELECT request_fingerprint, content_sha256, fetched_at FROM responses WHERE run_id=? ORDER BY id",
+                    (run_id,))]
+                preview = preview_rows(config, pipeline.state, run_id) if result.get("records") and hasattr(pipeline.state, "rows") else []
         after = ComponentManager(component_root).list() if component_root.is_dir() else []
         consistent = sorted((item["name"], item["version"]) for item in components) == sorted(
             (item["name"], item["version"]) for item in after)
+        decision = assess_trial(config, result, samples, consistent)
+        ok = decision in {"matched", "confirmed_empty"}
+        result.update(decision=decision, accepted=ok, limit=limit, scope="read_only_extraction",
+                      excluded=["login", "external_storage", "notifications", "plugins", "ai", "attachments", "pdf", "exports"])
         reference = trial_reference(config, result, samples, components, components_consistent=consistent)
-    output = config.workspace / "preflight_sample.json"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    from ..core.utils import atomic_write
-    reference_path = config.workspace / "preflight_acceptance.json"
-    atomic_write(reference_path, json.dumps(reference, ensure_ascii=False, indent=2).encode())
-    return {"sample": result, "report": str(output), "acceptance_reference": str(reference_path)}
+        reference.update(decision=decision, plan_hash=plan.plan_hash, limit=limit)
+        atomic_write(output, json.dumps(result, ensure_ascii=False, indent=2, default=str).encode())
+        atomic_write(reference_path, json.dumps(reference, ensure_ascii=False, indent=2).encode())
+    return {"ok": ok, "sample": {**result, "preview": preview}, "plan_hash": plan.plan_hash,
+            "report": str(output), "acceptance_reference": str(reference_path)}
 
 
 def _install_requirement(label: str, install_hint: str) -> str:

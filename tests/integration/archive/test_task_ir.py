@@ -15,6 +15,7 @@ from omnicrawler.pipeline_ops.task_ir import (
     template_fragment,
 )
 from omnicrawler.services.application_service import ApplicationService
+from omnicrawler.services.getting_started import create_starter
 from tests.unit.env_markers import requires_writable_data_dir
 
 
@@ -159,8 +160,20 @@ def test_application_service_plan_equivalence_and_sample_binding(tmp_path: Path)
     direct = compile_task_plan(TaskIR.from_config(load_config(path).raw)).to_mapping()
     assert service.compile() == direct
 
-    with patch("omnicrawler.application_service.run_sample", return_value={"status": "sampled"}):
-        sampled = service.sample(pages=3)
+    with pytest.raises(ValueError, match="匿名只读等待与滚动"):
+        service.sample(pages=3)
+    reference = load_config(path).workspace / "preflight_acceptance.json"
+    assert yaml.safe_load(reference.read_text(encoding="utf-8")) == {"decision": "pending"}
+    with pytest.raises(ValueError, match="试跑计划不一致"):
+        service.run(require_sample_match=True)
+
+    path = create_starter(tmp_path / "safe")
+    service = ApplicationService(path)
+    direct = compile_task_plan(TaskIR.from_config(load_config(path).raw)).to_mapping()
+    assert service.compile() == direct
+    sampled = service.sample(pages=3)
+    assert sampled["ok"] and sampled["sample"]["accepted"]
+    assert sampled["sample"]["decision"] == "matched"
     assert sampled["plan_hash"] == direct["plan_hash"]
 
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))

@@ -51,6 +51,7 @@ from .plugin_dependency_versions import (
     PythonDependency,
     declared_dependencies,
     distribution_version_issue,
+    import_name_candidates,
     import_root_of,
 )
 from .plugin_preflight import _decode_plugin_source, _static_plugin_metadata
@@ -69,31 +70,22 @@ MANIFEST_FILE = "plugin.yaml"
 _MAX_SCAN_DEPTH = 3
 
 
-def import_name_candidates(name: str) -> tuple[str, ...]:
-    """把声明的依赖名归一成**可探测的模块名候选**。
-
-    生态约定写 import 名（``httpx``/``yaml``/``openpyxl``），但分发名（``PyYAML``、
-    ``scikit-learn``）也时有出现 ⇒ 返回多个候选，**全部探测不到**才算缺失（避免误报）。
-    """
-    raw = name.strip()
-    if not raw:
-        return ()
-    candidates = [raw, raw.replace("-", "_")]
-    if raw.isupper() or any(char.isupper() for char in raw):
-        candidates.append(raw.lower())
-    return tuple(dict.fromkeys(item for item in candidates if item))
-
-
 def _wanted_plugin_ids(config: Any) -> set[str]:
-    """本次 run 会参与的插件 id：``source.kind``（若为插件）+ 已启用的市场插件。"""
-    wanted: set[str] = set()
-    source_kind = str(getattr(config, "source_kind", "") or "").strip()
-    if source_kind:
-        wanted.add(source_kind)
-    plugins_cfg = config.section("plugins")
-    enabled = plugins_cfg.get("enabled_market_plugins")
-    if isinstance(enabled, (list, tuple)):
-        wanted.update(str(item).strip() for item in enabled if str(item).strip())
+    """Use the same task consumers and automatic subscriptions as registration."""
+    from .plugin_selection import TaskPlugins
+    from .plugin_signature import verify_market_entry
+
+    task = TaskPlugins(config, verify_market_entry)
+    wanted = set(task.references)
+    enabled = task.enabled
+    if enabled is None:
+        enabled = set(task.grants)
+    for name in enabled:
+        entry = task.root / name / ENTRY_FILE
+        if entry.parent.parent != task.root or not entry.is_file() or entry.resolve() != entry:
+            wanted.add(name)  # Preserve legacy local directory warnings.
+        elif task.scope(name, entry) != "unused":
+            wanted.add(name)
     return wanted
 
 
@@ -152,7 +144,7 @@ def _declared_dependencies(plugin_dir: Path) -> tuple[str, list[PythonDependency
     try:
         source = _decode_plugin_source(entry, entry.read_bytes())
         metadata = _static_plugin_metadata(entry, source)
-    except (OSError, PermissionError, SyntaxError):
+    except (OSError, TypeError, ValueError, SyntaxError):
         # 插件自身的问题由加载路径报告；预检不越权判它，也不因此中断
         return None
     if metadata is None:

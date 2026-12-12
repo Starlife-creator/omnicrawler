@@ -126,6 +126,13 @@ def _accept_encoding() -> str:
     return value
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Keep the original 3xx as HTTPError. Never open a second destination."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def __init__(
         self,
@@ -257,6 +264,7 @@ def build_safe_opener(
     egress: EgressBroker | None = None,
     capability: NetworkCapability | None = None,
     purpose: str = "redirect",
+    allow_redirects: bool = True,
 ) -> urllib.request.OpenerDirector:
     """Build the shared redirect-safe, DNS-pinned urllib opener.
 
@@ -272,7 +280,7 @@ def build_safe_opener(
     if include_cookies and cookie_jar is not None:
         handlers.append(urllib.request.HTTPCookieProcessor(cookie_jar))
     handlers.append(
-        SafeRedirectHandler(
+        _NoRedirectHandler() if config.trial or not allow_redirects else SafeRedirectHandler(
             policy,
             int(http.get("max_redirects", 10)),
             egress,

@@ -21,7 +21,7 @@ from typing import Any
 
 LOGGER = logging.getLogger(__name__)
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -295,6 +295,14 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._trial_metrics_label.setObjectName("summaryText")
         self._trial_metrics_label.setWordWrap(True)
         body.addWidget(self._trial_metrics_label)
+        self._trial_preview = QLabel()
+        self._trial_preview.setTextFormat(Qt.TextFormat.PlainText)
+        self._trial_preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                                    Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self._trial_preview.setWordWrap(True)
+        self._trial_preview.setAccessibleName(_("试跑字段样例"))
+        self._trial_preview.hide()
+        body.addWidget(self._trial_preview)
 
         self._trial_diagnosis_label = QLabel("")
         self._trial_diagnosis_label.setObjectName("staleWarning")
@@ -404,8 +412,16 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
             self._switch_kernel_btn.setVisible(False)
 
     def _render_trial_details(self, details: dict[str, Any] | None) -> None:
+        self._trial_preview.clear()
+        self._trial_preview.hide()
         if not details:
             return
+        preview = details.get("preview", [])
+        if preview:
+            rows = ["  ·  ".join(f"{key} = {str(value)[:60]}" for key, value in list(row.items())[:6])
+                    for row in preview[:3]]
+            self._trial_preview.setText(_("字段样例（仅本次试跑）") + "\n" + "\n".join(rows))
+            self._trial_preview.show()
         status = str(details.get("status") or _("未知"))
         processed = int(details.get("processed", 0) or 0)
         records = int(details.get("records", 0) or 0)
@@ -421,7 +437,12 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         show_scope = False
         show_fields = False
         error = str(details.get("error") or "").strip()
-        if processed <= 0:
+        if details.get("decision") == "confirmed_empty":
+            diagnosis = _("这些来源的内容摘要与已确认的空样本一致。")
+        elif details.get("decision") == "missing_required":
+            diagnosis = _("有记录缺少有效的必填字段，请核对规则和样例。")
+            show_fields = True
+        elif processed <= 0:
             diagnosis = _("没有成功处理页面。请检查网址、访问权限、robots 设置或页面是否需要浏览器渲染。")
             show_scope = True
         elif records <= 0:
@@ -632,6 +653,9 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
 
     def _set_trial_state(self, ok: bool, summary: str = "") -> None:
         self._trial_ok = ok
+        if not ok and not summary:
+            self._trial_preview.clear()
+            self._trial_preview.hide()
         self._stale_warning.setVisible(not ok and bool(summary))
         if not ok and summary:
             self._stale_warning.setText(summary)
@@ -740,6 +764,8 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         """试跑完成回调：绑定配置指纹并渲染结构化诊断。"""
         from .task_canvas_logic import trial_result_is_current
 
+        if details and "accepted" in details:
+            ok = ok and details["accepted"] is True
         if ok and not trial_result_is_current(ok, input_fingerprint, crawl_fingerprint(self._config)):
             ok = False
             summary = _("试跑输入已改变，旧结果仅供参考，请按当前配置重新试跑。") + "\n" + summary

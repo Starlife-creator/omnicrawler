@@ -188,6 +188,8 @@ def guard_configured_primary(config, state: StateStore, registry, run_id: str, n
     # Test the actual callable and effective broker grants, not an exporter display name.
     for name in names[1:]:
         adapter = registry.exporters.get(name)
+        if adapter is None and name in optional:
+            continue  # No consumer can observe a public default file.
         if type(adapter) is not SubprocessExporterAdapter:
             return None
         if not adapter._host.permissions <= {"records:read", "artifacts:write"}:

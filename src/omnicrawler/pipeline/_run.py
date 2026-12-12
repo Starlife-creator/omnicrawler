@@ -22,7 +22,7 @@ from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
 from ..extraction import extractors
 from ..fetching.domain_semaphore import _resolve_scope
 from ..fetching.streams import collect_sse, collect_websocket
-from ..pipeline_ops.pdf_stage import run_pdf_stage
+from ..pipeline_ops.pdf_stage import after_pdf_stage, run_pdf_stage
 from ..plugins.plugin_runtime import prepare_request, transform_record
 from ..runtime.live_concurrency import admission_from_tuning, local_resource_pressure
 from ..runtime.resource_profiles import effective_concurrency
@@ -449,12 +449,13 @@ class _PipelineRun(_PipelineBase):
                     not frontier_exhausted
                     and len(inflight) < admission.current
                     and processed + len(inflight) < limit
-                    and attempted + len(inflight) < max_requests
+                    # attempted includes every submitted future, including those still in flight.
+                    and attempted < max_requests
                 ):
                     want = min(
                         admission.current - len(inflight),
                         limit - processed - len(inflight),
-                        max_requests - attempted - len(inflight),
+                        max_requests - attempted,
                     )
                     batch = self.state.claim(want, strategy, domain_scope=_resolve_scope,
                                              domain_capacity=domain_capacity, pagination=pagination)
@@ -547,7 +548,9 @@ class _PipelineRun(_PipelineBase):
                 metrics=self.metrics,
             )
 
-            if pdf_summary is not None and self.config.section("processors").get("pdf", {}).get("main_records", "none") != "none":
+            status = after_pdf_stage(status, pdf_summary)
+            if (status != "cancelled" and pdf_summary is not None
+                    and self.config.section("processors").get("pdf", {}).get("main_records", "none") != "none"):
                 from ..pipeline_ops.pdf_records import projection_issue_message, promote_pdf_records
                 from ..plugins.plugin_runtime import transform_record
 

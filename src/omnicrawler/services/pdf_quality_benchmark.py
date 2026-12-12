@@ -38,7 +38,6 @@ import csv
 import io
 import json
 import sqlite3
-import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -500,27 +499,14 @@ def _config_yaml(case: PdfBenchmarkCase, root: Path, *, ocr_command: str) -> str
 
 def _run_pdfx(config: Path, *args: str) -> dict[str, Any]:
     """进程内调用 PDF 子系统（与顶层 `omnicrawler pdf` 同一条路径）。"""
-    # 迁移后（2026-11-17）：PDF 工作台已迁成插件，宿主不再有 pdfx。
-    # 经 facade 确认可用后再取插件入口。
-    from ..services import document_facade
+    from .document_facade import pdf_main
 
-    document_facade.require_document("pdf.benchmark")
-    _plugin = document_facade._plugin_handle()
-    pdfx_main = getattr(_plugin, "run_operation", None)
-    if pdfx_main is None:
-        raise RuntimeError(
-            "文档工作台插件版本过旧：缺少 run_operation 入口，请升级 document-workbench。"
-        )
-
-    buf, old_argv, code = io.StringIO(), sys.argv, 0
+    buf, code = io.StringIO(), 0
     try:
-        sys.argv = ["pdfx", "--config", str(config), *args]
         with contextlib.redirect_stdout(buf):
-            pdfx_main()
+            pdf_main(["--config", str(config), *args])
     except SystemExit as exc:
-        code = exc.code if isinstance(exc.code, int) else 0
-    finally:
-        sys.argv = old_argv
+        code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
 
     out = buf.getvalue()
     if code != 0:

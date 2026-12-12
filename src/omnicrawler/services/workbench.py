@@ -8,8 +8,11 @@ import queue
 import sys
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
+
+from .pdf_outcomes import pdf_outcome
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -98,12 +101,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
             self.stop_event = threading.Event()
             self.running = False
+            self.closing = False
+            self.root.protocol("WM_DELETE_WINDOW", self._close)
             self.crawl_config = tk.StringVar(value="configs/project.yaml")
             self.pdf_config = tk.StringVar(value="")
             self.review_file = tk.StringVar(value="")
             self.status_text = tk.StringVar(value="就绪")
             self._build()
             self.root.after(120, self._poll)
+
+        def _close(self) -> None:
+            if self.running:
+                self.closing = True
+                self._stop()
+            else:
+                self.root.destroy()
 
         def _build(self) -> None:
             outer = ttk.Frame(self.root, padding=12)
@@ -181,13 +193,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             self.events.put(("log", {"stage": stage, "result": value}))
 
         def _resolved_pdf_project(self) -> Path:
-            value = self.pdf_config.get().strip()
+            value = self.task_pdf
             if value:
                 path = Path(value).expanduser().resolve()
                 if not path.is_file():
                     raise FileNotFoundError(f"PDF 项目配置不存在: {path}")
                 return path
-            app = load_config(self.crawl_config.get())
+            app = load_config(self.task_crawl)
             database_path = app.workspace / "state.sqlite3"
             if database_path.exists():
                 with StateStore(database_path) as state:
@@ -200,6 +212,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if self.running:
                 messagebox.showinfo("正在运行", "请先等待当前任务结束或点击停止。")
                 return
+            # Read Tk variables once on the UI thread. Editing the form while a
+            # job runs must not retarget a review or change the grant it uses.
+            self.task_pdf = self.pdf_config.get().strip()
+            self.task_crawl = self.crawl_config.get().strip()
+            self.task_review = self.review_file.get().strip()
             self.running = True
             self.stop_event.clear()
             self.status_text.set(f"正在运行: {label}")
@@ -207,8 +224,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             def target() -> None:
                 try:
-                    result = worker()
-                    self.events.put(("done", {"task": label, "result": result}))
+                    scope = (_pdf.document_project(load_config(self.task_crawl))
+                             if Path(self.task_crawl).is_file() else nullcontext())
+                    with scope:
+                        result = worker()
+                    self.events.put(("done", {"task": label, "result": result, "outcome": pdf_outcome(result)}))
                 except Exception as exc:
                     self.events.put(("error", f"{type(exc).__name__}: {exc}"))
 
@@ -216,14 +236,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         def _full(self) -> None:
             def worker():
-                config = load_config(self.crawl_config.get())
+                config = load_config(self.task_crawl)
                 with Pipeline(config) as pipeline:
                     return pipeline.run(callback=self._event, should_stop=self.stop_event.is_set)
             self._start("完整流程", worker)
 
         def _crawl_only(self) -> None:
             def worker():
-                config = load_config(self.crawl_config.get())
+                config = load_config(self.task_crawl)
                 with Pipeline(config) as pipeline:
                     return pipeline.run(
                         run_pdf=False,
@@ -255,7 +275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         def _apply_review(self) -> None:
             def worker():
-                review = Path(self.review_file.get()).expanduser().resolve()
+                review = Path(self.task_review).expanduser().resolve()
                 if not review.is_file():
                     raise FileNotFoundError(f"复核文件不存在: {review}")
                 config = load_pdf_config(self._resolved_pdf_project())
@@ -266,7 +286,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         def _status(self) -> None:
             def worker():
                 result: dict[str, Any] = {}
-                app = load_config(self.crawl_config.get())
+                app = load_config(self.task_crawl)
                 crawl_db = app.workspace / "state.sqlite3"
                 if crawl_db.exists():
                     with StateStore(crawl_db) as state:
@@ -314,15 +334,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                         self._write_log(value)
                         self.running = False
                         self.progress.stop()
-                        self.status_text.set("已完成")
+                        self.status_text.set({
+                            "failed": "运行失败，请查看日志",
+                            "cancelled": "已停止",
+                            "partial_success": "部分完成，请检查未处理项",
+                            "succeeded": "已完成",
+                        }[value["outcome"]])
                     elif kind == "error":
                         self._write_log({"error": value})
                         self.running = False
                         self.progress.stop()
                         self.status_text.set("运行失败")
-                        messagebox.showerror("运行失败", value)
+                        if not self.closing:
+                            messagebox.showerror("运行失败", value)
             except queue.Empty:
                 pass
+            if self.closing and not self.running:
+                self.root.destroy()
+                return
             self.root.after(120, self._poll)
 
     root = tk.Tk()

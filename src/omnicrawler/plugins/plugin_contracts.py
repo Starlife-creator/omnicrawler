@@ -148,6 +148,7 @@ class PluginMetadata:
     # Absent means legacy broadcast. An explicit subscription must be nonempty.
     hook_events: tuple[str, ...] | None = None
     record_batch_v1: tuple[str, ...] = ()
+    hook_scope: str = "project"
 
 @dataclass(frozen=True, slots=True)
 class PluginContext:
@@ -227,6 +228,12 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
                 or len(set(hook_events)) != len(hook_events)):
             raise ValueError(f"插件 {result.name} hook_events 必须为 hook 的非空、不重复的正式生命周期事件列表")
         hook_events = tuple(hook_events)
+    if result.hook_scope != "project" and (
+        result.hook_scope != "selected" or not hook_events
+        or not set(hook_events) <= {"before_run", "after_run"}
+        or not set(plugin_types) - {"hook"}
+    ):
+        raise ValueError(f"插件 {result.name} hook_scope=selected 仅适用于自有操作的运行起止回调")
     from ..core.plugin_record_batch import valid_dataset
 
     batches = result.record_batch_v1
@@ -344,5 +351,6 @@ def _normalize_schema_fields(result: PluginMetadata, path: Path) -> PluginMetada
         input_files=input_files,
         contract_shape=result.contract_shape,
         hook_events=hook_events,
+        hook_scope=result.hook_scope,
         record_batch_v1=batches,
     )

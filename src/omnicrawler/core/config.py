@@ -62,6 +62,8 @@ class AppConfig:
     workspace: Path
     migration_notes: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    # Runtime authority only. YAML cannot opt a formal run into trial privileges.
+    trial: bool = False
 
     @property
     def project_name(self) -> str:
@@ -1025,6 +1027,10 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
                 errors.append("通知凭据必须使用secret://引用")
             if notice.get("enabled") is True and not endpoint:
                 errors.append("启用记录通知需要webhook_url")
+    reviewed = config.section("data_quality").get("confirmed_empty_sha256", [])
+    if (not isinstance(reviewed, list) or len(reviewed) > 10
+            or any(not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest) for digest in reviewed)):
+        errors.append("data_quality.confirmed_empty_sha256 必须是已人工复核的空样本摘要列表，最多 10 项")
     for key in ("identity_fields", "ignored_fields"):
         value = config.section("updates").get(key, [])
         if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value) or len(set(value)) != len(value):

@@ -18,6 +18,7 @@ from typing import Any
 from ..core.errors import SessionExpiredError
 from ..core.models import CrawlRequest
 from ..core.utils import canonicalize_url, json_text, redact_headers, utcnow
+from .claim_index import head_query, prepare_heads
 
 LOGGER = logging.getLogger(__name__)
 
@@ -230,7 +231,13 @@ class QueueMixin:
         with self._lock, self.conn:
             recent: dict[str, int] = getattr(self, "_claim_domain_recent", {})
             claimed_by_domain: dict[str, int] = {}
-            if domain_capacity is not None and domain_scope is not None:
+            indexed = strategy != "random" and domain_capacity is not None and domain_scope is not None
+            initial_recent = recent.copy()
+            if indexed:
+                if not self.conn.in_transaction:
+                    self.conn.execute("BEGIN IMMEDIATE")
+                prepare_heads(self.conn, dfs=strategy == "dfs")
+            elif domain_capacity is not None and domain_scope is not None:
                 self.conn.create_function("claim_scope", 1, domain_scope)
                 self.conn.create_function("claim_recent", 1, lambda url: recent.get(domain_scope(url), 0))
                 self.conn.create_function("claim_available", 1, lambda url: max(0, domain_capacity(url) - claimed_by_domain.get(domain_scope(url), 0)))
@@ -246,13 +253,33 @@ class QueueMixin:
                     wanted = min(wanted, pagination.after - pagination.since_next)
                 predicate = "status='pending'" + (f" AND {_NEXT_SQL}" if due else "")
                 pick_order = "id ASC" if due else order
-                if domain_capacity is not None and domain_scope is not None:
+                if indexed and domain_capacity is not None and domain_scope is not None:
+                    # One head per raw host. Aliases still share a live quota and a
+                    # fairness rank. Fetch body/headers only for the selected row.
+                    candidates = []
+                    for head in self.conn.execute(head_query(dfs=strategy == "dfs", due=due)):
+                        scope = domain_scope(head["url"])
+                        served = claimed_by_domain.get(scope, 0)
+                        if served >= domain_capacity(head["url"]):
+                            continue
+                        key = (-head["priority"], head["depth"], head["id"])
+                        if due:
+                            key = (0, 0, head["id"])
+                        elif strategy == "dfs":
+                            key = (-head["depth"], -head["priority"], -head["id"])
+                        candidates.append((served, initial_recent.get(scope, 0), key, head["id"]))
+                    rows = []
+                    if candidates:
+                        rows = self.conn.execute("SELECT * FROM frontier WHERE id=? AND status='pending'",
+                                                 (min(candidates)[-1],)).fetchall()
+                elif domain_capacity is not None and domain_scope is not None:
                     query = (f"WITH eligible AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY claim_scope(url) ORDER BY {pick_order}) AS domain_rank "
                              f"FROM frontier WHERE {predicate}) SELECT * FROM eligible WHERE domain_rank<=claim_available(url) "
                              f"ORDER BY domain_rank,claim_recent(url),{pick_order} LIMIT ?")
+                    rows = self.conn.execute(query, (wanted,)).fetchall()
                 else:
                     query = f"SELECT * FROM frontier WHERE {predicate} ORDER BY {pick_order} LIMIT ?"
-                rows = self.conn.execute(query, (wanted,)).fetchall()
+                    rows = self.conn.execute(query, (wanted,)).fetchall()
                 if not rows and due:
                     # Capacities can only decrease within this atomic claim. Do
                     # not reserve/idle a slot for an undiscovered or blocked Next.
