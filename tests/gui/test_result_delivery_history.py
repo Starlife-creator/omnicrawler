@@ -309,6 +309,61 @@ def test_declared_jsonl_cannot_open_a_different_or_unknown_run(window, tmp_path,
     assert "other" not in table._evidence.toPlainText()
 
 
+def test_click_field_reads_only_its_trace_and_preserves_null_and_missing(window, tmp_path):
+    csv = _output(tmp_path, "one", "csv")
+    csv.write_text("record_id,headline,notes,price\nr,Example,Plain,\n", encoding="utf-8")
+    from omnicrawler.core.config import AppConfig
+    from omnicrawler.core.models import CrawlRequest, FetchResult
+    from omnicrawler.extraction.extractors import JSONProcessor
+    from omnicrawler.quality.quality import assess_record
+
+    source = "https://example.org/catalog"
+    rules = {"headline": "$.title", "price": "$.amount", "when": "$.date"}
+    config = AppConfig(tmp_path / "task.yaml", tmp_path, {"extract": {"fields": rules}}, tmp_path)
+    response = FetchResult(CrawlRequest(source), source, 200, {"content-type": "application/json"},
+                           b'{"title":"Example","amount":null}', 0)
+    item = JSONProcessor(config).process(response).records[0]
+    item.data["notes"] = "Plain"  # A downstream value with no field trace.
+    item.evidence["_quality"] = assess_record(item, rules)
+    record = {"record_id": "r", "run_id": "one", "source_url": item.source_url,
+              "data": item.data, "evidence": item.evidence}
+    jsonl = csv.with_suffix(".jsonl")
+    jsonl.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    export = {"run_id": "one", "files": {"csv": csv.name, "jsonl": jsonl.name}}
+    (csv.parent / "pipeline_summary.json").write_text(
+        json.dumps({"run_id": "one", "export": export}), encoding="utf-8",
+    )
+
+    window.show()
+    _select_delivery_row(window, tmp_path)
+    view = window._evidence_view
+    fields = view._field_table
+    _wait(lambda: fields.isVisible() and fields.rowCount() == 4)
+    rows = {fields.item(i, 0).text(): i for i in range(fields.rowCount())}
+
+    def click(name):
+        cell = fields.item(rows[name], 0)
+        fields.scrollToItem(cell)
+        QTest.mouseClick(fields.viewport(), Qt.MouseButton.LeftButton, pos=fields.visualItemRect(cell).center())
+        return view._evidence_text.toPlainText()
+
+    card = click("headline")
+    assert "字段轨迹" in card and "$.title" in card and source in card
+    assert "$.amount" not in card and "未独立核验" in card
+    QTest.keyClick(fields, Qt.Key.Key_Down)
+    assert "仅行级" in view._evidence_text.toPlainText()
+    assert "$.title" not in view._evidence_text.toPlainText()
+    assert "$.amount" in click("price")
+    assert fields.item(rows["price"], 1).text() == "null"
+    assert "未提取" in click("when") and fields.item(rows["when"], 1).text() == "未提取"
+    view._raw_btn.click()
+    assert json.loads(view._evidence_text.toPlainText()) == record
+    assert "$.title" in click("headline")
+    view.show_record({"record_id": "another", "data": {"headline": "Changed"}})
+    assert "$.title" not in view._evidence_text.toPlainText()
+    assert "仅行级" in click("headline")
+
+
 def test_evidence_follows_delivered_workspace_and_detached_csv_has_no_workspace(window, tmp_path):
     editor, delivered = tmp_path / "editor", tmp_path / "delivery"
     window._config.workspace = str(editor)

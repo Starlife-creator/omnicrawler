@@ -33,7 +33,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...review.field_trace import FieldTrace, inspect_field
 from ...review.review_workbench import ReviewField, ReviewItem
+from ...security.redaction import redact_log_text
 from ..design_system import FONT_FAMILY_MONO, RADIUS, ThemeManager, scaled_font_px
 from ..i18n import _
 
@@ -66,6 +68,13 @@ def _risk_color(score: float) -> QColor:
 def _origin_label(origin: str) -> str:
     """来源代码 → 中文标签。"""
     return {"raw": _("原始值"), "rule": _("规则"), "ai": "AI", "human": _("人工")}.get(origin, origin)
+
+
+def _trace_label(trace: FieldTrace) -> str:
+    return {
+        "field": _("字段轨迹"), "history": _("转换前轨迹"), "row": _("仅行级"),
+        "missing": _("未提取"), "conflict": _("证据不一致"),
+    }[trace.level]
 
 
 def _field_confidence(value: Any) -> float | None:
@@ -106,6 +115,7 @@ def _build_review_item(record: dict[str, Any]) -> ReviewItem:
 
     if not fields and isinstance(record.get("data"), dict):
         evidence = record.get("evidence", {})
+        evidence = evidence if isinstance(evidence, dict) else {}
         for name, value in record["data"].items():
             trace = evidence.get(name, {})
             trace = trace if isinstance(trace, dict) else {}
@@ -241,9 +251,15 @@ class EvidenceView(QWidget):
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(12, 12, 12, 12)
 
-        left_header = QLabel(_("原始证据"))
-        left_header.setObjectName("sectionSubtitle")
-        left_layout.addWidget(left_header)
+        source_bar = QHBoxLayout()
+        self._left_header = QLabel(_("原始证据"))
+        self._left_header.setObjectName("sectionSubtitle")
+        source_bar.addWidget(self._left_header, 1)
+        self._raw_btn = QPushButton(_("查看整条 JSON"))
+        self._raw_btn.setEnabled(False)
+        self._raw_btn.clicked.connect(self._show_raw)
+        source_bar.addWidget(self._raw_btn)
+        left_layout.addLayout(source_bar)
 
         self._evidence_text = QTextEdit()
         self._evidence_text.setReadOnly(True)
@@ -258,7 +274,7 @@ class EvidenceView(QWidget):
         right_layout = QVBoxLayout(right_panel)
         right_layout.setContentsMargins(12, 12, 12, 12)
 
-        right_header = QLabel(_("字段详情"))
+        right_header = QLabel(_("字段详情 · 选择字段查看来源"))
         right_header.setObjectName("sectionSubtitle")
         right_layout.addWidget(right_header)
 
@@ -275,6 +291,7 @@ class EvidenceView(QWidget):
         self._field_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._field_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._field_table.setAlternatingRowColors(True)
+        self._field_table.currentCellChanged.connect(self._show_field_source)
         v_header = self._field_table.verticalHeader()
         assert v_header is not None
         v_header.setVisible(False)
@@ -467,11 +484,62 @@ class EvidenceView(QWidget):
         self._risk_badge.setText("")
         self._risk_badge.setStyleSheet("")
         self._risk_details.setText("")
+        self._show_raw()
         self._evidence_text.clear()
         self._evidence_text.setPlaceholderText(_("选择一条记录以查看原始证据数据"))
         self._field_table.setRowCount(0)
         self._cap_run_combo.clear()
         self._cap_table.setRowCount(0)
+
+    @Slot()
+    def _show_raw(self) -> None:
+        self._field_table.setCurrentCell(-1, -1)
+        self._field_table.clearSelection()
+        self._left_header.setText(_("原始证据"))
+        self._raw_btn.setEnabled(False)
+        if self._raw_record is not None:
+            self._evidence_text.setPlainText(
+                json.dumps(self._raw_record, ensure_ascii=False, indent=2, default=str)
+            )
+
+    @Slot(int, int, int, int)
+    def _show_field_source(self, row: int, _column: int, _old_row: int, _old_column: int) -> None:
+        item = self._current_item
+        if item is None or self._raw_record is None or not 0 <= row < len(item.fields):
+            return
+        field = item.fields[row]
+        trace = inspect_field(self._raw_record, field.name, field.value)
+        self._left_header.setText(_("字段来源"))
+        self._raw_btn.setEnabled(True)
+        lines = [_("字段：{0}").format(field.name), _("证据级别：{0}").format(_trace_label(trace))]
+        if trace.level != "missing":
+            lines.append(_("当前值：{0}").format(json.dumps(field.value, ensure_ascii=False, default=str)))
+        if self._capsule_workspace is None:
+            lines.append(_("独立记录，未核实运行归属。"))
+        if trace.level == "missing":
+            lines.append(_("记录中没有此字段。"))
+        elif trace.level == "conflict":
+            lines.append(_("轨迹与本次记录、取值或质量检查不一致，不能据此确认当前值。"))
+        elif trace.level == "row":
+            lines.append(_("没有可绑定到当前字段的提取轨迹。"))
+            if item.source_url:
+                lines.append(_("记录来源：{0}").format(item.source_url))
+        else:
+            lines.extend([
+                _("来源：{0}").format(trace.source),
+                _("定位：{0}").format(trace.locator),
+                _("命中：{0}").format(trace.matches),
+                _("提取原值：{0}").format(json.dumps(trace.raw_value, ensure_ascii=False, default=str)),
+            ])
+            if trace.matches > 1:
+                lines.append(_("此规则有多处命中，原值仅展示首个样本。"))
+            if trace.level == "history":
+                lines.append(_("提取时清洗值：{0}").format(json.dumps(trace.clean_value, ensure_ascii=False, default=str)))
+                if trace.normalization:
+                    lines.append(_("转换规则：{0}").format(trace.normalization))
+                lines.append(_("这是转换前的历史来源，不是当前值的直接证明。"))
+            lines.append(_("仅依据记录内的提取轨迹，未独立核验原始材料或来源身份。"))
+        self._evidence_text.setPlainText(redact_log_text("\n".join(lines)))
 
     # ── 渲染 ───────────────────────────────────────────────────
     def _render(self) -> None:
@@ -508,7 +576,7 @@ class EvidenceView(QWidget):
 
         risks_parts: list[str] = []
         if quality.get("missing_fields"):
-            risks_parts.append(_(f"缺{len(quality['missing_fields'])}项配置字段"))
+            risks_parts.append(_(f"{len(quality['missing_fields'])}项配置字段待核对"))
         if item.missing_required:
             risks_parts.append(_(f"缺{len(item.missing_required)}项必填"))
         if item.rule_conflicts:
@@ -527,12 +595,9 @@ class EvidenceView(QWidget):
             risks_parts.insert(0, _("未提供质量评估"))
         self._risk_details.setText(", ".join(risks_parts) if risks_parts else _("无风险"))
 
-        # 原始证据
-        if self._raw_record:
-            self._evidence_text.setPlainText(
-                json.dumps(self._raw_record, ensure_ascii=False, indent=2, default=str)
-            )
-        else:
+        # Never carry a previous row's field selection to a fresh record.
+        self._show_raw()
+        if self._raw_record is None:
             self._evidence_text.setPlainText(
                 json.dumps({
                     "record_id": item.record_id,
@@ -554,28 +619,32 @@ class EvidenceView(QWidget):
             self._field_table.setItem(row, 0, name_item)
 
             # 值
-            missing_fields = quality.get("missing_fields", [])
-            value_text = _("未提取") if field.name in missing_fields else str(field.value) if field.value is not None else "—"
+            trace = inspect_field(self._raw_record, field.name, field.value) if self._raw_record is not None else None
+            value_text = str(field.value) if field.value is not None else "null" if trace else "—"
+            if trace and trace.level == "missing":
+                value_text = _("未提取")
             value_item = QTableWidgetItem(value_text)
             value_item.setToolTip(value_text)
             self._field_table.setItem(row, 1, value_item)
 
             # 来源
-            origin_item = QTableWidgetItem(_origin_label(field.origin))
+            origin_item = QTableWidgetItem(_trace_label(trace) if trace else _origin_label(field.origin))
             self._field_table.setItem(row, 2, origin_item)
 
             # 证据（截断）
-            evidence_text = field.evidence[:200] + "..." if len(field.evidence) > 200 else field.evidence
+            evidence = redact_log_text(trace.locator) if trace else field.evidence
+            evidence_text = evidence[:200] + "..." if len(evidence) > 200 else evidence
             evidence_item = QTableWidgetItem(evidence_text or "—")
-            if field.evidence:
-                evidence_item.setToolTip(field.evidence)
+            if evidence:
+                evidence_item.setToolTip(evidence)
             self._field_table.setItem(row, 3, evidence_item)
 
             # 置信度（带颜色）
-            conf_text = _("未知") if field.confidence is None else f"{field.confidence:.0%}"
+            confidence = field.confidence if not trace or trace.level == "field" else None
+            conf_text = _("未知") if confidence is None else f"{confidence:.0%}"
             conf_item = QTableWidgetItem(conf_text)
-            if field.confidence is not None:
-                conf_item.setForeground(_confidence_color(field.confidence))
+            if confidence is not None:
+                conf_item.setForeground(_confidence_color(confidence))
             conf_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self._field_table.setItem(row, 4, conf_item)
 
