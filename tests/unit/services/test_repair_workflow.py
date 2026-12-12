@@ -170,3 +170,27 @@ def test_stable_repair_can_close_and_next_rollback_keeps_it(tmp_path, monkeypatc
     assert load_config(config).section("extract")["fields"]["title"]["selector"] == ".later"
     assert workflow.execute("rollback", config_path=config)["status"] == "rolled_back"
     assert config.read_bytes() == stable_config and archive.read_bytes() == data
+
+
+def test_stability_requires_three_new_consecutive_observations(tmp_path, monkeypatch):
+    config, _candidate, evidence, bundle = _fixture(tmp_path, count=14)
+    provider = SimpleNamespace(check_content_allowed=lambda *_: None,
+                               generate=lambda _: SimpleNamespace(text='{"rule_type":"css","selector":".new"}'))
+    monkeypatch.setattr(workflow, "build_provider", lambda *args, **kwargs: provider)
+    assert workflow.execute("apply", config_path=config, evidence=evidence, generate=True)["tier"] == 2
+    base = bundle["current"][0]["html"]
+
+    def observe(label, *, good=True):
+        bundle["current"][0]["html"] = (base if good else base.replace('class="new"', 'class="missing"')) + f"<!--{label}-->"
+        evidence.write_text(json.dumps(bundle), encoding="utf-8")
+        result = workflow.execute("observe", config_path=config, evidence=evidence)
+        return result["status"], result["observations"][0]["verified_streak"]
+
+    assert observe("first") == ("observing", 1)
+    assert observe("second") == ("observing", 2)
+    assert observe("failed", good=False) == ("observing", 0)
+    assert observe("first") == ("observing", 0)  # Non-consecutive replay is not fresh.
+    assert observe("third") == ("observing", 1)
+    assert observe("fourth") == ("observing", 2)
+    assert observe("fifth") == ("stable", 3)
+    assert workflow.execute("close", config_path=config)["status"] == "closed"

@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS obs_candidates (
     field                   TEXT NOT NULL,
     rule_type               TEXT NOT NULL,
     observation_rounds      INTEGER NOT NULL DEFAULT 0,
+    verified_streak         INTEGER NOT NULL DEFAULT 0,
     shadow_pass_count       INTEGER NOT NULL DEFAULT 0,
     shadow_fail_count       INTEGER NOT NULL DEFAULT 0,
     regression_count        INTEGER NOT NULL DEFAULT 0,
@@ -114,6 +115,13 @@ class ObservationStore:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(_SCHEMA)
+        with self._tx() as con:
+            con.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in con.execute("PRAGMA table_info(obs_candidates)")}
+            if "verified_streak" not in columns:
+                # Old counts do not show order or spacing. Keep them for audit,
+                # but never promote from a pre-upgrade lifetime total.
+                con.execute("ALTER TABLE obs_candidates ADD COLUMN verified_streak INTEGER NOT NULL DEFAULT 0")
         self._conn.commit()
 
     # ── Context manager + lifecycle ───────────────────────
@@ -213,6 +221,7 @@ class ObservationStore:
                     last_rollback_sha = ?,
                     regression_count = 0,
                     rollback_required = 0,
+                    verified_streak = 0,
                     last_seen_ts = ?
                 WHERE candidate_id = ?""",
                 (
@@ -262,11 +271,12 @@ class ObservationStore:
                 """SELECT applied_count, observation_rounds, regression_count,
                           false_positive_risk, fp_risk_samples, last_applied_tier,
                           last_baseline_quality, last_rollback_sha, rollback_required,
-                          last_compare_json
+                          last_compare_json, verified_streak
                    FROM obs_candidates WHERE candidate_id = ?""",
                 (candidate.candidate_id,),
             ).fetchone()
             assert row is not None
+            fresh = False
             if comparison.evidence_sha256:
                 # 判重放要看两件事：证据哈希相同 **且** 比较结果与上一轮逐字相同。
                 # - 只有哈希相同就跳过：会丢「同一证据、换配置后结论变了」的新观察（B-P2-13）；
@@ -276,7 +286,8 @@ class ObservationStore:
                 # 观察自己应用时用的那份证据不算新的一轮。
                 inserted = con.execute("INSERT OR IGNORE INTO obs_evidence VALUES (?, ?)",
                                        (candidate.candidate_id, comparison.evidence_sha256)).rowcount
-                if inserted == 0 and row["last_compare_json"] in (None, compare_json):
+                fresh = inserted == 1
+                if not fresh and row["last_compare_json"] in (None, compare_json):
                     return None
             applied_count = int(row["applied_count"])
             obs_rounds = int(row["observation_rounds"])
@@ -330,10 +341,17 @@ class ObservationStore:
                 else:
                     updated_fp = old_fp
             updated_fp = round(updated_fp, 6)
+            streak = int(row["verified_streak"])
+            if applied_count > 0:
+                if not comparison.improves_safely:
+                    streak = 0
+                elif fresh:
+                    streak += 1
 
             con.execute(
                 """UPDATE obs_candidates SET
                     observation_rounds = ?,
+                    verified_streak = ?,
                     shadow_pass_count = shadow_pass_count + ?,
                     shadow_fail_count = shadow_fail_count + ?,
                     regression_count = ?,
@@ -345,6 +363,7 @@ class ObservationStore:
                 WHERE candidate_id = ?""",
                 (
                     int(new_obs_rounds),
+                    streak,
                     1 if comparison.improves_safely else 0,
                     0 if comparison.improves_safely else 1,
                     int(new_regression),
@@ -367,7 +386,7 @@ class ObservationStore:
         """
         with self._tx() as con:
             con.execute(
-                "UPDATE obs_candidates SET rollback_required=0, regression_count=0 WHERE candidate_id=?",
+                "UPDATE obs_candidates SET rollback_required=0, regression_count=0, verified_streak=0 WHERE candidate_id=?",
                 (candidate_id,),
             )
 

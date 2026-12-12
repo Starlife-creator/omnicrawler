@@ -122,7 +122,7 @@ def _close_stable_repair(config: AppConfig, state: dict[str, Any], state_path: P
     if config_digest(config.raw) != state.get("active_sha256"):
         raise ValueError("活跃配置已被编辑，不能结案；请先核对修复与配置历史")
     observations = store.snapshot(candidate_id)
-    if (len(observations) != 1 or observations[0]["observation_rounds"] < 3
+    if (len(observations) != 1 or observations[0]["verified_streak"] < AutoApplyPolicy().l3_required_observation_rounds
             or observations[0]["false_positive_risk"] > 0.1
             or observations[0]["regression_count"] or observations[0]["rollback_required"]):
         raise ValueError("修复缺少稳定观察，或有未处理的退化，不能结案")
@@ -200,6 +200,8 @@ def execute(
                 status = "rolled_back" if directive else "observing"
                 if directive is None:
                     promoted = store.promote_for_candidate(candidate)
+                    observed = store.snapshot(candidate.candidate_id)
+                    promoted = replace(promoted, observation_rounds=observed[0]["verified_streak"] if observed else 0)
                     policy = AutoApplyPolicy(llm_enabled=str(config.section("ai").get("mode", "disabled")).lower() != "disabled")
                     if classify_tier(promoted, comparison, policy) is AutomationTier.L3:
                         audit = {**config.raw.get("_repair", {}), "status": "stable", "approved_by": "auto:L3"}
@@ -279,7 +281,8 @@ def execute(
             policy = AutoApplyPolicy(llm_enabled=generate)
             atomic_write(state_path, json.dumps(state, ensure_ascii=False).encode())
             result = observed_auto_apply(config.raw, shadow_config(config.raw, candidate), candidate,
-                                         replace(comparison, evidence_sha256=_observation_identity(current, historical)), policy, store)
+                                         replace(comparison, evidence_sha256=_observation_identity(current, historical)), policy, store,
+                                         fresh_application=True)
             if result is None:
                 state["phase"] = "not_applied"
                 atomic_write(state_path, json.dumps(state, ensure_ascii=False).encode())

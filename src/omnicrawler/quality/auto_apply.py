@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import enum
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .observation_store import ObservationStore, RollbackDirective
@@ -364,6 +364,7 @@ def observed_auto_apply(
     store: ObservationStore,
     *,
     actor: str = "auto",
+    fresh_application: bool = False,
 ) -> AutoApplyResult | None:
     """P3-3 推荐入口：把 promote→classify→apply→record_application 串成一次调用。
 
@@ -374,6 +375,8 @@ def observed_auto_apply(
           rollback_sha → 下一轮 step_observe 可据 EMA 发回滚指令。
     """
     promoted = store.promote_for_candidate(candidate)
+    if fresh_application:
+        promoted = replace(promoted, observation_rounds=0)
     result = auto_apply_if_safe(active, shadow, promoted, comparison, policy, actor=actor)
     if result is None:
         return result
