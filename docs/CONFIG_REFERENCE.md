@@ -37,6 +37,10 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 
 - `kind`：`static_html`、`crawl`、`focused`、`incremental`、`url_list`、`rest`、`graphql`、`form`、`sitemap`、`feed`、`browser`、`file`、`media`、`websocket`、`sse`、`long_poll`、`redis`、`scrapy`，或插件注册名称。
 - `seeds`：URL 字符串，或含 `url/method/headers/payload/render/kind` 的对象。
+- `http_first_detail_paths`（可选；不写或 `[]` 均保持继承渲染）：仅当你已核实目录下的详情能直接通过 HTTP 提取时，声明如 `source: {kind: crawl, seeds: ["https://example.org/list"], http_first_detail_paths: ["/catalog/item"]}`。只匹配同源普通链接的**直属一段**（`/catalog/item/123`，不含查询、片段或编码路径），区分大小写；最多 32 个字面目录，每个 2–256 个字符，段首为英文字母、数字、下划线、波浪号或连字符，后续还可含点。它不猜测链接、不授予访问权限，也不是 `crawl.priority_detail_paths` 的排序提示。
+  - 生效范围：普通匿名只读 `crawl`，父页因 JavaScript 空壳自动升级，无重定向，子页恰好达到 `crawl.max_depth`。使用内置 `extract.mode: html`、`item_selector` 和至少一个带 `selector`、无默认值的 `required: true` 行字段。须保留 `http.auto_browser_fallback: true` 并关闭 `browser.capture_api_responses`。显式浏览器、认证/会话持久化、自定义请求头、代理、交互、更新监控、分页配置、逐 URL 模板、插件处理器、已识别翻页与附件均不走该优化。
+  - `browser.capture_api_responses: false` 只关闭响应正文采集，浏览器仍可能记录 API 的地址、状态、方法等元信息。详情改走 HTTP 后不再产生这些浏览器观察；必须确认不依赖这些元信息，不能把关闭开关当作两条路线的证据完全一致。配置了额外 API 来源或依赖结构化来源字段时也保留原路线。
+  - 详情如仍是 JavaScript 空壳，按原规则升级。非空壳的字段缺失由原质量检查处理，**不代表自动补齐**；合法空列表仍需 `extract.processor_options.collection_contract.empty_selector`。这不是自动等价证明；若价格、库存或后续发现依赖渲染，不要声明该目录。
 - `method/headers/params/payload/content_type`：API 或表单请求参数。
 - `pagination`：页码型使用 `type: page`、`parameter/start/end`；服务端 next URL 使用 `next_path`；
   **响应头型**使用 `type: link-header`（可选 `rel`，缺省 `next`）—— 直接从

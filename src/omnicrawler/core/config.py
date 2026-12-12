@@ -42,6 +42,7 @@ from .config_loader import (
     require_config_path as require_config_path,
 )
 from .credentials import resolve_secret_refs
+from .detail_routing import detail_paths as http_first_detail_paths
 from .errors import ConfigParseError
 
 # 叶子模块（无 bs4 / lxml 依赖）：配置校验只需 JSONPath 语法判定。
@@ -582,7 +583,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             "fields", "params", "variables", "arguments", "query",
             "query_file", "spider_file", "max_pages",
             # B-2 闸门：逐 URL 模板强制覆盖（GUI 写入，Worker/Runner 消费）
-            "seed_template_overrides", "follow_xpath",
+            "seed_template_overrides", "follow_xpath", "http_first_detail_paths",
             # FINAL-D2：站点分类器配置（categorizer.py 消费 enable_sniffing 等）
             "categorizer",
             # ★ 2026-12-03：**本地文件入口**。`sources/local_files.py` 读它，
@@ -708,6 +709,10 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     crawl = config.section("crawl")
     if str(crawl.get("strategy", "bfs")) not in {"bfs", "dfs", "priority", "random"}:
         errors.append("crawl.strategy只能是bfs、dfs、priority或random")
+    try:
+        http_first_detail_paths(config.section("source"))
+    except ValueError as exc:
+        errors.append(str(exc))
     detail_paths = crawl.get("priority_detail_paths", [])
     if not isinstance(detail_paths, list) or len(detail_paths) > 32:
         errors.append("crawl.priority_detail_paths 必须是最多 32 条路径前缀的数组")

@@ -26,6 +26,7 @@ from xml.etree.ElementTree import ParseError
 from defusedxml import ElementTree as SafeET
 
 from ..core.config import AppConfig
+from ..core.detail_routing import matches_detail, terminal_detail_paths
 from ..core.models import CrawlRequest, FetchResult
 from ..core.pagination import body_location_payload_error
 from ..core.utils import canonicalize_url
@@ -325,6 +326,7 @@ class GenericSource:
                     target = canonicalize_url(base_url, href) if href else None
                     if target:
                         next_urls.add(_strip_attribution(target, extra_strip) if strip_attribution else target)
+            http_first = self._http_first_details(result, document, base_url, strip_attribution, extra_strip)
             seen_targets: set[str] = set()
             for href, label, link_kind in discover_links(document):
                 url = canonicalize_url(base_url, href)
@@ -348,6 +350,8 @@ class GenericSource:
                     if allowed_links is None or href.strip() in allowed_links:
                         if url in next_urls:
                             child.meta["_priority_next"] = True
+                        elif not is_attachment and url in http_first:
+                            child.render = False
                         discovered.append(child)
                     else:
                         result.meta["discovery_filtered_links"].append({
@@ -370,6 +374,36 @@ class GenericSource:
                 if child.meta.get("_api_pagination_generated"):
                     child.meta["_priority_next"] = True
         return discovered
+
+    def _http_first_details(
+        self, result: FetchResult, document: Any, base_url: str, strip: bool, extras: frozenset[str],
+    ) -> set[str]:
+        if self.config.trial or not self.source.get("http_first_detail_paths"):
+            return set()
+        paths = terminal_detail_paths(self.config.raw, result)
+        if not paths:
+            return set()
+        # discover_links merges repeated hrefs and includes iframes. Only a plain
+        # anchor qualifies, and any explicitly marked page turn wins across aliases.
+        candidates: set[str] = set()
+        excluded: set[str] = set()
+        for node in select_nodes(document, "a[href]") + select_nodes(document, "link[rel]"):
+            href = node_attr(node, "href")
+            url = canonicalize_url(base_url, href) if href else None
+            if not href or not url:
+                continue
+            if strip:
+                url = _strip_attribution(url, extras)
+            rel = (node_attr(node, "rel") or "").casefold().split()
+            if {"next", "prev", "previous", "first", "last"}.intersection(rel):
+                excluded.add(url)
+            elif ((getattr(node, "name", None) or getattr(node, "tag", None)) == "a"
+                  and node_attr(node, "onclick") is None and node_attr(node, "download") is None
+                  and matches_detail(paths, result.final_url, url, href)):
+                candidates.add(url)
+            else:
+                excluded.add(url)
+        return candidates - excluded
 
     def _child(self, result: FetchResult, url: str, kind: str, label: str, *, html_page: bool = False) -> CrawlRequest:
         keywords = [str(item).casefold() for item in self.config.section("crawl").get("focus_keywords", [])]
