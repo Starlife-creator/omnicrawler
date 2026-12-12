@@ -436,7 +436,7 @@ def _run_templates(args: argparse.Namespace) -> None:
         before=getattr(args, 'before', ''), after=getattr(args, 'after', ''),
         base=getattr(args, 'base', ''), user=getattr(args, 'user', ''), update=getattr(args, 'update', ''),
         config=getattr(args, 'config', ''), acceptance=getattr(args, 'acceptance', ''),
-        parameter_file=getattr(args, 'parameters', ''),
+        parameter_file=getattr(args, 'parameters', ''), run_id=getattr(args, 'run_id', ''),
         expected=getattr(args, 'expected', ''),
     )
     if isinstance(result, dict) and result.get("ok") is False:

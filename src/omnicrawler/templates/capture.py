@@ -12,7 +12,7 @@ import yaml
 
 from .._version import __version__
 from ..core.config import AppConfig
-from ..core.utils import atomic_write, utcnow
+from ..core.utils import atomic_write, json_text, utcnow
 from .parameters import validate_parameters
 from .template_catalog import TemplateMetadata, TemplateRecord
 from .template_health import validate_template
@@ -151,6 +151,32 @@ def capture(config: AppConfig, proof_path: Path, output: Path, *, template_id: s
     atomic_write(output, yaml.safe_dump(data, allow_unicode=True, sort_keys=False).encode())
     return {"created": str(output), "template_id": template_id, "historical_reference_only": True,
             "next": "templates render → validate → plan → sample; historical trial never approves a new task"}
+
+
+def formal_cursor_document(
+    output: Path, template_id: str, task: dict[str, Any], declarations: dict[str, Any], reference: dict[str, Any],
+) -> bytes:
+    """Package an already projected method. No legacy proof, workflow expansion or config copy."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]{0,119}", template_id) or ".." in template_id:
+        raise ValueError("模板 id 需要稳定的小写标识")
+    captured = utcnow()
+    description = "正式交付的内置 REST 游标方法；请重新绑定网址、授权域名与业务参数并试跑"
+    metadata = TemplateMetadata(
+        template_id, template_id, "user/public-http", description=description, capabilities=("http", "api"),
+        placeholders=declarations, verified_at=captured, min_core_version=__version__,
+    )
+    data = {"config_version": 5, "template_version": 1, "template": {
+        "id": template_id, "name": template_id, "category": metadata.category, "version": metadata.version,
+        "description": description, "capabilities": list(metadata.capabilities), "min_core_version": __version__,
+        "required_plugins": [], "placeholders": declarations, "verified_at": captured,
+        "acceptance_reference": reference,
+        "limitations": "仅适用于同一公开 GET 接口；历史交付不代表访问授权，不能代替接收端本次试跑。",
+    }, **task}
+    reference["method_sha256"] = hashlib.sha256(json_text(data).encode()).hexdigest()
+    health = validate_template(TemplateRecord(metadata, output, data, False))
+    if not health.ok:
+        raise ValueError("正式模板不满足契约")
+    return yaml.safe_dump(data, allow_unicode=True, sort_keys=False).encode("utf-8")
 
 
 def _public_extract(section: dict[str, Any]) -> dict[str, Any]:

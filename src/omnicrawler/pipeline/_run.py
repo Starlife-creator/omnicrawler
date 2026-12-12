@@ -85,6 +85,26 @@ class _PipelineRun(_PipelineBase):
         from ..templates.capture import config_digest
         return config_digest(self.config)
 
+    def _cursor_method_binding(self) -> dict[str, Any]:
+        """Only the actual built-in route can create a formal capture reference."""
+        if self.config.trial or self.config.source_kind != "rest" or self.config.section("extract").get("mode") != "json":
+            return {}
+        from .._version import __version__
+        from ..pipeline_ops.plan_compiler import compile_task_plan
+        from ..pipeline_ops.task_ir import TaskIR
+        from ..sources.sources import GenericSource
+        from .exporters import export_all
+
+        pagination = self.config.section("source").get("pagination")
+        if (type(self.source) is not GenericSource or self.registry.exporters.get("default") is not export_all
+                or not isinstance(pagination, dict) or pagination.get("type") != "cursor"):
+            return {}
+        try:
+            plan = compile_task_plan(TaskIR.from_config(self.config.raw))
+        except (ValueError, TypeError, KeyError, OverflowError):
+            return {}  # A diagnostic must not change the outcome of an ordinary run.
+        return {"cursor_method": {"format": 1, "core": __version__, "plan_hash": plan.plan_hash}}
+
     def run(
         self,
         *,
@@ -228,6 +248,7 @@ class _PipelineRun(_PipelineBase):
                     "revisit_completed": reset_all or reset_api_pagination,
                     "comparison_scope": _comparison_scope(self.config),
                     "config_sha256": self._diagnostic_config_digest(),
+                    **self._cursor_method_binding(),
                     "semantic_settings": self.config.section("updates"),
                 },
             )

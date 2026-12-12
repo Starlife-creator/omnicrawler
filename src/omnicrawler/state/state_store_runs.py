@@ -251,6 +251,10 @@ class RunsMixin:
                 value = outcome.get(name)
                 if isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value):
                     payload[name] = value
+            if stage == "fetch" and outcome.get("builtin_http_get") is True:
+                payload["builtin_http_get"] = True
+            if stage == "extract" and outcome.get("builtin_json") is True:
+                payload["builtin_json"] = True
             if outcome.get("pagination_kind") == "cursor":
                 payload["pagination_kind"] = "cursor"
             if stage == "extract" and outcome.get("collection_state") == "confirmed_empty":

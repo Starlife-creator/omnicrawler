@@ -63,13 +63,13 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     template_render.add_argument("--force", action="store_true", help="输出文件已存在时覆盖")
 
     capture = templates_sub.add_parser(
-        "capture", help="从已试跑简单公开 HTTP 任务保存脱敏模板，摘要仅作历史参考"
+        "capture", help="从已试跑的公开任务或正式交付的 REST 游标任务保存模板；历史结果不代表授权"
     )
     capture.add_argument("template_id", help="新模板的 id（会在用户模板目录创建）")
-    capture.add_argument("--config", "-c", required=True, help="已成功试跑过的任务配置路径")
-    capture.add_argument(
-        "--acceptance", required=True, help="sample 产生的 preflight_acceptance.json"
-    )
+    capture.add_argument("--config", "-c", required=True, help="已试跑或正式交付的原任务配置")
+    proof = capture.add_mutually_exclusive_group(required=True)
+    proof.add_argument("--acceptance", help="sample 产生的 preflight_acceptance.json")
+    proof.add_argument("--run-id", help="内置 REST GET/JSON 游标的完整正式运行；须重新绑定、授权和试跑")
     capture.add_argument("--parameters", help="参数名到 path/type/required/范围的 JSON 声明")
     capture.add_argument("--output", "-o", required=True, help="模板包输出路径")
     capture.add_argument("--force", action="store_true", help="输出已存在时覆盖")

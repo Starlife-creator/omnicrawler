@@ -166,7 +166,15 @@ class _PipelineFetch(_PipelineBase):
                 )
         http_engine = str(self.config.section("http").get("engine", "urllib")).lower()
         name = "browser" if request.render else ("httpx_async" if http_engine == "httpx_async" else "http")
-        result = self._thread_fetcher(name).fetch(request)
+        fetcher = self._thread_fetcher(name)
+        public_get = False
+        if self.config.source_kind == "rest" and not self.config.trial:
+            from ..fetching.http_client import HTTPFetcher
+
+            public_get = (type(fetcher) is HTTPFetcher and name == "http" and not fetcher.cookie_jar
+                          and request.method == "GET" and not request.headers and request.body is None
+                          and self._auth_provider is None)
+        result = fetcher.fetch(request)
         check_authentication(self.config, result)
         if result.status == 304:
             self.metrics.record_fetch(result, engine=name, escalated=False)
@@ -218,6 +226,8 @@ class _PipelineFetch(_PipelineBase):
             error = PermanentFetchError(f"Browser main document: HTTP {result.status}")
             error.http_status = result.status  # type: ignore[attr-defined]
             raise error
+        if public_get and not escalated and result.final_url == request.url and not fetcher.cookie_jar:
+            observation["builtin_http_get"] = True
         self._emit("after_fetch", run_id=run_id, request=request, result=result, engine=name, escalated=escalated)
         return result
 

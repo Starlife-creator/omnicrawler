@@ -262,6 +262,10 @@ class _PipelineExtract(_PipelineBase):
                     batch = None
                     if selection is None:
                         outcome = processor.process(result)
+                        if (mode == "json" and self.config.source_kind == "rest" and not self.config.trial
+                                and type(processor) is extractors.JSONProcessor and per_url_extract is None
+                                and not parser_name and not extractor_name):
+                            summary["builtin_json"] = True
                     else:
                         from ..plugins.plugin_subprocess_adapter import SubprocessProcessorAdapter
                         if not isinstance(processor, SubprocessProcessorAdapter):

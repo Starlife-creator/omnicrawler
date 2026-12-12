@@ -63,7 +63,7 @@ def execute(
     timeout: float = 20.0,
     before: str = "", after: str = "",
     base: str = "", user: str = "", update: str = "",
-    config: str = "", acceptance: str = "", parameter_file: str = "",
+    config: str = "", acceptance: str = "", parameter_file: str = "", run_id: str = "",
     expected: str = "",
 ) -> Any:
     # B4a：与 GUI 同源发现 <cwd>/templates 与 <cwd>/templates_installed（市场安装模板）
@@ -77,6 +77,23 @@ def execute(
 
     if action == "capture":
         from ..core.config import load_config
+        if bool(run_id) == bool(acceptance):
+            raise ValueError("请仅指定 --run-id 或 --acceptance 之一")
+        if run_id:
+            from ..templates.formal_capture import load_public_config, prepare_formal
+            from .init_project import _create_once
+
+            if force or parameter_file:
+                raise ValueError("正式另存只接受新文件，使用内置绑定槽，不允许 --force 或 --parameters")
+            destination = Path(output).expanduser()
+            method_bytes, bindings = prepare_formal(
+                load_public_config(Path(config)), run_id, destination, template_id=template_id,
+            )
+            destination = destination.resolve()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _create_once(destination, method_bytes)
+            return {"created": str(destination), "template_id": template_id, "historical_reference_only": True,
+                    "bindings": bindings, "next": "历史交付不构成访问授权。重新绑定原接口和参数、授权、sample，再 run --require-sample-match"}
         from ..templates.capture import capture
         return capture(load_config(config), Path(acceptance), Path(output), template_id=template_id,
                        parameter_path=Path(parameter_file) if parameter_file else None, force=force)
@@ -131,6 +148,14 @@ def execute(
         rendered_record = catalog.get(template_id)
         if rendered_record is None:
             raise KeyError(template_id)
+        metadata = rendered_record.config.get("template")
+        reference = metadata.get("acceptance_reference") if isinstance(metadata, dict) else None
+        if isinstance(reference, dict) and reference.get("kind") == "formal_rest_cursor_v1":
+            from ..templates.formal_capture import check_rebinding
+
+            if force:
+                raise ValueError("接收正式方法时须创建新任务，不能覆盖旧任务")
+            check_rebinding(rendered, reference, dict(rendered_record.config))
         rendered["project"]["template_binding"] = template_binding(rendered_record, parameters)
         target_path = Path(output).expanduser().resolve()
         target_path.parent.mkdir(parents=True, exist_ok=True)
