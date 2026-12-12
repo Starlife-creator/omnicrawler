@@ -4,7 +4,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self, cast
@@ -165,6 +165,32 @@ class StateStore(
 
     def __exit__(self, *_args) -> None:
         self.close()
+
+
+    @contextmanager
+    def delivery_record_rows(self, run_id: str | None = None) -> Iterator[Iterator[dict[str, Any]]]:
+        """Read one ordered record snapshot, including any caller-owned transaction.
+
+        Reuse this connection for uncommitted edits and in-memory stores. The
+        consumer must finish inside the context and must not write through this
+        connection while reading. In WAL mode other connections may still write.
+        """
+        self._require_run_id(run_id)
+        query = "SELECT * FROM records ORDER BY created_at, record_id"
+        params: tuple[str, ...] = ()
+        if run_id is not None:
+            query = "SELECT * FROM records WHERE run_id=? ORDER BY created_at, record_id"
+            params = (run_id,)
+        with self._lock:
+            started = not self.conn.in_transaction
+            if started:
+                self.conn.execute("BEGIN")
+            try:
+                with closing(self.conn.execute(query, params)) as cursor:
+                    yield (dict(row) for row in cursor)
+            finally:
+                if started:
+                    self.conn.rollback()
 
 
     # -- 安全白名单：ORDER BY 从句紧邻 SQL 执行点 --

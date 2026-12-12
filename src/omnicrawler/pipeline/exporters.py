@@ -10,11 +10,12 @@ import shutil
 import stat
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack
 from itertools import islice
 from pathlib import Path
 from time import sleep
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..core.config import AppConfig
 from ..core.file_lock import file_lock
@@ -138,10 +139,14 @@ _PAGINATION_GAP_MIN_PAGES = 4
 _BASE_DELIVERY_COLUMNS = {"record_id", "source_url", "record_type", "created_at"}
 
 
-def _flatten_paths(prefix: tuple[str, ...], value: Any, output: dict[tuple[str, ...], Any]) -> None:
+def _flatten_paths(
+    prefix: tuple[str, ...], value: Any, output: dict[tuple[str, ...], Any], names_only: bool = False,
+) -> None:
     if isinstance(value, dict):
         for key, item in value.items():
-            _flatten_paths((*prefix, str(key)), item, output)
+            _flatten_paths((*prefix, str(key)), item, output, names_only)
+    elif names_only:
+        output[prefix] = None
     elif isinstance(value, (list, tuple)):
         output[prefix] = json.dumps(value, ensure_ascii=False, allow_nan=False)
     else:
@@ -330,7 +335,7 @@ def _observed_export(config: AppConfig, state: StateStore, run_id: str | None,
         return summary
 
 
-def _write_rows(handle: Any, headers: list[str], rows: list[dict[str, Any]]) -> int:
+def _write_rows(handle: Any, headers: list[str], rows: Iterable[dict[str, Any]]) -> int:
     """按 ``headers`` 顺序写一批 dict 到 CSV（等价于 `DictWriter`，但快约 2x）。
 
     ★ 2026-11-27 实测（30k 行 × 9 列）：
@@ -446,76 +451,21 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                     primary.add_note(note)
 
 
-def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
-                    final: Path, output: Path) -> dict[str, Any]:
-    from ..quality.delivery_privacy import delivery_privacy
+class _RecordLabel(NamedTuple):
+    record_id: str
+    run_id: str
+    source_url: str
+    record_type: str
+    created_at: str
 
-    privacy = delivery_privacy(config)
-    redactions: Counter[str] = Counter()
-    where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
-    raw_records = state.rows(f"SELECT * FROM records{where} ORDER BY created_at, record_id", params)
-    records: list[dict[str, Any]] = []
-    field_rows: list[dict[tuple[str, ...], Any]] = []
-    field_paths: set[tuple[str, ...]] = set()
-    #: 逐行缓存「已解析的 JSON」，避免同一份数据被解析多次。
-    #:
-    #: **为什么需要**（2026-11-25 实测）：改动前 2 万条记录调用 `json.loads`
-    #: **12 万次**（每行 6 次，而每行只有 2 个 JSON 列）。同一份 `data_json` /
-    #: `evidence_json` 被三处各自重复解析：
-    #:
-    #:   * 第 170 行（展开 records 用）        —— data
-    #:   * 第 183 行（构造 quality_rows 用）   —— evidence
-    #:   * 第 221 行（写 jsonl 用）            —— data + evidence
-    #:
-    #: 现在**只解析一次**，后续全部复用。
-    parsed_data: list[Any] = []
-    parsed_evidence: list[Any] = []
-    for row in raw_records:
-        flat = {
-            "record_id": row["record_id"],
-            # ★★ 2026-12-03（实测）：**`source_url` 此前完全没脱敏**。
-            #
-            #   上一轮只修了 `errors.csv` 的 `url` 列。而 `records.csv` /
-            #   `records.jsonl` / parquet / duckdb 的 `source_url` 列一直是**原样**：
-            #
-            #       https://alice:tok_PARQUET_9@example.com/a?api_key=tok_Q9
-            #
-            #   五个格式同时漏，而它们都是要交付出去的。
-            #
-            #   用 `redact_log_text`（严格版）—— 交付物与错误对话框同一级别。
-            "source_url": redact_log_text(str(row["source_url"] or "")),
-            "record_type": row["record_type"], "created_at": row["created_at"],
-        }
-        data_value = json.loads(row["data_json"])
-        evidence_value = json.loads(row["evidence_json"])
-        data_value, evidence_value = privacy.record(data_value, evidence_value, redactions)
-        flat["source_url"] = privacy.sanitize(flat["source_url"], counts=redactions)
-        parsed_data.append(data_value)
-        parsed_evidence.append(evidence_value)
-        fields: dict[tuple[str, ...], Any] = {}
-        _flatten_paths((), data_value, fields)
-        field_paths.update(fields)
-        field_rows.append(fields)
-        records.append(flat)
 
-    columns_by_path, flat_key_collisions = _delivery_field_names(field_paths)
-    for flat, fields in zip(records, field_rows, strict=True):
-        flat.update((columns_by_path[path], value) for path, value in fields.items())
-    column_path_overrides = [
-        {"field_path": list(path), "column": column}
-        for path, column in columns_by_path.items()
-        if ".".join(path) in flat_key_collisions
-    ]
-
-    quality_headers = ["record_id", "run_id", "status", "score", "review_required",
-                       "validation_errors", "missing_required", "duplicate", "anomalies"]
-    quality_rows: list[dict[str, Any]] = []
-    for row, evidence in zip(raw_records, parsed_evidence, strict=True):
+def _quality_rows(labels: list[_RecordLabel], evidence_rows: list[Any]) -> Iterator[dict[str, Any]]:
+    for label, evidence in zip(labels, evidence_rows, strict=True):
         counts = record_quality_counts([evidence])
         quality = evidence.get("_quality", {}) if isinstance(evidence, dict) else {}
         assessed = counts["assessed"] == 1
-        quality_rows.append({
-            "record_id": row["record_id"], "run_id": row["run_id"],
+        yield {
+            "record_id": label.record_id, "run_id": label.run_id,
             "status": "unassessed" if not assessed else "review_required" if counts["review"] else "valid",
             "score": quality.get("score") if assessed else None,
             "review_required": bool(counts["review"]) if assessed else None,
@@ -523,9 +473,78 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             "missing_required": json.dumps(quality.get("missing_required", []), ensure_ascii=False) if assessed else "",
             "duplicate": bool(counts["duplicates"]) if assessed else None,
             "anomalies": json.dumps(quality.get("anomalies", []), ensure_ascii=False) if assessed else "",
-        })
+        }
 
+
+def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
+                    final: Path, output: Path) -> dict[str, Any]:
+    from ..quality.delivery_privacy import delivery_privacy
+    from ..services.atomic_output import atomic_output
+
+    privacy = delivery_privacy(config)
+    redactions: Counter[str] = Counter()
+    where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
+    outputs = config.section("outputs")
     files: dict[str, str] = {}
+    labels: list[_RecordLabel] = []
+    # The report still needs the parsed objects. Keep them, not a second copy
+    # of every raw string, flattened field dictionary and quality row.
+    parsed_data: list[Any] = []
+    parsed_evidence: list[Any] = []
+    first_paths: dict[tuple[str, ...], None] = {}
+    with ExitStack() as resources:
+        jsonl = None
+        if outputs.get("jsonl", True):
+            path = output / "records.jsonl"
+            staged = resources.enter_context(atomic_output(path, {}))
+            jsonl = resources.enter_context(staged.open("w", encoding="utf-8"))
+            files["jsonl"] = str(path)
+        for row in resources.enter_context(state.delivery_record_rows(run_id)):
+            data, evidence = privacy.record(
+                json.loads(row.pop("data_json")), json.loads(row.pop("evidence_json")), redactions,
+            )
+            # All formats must use the same sanitized URL and count it only once.
+            source = privacy.sanitize(redact_log_text(str(row["source_url"] or "")), counts=redactions)
+            labels.append(_RecordLabel(row["record_id"], row["run_id"], source, row["record_type"], row["created_at"]))
+            parsed_data.append(data)
+            parsed_evidence.append(evidence)
+            if jsonl is not None:
+                # JSONL already validates every value. Do not serialize arrays
+                # again merely to discover which columns the table will use.
+                _flatten_paths((), data, first_paths, names_only=True)
+                row.update(source_url=source, data=data, evidence=evidence)
+                jsonl.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+            else:
+                # Preserve strict nested-array validation even with no table output.
+                fields: dict[tuple[str, ...], Any] = {}
+                _flatten_paths((), data, fields)
+                for field in fields:
+                    first_paths.setdefault(field, None)
+
+    # A late literal dotted key or a reserved name can rename an earlier
+    # nested column. Resolve all paths before producing the first table row.
+    columns_by_path, flat_key_collisions = _delivery_field_names(set(first_paths))
+    column_path_overrides = [
+        {"field_path": list(path), "column": column}
+        for path, column in columns_by_path.items()
+        if ".".join(path) in flat_key_collisions
+    ]
+
+    def flat_rows() -> Iterator[dict[str, Any]]:
+        for label, payload in zip(labels, parsed_data, strict=True):
+            flat: dict[str, Any] = {
+                "record_id": label.record_id, "source_url": label.source_url,
+                "record_type": label.record_type, "created_at": label.created_at,
+            }
+            values: dict[tuple[str, ...], Any] = {}
+            _flatten_paths((), payload, values)
+            flat.update((columns_by_path[key], value) for key, value in values.items())
+            yield flat
+
+    # Only the analytical backends need to inspect the complete table.
+    records = list(flat_rows()) if outputs.get("duckdb", False) or outputs.get("parquet", False) else []
+    quality_headers = ["record_id", "run_id", "status", "score", "review_required",
+                       "validation_errors", "missing_required", "duplicate", "anomalies"]
     optional_warnings: list[str] = []
     #: 被截断的单元格数（**按格式分开计**）。
     #:
@@ -538,17 +557,12 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
         optional_warnings.append(
             "字段名与基础列冲突或路径重名，已改名保留（不覆盖）：" + "、".join(sorted(flat_key_collisions))
         )
-    outputs = config.section("outputs")
-    # 走查 R1.3：覆盖前先保护上一次的交付（空交付不得毁掉已有结果）。
     extract_fields = config.section("extract").get("fields", {})
     headers = list(dict.fromkeys([
         "record_id", "source_url", "record_type", "created_at",
         *(str(key) for key in extract_fields if isinstance(extract_fields, dict)),
+        *(columns_by_path[key] for key in first_paths),
     ]))
-    for row in records:
-        for key in row:
-            if key not in headers:
-                headers.append(key)
     duckdb_plan = None
     if outputs.get("duckdb", False):
         try:
@@ -568,25 +582,6 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 for name in columns
             )
             duckdb_plan = columns, declared_types, typed
-    if outputs.get("jsonl", True):
-        path = output / "records.jsonl"
-        from ..services.atomic_output import atomic_output
-
-        with atomic_output(path, {}) as staged, staged.open("w", encoding="utf-8") as handle:
-            for row, flat, data_value, evidence in zip(
-                raw_records, records, parsed_data, parsed_evidence, strict=True
-            ):
-                # S3.4.1 ①：同一份数据不写两遍——剔除 data_json/evidence_json
-                # 原始列，只保留展开的 data/evidence。
-                # 2026-11-25：data/evidence 复用上面的解析结果，不再重复 json.loads。
-                clean = {key: value for key, value in row.items() if key not in {"data_json", "evidence_json"}}
-                # ★ 2026-12-03：jsonl 走的是 `raw_records`（未脱敏），
-                #   不是上面已脱敏的 `records` —— 这一行漏了就是一个凭据完整外带。
-                clean["source_url"] = flat["source_url"]
-                clean["data"] = data_value
-                clean["evidence"] = evidence
-                handle.write(json.dumps(clean, ensure_ascii=False, allow_nan=False) + "\n")
-        files["jsonl"] = str(path)
     # ★ 2026-11-27：两种粒度混在一张表里时，**必须说出来**。
     #
     #   实测（thunderbit.com）：30 条列表项 + 1 条整页信息，并成一张宽表后
@@ -598,8 +593,8 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     #     · `record_type` 本来就是独立列，按它过滤是一行 pandas/SQL 的事；
     #     · 拆文件的代价是「用户不知道还有一个隐藏文件」，而告警是可读的。
     _grain_counts: dict[str, int] = {}
-    for _row in records:
-        _kind = str(_row.get("record_type") or "")
+    for label in labels:
+        _kind = str(label.record_type or "")
         if _kind:
             _grain_counts[_kind] = _grain_counts.get(_kind, 0) + 1
     if len(_grain_counts) > 1:
@@ -613,29 +608,11 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     if outputs.get("csv", True):
         path = output / "records.csv"
         with path.open("w", encoding="utf-8-sig", newline="") as handle:
-            # ★ 2026-11-25：`DictWriter` + 生成器 dict → `writer` + 显式列表。
-            #
-            # `DictWriter.writerow` 每格都要 `rowdict.get(key, restval)` 再走
-            # `_dict_to_list`；而生成器还在每行新建一个完整 dict（8 列 = 8 次
-            # dict 插入）只为被 DictWriter 再拆开。改成按 headers 顺序直接取值：
-            #
-            #     DictWriter + 生成器 : 123 ms
-            #     writer + 显式列表    :  88 ms   -> 快 1.4x，输出逐字节相同
-            #
-            # 仍然逐行写出（不整表进内存），只去掉中间那层 dict。
-            rows_writer = csv.writer(handle)
-            rows_writer.writerow(headers)
-            safe = excel_safe
-            for row in records:
-                values = [row.get(key, "") for key in headers]
-                for value in values:
-                    if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
-                        csv_truncated_cells += 1
-                rows_writer.writerow([safe(value) for value in values])
+            csv_truncated_cells += _write_rows(handle, headers, records or flat_rows())
         files["csv"] = str(path)
         quality_path = output / "record_quality.csv"
         with quality_path.open("w", encoding="utf-8-sig", newline="") as handle:
-            csv_truncated_cells += _write_rows(handle, quality_headers, quality_rows)
+            csv_truncated_cells += _write_rows(handle, quality_headers, _quality_rows(labels, parsed_evidence))
         files["quality_csv"] = str(quality_path)
 
 
@@ -744,17 +721,17 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             #   此前这里只写 `LOGGER.warning` —— 而那个\u65e5志在 GUI 里是折叠的\uff0c
             #   用户拿到一份少了行的 xlsx，summary 里一个字都没说。
             #   ★ 与单元格截断同一个道理：**静默截断 = 拿到错东西**。
-            if len(records) > XLSX_ROW_LIMIT:
+            if len(labels) > XLSX_ROW_LIMIT:
                 LOGGER.warning(
-                    "xlsx 记录数 %d 超过单表上限 %d，超出部分已截断", len(records), XLSX_ROW_LIMIT
+                    "xlsx 记录数 %d 超过单表上限 %d，超出部分已截断", len(labels), XLSX_ROW_LIMIT
                 )
                 optional_warnings.append(
-                    f"XLSX 表格有 {len(records) - XLSX_ROW_LIMIT} 行超过单表上限"
+                    f"XLSX 表格有 {len(labels) - XLSX_ROW_LIMIT} 行超过单表上限"
                     f"（{XLSX_ROW_LIMIT} 行），已截断。"
                     "CSV / JSONL 不受此限制，完整记录从那里取。"
                 )
             text_integer_cells = 0
-            for row in records[:XLSX_ROW_LIMIT]:
+            for row in islice(records or flat_rows(), XLSX_ROW_LIMIT):
                 values = [row.get(key, "") for key in headers]
                 for value in values:
                     if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
@@ -771,11 +748,11 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             # ★ 2026-12-03：三个辅助 sheet 同样要计截断 —— 它们也用同一个 `_excel_cell`。
             #   只给主 sheet 计数，就是「同一件事只算一半」。
             for rows, sheet_obj, sheet_headers in (
-                (quality_rows, quality_sheet, quality_headers),
+                (_quality_rows(labels, parsed_evidence), quality_sheet, quality_headers),
                 (response_rows, response_sheet, response_headers),
                 (error_rows, error_sheet, error_headers),
             ):
-                for row in rows[:XLSX_ROW_LIMIT]:
+                for row in islice(rows, XLSX_ROW_LIMIT):
                     values = [row.get(key, "") for key in sheet_headers]
                     for value in values:
                         if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
@@ -851,7 +828,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
         config, state, run_id,
         parsed_evidence=parsed_evidence,
         parsed_data=parsed_data,
-        record_total=len(raw_records),
+        record_total=len(labels),
         output_dir=output,
     )
     files["quality_report_json"] = quality_report["files"]["json"]
@@ -911,7 +888,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             "完整内容在 records.jsonl / 断点库里。"
         )
     pages_visited = len(response_rows)
-    records_delivered = len(records)
+    records_delivered = len(labels)
     delivery: dict[str, Any] = {
         "pages_visited": pages_visited,
         "records_delivered": records_delivered,
@@ -948,7 +925,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             "如需继续，请核对本次 max_pages 参数或 crawl.max_pages 配置。"
         )
 
-    preserved = [] if records else _preserve_previous_delivery(final, output, files, run_id)
+    preserved = [] if labels else _preserve_previous_delivery(final, output, files, run_id)
     if preserved:
         optional_warnings.append(
             "本次没有产生新记录，已把上一次的交付另存为 " + "、".join(preserved)
@@ -960,7 +937,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             mapping[key] = str(final / Path(value).relative_to(output))
     summary = {
         "project": config.project_name, "run_id": run_id, "exported_at": utcnow(),
-        "records": len(records), "responses": len(response_rows),
+        "records": len(labels), "responses": len(response_rows),
         "errors": len(error_rows),
         "delivery": delivery,
         "files": files, "warnings": optional_warnings, "quality": quality_report,
