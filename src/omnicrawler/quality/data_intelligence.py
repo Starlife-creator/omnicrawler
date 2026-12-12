@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import re
 import unicodedata
 from collections import defaultdict
@@ -22,20 +23,39 @@ def normalize_entity(value: Any) -> str:
     return text
 
 
+_SIMHASH_TOKEN = re.compile(r"[\w\u4e00-\u9fff]+")
+
+
 def simhash(text: str) -> int:
-    tokens = re.findall(r"[\w\u4e00-\u9fff]+", unicodedata.normalize("NFKC", text).casefold())
-    if not tokens:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    if not normalized:
         return 0
-    vector = [0] * 64
-    for token in tokens:
-        import hashlib
-        value = int.from_bytes(hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest(), "big")
-        for bit in range(64):
-            vector[bit] += 1 if value & (1 << bit) else -1
-    result = 0
-    for bit, score in enumerate(vector):
-        if score >= 0:
-            result |= 1 << bit
+    # planes[k] 的第 j 位，是哈希位 j 得到的赞成票数的第 k 位。
+    # 每个词都投一票（包括重复词），用异或和进位同时更新 64 个计数。
+    planes: list[int] = []
+    count = 0
+    for token in _SIMHASH_TOKEN.finditer(normalized):
+        count += 1
+        if count.bit_length() > len(planes):
+            planes.append(0)
+        carry = int.from_bytes(hashlib.blake2b(token[0].encode("utf-8"), digest_size=8).digest(), "big")
+        for level, bits in enumerate(planes):
+            planes[level] = bits ^ carry
+            carry &= bits
+            if not carry:
+                break
+    if not count:
+        return 0
+    # 原打分为 2 * 赞成票 - 总票数，平票算 1。从低位到高位比较：
+    # 更高位相等时沿用已有结果，不同则以更高位为准。初始全 1 表示相等通过。
+    threshold = (count + 1) // 2
+    result = (1 << 64) - 1
+    for bits in planes:
+        if threshold & 1:
+            result &= bits
+        else:
+            result |= bits
+        threshold >>= 1
     return result
 
 
