@@ -34,7 +34,7 @@ from ..services.progress import ProgressTracker, StageSpec, TaskProgressEvent
 from ..state.state_store_queue import PaginationTurns
 from ._mixin_base import _PipelineBase
 from ._reprocess_source import archived_content_type, latest_source_archives
-from .record_ingress import accept_main_records
+from .record_ingress import accept_main_records, accept_stream_records
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -905,8 +905,9 @@ class _PipelineRun(_PipelineBase):
                             for transformer in self._transformers:
                                 records = [transform_record(transformer, record) for record in records]
                             collected.extend(records)
-                        total += self.state.save_records(run_id, request, collected)
-                        self.record_sinks.write(run_id, request, collected)
+                        saved, event = accept_stream_records(self.state, run_id, request, collected)
+                        total += saved
+                        self.record_sinks.write(run_id, event, collected)
                         self._emit(
                             "after_extract", run_id=run_id, result=None, records=collected,
                             count=len(collected), processor="stream",
@@ -961,8 +962,9 @@ class _PipelineRun(_PipelineBase):
                             for transformer in self._transformers:
                                 records = [transform_record(transformer, record) for record in records]
                             collected.extend(records)
-                        total += self.state.save_records(run_id, request, collected)
-                        self.record_sinks.write(run_id, request, collected)
+                        saved, event = accept_stream_records(self.state, run_id, request, collected)
+                        total += saved
+                        self.record_sinks.write(run_id, event, collected)
                         completed += 1
                         if tracker is not None:
                             tracker.set_item_progress(

@@ -1,4 +1,4 @@
-"""Host acceptance of response and independently verified projection batches.
+"""Host acceptance of responses, stream messages and verified projection batches.
 
 Producer-specific transforms, field quality and artifact validation happen before
 this boundary. A projection is positive evidence only, never proof of a complete
@@ -9,7 +9,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
-from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProjectedRecordRequest
+from ..core.models import (
+    CrawlRequest,
+    ExtractedRecord,
+    FetchResult,
+    ProjectedRecordRequest,
+    StreamRecordRequest,
+)
 from ..core.plugin_record_batch import IDENTITY_FIELD
 from ..core.record_storage_identity import ProjectionConflictError, storage_identity
 
@@ -25,6 +31,30 @@ class _RecordHost(Protocol):
     state: StateStore
     record_sinks: RecordSinkManager
     metrics: RunMetrics
+
+
+def accept_stream_records(
+    state: StateStore, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],
+) -> tuple[int, StreamRecordRequest]:
+    """Commit one message and its high-water mark together, before mirroring.
+
+    The same request may deliver identical messages more than once. Number
+    arrivals within this run only; a reconnect is not a proven replay.
+    """
+    fingerprint = request.fingerprint
+    with state.record_stage_transaction():
+        previous = state.checkpoint(run_id, "stream_event", fingerprint)
+        number = 1
+        if previous is not None:
+            payload = previous["payload"]
+            last = payload.get("event_number") if isinstance(payload, dict) else None
+            if previous["status"] != "succeeded" or type(last) is not int or last < 1:
+                raise ValueError("流消息序号检查点无效，不能覆盖已接收的记录")
+            number = last + 1
+        event = StreamRecordRequest(request.url, _fingerprint_pin=fingerprint, event_number=number)
+        inserted = state.save_records(run_id, event, records)
+        state.save_checkpoint(run_id, "stream_event", fingerprint, {"event_number": number})
+    return inserted, event
 
 
 def accept_main_records(

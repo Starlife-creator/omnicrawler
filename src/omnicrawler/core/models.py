@@ -93,6 +93,13 @@ class CrawlRequest:
 
 
 @dataclass(slots=True, kw_only=True)
+class StreamRecordRequest(CrawlRequest):
+    """Host-assigned delivery slot for one message; not a new fetch identity."""
+
+    event_number: int
+
+
+@dataclass(slots=True, kw_only=True)
 class ProjectedRecordRequest(CrawlRequest):
     """Internal host receipt for one verified projection, never decoded from plugin input."""
 

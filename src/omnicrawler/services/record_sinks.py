@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from ..core.config import AppConfig
-from ..core.models import CrawlRequest, ExtractedRecord, ProjectedRecordRequest
+from ..core.models import CrawlRequest, ExtractedRecord, ProjectedRecordRequest, StreamRecordRequest
+from ..core.record_storage_identity import stream_record_key
 from ..core.utils import utcnow
 from ..security.egress import EgressBroker
 
@@ -33,7 +34,8 @@ def _opensearch_helpers() -> Any:
     return helpers
 
 
-def _sink_record_ids(run_id: str, request: CrawlRequest, count: int) -> Iterator[str]:
+def _sink_record_ids(run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> Iterator[str]:
+    count = len(records)
     if isinstance(request, ProjectedRecordRequest):
         # A verified projection may span several batches for the same request.
         # Only host-assigned keys, never record data from an ordinary producer,
@@ -43,6 +45,11 @@ def _sink_record_ids(run_id: str, request: CrawlRequest, count: int) -> Iterator
         return (
             hashlib.sha256(f"{run_id}:projected:{key}".encode()).hexdigest()
             for key in request.record_keys
+        )
+    if isinstance(request, StreamRecordRequest):
+        return (
+            hashlib.sha256(stream_record_key(run_id, request, record.record_type, index).encode()).hexdigest()
+            for index, record in enumerate(records, 1)
         )
     return (
         hashlib.sha256(f"{run_id}:{request.fingerprint}:{index}".encode()).hexdigest()
@@ -120,7 +127,7 @@ class PostgreSQLRecordSink:
     def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> int:
         now = utcnow()
         values = []
-        ids = _sink_record_ids(run_id, request, len(records))
+        ids = _sink_record_ids(run_id, request, records)
         for record_id, record in zip(ids, records, strict=True):
             values.append(
                 (
@@ -200,7 +207,7 @@ class OpenSearchRecordSink:
 
     def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> int:
         actions: list[dict[str, Any]] = []
-        ids = _sink_record_ids(run_id, request, len(records))
+        ids = _sink_record_ids(run_id, request, records)
         for record_id, record in zip(ids, records, strict=True):
             actions.append({
                 "_index": self.index,

@@ -4,12 +4,17 @@ from __future__ import annotations
 import hashlib
 import uuid
 
-from .models import CrawlRequest, ExtractedRecord
+from .models import CrawlRequest, ExtractedRecord, StreamRecordRequest
 from .utils import json_text
 
 
 class ProjectionConflictError(ValueError):
     """A verified source batch cannot replace previously accepted records in this run."""
+
+
+def stream_record_key(run_id: str, request: StreamRecordRequest, record_type: str, index: int) -> str:
+    """Share a versioned event coordinate, not a content hash, with every mirror."""
+    return json_text(["stream-v1", run_id, request.fingerprint, request.event_number, record_type, index])
 
 
 def storage_identity(run_id: str, request: CrawlRequest, record: ExtractedRecord,
@@ -28,4 +33,6 @@ def storage_identity(run_id: str, request: CrawlRequest, record: ExtractedRecord
     if stable:
         digest = hashlib.sha256(json_text(record.data).encode("utf-8")).hexdigest()
         key = f"{run_id}:entity:{record.record_type}:{json_text(identity)}:{digest}"
+    elif isinstance(request, StreamRecordRequest):
+        key = stream_record_key(run_id, request, record.record_type, index)
     return uuid.uuid5(uuid.NAMESPACE_URL, key).hex, stable
