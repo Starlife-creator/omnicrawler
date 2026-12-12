@@ -103,12 +103,17 @@ def _run_project_pipeline(
 
     settings = config.section("processors").get("pdf", {})
     pdf_input = pdf_input_dir(config)
-    manifest = write_configured_pdf_source_manifest(config, state, run_id=run_id)
     main_records = settings.get("main_records", "none") != "none"
+    current_sources: list[dict[str, str]] = []
+    manifest = write_configured_pdf_source_manifest(
+        config, state, run_id=run_id, current_sources=current_sources if main_records else None,
+    )
     if main_records and not state.rows(
         "SELECT 1 FROM run_artifacts WHERE run_id=? AND lower(local_path) LIKE '%.pdf' LIMIT 1", (run_id,)
     ):
         return {"enabled": True, "documents": 0, "source_manifest": manifest, "message": "本轮没有 PDF 附件"}
+    if main_records and not current_sources:
+        return {"enabled": True, "documents": 0, "source_manifest": manifest, "message": "本轮没有已验证的 PDF 附件"}
     documents = _document_count(pdf_input)
     if not documents:
         return {
@@ -145,11 +150,13 @@ def _run_project_pipeline(
             f"PDF 项目使用独立输入目录 {project_input}（PDF 文件数：{summary['documents']}）。"
             f"如需处理本次采集的附件及来源清单，请将该项目的 input_dir 设为 {pdf_input}。"
         )
+    selection = {"selected_sources": current_sources} if main_records else {}
     summary["result"] = run_extraction(
         project_path,
         auto_prepare=True,
         run_ocr=not settings.get("skip_ocr", False),
         callback=callback,
         should_stop=should_stop,
+        **selection,
     )
     return summary

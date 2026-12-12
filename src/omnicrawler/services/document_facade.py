@@ -503,7 +503,9 @@ def _document_call(operation: str, *args: Any, **kwargs: Any) -> Any:
     module = require_document(operation)
     if operation in {"pdf.process", "pdf.extract"}:
         _check_project_writes(module, args[0] if args else kwargs.get("config_path"))
-    if getattr(module, "DOCUMENT_OPERATIONS_VERSION", 1) < 2:
+    version = getattr(module, "DOCUMENT_OPERATIONS_VERSION", 1)
+    selected = operation == "pdf.extract" and kwargs.get("selected_sources") is not None
+    if version < 2:
         # 1.0.2 exposes these functions but maps processor.process to *extraction*
         # and decodes the review file as a mapping. Only use its verified package.
         legacy = {"pdf.process": ("service", "run_processing"), "pdf.apply_review": ("review", "apply_review")}
@@ -522,7 +524,10 @@ def _document_call(operation: str, *args: Any, **kwargs: Any) -> Any:
         # current source hashes at the host projection boundary.
         if operation == "pdf.extract":
             kwargs.pop("selected_sources", None)
-    return checked_reply(module.run_operation(operation, {"args": list(args), "kwargs": kwargs}))
+    result = checked_reply(module.run_operation(operation, {"args": list(args), "kwargs": kwargs}))
+    if selected and isinstance(result, dict):
+        return {**result, "input_selection": "current_verified_batch" if version >= 2 else "legacy_directory_scan"}
+    return result
 
 
 def load_pdf_config(path: Any) -> Any:

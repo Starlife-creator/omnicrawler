@@ -36,9 +36,10 @@ def pdf_input_dir(config: AppConfig) -> Path:
 
 def write_configured_pdf_source_manifest(
     config: AppConfig, state: StateStore, *, run_id: str | None = None,
+    current_sources: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Place the verified manifest beside the PDFs, where the workbench consumes it."""
-    return _write_pdf_source_manifest(config.workspace, pdf_input_dir(config), state, run_id)
+    """Write history as before; optionally carry only verified current sources to the workbench."""
+    return _write_pdf_source_manifest(config.workspace, pdf_input_dir(config), state, run_id, current_sources)
 
 
 def write_pdf_source_manifest(
@@ -53,6 +54,7 @@ def write_pdf_source_manifest(
 
 def _write_pdf_source_manifest(
     workspace: Path, pdf_dir: Path, state: StateStore, run_id: str | None,
+    current_sources: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """将已下载 PDF 的 URL、父页、批次和哈希写入来源清单。"""
     pdf_dir.mkdir(parents=True, exist_ok=True)
@@ -123,6 +125,10 @@ def _write_pdf_source_manifest(
             "request_meta": request_meta,
         }
         items.append(item)
+        if current_sources is not None and item["current_run"] and path.is_relative_to(pdf_dir):
+            # Pass only the negotiated source contract, not frontier/request metadata.
+            current_sources.append({"file_path": str(path), "sha256": verified_hashes[path],
+                                    "source_url": str(row["source_url"])})
     payload = "".join(
         json.dumps(item, ensure_ascii=False, sort_keys=True, default=str) + "\n"
         for item in items

@@ -141,6 +141,15 @@ def test_real_pdf_records_and_default_sidecars(tmp_path, signed_workbench):
     with (output / "records.csv").open(encoding="utf-8-sig",newline="") as f:
         csv_rows = list(csv.DictReader(f))
     assert "QA-2026-0019" in str(csv_rows) and "fresh.reader@example.invalid" not in str(csv_rows)
+    workbench = second["pdf"]["result"]
+    if os.environ.get("OMNI_TEST_PDF_CANDIDATE") == "1.1.0":
+        assert workbench["input_selection"] == "current_verified_batch"
+        assert workbench["processing"]["ingest"]["found"] == 1
+        rows = [json.loads(line) for line in (output / "pdf/pages.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert len(rows) == 2 and {row["doc_id"] for row in rows} == {digest}
+        assert "QA-2026-0008" not in (output / "pdf/results.csv").read_text(encoding="utf-8-sig")
+    else:
+        assert workbench["input_selection"] == "legacy_directory_scan"
     sidecars = {p:p.read_bytes() for p in (output / "pdf/results.csv", output / "pdf/pages.jsonl")}
     from omnicrawler.cli._main import main
 
