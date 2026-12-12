@@ -4,7 +4,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self, cast
@@ -33,6 +33,17 @@ class _StateConnection(sqlite3.Connection):
     """Keep individual state writes within the enclosing record-stage transaction."""
 
     reprocessing = False
+
+    @contextmanager
+    def _audit_savepoint(self) -> Iterator[None]:
+        """Keep the whole audit, including its nested connection writes, inside the caller's transaction."""
+        previous = self.reprocessing
+        self.reprocessing = True
+        try:
+            with self:
+                yield
+        finally:
+            self.reprocessing = previous
 
     def __enter__(self) -> Self:
         if self.reprocessing:
@@ -208,9 +219,18 @@ class StateStore(
             raise ValueError("rows() 仅允许只读查询（SELECT/WITH/PRAGMA）")
         # B04-002：调试接口鉴权审计——每次原始查询留痕（action=raw_rows_query），
         # 供事后追溯谁在什么阶段执行了什么只读查询。
-        try:
-            self.add_audit_event("raw_rows_query", actor="state_store.rows", details={"prefix": prefix.split()[0]})
-        except Exception:  # noqa: BLE001 — 审计失败不得阻断诊断查询
-            pass
         with self._lock:
-            return [dict(row) for row in self.conn.execute(sql, params).fetchall()]
+            connection = cast(_StateConnection, self.conn)
+            nested = connection.in_transaction
+            try:
+                # A standalone read keeps its durable audit. An outer rollback
+                # covers SQLite only, not an already appended JSONL attempt.
+                with connection._audit_savepoint() if nested else nullcontext():
+                    self.add_audit_event(
+                        "raw_rows_query", actor="state_store.rows", details={"prefix": prefix.split()[0]},
+                    )
+            except Exception as exc:  # noqa: BLE001 — 审计失败本身不得阻断诊断查询
+                if nested and not connection.in_transaction:
+                    # E.g. a SQLite RAISE(ROLLBACK) invalidated the entire snapshot.
+                    raise sqlite3.OperationalError("rows() 审计期间外层事务已终止") from exc
+            return [dict(row) for row in connection.execute(sql, params).fetchall()]
