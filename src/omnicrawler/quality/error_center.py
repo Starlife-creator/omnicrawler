@@ -21,9 +21,13 @@ class ErrorDiagnosis:
     explanation: str
     recommendation: str
     fix: dict[str, Any] | None = None
+    network: dict[str, str | int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        if self.network is None:
+            payload.pop("network")
+        return payload
 
 
 def diagnose_error(stage: str, error_type: str, message: str, retryable: bool = False) -> ErrorDiagnosis:
@@ -38,6 +42,11 @@ def diagnose_error(stage: str, error_type: str, message: str, retryable: bool = 
     - 是否可以安全重试
     """
     report = diagnose(f"{stage} {error_type} {message}", {"stage": stage, "error_type": error_type})
+    if report.network:
+        return ErrorDiagnosis(
+            report.category.value, "warning" if report.retryable else "error", report.retryable,
+            explanation=report.cause, recommendation=report.action, network=report.network,
+        )
     retry = report.retryable or retryable
     severity = "warning" if retry else "error"
     action = report.auto_fix.command if report.auto_fix and report.auto_fix.command else "patch_config"
@@ -113,7 +122,7 @@ def _html(report: dict[str, Any]) -> str:
     rows = "".join(
         "<tr>"
         f"<td>{html.escape(str(item['category']))}</td><td>{item['count']}</td>"
-        f"<td>{html.escape(str(item['message']))}</td>"
+        f"<td>{html.escape(str(item['diagnosis']['explanation'] if item['diagnosis'].get('network') else item['message']))}</td>"
         f"<td>{html.escape(str(item['diagnosis']['recommendation']))}</td></tr>"
         for item in report["groups"]
     ) or '<tr><td colspan="4">本次运行没有错误</td></tr>'

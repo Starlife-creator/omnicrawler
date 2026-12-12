@@ -16,7 +16,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import socket
 import traceback
+import urllib.error
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -24,6 +26,7 @@ from html import escape as html_escape
 from pathlib import Path
 from typing import Any
 
+from ..core.errors import PermanentFetchError
 from ..i18n import _
 
 
@@ -71,7 +74,7 @@ _DIAGNOSE_RULES: list[tuple[str, ErrorCategory, str, str, str, str]] = [
      "网络不稳定、DNS 问题、或目标服务器不响应",
      "检查网络连接；增加 timeout_seconds；确认 URL 可访问",
      "当前请求失败，可重试"),
-    (r"DNS|Name or service not known|getaddrinfo|nodename nor servname", ErrorCategory.NETWORK_PERMANENT,
+    (r"(?:^|: )(?:DNS\s*解析失败|DNS (?:lookup|resolution) failed|Name or service not known|getaddrinfo failed|nodename nor servname provided)", ErrorCategory.NETWORK_PERMANENT,
      "域名解析失败",
      "域名拼写错误或 DNS 服务不可用",
      "检查 URL 拼写；尝试 nslookup 验证域名",
@@ -119,7 +122,99 @@ _DIAGNOSE_RULES: list[tuple[str, ErrorCategory, str, str, str, str]] = [
 ]
 
 
-def diagnose(error_text: str, context: dict[str, Any] | None = None) -> DiagnoseReport:
+def _network_report(
+    text: str, ctx: dict[str, Any], error: BaseException | None = None,
+) -> DiagnoseReport | None:
+    """Classify only durable transport signatures. No lookup, retry, URL or raw text in the new fields."""
+    stage, kind = ctx.get("stage"), ctx.get("error_type")
+    # StateStore.error_messages stores "stage: Type: message". Live incidents still have the cause.
+    saved = re.match(r"^([\w.-]+): ([\w.]+): (.*)$", text, re.DOTALL) if not stage and error is None else None
+    if saved:
+        stage, kind, text = saved.groups()
+    if stage and stage not in {"policy", "fetch", "http", "network"}:
+        return None
+    if error is not None:
+        kind = type(error).__name__
+    status = None
+    cause = error.__cause__ if error is not None else None
+    if isinstance(error, urllib.error.HTTPError):
+        status = error.code
+    elif isinstance(error, PermanentFetchError):
+        status = getattr(error, "http_status", None)
+        if status is None and isinstance(cause, urllib.error.HTTPError):
+            status = cause.code
+    if status is None and kind in {None, "HTTPError", "PermanentFetchError", "HTTPStatusError"}:
+        match = re.match(r"^(?:Browser main document: )?HTTP(?: Error)? ([45][0-9]{2})(?=[:\s]|$)", text)
+        if match is None and kind == "HTTPError":
+            match = re.match(r"^([45][0-9]{2})(?=[:\s]|$)", text)
+        if match:
+            status = int(match[1])
+    network: dict[str, str | int]
+    if type(status) is int and 400 <= status <= 599:
+        network = {"outcome": "http_error", "http_exchange": "response_received", "http_status": status}
+        explanation = f"已收到 HTTP {status} 错误响应。"
+        if status in {401, 403}:
+            category = ErrorCategory.ACCESS_POLICY
+            action = "核对访问授权和登录状态，确认可访问后再试。"
+        elif status == 429:
+            category = ErrorCategory.RATE_LIMITED
+            action = "按服务端要求等待，降低请求频率后再试。"
+        elif status in {408, 425, 500, 502, 503, 504}:
+            category = ErrorCategory.NETWORK_TRANSIENT
+            action = "检查服务端状态，确认请求可以安全重复后稍后再试。"
+        else:
+            category = ErrorCategory.NETWORK_PERMANENT
+            action = "核对目标地址、请求参数和服务端要求后再试。"
+        impact = "该响应不能当作成功的采集结果。"
+    elif kind in {None, "PermissionError", "PolicyBlockedError", "gaierror", "URLError", "TransientFetchError"}:
+        resolver = error if isinstance(error, socket.gaierror) else cause
+        if isinstance(error, urllib.error.URLError) and isinstance(error.reason, socket.gaierror):
+            resolver = error.reason
+        category = ErrorCategory.ACCESS_POLICY
+        if text.startswith("域名解析到内网或保留地址: "):
+            outcome = "dns_address_blocked"
+            explanation = "域名已解析，但结果含内网或保留地址，已按访问策略拦截。"
+            action = "核对目标域名和当前网络的解析结果；请网络管理员确认该公开站点的地址，再重试。"
+        elif text == "默认禁止访问本机、内网或保留地址":
+            outcome = "address_blocked"
+            explanation = "目标是本机、内网或保留地址，已按访问策略拦截。"
+            action = "核对目标地址是否填写正确，确认任务应访问的公开来源。"
+        elif isinstance(resolver, socket.gaierror) or kind == "gaierror" or text.startswith((
+            "DNS解析失败，已按安全策略阻止访问: ", "DNS解析未返回可用地址: ",
+        )) or re.match(r"^(?:EAI_AGAIN\b|Temporary failure in name resolution\b)", text):
+            # Cross-platform snapshots may be read on a different OS. Match errno only
+            # in resolver diagnostics, never a coincidental number in a business record.
+            if isinstance(resolver, socket.gaierror):
+                temporary = resolver.errno in {socket.EAI_AGAIN, -3, 11002}
+            else:
+                temporary = bool(re.search(
+                    r"(?:^|: )(?:\[(?:Errno|WinError) (?:-3|11002)\]|EAI_AGAIN\b|Temporary failure in name resolution\b)",
+                    text, re.IGNORECASE,
+                ))
+            if temporary:
+                outcome, category = "dns_temporary", ErrorCategory.NETWORK_TRANSIENT
+                explanation = "DNS 解析服务暂不可用。"
+                action = "确认当前网络的域名解析服务恢复后再试；若持续失败，请网络管理员检查解析服务。"
+            else:
+                outcome, category = "dns_unresolved", ErrorCategory.NETWORK_PERMANENT
+                explanation = "DNS 未返回可用地址，尚无法确认目标站点是否可用。"
+                action = "先核对域名拼写，再检查当前网络的域名解析结果。"
+        else:
+            return None
+        network = {"outcome": outcome, "http_exchange": "not_sent_for_this_check"}
+        explanation += "本次地址检查未发出 HTTP 请求。"
+        impact = "未取得该次请求的页面，不能据此判断网站拒绝访问或数据已删除。"
+    else:
+        return None
+    return DiagnoseReport(
+        category=category, error_snippet=explanation, user_facing=f"{explanation}\n\n{action}\n\n{impact}",
+        cause=explanation, action=action, data_impact=impact,
+        retryable=category in {ErrorCategory.NETWORK_TRANSIENT, ErrorCategory.RATE_LIMITED},
+        help_id=_help_id_for(category), context=ctx, network=network,
+    )
+
+
+def diagnose(error_text: str | BaseException, context: dict[str, Any] | None = None) -> DiagnoseReport:
     """统一诊断入口 — 根据错误文本返回结构化诊断报告。
 
     Args:
@@ -135,7 +230,14 @@ def diagnose(error_text: str, context: dict[str, Any] | None = None) -> Diagnose
     #   实测：`diagnose_from_state()` 返回的报告里 `?sig=` / `?session_id=` **原样**。
     #   同一个模块的 `build_error_center()` 已经过 `redact_diagnostic_text`，
     #   **而这条路径漏了** —— 两条路径应该同一个安全级别。
+    exc = error_text if isinstance(error_text, BaseException) else None
     error_text = redact_diagnostic_text(str(error_text))
+    detail = error_text
+    if ctx.get("stage") and ctx.get("error_type"):
+        detail = detail.removeprefix(f"{ctx['stage']} {ctx['error_type']} ")
+    network_report = _network_report(detail, ctx, exc)
+    if network_report is not None:
+        return network_report
 
     for pattern, category, user_explanation, cause, action, data_impact in _DIAGNOSE_RULES:
         if re.search(pattern, error_text, re.IGNORECASE):
@@ -240,6 +342,7 @@ class DiagnoseReport:
     auto_fix: AutoFix | None = None
     help_id: str = ""
     context: dict[str, Any] = field(default_factory=dict)
+    network: dict[str, str | int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -249,6 +352,7 @@ class DiagnoseReport:
             "retryable": self.retryable,
             "has_auto_fix": self.auto_fix is not None,
             "help_id": self.help_id,
+            **({"network": self.network} if self.network else {}),
         }
 
     def to_html_card(self) -> str:
@@ -434,6 +538,9 @@ class DiagnosticRecorder:
             "error": {"type": type(error).__name__, "message": _redact_text(str(error)), "traceback": trace},
             "config": self.config,
         }
+        network_report = _network_report(_redact_text(str(error)), {"stage": stage}, error)
+        if network_report is not None:
+            payload["network"] = network_report.network
         if request is not None:
             payload["request"] = _redact(request)
         if result is not None:

@@ -64,6 +64,7 @@ def execute(config: str, *, output_format: str = "json") -> dict[str, Any]:
                             "data_impact": item.data_impact,
                             "retryable": item.retryable,
                             "help_id": item.help_id,
+                            **({"network": item.network} if item.network else {}),
                         }
                         for item in reports
                     ]

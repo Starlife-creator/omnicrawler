@@ -34,12 +34,15 @@ def diagnose(message: str, attempts: tuple[str, ...] = ()) -> UserFacingDiagnost
         "environment": "component",
         "template_or_extraction": "page_change",
     }.get(report.category.value, report.category.value)
+    if report.network and report.network["http_exchange"] == "not_sent_for_this_check":
+        # A rejected address is not a login problem.
+        legacy_category = report.category.value
     return UserFacingDiagnostic(
         legacy_category,
         report.cause,
-        (message,),
+        (report.cause if report.network else message,),
         attempts,
-        (report.action, "查看失败样本", "从最近检查点安全继续"),
+        (report.action, "查看失败样本") if report.network else (report.action, "查看失败样本", "从最近检查点安全继续"),
         report.data_impact,
         report.retryable,
         report.help_id,
