@@ -19,6 +19,18 @@ def stream_record_key(run_id: str, request: StreamRecordRequest, record_type: st
 
 def storage_identity(run_id: str, request: CrawlRequest, record: ExtractedRecord,
                      index: int, deduplicate_by: tuple[str, ...] = ()) -> tuple[str, bool]:
+    record_id, digest, _ = storage_identity_payload(run_id, request, record, index, deduplicate_by)
+    return record_id, digest is not None
+
+
+def storage_identity_payload(
+    run_id: str, request: CrawlRequest, record: ExtractedRecord, index: int, deduplicate_by: tuple[str, ...],
+) -> tuple[str, str | None, str | None]:
+    """Return the ID and, for a stable key, its exact content digest and JSON.
+
+    Identity-only callers need not encode positional records. The writer can
+    bind the immutable text used for the digest, never a caller-supplied cache.
+    """
     identity = [record.data.get(name) for name in deduplicate_by]
     stable = bool(identity) and all(value not in (None, "", []) for value in identity)
     # 2026-11-26: 键里必须带 record_type。
@@ -30,9 +42,11 @@ def storage_identity(run_id: str, request: CrawlRequest, record: ExtractedRecord
     # 非 stable 分支漏了。于是「同一页产出两种记录类型」时必然相撞。
     # 这不是字段问题、也不是 JSON-LD 问题 —— 任何多粒度产出都会踩到。
     key = f"{run_id}:{request.fingerprint}:{record.record_type}:{index}"
+    digest = data_json = None
     if stable:
-        digest = hashlib.sha256(json_text(record.data).encode("utf-8")).hexdigest()
+        data_json = json_text(record.data)
+        digest = hashlib.sha256(data_json.encode("utf-8")).hexdigest()
         key = f"{run_id}:entity:{record.record_type}:{json_text(identity)}:{digest}"
     elif isinstance(request, StreamRecordRequest):
         key = stream_record_key(run_id, request, record.record_type, index)
-    return uuid.uuid5(uuid.NAMESPACE_URL, key).hex, stable
+    return uuid.uuid5(uuid.NAMESPACE_URL, key).hex, digest, data_json

@@ -41,6 +41,209 @@ def test_failed_native_observation_rolls_back_primary_semantics_and_skips_mirror
         assert not pipe.state.rows(f"SELECT 1 FROM {table} WHERE run_id=?", (run,))
 
 
+def test_native_semantic_and_storage_encodings_are_local_to_each_write(running, monkeypatch):
+    from copy import deepcopy
+    from unittest.mock import patch
+
+    from omnicrawler.core.record_storage_identity import storage_identity
+    from omnicrawler.core.utils import json_text
+    from omnicrawler.quality.semantic_changes import semantic_hash
+
+    pipe, run = running
+    req = CrawlRequest("https://example.test/native")
+    response = FetchResult(req, req.url, 200, {}, b"fixture", 0)
+    row = ExtractedRecord(req.url, "item", {"id": "A", "text": "  甲   乙 ", "nested": [1.0], "timestamp": 7})
+    before = deepcopy(row.data)
+    track = pipe.state.track_semantic_changes
+
+    def change_between_stages(*args, **kwargs):
+        result = track(*args, **kwargs)
+        row.data["nested"][0] = True  # Python == 1.0, but must not reuse that spelling.
+        row.evidence["updated"] = True
+        return result
+
+    monkeypatch.setattr(pipe.state, "track_semantic_changes", change_between_stages)
+    sent = []
+    with patch.object(json, "dumps", wraps=json.dumps) as dumps:
+        assert accept_main_records(pipe, run, req, [row], processor="fixture", deduplicate_by=("id",),
+                                   response=response, write_records=lambda *args: sent.append(args)) == 1
+    assert sum(c.args[0] is row.data for c in dumps.call_args_list) == 2
+    version = pipe.state.rows("SELECT semantic_sha256,data_json FROM record_versions")[0]
+    assert version["semantic_sha256"] == semantic_hash(before)
+    assert version["data_json"] == json_text(before)
+    assert pipe.state.rows("SELECT after_json FROM semantic_changes")[0]["after_json"] == json_text(before)
+    assert pipe.state.rows("SELECT data_json FROM entity_observations")[0]["data_json"] == json_text(before)
+    saved = pipe.state.rows("SELECT record_id,data_json,evidence_json FROM records")[0]
+    assert saved["record_id"] == storage_identity(run, req, row, 1, ("id",))[0]
+    assert saved["data_json"] == json_text(row.data) != json_text(before)
+    assert saved["evidence_json"] == json_text(row.evidence) and "_semantic_change" in row.evidence
+    observed = pipe.state.checkpoint(run, "record_observation", req.fingerprint)
+    assert observed["payload"]["records"][0]["data"]["nested"][0] is True
+    assert len(sent) == 1 and sent[0][2][0] is row
+
+
+def _verified_plugin_projection(run, size):
+    from omnicrawler.core.plugin_record_batch import BatchProducer, decode_batch
+
+    req = CrawlRequest("https://example.test/verified")
+    producer = BatchProducer("sample", "1.0", "f" * 64, ("items",))
+    batch = decode_batch({"record_batch": {"version": 1, "dataset": "items", "rows": [
+        {"key": str(i), "data": {"nested": [1.0], "title": f"条目{i}"}} for i in range(size)
+    ]}}, producer, "items", FetchResult(req, req.url, 200, {}, b"fixture", 0), run)
+    rows = batch.records
+    request = batch.bind_accepted(rows)
+    return request, rows, producer.entry_sha256
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["rebound", "missing"])
+@pytest.mark.parametrize("field,reason", [
+    ("request_fingerprint", "请求指纹"), ("identity_field", "身份字段"),
+    ("producer_sha256", "生产者"), ("record_ids", "记录清单"),
+])
+def test_verified_plugin_retry_cannot_repair_a_different_receipt(running, field, reason, missing):
+    from omnicrawler.core.plugin_record_batch import IDENTITY_FIELD
+
+    pipe, run = running
+    request, rows, producer = _verified_plugin_projection(run, 1)
+    sent = []
+
+    def submit():
+        return accept_main_records(pipe, run, request, rows, processor="fixture", deduplicate_by=(IDENTITY_FIELD,),
+                                   producer_digest=producer, write_records=lambda *a: sent.append(a))
+
+    assert submit() == 1 and submit() == 0
+    key = (run, "projected_records", request.source_key)
+    payload = pipe.state.checkpoint(*key)["payload"]
+    if missing:
+        del payload[field]
+    else:
+        payload[field] = "other"
+    pipe.state.save_checkpoint(*key, payload)
+    before = pipe.state.rows("SELECT * FROM records")
+    receipt = pipe.state.rows("SELECT * FROM stage_checkpoints")
+    with pytest.raises(ProjectionConflictError, match=reason):
+        submit()
+    assert pipe.state.rows("SELECT * FROM records") == before
+    assert pipe.state.rows("SELECT * FROM stage_checkpoints") == receipt
+    assert not sent
+
+
+def test_projection_receipt_uses_the_bound_row_even_after_a_nested_type_change(running, monkeypatch):
+    from unittest.mock import patch
+
+    from omnicrawler.core.plugin_record_batch import IDENTITY_FIELD
+    from omnicrawler.core.record_storage_identity import storage_identity
+    from omnicrawler.core.utils import json_text
+
+    pipe, run = running
+    request, rows, producer = _verified_plugin_projection(run, 65)
+    lookup = pipe.state.checkpoint
+    sent = []
+
+    def change_during_lookup(*args):
+        previous = lookup(*args)
+        if args[1] == "projected_records":
+            rows[0].data["nested"][0] = True
+        return previous
+
+    def submit():
+        return accept_main_records(pipe, run, request, rows, processor="fixture", deduplicate_by=(IDENTITY_FIELD,),
+                                   producer_digest=producer, write_records=lambda *a: sent.append(a))
+
+    monkeypatch.setattr(pipe.state, "checkpoint", change_during_lookup)
+    with patch.object(json, "dumps", wraps=json.dumps) as dumps:
+        assert submit() == 65
+    saved = pipe.state.rows("SELECT record_id,data_json,evidence_json FROM records ORDER BY rowid")
+    receipt = lookup(run, "projected_records", request.source_key)["payload"]
+    assert receipt["record_ids"] == [row["record_id"] for row in saved]
+    assert receipt["producer_sha256"] == producer
+    assert receipt["request_fingerprint"] == request.fingerprint
+    assert saved[0]["data_json"] == json_text(rows[0].data)
+    assert saved[0]["record_id"] == storage_identity(run, request, rows[0], 1, (IDENTITY_FIELD,))[0]
+    assert sum(c.args[0] is rows[0].data for c in dumps.call_args_list) == 1
+    rows[0].evidence["retry"] = True
+    assert submit() == 0
+    assert pipe.state.rows("SELECT record_id,data_json,evidence_json FROM records ORDER BY rowid") == saved
+    assert lookup(run, "projected_records", request.source_key)["payload"] == receipt
+    with pipe.state.conn:
+        pipe.state.conn.execute("UPDATE records SET request_fingerprint='other' WHERE record_id=?", (saved[0]["record_id"],))
+    with pytest.raises(ProjectionConflictError):
+        submit()
+    assert not sent
+
+
+def test_projection_cannot_receipt_a_silently_ignored_missing_slot(running):
+    from omnicrawler.state.record_fts import ensure_records_fts
+
+    pipe, run = running
+    state = pipe.state
+    state.fts_enabled = ensure_records_fts(state.conn)
+    if not state.fts_enabled:
+        pytest.skip("SQLite build lacks FTS5/trigram")
+    keys = tuple(f"slot{i}" for i in range(65))
+    req = ProjectedRecordRequest("urn:example:ignored", source_key="proof", record_keys=keys)
+    rows = [ExtractedRecord(req.url, "page", {"slot": key, "title": "neveraccepted"}) for key in keys]
+    sent = []
+    state.conn.execute(
+        "CREATE TRIGGER skip_one BEFORE INSERT ON records WHEN json_extract(NEW.data_json,'$.slot')='slot64' "
+        "BEGIN SELECT RAISE(IGNORE); END"
+    )
+    with state.record_stage_transaction():
+        state.save_checkpoint(run, "parent", "keep", {"ok": True})
+        with pytest.raises(ProjectionConflictError):
+            accept_main_records(pipe, run, req, rows, processor="fixture", deduplicate_by=("slot",),
+                                mirror_projected=True, write_records=lambda *a: sent.append(a))
+        assert state.conn.in_transaction
+        assert not state.rows("SELECT 1 FROM records")
+        assert not state.checkpoint(run, "projected_records", req.source_key)
+    assert state.checkpoint(run, "parent", "keep")["payload"] == {"ok": True}
+    assert not state.rows("SELECT 1 FROM records_fts WHERE records_fts MATCH 'neveraccepted'")
+    with state.conn:
+        state.conn.execute("INSERT INTO records_fts(records_fts,rank) VALUES('integrity-check',1)")
+    assert not sent
+
+
+@pytest.mark.parametrize("field,value", [
+    ("data_json", '{"nested": [true], "slot": "one"}'),
+    ("data_json", '{"slot":"one","nested":[1.0]}'),  # Same decoded value; not the bytes named by the ID.
+    ("record_type", "other"),
+])
+def test_ignored_projection_must_match_stored_content_before_receipting(running, field, value):
+    pipe, run = running
+    req = ProjectedRecordRequest("urn:example:same", source_key="proof", record_keys=("one",))
+    row = ExtractedRecord(req.url, "page", {"slot": "one", "nested": [1.0]})
+    sent = []
+
+    def submit():
+        return accept_main_records(pipe, run, req, [row], processor="fixture", deduplicate_by=("slot",),
+                                   mirror_projected=True, write_records=lambda *a: sent.append(a))
+
+    assert submit() == 1
+    with pipe.state.conn:
+        pipe.state.conn.execute(f"UPDATE records SET {field}=? WHERE run_id=?", (value, run))
+    before = pipe.state.rows("SELECT * FROM records")
+    checkpoint = pipe.state.checkpoint(run, "projected_records", req.source_key)
+    with pytest.raises(ProjectionConflictError):
+        submit()
+    assert pipe.state.rows("SELECT * FROM records") == before
+    assert pipe.state.checkpoint(run, "projected_records", req.source_key) == checkpoint
+    assert len(sent) == 1
+
+
+def test_shared_business_key_keeps_first_source_and_evidence(running):
+    pipe, run = running
+    receipts = []
+    for i, source in enumerate(("urn:test:first", "urn:test:second")):
+        req = ProjectedRecordRequest(source, source_key=source, record_keys=("same",))
+        row = ExtractedRecord(source, "page", {"slot": "same"}, {"first": i == 0})
+        assert accept_main_records(pipe, run, req, [row], processor="fixture", deduplicate_by=("slot",)) == 1 - i
+        receipts.append(pipe.state.checkpoint(run, "projected_records", source)["payload"])
+    assert receipts[0] == receipts[1]
+    saved = pipe.state.rows("SELECT source_url,evidence_json FROM records")
+    assert len(saved) == 1 and saved[0]["source_url"] == "urn:test:first"
+    assert json.loads(saved[0]["evidence_json"]) == {"first": True}
+
+
 def test_projected_retry_can_fill_but_cannot_replace_an_accepted_slot(running):
     pipe, run = running
     sent = []

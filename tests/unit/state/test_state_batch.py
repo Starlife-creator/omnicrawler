@@ -82,6 +82,45 @@ class TestSaveRecordsBatch(unittest.TestCase):
                 self.assertEqual(len(stored), 1)
                 self.assertEqual(json.loads(stored[0]["data_json"])["v"], 2)
 
+    def test_stable_rows_hash_and_bind_the_same_json_once(self):
+        import hashlib
+        import uuid
+
+        from omnicrawler.core.record_storage_identity import storage_identity
+        from omnicrawler.core.utils import json_text
+
+        for fts in (False, True):
+            with self.subTest(fts=fts), tempfile.TemporaryDirectory() as temp, StateStore(
+                Path(temp) / "state.sqlite3", records_fts_enabled=fts,
+            ) as state:
+                if fts and not state.fts_enabled:
+                    self.skipTest("SQLite build lacks FTS5/trigram")
+                run = state.start_run("batch", "fixture")
+                req = _make_request("https://example.test/one")
+                values = [True, 1, 1.0, "1", False, 0, 0.0, -0.0, 2**70, {"b": 1, "a": [True]}]
+                values.extend(f"条目{i}" for i in range(64 - len(values)))
+                rows = [_make_record(req.url, data={"键": v, "b": "  甲🌐\n", "a": [None, 1.0]}) for v in values]
+                expected = []
+                for row in rows:
+                    row.evidence["first"] = True
+                    raw = json_text(row.data)
+                    digest = hashlib.sha256(raw.encode()).hexdigest()
+                    key = f"{run}:entity:article:{json_text([row.data['键']])}:{digest}"
+                    expected.append((uuid.uuid5(uuid.NAMESPACE_URL, key).hex, raw, json_text(row.evidence)))
+                data_ids = {id(r.data) for r in rows}
+                with patch.object(json, "dumps", wraps=json.dumps) as dumps:
+                    self.assertEqual(state.save_records(run, req, rows, deduplicate_by=("键",)), 64)
+                self.assertEqual(sum(id(c.args[0]) in data_ids for c in dumps.call_args_list), 64)
+                for row in rows:
+                    row.data = dict(reversed(row.data.items()))
+                    row.evidence["first"] = False
+                self.assertEqual(state.save_records(run, req, rows, deduplicate_by=("键",)), 0)
+                saved = state.rows("SELECT record_id,data_json,evidence_json FROM records ORDER BY rowid")
+                self.assertEqual([(r["record_id"], r["data_json"], r["evidence_json"]) for r in saved], expected)
+                # ID-only provenance without a stable key never serialized the payload.
+                rows[0].data["bad"] = float("nan")
+                self.assertFalse(storage_identity(run, req, rows[0], 1)[1])
+
     def test_without_fts_preserves_the_scalar_file_writer(self):
         with tempfile.TemporaryDirectory() as temp, StateStore(Path(temp) / "state.sqlite3", records_fts_enabled=False) as state:
             run = state.start_run("batch", "fixture")

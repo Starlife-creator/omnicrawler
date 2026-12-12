@@ -9,15 +9,16 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import uuid
 from dataclasses import replace
 from itertools import chain
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
-from ..core.record_storage_identity import storage_identity
+from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProjectedRecordRequest
+from ..core.record_storage_identity import ProjectionConflictError, storage_identity_payload
 from ..core.utils import json_text, utcnow
 from ..quality.business_events import mapped_events
 from ..quality.semantic_changes import (
@@ -56,6 +57,27 @@ _RECORD_MULTI = {key: sql + ",".join([_RECORD_VALUES] * _RECORD_BATCH_ROWS) for 
 
 def _write_record_tail(conn: sqlite3.Connection, stable: bool, rows: list[tuple[str, ...]]) -> int:
     return sum(conn.execute(_RECORD_SINGLE[stable], row).rowcount for row in rows)
+
+
+def _verify_ignored_projection(
+    conn: sqlite3.Connection, run_id: str, fingerprint: str | None, ids: list[str],
+    proof: dict[str, tuple[str, str, str]],
+) -> None:
+    """An ignored insert needs a matching row, not merely a matching ID.
+
+    Keep the first evidence. Ordinary business keys can span sources, while
+    plugin and PDF slots are bound to the particular verified input.
+    """
+    existing = conn.execute(
+        "SELECT k.value,r.run_id,r.request_fingerprint,r.source_url,r.record_type,r.data_json "
+        "FROM json_each(?) AS k LEFT JOIN records AS r ON r.record_id=k.value", (json_text(ids),),
+    )
+    for record_id, saved_run, fp, url, kind, raw in existing:
+        expected_kind, expected_url, digest = proof[record_id]
+        if (saved_run != run_id or kind != expected_kind
+                or fingerprint is not None and (fp != fingerprint or url != expected_url)
+                or not isinstance(raw, str) or hashlib.sha256(raw.encode("utf-8")).hexdigest() != digest):
+            raise ProjectionConflictError("投影记录缺失或已被修改")
 
 
 def _record_event_id(conn: sqlite3.Connection, parts: list[str], *, source_url: str | None, target_id: str,
@@ -240,10 +262,24 @@ class RecordsMixin:
         self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],
         *, deduplicate_by: tuple[str, ...] = (),
     ) -> int:
+        return self._write_record_rows(run_id, request, records, deduplicate_by=deduplicate_by)[0]
+
+    def _write_record_rows(
+        self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],
+        *, deduplicate_by: tuple[str, ...], projection: Literal["source", "shared"] | None = None,
+    ) -> tuple[int, list[str]]:
+        """Return affected rows and, only for host projections, all bound IDs."""
         self._require_run_id(run_id)
+        slots = None
+        if projection is not None:
+            if (not isinstance(request, ProjectedRecordRequest) or len(records) != len(request.record_keys)
+                    or len(set(request.record_keys)) != len(records)):
+                raise ProjectionConflictError("投影记录身份缺失或重复")
+            slots = request.record_keys
         if not records:
-            return 0
+            return 0, []
         inserted = 0
+        proof: dict[str, tuple[str, str, str]] = {}
         with self._lock, self.conn:
             # Multi-VALUES helps active FTS triggers, but can regress on a
             # file-backed database without FTS. Keep its scalar writer.
@@ -256,9 +292,15 @@ class RecordsMixin:
             pending: list[tuple[str, ...]] = []
             mode = bool(deduplicate_by)
             for index, record in enumerate(records, 1):
-                record_id, stable = storage_identity(run_id, request, record, index, deduplicate_by)
+                record_id, digest, data_json = storage_identity_payload(run_id, request, record, index, deduplicate_by)
+                stable = digest is not None
+                if slots is not None:
+                    if (digest is None or len(deduplicate_by) != 1
+                            or record.data[deduplicate_by[0]] != slots[index - 1]):
+                        raise ProjectionConflictError("投影记录身份与来源不一致")
+                    proof[record_id] = (record.record_type, record.source_url, digest)
                 row = (record_id, run_id, request.fingerprint, record.source_url, record.record_type,
-                       json_text(record.data), json_text(record.evidence), utcnow())
+                       data_json if data_json is not None else json_text(record.data), json_text(record.evidence), utcnow())
                 # A change of policy writes the boundary row directly. Alternating
                 # keys never create a buffer of one or reorder conflicting rows.
                 if (batch and stable == mode and isinstance(record.source_url, str)
@@ -277,9 +319,16 @@ class RecordsMixin:
                 inserted += self.conn.execute(_RECORD_SINGLE[stable], row).rowcount
             if pending:
                 inserted += _write_record_tail(self.conn, mode, pending)
+            ids = list(proof)
+            if slots is not None:
+                if len(ids) != len(slots):
+                    raise ProjectionConflictError("投影记录身份缺失或重复")
+                if inserted != len(ids):
+                    fp = request.fingerprint if projection == "source" else None
+                    _verify_ignored_projection(self.conn, run_id, fp, ids, proof)
         # Only cursor.rowcount measures primary records. total_changes also
         # includes FTS trigger writes and would inflate the receipt.
-        return inserted
+        return inserted, ids
 
     def _observation_context(self, run_id: str) -> tuple[str, str]:
         identity = self.conn.execute("SELECT task_key FROM run_identities WHERE run_id=?", (run_id,)).fetchone()
@@ -517,8 +566,14 @@ class RecordsMixin:
                     for key, value in change_data.items()
                     if key not in {"before", "after"}
                 }
+                # The semantic digest above normalizes and ignores fields. Only
+                # reuse the unmodified JSON within this row's semantic writes.
+                data_json = json_text(record.data)
                 if change.change_type != "unchanged":
                     changes.append(change_data)
+                    after_json = data_json if change.after is record.data else (
+                        json_text(change.after) if change.after is not None else None
+                    )
                     self.conn.execute(
                         """
                         INSERT INTO semantic_changes(
@@ -538,7 +593,7 @@ class RecordsMixin:
                             json_text(change.removed_fields),
                             json_text(change.modified_fields),
                             json_text(change.before) if change.before is not None else None,
-                            json_text(change.after) if change.after is not None else None,
+                            after_json,
                             1 if change.baseline else 0,
                             now,
                         ),
@@ -565,7 +620,7 @@ class RecordsMixin:
                         "config_sha256": notification["config_sha256"], "url": record.source_url,
                         "detected_at": now, "previous_hash": semantic_hash(notice_change.before) if notice_change.before is not None else None,
                         "current_hash": digest, "previous_content": json_text(notice_change.before) if notice_change.before is not None else None,
-                        "current_content": json_text(record.data), "diff_summary": notice_change.change_type,
+                        "current_content": data_json, "diff_summary": notice_change.change_type,
                         "notification_eligible": not suppression, "suppression_reason": suppression,
                         "details": notice_change.to_dict(), "observed_change_type": change.change_type,
                     }
@@ -580,7 +635,7 @@ class RecordsMixin:
                     "INSERT OR IGNORE INTO entity_observations "
                     "(run_id,task_key,comparison_scope,source_url,record_type,identity,data_json,observed_at) "
                     "VALUES(?,?,?,?,?,?,?,?)",
-                    (run_id, task_key, scope, record.source_url, record.record_type, identity, json_text(record.data), now),
+                    (run_id, task_key, scope, record.source_url, record.record_type, identity, data_json, now),
                 )
                 self.conn.execute(
                     """
@@ -598,7 +653,7 @@ class RecordsMixin:
                         record.record_type,
                         identity,
                         digest,
-                        json_text(record.data),
+                        data_json,
                         now,
                         now,
                     ),

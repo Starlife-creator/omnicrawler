@@ -17,7 +17,7 @@ from ..core.models import (
     StreamRecordRequest,
 )
 from ..core.plugin_record_batch import IDENTITY_FIELD
-from ..core.record_storage_identity import ProjectionConflictError, storage_identity
+from ..core.record_storage_identity import ProjectionConflictError
 
 if TYPE_CHECKING:
     from ..core.config import AppConfig
@@ -71,23 +71,34 @@ def accept_main_records(
     changes = 0
     with state.record_stage_transaction():
         if isinstance(request, ProjectedRecordRequest):
-            if len(records) != len(request.record_keys) or len(set(request.record_keys)) != len(records):
-                raise ProjectionConflictError("投影记录身份缺失或重复")
-            ids = []
-            for index, record in enumerate(records, 1):
-                record_id, stable = storage_identity(run_id, request, record, index, deduplicate_by)
-                if not stable or len(deduplicate_by) != 1 or record.data[deduplicate_by[0]] != request.record_keys[index - 1]:
-                    raise ProjectionConflictError("投影记录身份与来源不一致")
-                ids.append(record_id)
             # An identical retry is idempotent. A retry may fill a previously
             # missing slot, but must not silently replace accepted contents.
             previous = state.checkpoint(run_id, "projected_records", request.source_key)
-            if deduplicate_by == (IDENTITY_FIELD,) and (not producer_digest or
-                    previous is not None and previous["payload"].get("producer_sha256") != producer_digest):
-                raise ProjectionConflictError("同次运行的插件批次生产者不一致")
+            if deduplicate_by == (IDENTITY_FIELD,):
+                if not producer_digest:
+                    raise ProjectionConflictError("插件批次生产者摘要缺失")
+                if previous is not None:
+                    accepted = previous["payload"]
+                    if previous["status"] != "succeeded" or not isinstance(accepted, dict):
+                        raise ProjectionConflictError("插件批次回执无效")
+                    if accepted.get("producer_sha256") != producer_digest:
+                        raise ProjectionConflictError("同次运行的插件批次生产者不一致")
+                    if accepted.get("request_fingerprint") != request.fingerprint:
+                        raise ProjectionConflictError("插件批次回执的请求指纹缺失或不一致")
+                    if accepted.get("identity_field") != IDENTITY_FIELD:
+                        raise ProjectionConflictError("插件批次回执的身份字段缺失或不一致")
+                    prior_ids = accepted.get("record_ids")
+                    if (not isinstance(prior_ids, list) or not all(isinstance(rid, str) for rid in prior_ids)
+                            or len(set(prior_ids)) != len(prior_ids)):
+                        raise ProjectionConflictError("插件批次回执的记录清单无效")
+            # Use the writer's IDs, including verified, already-present slots.
+            # Any conflict still rolls back this source before its receipt or mirror.
+            inserted, ids = state._write_record_rows(
+                run_id, request, records, deduplicate_by=deduplicate_by,
+                projection="source" if deduplicate_by in ((IDENTITY_FIELD,), ("pdf_record_key",)) else "shared",
+            )
             if previous is not None and not set(previous["payload"]["record_ids"]).issubset(ids):
                 raise ProjectionConflictError("同次运行的投影结果与已验收记录冲突")
-            inserted = state.save_records(run_id, request, records, deduplicate_by=deduplicate_by)
             receipt = {"record_ids": ids}
             if deduplicate_by == (IDENTITY_FIELD,):
                 state.save_checkpoint(run_id, "projected_records", request.source_key,
