@@ -26,6 +26,8 @@ from .adaptive_execution import (
 LIVE_HISTORY_WINDOW_DEFAULT = 16
 LIVE_AUDIT_LIMIT_DEFAULT = 200
 LIVE_DOMAIN_CAPACITY_DEFAULT = 1000
+MACHINE_SAMPLE_SECONDS = 1.0
+_MACHINE_SAMPLE_MAX_AGE = 3 * MACHINE_SAMPLE_SECONDS
 
 
 class LiveConcurrency:
@@ -49,6 +51,10 @@ class LiveConcurrency:
         self._healthy = 0
         self._healthy_latency: float | None = None
         self.audit: list[dict[str, Any]] = []
+
+    def reset_healthy_streak(self) -> None:
+        """Responses from a previous recovery window do not count toward a new step."""
+        self._healthy = 0
 
     def observe(self, latency: float, *, failed: bool = False, rate_limited: bool = False,
                 resource_pressure: bool = False) -> int:
@@ -113,6 +119,58 @@ class DomainAdmission:
         )
         self.per_domain = max(1, min(maximum, per_domain or maximum))
         self._domains: dict[str, LiveConcurrency] = {}
+        self._machine_hold = False
+        self._machine_samples = 0
+        self._machine_unknown = 0
+        self._machine_latest = "unmeasured" if enabled else "disabled"
+        self._last_clear: float | None = None
+        self._clear_streak = 0
+
+    @property
+    def machine_pressure(self) -> dict[str, Any]:
+        return {
+            "latest": self._machine_latest, "samples": self._machine_samples, "hold": self._machine_hold,
+            "unknown_samples": self._machine_unknown, "healthy_samples_since_step": self._clear_streak,
+        }
+
+    def _reset_clearance(self) -> None:
+        self._last_clear = None
+        self._clear_streak = 0
+        self.global_control.reset_healthy_streak()
+
+    def observe_machine_pressure(self, pressure: bool | None, *, sampled_at: float | None = None) -> int:
+        """Only explicit machine samples can release a pressure reduction.
+
+        Missing telemetry leaves an unpressured run alone, but cannot release
+        an existing hold. Require distinct healthy periods for each upward step.
+        """
+        if not self.enabled:
+            return self.current
+        self._machine_samples += 1
+        if pressure is None:
+            self._machine_latest = "unknown"
+            self._machine_unknown += 1
+            if self._machine_hold:
+                self._reset_clearance()
+            return self.current
+        if pressure:
+            self._machine_latest = "pressure"
+            self._reset_clearance()
+            self.global_control.observe(0, resource_pressure=True)
+            self._machine_hold = self.current < self.maximum
+            return self.current
+        self._machine_latest = "normal"
+        if self._machine_hold:
+            now = time.monotonic() if sampled_at is None else sampled_at
+            if self._last_clear is not None:
+                gap = now - self._last_clear
+                if gap < 0 or gap > _MACHINE_SAMPLE_MAX_AGE:
+                    self._reset_clearance()
+                elif gap < MACHINE_SAMPLE_SECONDS:
+                    return self.current
+            self._last_clear = now
+            self._clear_streak = min(2, self._clear_streak + 1)
+        return self.current
 
     @property
     def maximum(self) -> int:
@@ -133,7 +191,7 @@ class DomainAdmission:
     def observe(self, latency: float, *, domain: str = "", failed: bool = False, rate_limited: bool = False,
                 resource_pressure: bool = False) -> int:
         if resource_pressure:
-            return self.global_control.observe(0, resource_pressure=True)
+            return self.observe_machine_pressure(True)
         if not domain:
             return self.current
         if domain not in self._domains and len(self._domains) >= self._domain_capacity:
@@ -150,7 +208,17 @@ class DomainAdmission:
         )
         control.observe(latency, failed=failed, rate_limited=rate_limited)
         if not failed and not rate_limited:
+            if self._machine_hold:
+                if self._last_clear is None or self._clear_streak < 2:
+                    return self.current
+                if time.monotonic() - self._last_clear > _MACHINE_SAMPLE_MAX_AGE:
+                    self._reset_clearance()
+                    return self.current
+            before = self.current
             self.global_control.observe(latency)
+            if self._machine_hold and self.current > before:
+                self._machine_hold = self.current < self.maximum
+                self._reset_clearance()
         return self.current
 
     @property
@@ -187,12 +255,12 @@ def admission_from_tuning(config: Any, maximum: int) -> DomainAdmission:
     )
 
 
-def local_resource_pressure(maximum_memory_bytes: int = 0) -> bool:
-    """Optional psutil probe; unavailable telemetry never means zero usage."""
+def local_resource_pressure(maximum_memory_bytes: int = 0) -> bool | None:
+    """A missing or failed probe is unknown, never affirmative recovery evidence."""
     try:
         import psutil
     except ImportError:
-        return False
+        return None
     try:
         memory = psutil.virtual_memory()
         if memory.percent >= 90 or psutil.cpu_percent(interval=None) >= 95:
@@ -204,8 +272,10 @@ def local_resource_pressure(maximum_memory_bytes: int = 0) -> bool:
                 try:
                     total += child.memory_info().rss
                 except psutil.NoSuchProcess:
+                    # Exited since enumeration. AccessDenied and other probe
+                    # failures instead make the whole tree sample unknown.
                     continue
             return total >= maximum_memory_bytes * 0.85
     except (OSError, psutil.Error):
-        return False
+        return None
     return False

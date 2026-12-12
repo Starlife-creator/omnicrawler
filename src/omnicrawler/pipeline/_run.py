@@ -25,7 +25,7 @@ from ..fetching.domain_semaphore import _resolve_scope
 from ..fetching.streams import collect_sse, collect_websocket
 from ..pipeline_ops.pdf_stage import after_pdf_stage, run_pdf_stage
 from ..plugins.plugin_runtime import prepare_request, transform_record
-from ..runtime.live_concurrency import admission_from_tuning, local_resource_pressure
+from ..runtime.live_concurrency import MACHINE_SAMPLE_SECONDS, admission_from_tuning, local_resource_pressure
 from ..runtime.resource_profiles import effective_concurrency
 from ..runtime.resources import ResourceLimitError
 from ..security.paths import require_workspace_path
@@ -249,8 +249,8 @@ class _PipelineRun(_PipelineBase):
         #   可以被直接单测，而不必真跑一次 pipeline（第一版把映射写在这里，
         #   守卫就测不到它）。
         admission = admission_from_tuning(self.config, concurrency)
-        pressure_checked = 0.0
-        resource_pressure = False
+        pressure_checked: float | None = None
+        tree_limit = int(self.config.section("resources").get("maximum_process_tree_bytes", 0))
         strategy = str(crawl.get("strategy", "bfs"))
         rotation = crawl.get("priority_pagination", {})
         pagination = PaginationTurns(rotation["after"]) if strategy == "priority" and rotation else None
@@ -450,11 +450,9 @@ class _PipelineRun(_PipelineBase):
                     )
 
                 now = time.monotonic()
-                if now - pressure_checked >= 1:
+                if admission.enabled and (pressure_checked is None or now - pressure_checked >= MACHINE_SAMPLE_SECONDS):
                     pressure_checked = now
-                    resource_pressure = local_resource_pressure(int(self.config.section("resources").get("maximum_process_tree_bytes", 0)))
-                    if resource_pressure:
-                        admission.observe(0, resource_pressure=True)
+                    admission.observe_machine_pressure(local_resource_pressure(tree_limit), sampled_at=now)
                 self.metrics.gauge("omnicrawler_admission_concurrency", float(admission.current))
                 while (
                     not frontier_exhausted
@@ -537,7 +535,10 @@ class _PipelineRun(_PipelineBase):
                         error_total,
                     )
 
-            adaptive = {"enabled": admission.enabled, "maximum": admission.maximum, "final": admission.current, "adjustments": admission.audit}
+            adaptive = {
+                "enabled": admission.enabled, "maximum": admission.maximum, "final": admission.current,
+                "adjustments": admission.audit, "machine_pressure": admission.machine_pressure,
+            }
             self.state.save_checkpoint(run_id, "adaptive", "admission", adaptive)
             crawl_status = {"processed": processed, "adaptive": adaptive, "effective_max_pages": limit,
                             "page_limit_reached": processed >= limit and status in {"succeeded", "partial_success"},
