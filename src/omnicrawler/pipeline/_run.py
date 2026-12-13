@@ -460,6 +460,14 @@ class _PipelineRun(_PipelineBase):
             def control_notify(event: str, details: dict[str, Any]) -> None:
                 if event == "paused":
                     self.state.transition_run(run_id, "paused", reason="user_pause")
+                    pause_id = details.get("pause_request_id")
+                    if (not inflight and not required_batch and not self._drain_retired
+                            and isinstance(pause_id, str) and details.get("generation") == control["generation"]):
+                        self.state.save_checkpoint(run_id, "scheduler_pause", "coordinator", {
+                            "pause_request_id": pause_id,
+                            "control_generation": control["generation"],
+                            "scope": "ordinary_coordinator",
+                        })
                     tracker.pause()
                 elif event == "resumed":
                     self.state.transition_run(run_id, "running", reason="user_resume")

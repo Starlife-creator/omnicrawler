@@ -35,9 +35,18 @@ def test_running_revision_preview_fences_parent_without_mutating_work(tmp_path: 
     task.write_text(json.dumps(base), encoding="utf-8")
     proposed.write_text(json.dumps(changed), encoding="utf-8")
     original, comparison = load_config(task), load_config(proposed)
-    arrived, release = threading.Event(), threading.Event()
+    arrived, release, acknowledged = threading.Event(), threading.Event(), threading.Event()
+    allow_next_poll, acknowledged_again = threading.Event(), threading.Event()
+    pause_ids = []
 
     def on_event(event, details):
+        if event == "paused":
+            pause_ids.append(details["pause_request_id"])
+            if len(pause_ids) == 1:
+                acknowledged.set()
+                assert allow_next_poll.wait(20)
+            else:
+                acknowledged_again.set()
         if event == "crawl_progress" and details["processed"] == 1:
             arrived.set()
             assert release.wait(20)
@@ -68,6 +77,23 @@ def test_running_revision_preview_fences_parent_without_mutating_work(tmp_path: 
             assert paths["extract.fields.tag"] == "local_recompute_candidate"
             assert any(path.startswith("egress.") and treatment == "access_review" for path, treatment in paths.items())
             assert control.read() == pause
+            release.set()
+            assert acknowledged.wait(10)
+            safe = preview_run_revision(original, comparison, run_id)
+            assert safe["safe_point_verified"] and safe["safe_point_scope"] == "ordinary_coordinator"
+            assert not safe["applied"] and not safe["remaining_budget_verified"] and not safe["new_access_approved"]
+
+            # Both writes happen before the next poll. The old receipt cannot
+            # witness a new pause, even if the coordinator never saw "running".
+            control.resume()
+            new_pause = control.pause()
+            assert new_pause["pause_request_id"] != pause["pause_request_id"]
+            stale = preview_run_revision(original, comparison, run_id)
+            assert not stale["safe_point_verified"] and stale["safe_point_scope"] is None
+            allow_next_poll.set()
+            assert acknowledged_again.wait(5)
+            assert pause_ids == [pause["pause_request_id"], new_pause["pause_request_id"]]
+            assert preview_run_revision(original, comparison, run_id)["safe_point_verified"]
             proposed.write_text(json.dumps({
                 **changed, "project": {**changed["project"], "workspace": "other-work"},
             }), encoding="utf-8")
@@ -84,5 +110,44 @@ def test_running_revision_preview_fences_parent_without_mutating_work(tmp_path: 
                 preview_run_revision(original, comparison, run_id)
         finally:
             RunControl(workspace).request_stop()
+            release.set()
+            allow_next_poll.set()
+        assert future.result(15)["status"] == "cancelled"
+
+
+def test_an_announced_pause_with_inflight_fetch_is_not_a_safe_point(tmp_path, monkeypatch):
+    from omnicrawler.services.getting_started import create_starter
+
+    config = load_config(create_starter(tmp_path))
+    began, release, announced = threading.Event(), threading.Event(), threading.Event()
+    original_fetch = Pipeline._fetch_checked
+
+    def waiting(pipeline, run_id, request):
+        began.set()
+        assert release.wait(15)
+        return original_fetch(pipeline, run_id, request)
+
+    def run():
+        with Pipeline(config) as pipeline:
+            return pipeline.run(callback=lambda event, details: announced.set() if event == "paused" else None)
+
+    monkeypatch.setattr(Pipeline, "_fetch_checked", waiting)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(run)
+        try:
+            assert began.wait(10)
+            control = RunControl(config.workspace)
+            pause = control.pause()
+            assert announced.wait(10)
+            with closing(sqlite3.connect(config.workspace / "state.sqlite3")) as db:
+                run_id, = db.execute("SELECT run_id FROM runs").fetchone()
+            report = preview_run_revision(config, config, run_id)
+            assert report["inflight_observed"] and not report["safe_point_verified"]
+            assert control.pause()["pause_request_id"] == pause["pause_request_id"]
+            control.resume()
+            assert "pause_request_id" not in control.read()
+            assert control.pause()["pause_request_id"] != pause["pause_request_id"]
+        finally:
+            RunControl(config.workspace).request_stop()
             release.set()
         assert future.result(15)["status"] == "cancelled"

@@ -42,11 +42,15 @@ class RunControl:
                 return state  # Terminal for this generation; only an actual new run resets it.
             else:
                 if paused is not None:
+                    if paused and (not state.get("paused") or not state.get("pause_request_id")):
+                        state["pause_request_id"] = uuid4().hex
                     state["paused"] = bool(paused)
                 if stop_requested is not None:
                     state["stop_requested"] = bool(stop_requested)
                 if state.get("stop_requested"):
                     state["paused"] = False
+                if not state.get("paused"):
+                    state.pop("pause_request_id", None)
             state["updated_at"] = utcnow()
             atomic_write(self.path, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
             return state
@@ -99,16 +103,19 @@ class RunControl:
         notify: Callable[[str, dict[str, Any]], None] | None = None,
         poll_seconds: float = 0.25,
     ) -> bool:
-        announced = False
+        announced: tuple[object, object] | None = None
         while True:
             state = self.read()
             if state.get("stop_requested"):
                 return False
             if not state.get("paused"):
-                if announced and notify:
+                if announced is not None and notify:
                     notify("resumed", state)
                 return True
-            if not announced and notify:
+            # Resume and pause can both land between polls. A fresh request
+            # needs its own acknowledgement even if we never observed running.
+            request = (state.get("generation"), state.get("pause_request_id"))
+            if notify and request != announced:
                 notify("paused", state)
-                announced = True
+                announced = request
             time.sleep(max(self._poll_min, min(self._poll_max, poll_seconds)))

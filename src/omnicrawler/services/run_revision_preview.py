@@ -61,6 +61,17 @@ def preview_run_revision(base: AppConfig, proposed: AppConfig, run_id: str) -> d
         if setup.get("control_generation") != generation:
             raise ValueError("预览运行不属于当前控制世代")
         inflight = con.execute("SELECT 1 FROM frontier WHERE status='in_progress' LIMIT 1").fetchone() is not None
+        pause_id = state.get("pause_request_id")
+        pause_receipt = con.execute(
+            "SELECT payload_json FROM stage_checkpoints WHERE run_id=? AND stage='scheduler_pause' "
+            "AND idempotency_key='coordinator' AND status='succeeded'", (run_id,),
+        ).fetchone()
+        acknowledged = (
+            not inflight and row[1] == "paused" and isinstance(pause_id, str) and pause_receipt is not None
+            and json.loads(pause_receipt[0]) == {
+                "pause_request_id": pause_id, "control_generation": generation, "scope": "ordinary_coordinator",
+            }
+        )
         before = compile_task_plan(TaskIR.from_config(base.raw))
         after = compile_task_plan(TaskIR.from_config(proposed.raw))
         changes = []
@@ -82,7 +93,8 @@ def preview_run_revision(base: AppConfig, proposed: AppConfig, run_id: str) -> d
             "inflight_observed": inflight,
             "remaining_budget_verified": False,
             "reuse_verified": False,
-            "safe_point_verified": False,
+            "safe_point_verified": acknowledged,
+            "safe_point_scope": "ordinary_coordinator" if acknowledged else None,
             "new_access_approved": False,
             "applied": False,
         })
