@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...services.task_tools import TaskAction, execute, repair_binding
+from ...services.task_tools import TaskAction, execute, formal_destination, repair_binding
 from ..core.background_worker import BackgroundWorker
 from ..i18n import _
 
@@ -99,12 +99,17 @@ class TaskToolsDialog(QDialog):
         workflow.addRow(QLabel(_("重放使用原运行归档，结果仅供比较，不修改正式数据。缺少归档时需重新试跑。")))
         capture = self._tab(_("保存为模板"))
         self.proof = self._file(capture, _("成功试跑摘要"))
+        self.formal_run_id = QLineEdit()
+        self.formal_run_id.setAccessibleName(_("正式运行 ID"))
+        self.formal_run_id.setPlaceholderText(_("见「流程与诊断」的实际运行 ID，不自动使用最近一次"))
+        capture.addRow(_("正式运行 ID"), self.formal_run_id)
+        capture.addRow(QLabel(_("试跑摘要和正式运行 ID 二选一。正式另存仅支持已封存的公开 REST GET / JSON 游标任务。")))
         self.template_id = QLineEdit()
         self.template_id.setAccessibleName(_("模板标识"))
         capture.addRow(_("模板标识"), self.template_id)
         self.template_output = self._file(capture, _("模板保存位置"), save=True)
-        self._button(capture, _("保存为模板"), lambda: self._launch("capture", {
-            "proof": self.proof.text(), "output": self.template_output.text(), "template_id": self.template_id.text()}))
+        self._button(capture, _("保存为模板"), lambda: self._capture(formal=False))
+        self._button(capture, _("从正式交付另存为专用爬虫"), lambda: self._capture(formal=True))
         analysis = self._tab(_("分析所选交付"))
         self.manifest = self._file(analysis, _("交付清单（JSON / JSONL）"))
         self._button(analysis, _("读取文档列表"), lambda: self._launch("sources", {"manifest": self.manifest.text()}))
@@ -413,6 +418,41 @@ class TaskToolsDialog(QDialog):
                 if widget.item(index).checkState() == Qt.CheckState.Checked
                 and widget.item(index).flags() & Qt.ItemFlag.ItemIsEnabled]
 
+    def _capture_fields(self) -> dict[str, str]:
+        return {"proof": self.proof.text(), "run_id": self.formal_run_id.text().strip(),
+                "template_id": self.template_id.text(), "output": self.template_output.text()}
+
+    def _capture(self, *, formal: bool) -> None:
+        fields = self._capture_fields()
+        if not formal:
+            if fields.pop("run_id"):
+                self.result_view.setPlainText(_("如需保存试跑模板，请先清空正式运行 ID。"))
+                return
+            self._launch("capture", fields)
+            return
+        if fields["proof"] or not all(fields[key].strip() for key in ("run_id", "template_id", "output")):
+            self.result_view.setPlainText(_("请清空试跑摘要，并填写正式运行 ID、模板标识和新 YAML 文件。"))
+            return
+        try:
+            target = formal_destination(fields["output"])
+        except (OSError, RuntimeError, ValueError):
+            self.result_view.setPlainText(_("请在本机已有目录中选择新 YAML 文件，使用绝对路径。"))
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(_("确认另存正式方法"))
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(_("核对本次正式回执后新建方法文件，不启动采集、不上传、不授予访问许可。继续吗？"))
+        box.setInformativeText(_("运行 ID：{0}\n模板：{1}\n文件：{2}").format(
+            fields["run_id"], fields["template_id"], target))
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        if not self.isVisible() or self._close_pending or fields != self._capture_fields():
+            self.result_view.setPlainText(_("另存信息已变化，请重新确认。"))
+            return
+        self._launch("capture:formal", {"fields": fields, "target": target, "confirmed": True})
+
     def _analyze(self) -> None:
         ids = self._checked(self.sources)
         if not ids:
@@ -484,6 +524,21 @@ class TaskToolsDialog(QDialog):
             return
         if not self._same_task():
             self.result_view.setPlainText(_("操作结果属于原任务；当前任务已变化，请重新打开工具核对。"))
+            return
+        if name == "capture:formal":
+            if not self.isVisible() or arguments["fields"] != self._capture_fields():
+                self.result_view.setPlainText(_("另存信息已变化，请重新确认。"))
+                return
+            method = result["method"]
+            try:
+                method.save()
+            except (OSError, RuntimeError, ValueError):
+                self.result_view.setPlainText(_("任务或目标文件已变化，或无法写入。请检查配置并选择新 YAML 文件。"))
+                return
+            self._report_path = str(method.target)
+            self.open_report.setEnabled(True)
+            self.result_view.setPlainText(_("已另存为专用爬虫：{0}\n待绑定：{1}\n接收方需重新授权并试跑。").format(
+                method.target, "、".join(method.bindings)))
             return
         if name == "onboarding":
             labels = {"passed": _("已验证"), "pending": _("待执行"), "stale": _("证据已过期"),

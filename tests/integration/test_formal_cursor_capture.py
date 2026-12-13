@@ -550,3 +550,121 @@ def test_template_library_saves_a_separate_receiver_before_native_worker(api, tm
         with contextlib.suppress(Exception):
             backend.shutdown()
     assert original == (record.path.read_bytes(), task.read_bytes(), _snapshot(tmp_path / "sender-work"))
+
+
+def test_saved_task_tools_capture_only_the_selected_formal_delivery(api, tmp_path, monkeypatch):
+    """Real sender entry point; approving a method is not approving a new run."""
+    import time
+
+    qt = pytest.importorskip("PySide6.QtWidgets")
+    from omnicrawler.gui.views import task_tools
+    from omnicrawler.services.template_receiver import prepare_receiver, save_receiver
+    from omnicrawler.templates.template_catalog import TemplateCatalog
+
+    task, url, hits = api
+    run = ApplicationService(task).run()
+    assert _items(run) == [(1, "private-term"), (2, "private-term")]
+    original = task.read_bytes(), _snapshot(tmp_path / "sender-work")
+    target = tmp_path / "templates" / "method.yaml"
+    target.parent.mkdir()
+    app = qt.QApplication.instance() or qt.QApplication([])
+    parent = qt.QWidget()
+    state = {"token": "saved"}
+    window = task_tools.TaskToolsDialog(task, lambda: task, lambda: state["token"],
+                                       lambda: pytest.fail("must not change the current task"), parent)
+    window.show()
+    window.tabs.setCurrentWidget(window.template_id.parentWidget())
+    window.template_id.setText("user/cursor")
+    window.template_output.setText(str(target))
+    window.formal_run_id.setText(run["run_id"])
+    save = next(b for b in window._buttons if b.text() == task_tools._("从正式交付另存为专用爬虫"))
+    approvals = []
+    edits = []
+
+    def approve(box):
+        assert box.defaultButton() == box.button(qt.QMessageBox.StandardButton.Cancel)
+        assert str(target) in box.informativeText() and "private-term" not in box.informativeText()
+        approvals.append(window.formal_run_id.text())
+        if edits:
+            edits.pop()()
+        return qt.QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(qt.QMessageBox, "exec", approve)
+
+    def attempt(change=None):
+        save.click()
+        worker = window._worker
+        assert worker is not None
+        assert worker.wait(10000)
+        if change:
+            change()
+        deadline = time.monotonic() + 2
+        while window._worker is not None and time.monotonic() < deadline:
+            app.processEvents()
+        assert window._worker is None and window.tabs.isEnabled()
+        assert len(hits) == 2
+        return window.result_view.toPlainText()
+
+    try:
+        edits.append(lambda: state.update(token="edited"))
+        save.click()
+        assert window._worker is None and not target.exists()
+        state["token"] = "saved"
+        delivery = Path(run["export"]["files"]["jsonl"])
+        saved = delivery.read_bytes()
+        edits.append(lambda: delivery.write_bytes(b"replaced"))
+        assert "交付" in attempt() and not target.exists()
+        delivery.write_bytes(saved)
+        window.formal_run_id.setText("f" * 32)
+        attempt()
+        window.formal_run_id.setText(run["run_id"])
+        attempt(lambda: state.update(token="edited"))
+        state["token"] = "saved"
+        attempt(lambda: task.write_bytes(original[0] + b"\n# changed\n"))
+        task.write_bytes(original[0])
+        assert not target.exists()
+        changed = tmp_path / "wrong.yaml"
+        attempt(lambda: window.template_output.setText(str(changed)))
+        assert not changed.exists() and not target.exists()
+        window.template_output.setText(str(target))
+        attempt(window.reject)
+        assert not target.exists()
+        window.show()
+        attempt(lambda: target.write_bytes(b"new occupant"))
+        assert target.read_bytes() == b"new occupant"
+        target.unlink()
+        result = attempt()
+        assert approvals == [run["run_id"]] * 2 + ["f" * 32] + [run["run_id"]] * 6
+        payload = target.read_text(encoding="utf-8")
+        assert all(s not in payload for s in ("sender-work", "sender-private-name", "private-term",
+                                              "127.0.0.1", "last-page", "allow_private_network: true"))
+        reference = yaml.safe_load(payload)["template"]["acceptance_reference"]
+        assert reference["historical_reference_only"] and reference["plan_hash"] == run["plan_hash"]
+        assert all(s in result for s in ("seed_url_1", "approved_domain", "param_q", "试跑"))
+        catalog = TemplateCatalog(target.parent)
+        record = catalog.get("user/cursor")
+        assert record is not None
+        dest = tmp_path / "other.yaml"
+        params = {"seed_url_1": url, "approved_domain": "127.0.0.1", "param_q": "changed"}
+        draft = prepare_receiver(catalog, record, params, dest, current_workspace=tmp_path / "sender-work")
+        with pytest.raises(ValueError, match="授权"):
+            save_receiver(draft, access_confirmed=False)
+        assert not dest.exists() and not draft.workspace.exists()
+        save_receiver(draft, access_confirmed=True)
+        receiver = yaml.safe_load(dest.read_bytes())
+        assert not receiver["http"].get("allow_private_network")
+        receiver["http"].update(allow_private_network=True, delay_seconds=0)  # Authorize only this test server.
+        dest.write_text(yaml.safe_dump(receiver), encoding="utf-8")
+        service = ApplicationService(dest)
+        with pytest.raises(ValueError, match="试跑"):
+            service.run()
+        assert len(hits) == 2
+        assert service.sample(pages=2)["ok"]
+        assert _items(service.run()) == [(1, "changed"), (2, "changed")]
+        assert hits[2:] == [("changed", ""), ("changed", "last-page")] * 2
+        assert target.read_text(encoding="utf-8") == payload
+        assert (task.read_bytes(), _snapshot(tmp_path / "sender-work")) == original
+    finally:
+        window.close()
+        parent.close()
+        app.processEvents()

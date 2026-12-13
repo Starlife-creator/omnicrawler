@@ -306,3 +306,54 @@ def test_record_notice_retry_requires_selection_and_preserves_task_binding(dialo
     state["token"] = "edited"
     window._done("notifications:retry", {}, {"enabled": True, "deliveries": []})
     assert window.notifications.count() == 2
+
+
+def test_formal_sender_does_not_mix_proofs_or_rebind_after_confirmation(dialog, tmp_path, monkeypatch):
+    window, state = dialog
+    window.show()
+    calls = []
+    monkeypatch.setattr(window, "_launch", lambda *args: calls.append(args))
+    window.template_id.setText("user/cursor")
+    window.template_output.setText(str(tmp_path / "new.yaml"))
+    window.proof.setText("sample.json")
+    window._capture(formal=False)
+    assert calls.pop() == ("capture", {"proof": "sample.json", "output": window.template_output.text(),
+                                      "template_id": "user/cursor"})
+    # Formal never falls back to the trial path, nor vice versa.
+    window._capture(formal=True)
+    window.formal_run_id.setText("a" * 32)
+    window._capture(formal=True)
+    window._capture(formal=False)
+    assert not calls
+    window.proof.clear()
+    answers = iter([None, window.formal_run_id, window.template_id, window.proof, window.template_output])
+
+    def decide(box):
+        assert box.defaultButton() == box.button(tools.QMessageBox.StandardButton.Cancel)
+        field = next(answers)
+        if field is None:
+            return tools.QMessageBox.StandardButton.Cancel
+        field.setText("different")
+        return tools.QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(tools.QMessageBox, "exec", decide)
+    for field in (None, window.formal_run_id, window.template_id, window.proof, window.template_output):
+        previous = field.text() if field else ""
+        window._capture(formal=True)
+        if field:
+            assert field.text() == "different"
+            field.setText(previous)
+    assert not calls and not (tmp_path / "new.yaml").exists()
+    assert not state["reloads"]
+
+
+def test_formal_sender_rejects_shared_and_relative_names_before_lookup(monkeypatch):
+    from pathlib import Path
+
+    from omnicrawler.services.task_tools import formal_destination
+
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "resolve", lambda *_a, **_k: pytest.fail("unexpected lookup"))
+        for name in ("relative.yaml", "//example.invalid/share/task.yaml", r"\\example.invalid\share\task.yaml"):
+            with pytest.raises(ValueError):
+                formal_destination(name)

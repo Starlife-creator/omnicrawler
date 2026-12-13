@@ -19,6 +19,55 @@ class TaskAction:
     arguments: dict[str, Any]
 
 
+def formal_destination(name: str) -> Path:
+    """Bind the local file choice, never look up a network share from an input field."""
+    target = Path(name)
+    if (not target.is_absolute() or name.startswith(("//", "\\\\")) or target.drive.startswith("\\\\")
+            or target.resolve() != target or not target.parent.is_dir()):
+        raise ValueError("请选择本机新文件")
+    return target
+
+
+@dataclass(frozen=True, repr=False)
+class _FormalMethod:
+    """Only publish a checked method after the dialog accepts this worker's result."""
+    action: TaskAction
+    target: Path
+    payload: bytes
+    bindings: list[str]
+
+    def save(self) -> None:
+        from ..commands.init_project import _create_once
+
+        if (formal_destination(self.action.arguments["fields"]["output"]) != self.target
+                or hashlib.sha256(self.action.config_path.read_bytes()).hexdigest() != self.action.config_sha256):
+            raise ValueError("任务或目标位置已变化")
+        _create_once(self.target, self.payload)
+
+
+def _prepare_formal(action: TaskAction) -> _FormalMethod:
+    from ..templates.formal_capture import load_public_config, prepare_formal
+    from ..templates.formal_scope import _RejectedError
+
+    args = action.arguments
+    fields = args.get("fields")
+    if (args.get("confirmed") is not True or not isinstance(fields, dict)
+            or fields.get("proof") or not fields.get("run_id")
+            or set(fields) != {"output", "template_id", "run_id", "proof"}):
+        raise ValueError("请仅选择正式运行 ID 并确认另存")
+    try:
+        output = formal_destination(fields["output"])
+        if output != args.get("target"):
+            raise ValueError("另存目录不可用")
+        payload, bindings = prepare_formal(load_public_config(action.config_path), fields["run_id"], output,
+                                           template_id=fields["template_id"])
+    except _RejectedError:
+        raise
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("无法核对正式任务、模板标识或目标文件，请检查后重试") from None
+    return _FormalMethod(action, args["target"], payload, bindings)
+
+
 def repair_binding(evidence: Path, candidate: Path) -> tuple[str, tuple[bytes, bytes]]:
     digest = hashlib.sha256()
     payloads = []
@@ -99,6 +148,8 @@ def execute(action: TaskAction) -> dict[str, Any]:
         with StateStore(config.workspace / "state.sqlite3") as state:
             result = replay_field(run_id, field_name, store=state)
         return {**result, "historical_content": True, "candidate_only": True}
+    if action.name == "capture:formal":
+        return {"method": _prepare_formal(action)}
     if action.name == "capture":
         from ..templates.capture import capture
         return capture(load_config(action.config_path), Path(args["proof"]), Path(args["output"]),
