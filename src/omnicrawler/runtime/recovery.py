@@ -235,7 +235,15 @@ class RecoveryCenter:
         return {"failures": failures, "total": total, "offset": offset, "limit": limit,
                 "truncated": end < total, "next_offset": end if end < total else None}
 
-    def coverage(self, limit: int = 100, *, offset: int = 0, run_id: str | None = None) -> dict[str, Any]:
+    def coverage(
+        self, limit: int = 100, *, offset: int = 0, run_id: str | None = None,
+        independent_lists: tuple[int, int] | None = None,
+    ) -> dict[str, Any]:
+        if independent_lists is not None and (
+            not run_id or any(type(pos) is not int for pos in independent_lists)
+            or sorted(independent_lists) != [1, 2] or not self.database.is_file()
+        ):
+            raise ValueError("清单对照需要原运行和明确的主、旁两份清单序号")
         if type(limit) is not int or not 1 <= limit <= 1000 or type(offset) is not int or offset < 0:
             raise ValueError("coverage limit must be 1..1000 and offset must be nonnegative")
         if not self.database.is_file():
@@ -245,7 +253,15 @@ class RecoveryCenter:
             selected = run_id or (latest["run_id"] if latest else None)
             if selected is None:
                 return {"status": "not_started", "site_coverage": "unknown", "gap_paths": []}
-            return state.discovery_coverage(selected, limit=limit, offset=offset)
+            if independent_lists is None:
+                return state.discovery_coverage(selected, limit=limit, offset=offset)
+            from ..services.group_evidence import compare_lists
+
+            with state.conn:
+                state.conn.execute("BEGIN")
+                report = state.discovery_coverage(selected, limit=limit, offset=offset)
+                report["group_check"] = compare_lists(self.config, state.conn, selected, independent_lists)
+                return report
 
     def retry_discovery(self, fingerprints: list[str], *, run_id: str | None = None) -> dict[str, Any]:
         """Revisit explicitly selected GET parents; current policy is enforced again on resume."""

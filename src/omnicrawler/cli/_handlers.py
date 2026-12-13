@@ -1147,6 +1147,11 @@ def _run_recovery(args: argparse.Namespace) -> None:
         require_explicit_apply("recovery rollback-config")
     load_config(args.config)
     fingerprints = getattr(args, "fingerprint", None)
+    selection = getattr(args, "independent_lists", None)
+    if selection is not None and (
+        args.action != "coverage" or not args.run_id or len(selection) != 1 or sorted(selection[0]) != [1, 2]
+    ):
+        raise ValueError("independent-lists 仅用于显式 --run-id 的 coverage，请指定一次主、旁清单序号 1 2 或 2 1")
     if fingerprints and args.action not in {"retry-failed", "retry-discovery"}:
         raise ValueError("fingerprint 仅用于 retry-failed / retry-discovery")
     if args.run_id and args.action not in {"coverage", "retry-discovery"}:
@@ -1154,7 +1159,8 @@ def _run_recovery(args: argparse.Namespace) -> None:
     if args.offset and args.action not in {"coverage", "failures"}:
         raise ValueError("offset 仅用于 coverage / failures 分页")
     _json(cmd_recovery.execute(args.config, args.action, limit=args.limit, backup=args.backup or "",
-                              fingerprints=fingerprints, run_id=args.run_id, offset=args.offset))
+                              fingerprints=fingerprints, run_id=args.run_id, offset=args.offset,
+                              independent_lists=tuple(selection[0]) if selection else None))
 
 
 @_register("compare-runs")

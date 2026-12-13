@@ -19,6 +19,26 @@ omnicrawler recovery --config task.yaml coverage --run-id RUN_ID --limit 100 --o
 
 发现决策属于指定运行；`workspace_frontier` 是当前工作区队列，包含待处理、处理中、失败与策略拦截。历史未解决路径单独列出运行标识，避免恢复运行后线索消失。旧运行没有逐链接清单时报告 `unrecorded_discovery_steps`，完整性为未知。来源内部没有提供诊断的过滤仍不可见。
 
+## 只读核对两份已归档的清单
+
+如果链接已走完，但你另有同一届次、同一范围、同一对象粒度的独立名录，可以检查主清单是否整组未见。先确认两份材料不是彼此的转载或镜像。**不要仅因为文件名不同就声明独立。**
+
+限定为同一成功运行中两份本地 JSON 数组，`source.kind: file`，`source.local_files` 列出配置目录内的两个 JSON 文件名。可用配置示例：内置 JSON 提取（`item_path: "$[*]"`、`fields: {}`）和本地原文归档（`incremental.archive_raw: true`）。核验以实际归档和同序、逐行相等的七字段观察为准，不认证产生这批记录的提取器。每份最多 2,000 行、1 MiB，不得超过任务本身的响应限额。每行只含下列七个字符串字段，来源方法须先统一键和参与口径：
+
+```json
+{"scope_key":"spring-expo","period_key":"2026","entity_grain":"exhibitor","lineage_key":"roster","group_key":"hall-a","member_key":"org-02","participation":"included"}
+```
+
+前三项约定相同业务范围、时间窗和对象粒度；每份表只用一个稳定血缘标识 `lineage_key`，两表不同。组和成员用稳定键，不按相似名称推断。键非空、无首尾空白，最长 128 字符。`participation` 由来源方法明确给出：`included` 已核参与、`excluded` 明确排除（例如空位、撤出）、`unknown` 未核；后两类无成员时可给空字符串。
+
+```powershell
+omnicrawler recovery --config task.yaml coverage --run-id RUN_ID --independent-lists 1 2
+```
+
+上例显式声明已核来源独立，主清单是 `local_files` 的第 1 份，旁证是第 2 份；反向比较写 `2 1`。该声明不是系统验真（`independence: declared_only`）。仅复核所选运行的配置、任务、两份响应、归档摘要和逐行观察；不重新打开现场清单、发出请求或修改结果。两表至少有一个共同且无冲突的参与关系。材料不足、同源、跨届、混粒度、档案或回执不一致时不给出整组结论。
+
+`group_check.groups` 只返回核查线索：`reference_row` / `primary_row` 从 1 开始，按本轮旁证 / 主清单的归档数组定位。主清单未出现的组如有独立的参与行，可标 `pending`，仍须核对范围与遗漏原因；空位、状态冲突、已有主体跨组等只标 `unknown`。优先列待核组，再按举证行排列，最多 100 组，超出标 `truncated`。`no_group_signal` 只指本次对照未见整组线索，不排除组内漏项。没有新企业计数、补采或自动入表；既有路径统计和 `site_coverage: unknown` 不变。
+
 ## 补采
 
 先核对原因，必要时调整任务的深度、过滤或允许范围。GUI 在配置变化后需重新打开工具并重新读取。选择清单中的父请求指纹：
