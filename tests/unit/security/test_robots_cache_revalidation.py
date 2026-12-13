@@ -36,6 +36,8 @@ ORIGIN = "https://site.test"
 
 class _Response:
     def __init__(self, body: bytes, headers: dict[str, str]) -> None:
+        self.url = f"{ORIGIN}/robots.txt"
+        self.status = 200
         self._body = body
         self.headers = headers
 
@@ -43,7 +45,7 @@ class _Response:
         return self._body
 
     def geturl(self) -> str:
-        return f"{ORIGIN}/robots.txt"
+        return self.url
 
     def __enter__(self) -> _Response:
         return self
@@ -288,3 +290,102 @@ def test_declarations_are_revalidated_too(tmp_path: Path) -> None:
     time.sleep(0.01)
     policy.allowed(f"{ORIGIN}/x")
     assert policy.sitemaps_for(f"{ORIGIN}/x") == ("https://site.test/new.xml",)
+
+
+@pytest.mark.parametrize("path,expected", [
+    ("/good/p", True),
+    ("/good/no", False),
+    ("/unmentioned", False),
+    ("/good/p?x=1", False),
+    ("/good/p#frag", False),
+    ("/good/../no", False),
+    ("/good/%2fno", False),
+])
+def test_robots_ranking_is_a_cache_only_positive_match(tmp_path: Path, path: str, expected: bool) -> None:
+    body = b"User-agent: *\nAllow: /good/\nDisallow: /good/no\n"
+    opener = _Opener([_Response(body, {})])
+    policy = _policy(tmp_path, opener, _Egress())
+    url = ORIGIN + path
+    assert not policy.cached_explicitly_allows(url)
+    assert not opener.requests and not policy._origin_locks
+    assert policy.allowed(ORIGIN + "/good/p")
+    assert policy.cached_explicitly_allows(url) is expected
+    for other in ("http://site.test", "https://site.test:8080", "https://other.test",
+                  "https://user@site.test", "https://[bad", "https://site.test:bad"):
+        assert not policy.cached_explicitly_allows(other + "/good/p")
+    assert len(opener.requests) == len(policy._origin_locks) == 1
+    policy.enabled = False
+    assert not policy.cached_explicitly_allows(ORIGIN + "/good/p")
+    assert len(opener.requests) == 1
+
+
+@pytest.mark.parametrize("code,closed", [(404, True), (503, False), (503, True)])
+def test_robots_ranking_ignores_boolean_fallback(tmp_path: Path, code: int, closed: bool) -> None:
+    opener = _Opener([_http_error(code)])
+    policy = _policy(tmp_path, opener, _Egress(), robots_fail_closed=closed)
+    url = ORIGIN + "/good/p"
+    assert policy.allowed(url) is (code == 404 or not closed)
+    assert not policy.cached_explicitly_allows(url)
+    assert len(opener.requests) == 1
+
+
+def test_robots_ranking_does_not_revalidate_or_reuse_expired_allow(tmp_path: Path) -> None:
+    body = b"User-agent: *\nAllow: /\n"
+    opener = _Opener([_Response(body, {"Cache-Control": "max-age=0", "ETag": '"v1"'}),
+                      _Response(b"User-agent: *\nDisallow: /good/\n", {})])
+    policy = _policy(tmp_path, opener, _Egress())
+    policy.revalidation_floor = 0
+    url = ORIGIN + "/good/p"
+    assert policy.allowed(url)
+    assert not policy.cached_explicitly_allows(url)
+    assert len(opener.requests) == 1
+    assert not policy.allowed(url)
+    assert not policy.cached_explicitly_allows(url)
+    assert len(opener.requests) == 2
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"not a robots file", b"User-agent: *\nDisallow:\n",
+    b"User-agent: Other\nAllow: /\n",
+    b"User-agent: OmniCrawler\nAllow: /other/\n\nUser-agent: *\nAllow: /\n",
+])
+def test_robots_ranking_never_uses_implicit_access(tmp_path: Path, body: bytes) -> None:
+    opener = _Opener([_Response(body, {})])
+    policy = _policy(tmp_path, opener, _Egress(), user_agent="OmniCrawler/2.0")
+    url = ORIGIN + "/good/p"
+    assert policy.allowed(url)
+    assert not policy.cached_explicitly_allows(url)
+    assert len(opener.requests) == 1
+
+
+@pytest.mark.parametrize("headers", [
+    {"Cache-Control": "max-age=0"}, {"Cache-Control": "private, no-store"},
+    {"Cache-Control": "no-cache"}, {"Age": "25"},
+])
+def test_robots_ranking_rejects_unproven_freshness(tmp_path: Path, headers: dict[str, str]) -> None:
+    opener = _Opener([_Response(b"User-agent: *\nAllow: /\n", headers)])
+    policy = _policy(tmp_path, opener, _Egress())
+    assert policy.allowed(ORIGIN + "/good")
+    assert not policy.cached_explicitly_allows(ORIGIN + "/good")
+    assert len(opener.requests) == 1
+
+
+@pytest.mark.parametrize("relaxed", ["ua", "redirect", "partial", "fail_open", "changed"])
+def test_robots_ranking_needs_intact_evidence(tmp_path: Path, relaxed: str, monkeypatch) -> None:
+    response = _Response(b"User-agent: *\nAllow: /\n", {})
+    if relaxed == "redirect":
+        response.url = "https://other.test/robots.txt"
+    if relaxed == "partial":
+        response.status = 206
+    opener = _Opener([response])
+    policy = _policy(tmp_path, opener, _Egress(), robots_fail_closed=relaxed != "fail_open")
+    assert policy.allowed(ORIGIN + "/good")
+    if relaxed == "ua":
+        policy.user_agent = "Different"
+    if relaxed == "changed":
+        def evict(*args):
+            policy._cache.pop(ORIGIN)
+            return True
+        monkeypatch.setattr(policy._cache[ORIGIN].policy, "explicitly_allows", evict)
+    assert not policy.cached_explicitly_allows(ORIGIN + "/good")
+    assert len(opener.requests) == 1

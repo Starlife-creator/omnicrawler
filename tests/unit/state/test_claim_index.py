@@ -162,3 +162,53 @@ def test_default_claim_does_not_reuse_head_capacity_for_a_blocked_sibling(tmp_pa
                         domain_capacity=lambda url: 2 if url.endswith("/open") else 0)
         assert [row.url for row in rows] == ["https://one.example/open"]
         assert db.pending_count() == 1
+
+
+def test_feedback_uses_exact_score_ties_only_and_never_rewrites_frontier(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    first = CrawlRequest("https://one.example/a", depth=1, priority=3)
+    peer = CrawlRequest("https://one.example/b", depth=2, priority=3)
+    higher = CrawlRequest("https://one.example/c", depth=2, priority=3.001)
+    # Duplicate nominations cannot turn a tie-breaker into a score.
+    def hints():
+        return [(peer.fingerprint, peer.url)] * 4
+
+    with StateStore(path) as db:
+        for row in (first, peer, higher):
+            db.enqueue(row)
+        assert not _claim(db, capacity=0, feedback=hints)
+        assert not db.rows("SELECT 1 FROM claim_heads h JOIN frontier f ON f.id=h.id "
+                           "WHERE h.priority<>f.priority OR h.depth<>f.depth")
+        won = _claim(db, size=3, capacity=2, feedback=hints)
+        assert [(r.url, r.priority, r.depth) for r in won] == [(higher.url, 3.001, 2), (peer.url, 3, 2)]
+        db.mark_done(higher.fingerprint)
+        db.prepare_cycle()
+        assert _claim(db)[0].url == first.url
+    with StateStore(path) as db:
+        db.prepare_cycle()
+        assert _claim(db)[0].url == first.url
+        assert _claim(db)[0].url == peer.url
+
+
+def test_feedback_rechecks_identity_next_turn_and_error_cleanup(tmp_path):
+    first = CrawlRequest("https://one.example/a", depth=1, priority=3)
+    peer = CrawlRequest("https://one.example/b", depth=2, priority=3)
+    with StateStore(tmp_path / "db.sqlite3") as db:
+        db.enqueue(first)
+        db.enqueue(peer)
+        assert _claim(db, feedback=lambda: [(peer.fingerprint, first.url)])[0].url == first.url
+        db.prepare_cycle()
+        def capacity(url):
+            raise ValueError("capacity probe")
+        def hints():
+            return [(peer.fingerprint, peer.url)]
+        with pytest.raises(ValueError, match="capacity probe"):
+            db.claim(1, "priority", domain_scope=lambda _: "one", domain_capacity=capacity,
+                     host_stable=True, feedback=hints)
+        assert _claim(db)[0].url == first.url
+        db.prepare_cycle()
+        peer.meta["_priority_next"] = True
+        assert not db.enqueue(peer)
+        assert _claim(db, feedback=hints)[0].url == first.url
+        db.prepare_cycle()
+        assert _claim(db, pagination=PaginationTurns(1, since_next=1), feedback=hints)[0].url == peer.url

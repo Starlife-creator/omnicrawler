@@ -97,6 +97,10 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 
 - `priority_detail_paths`（默认 `[]`，不改变旧任务）：仅在 `strategy: priority` 下，按区分大小写的站内 URL 路径段优先安排**已发现且获准入队**的详情链接。它不匹配锚文字、不猜测地址，也不是硬配额。URL 的主机、查询参数和通配符不是这里的配置项。原有访问范围、robots、深度和页数预算照常约束；可和 `priority_pagination` 一起使用。例：`priority_detail_paths: ["/books/detail"]` 优先 `/books/detail/a`，不把 `/books/details` 当同一前缀。
 
+- `priority_feedback: true`（可选，默认关闭）：只在 `source.kind: crawl`、`strategy: priority` 且指定 `priority_detail_paths` 时尝试用上一批真实入库的详情打破**同分**。要求严格遵守 robots、未放宽写操作保护；不用于登录态、跨站、主题过滤、试跑、断点续跑或自定义处理器。
+  普通 HTML 页需有明确的条目选择器和必填、不含默认值的 `extract.deduplicate_by` 字段，且本页恰好新增一条通过质量检查、业务键本轮首次出现的记录；最多记 4096 组键摘要，满后停止提名。只考虑刚发现并正常入队的同源、同目录直属链接；父页和候选在提名和认领时都需有新鲜 robots 缓存中适用的显式 `Allow`。无证据不加权，不为排序发请求。
+  每次最多保留 32 个候选，仅影响下一次认领，且不覆盖关键词高分、到期翻页、域容量或页面与请求预算。它不改变持久优先级，也不承诺每个站点都有增益。
+
 - `priority_pagination`（默认 `{}`，不改变旧任务）：仅在 `strategy: priority` 下，把**已经发现且获准入队**的下一页与已有关键词排序穿插。例如：
   ```yaml
   crawl:

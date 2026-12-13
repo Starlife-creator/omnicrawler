@@ -7,7 +7,8 @@ PRAGMA data_version invalidates the index after writes by other connections.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from heapq import heappop, heappush, nsmallest
 from urllib.parse import urlsplit
 
@@ -57,10 +58,28 @@ def prepare_heads(conn: sqlite3.Connection, *, dfs: bool) -> None:
         conn.execute("INSERT INTO claim_version VALUES(?)", (version,))
 
 
-def head_query(*, dfs: bool, due: bool) -> str:
+@contextmanager
+def temporary_ties(conn: sqlite3.Connection, links: Sequence[tuple[str, str]]) -> Iterator[None]:
+    """Break exact score ties in the connection-local index, never in frontier.
+
+    The secondary sort key d >= 0 becomes -1/(1+d) in [-1,0), retaining
+    order among nominees. No score increment can overtake a fractional score.
+    """
+    target = (" WHERE id=(SELECT id FROM frontier WHERE fingerprint=? AND url=? AND status='pending')"
+              " AND COALESCE(turn,0)=0")
+    try:
+        conn.executemany("UPDATE temp.claim_heads SET depth=-1.0/(1+depth)" + target + " AND depth>=0", links)
+        yield
+    finally:
+        conn.executemany("UPDATE temp.claim_heads SET depth=(SELECT depth FROM frontier WHERE id=claim_heads.id)"
+                         + target, links)
+
+
+def head_query(*, dfs: bool, due: bool, live: bool = False) -> str:
     """Seek to the next bucket via its index, without scanning all pending rows."""
     order = _ORDERS["next" if due else "dfs" if dfs else "bfs"]
     turn = "AND turn=1" if due else ""
+    depth = "(SELECT depth FROM claim_heads WHERE id=f.id) AS depth" if live else "f.depth"
     return f"""
         WITH RECURSIVE active(bucket) AS (
             SELECT min(bucket) FROM claim_heads
@@ -68,7 +87,7 @@ def head_query(*, dfs: bool, due: bool) -> str:
             SELECT (SELECT min(bucket) FROM claim_heads WHERE bucket > active.bucket)
             FROM active WHERE active.bucket IS NOT NULL
         )
-        SELECT f.id, f.url, f.priority, f.depth, active.bucket
+        SELECT f.id, f.url, f.priority, {depth}, active.bucket
         FROM active CROSS JOIN frontier f
         WHERE active.bucket IS NOT NULL AND f.id=(
             SELECT id FROM claim_heads WHERE bucket=active.bucket {turn} ORDER BY {order} LIMIT 1
@@ -87,7 +106,7 @@ def _sort_key(row: sqlite3.Row, *, dfs: bool, due: bool) -> tuple[float, float, 
 def claim_batch(
     conn: sqlite3.Connection, *, dfs: bool, due: bool, wanted: int,
     domain_scope: Callable[[str], str], domain_capacity: Callable[[str], int],
-    recent: Mapping[str, int], claimed_by_domain: Mapping[str, int],
+    recent: Mapping[str, int], claimed_by_domain: Mapping[str, int], live: bool = False,
 ) -> list[sqlite3.Row]:
     """Match SQL's (domain_rank, recent, pick_order) for one pagination window.
 
@@ -96,7 +115,7 @@ def claim_batch(
     Re-resolve on the next window, after accounting for all admitted rows.
     """
     groups: dict[str, list[tuple[tuple[float, float, int], int, str, int]]] = {}
-    for head in conn.execute(head_query(dfs=dfs, due=due)):
+    for head in conn.execute(head_query(dfs=dfs, due=due, live=live)):
         scope = domain_scope(head["url"])
         quota = domain_capacity(head["url"]) - claimed_by_domain.get(scope, 0)
         if quota > 0:

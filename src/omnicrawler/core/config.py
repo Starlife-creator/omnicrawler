@@ -549,7 +549,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     # categorizer.py），此前会被误报"未知字段"，稀释拼写检查告警价值。
     section_whitelist = {
         "browser": set(DEFAULTS["browser"]),
-        "crawl": set(DEFAULTS["crawl"]) | {"max_requests", "wait_timeout_seconds"},
+        "crawl": set(DEFAULTS["crawl"]) | {"max_requests", "wait_timeout_seconds", "priority_feedback"},
         "download": set(DEFAULTS["download"]) | {"output_dir"},
         "egress": set(DEFAULTS["egress"]),
         "audit": set(DEFAULTS["audit"]),
@@ -714,6 +714,14 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     except ValueError as exc:
         errors.append(str(exc))
     detail_paths = crawl.get("priority_detail_paths", [])
+    feedback = crawl.get("priority_feedback", False)
+    http = config.section("http")
+    if type(feedback) is not bool or (feedback and (
+        config.source_kind != "crawl" or crawl.get("strategy") != "priority" or not detail_paths
+        or crawl.get("allow_write_patterns") or http.get("respect_robots") is not True
+        or http.get("robots_fail_closed") is not True
+    )):
+        errors.append("crawl.priority_feedback 仅适用于启用严格 robots 检查、未放宽写操作保护的 priority 网页采集，需指定详情路径和布尔开关")
     if not isinstance(detail_paths, list) or len(detail_paths) > 32:
         errors.append("crawl.priority_detail_paths 必须是最多 32 条路径前缀的数组")
     elif detail_paths:

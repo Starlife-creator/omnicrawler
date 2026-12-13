@@ -52,6 +52,22 @@ class ConservativeRobots(RobotFileParser):
             self._specific = RobotFileParser()
             self._specific.parse(specific)
 
+    def explicitly_allows(self, useragent: str, url: str, literal_path: str) -> bool:
+        """Require an actual nonempty Allow rule as well as the normal verdict."""
+        if self.can_fetch(useragent, url) is not True:
+            return False
+        # CPython 3.13 changed from first-entry matching to merged groups.
+        # Use its own selected group, or the older first-match fallback.
+        select = getattr(self, "_find_entry", None)
+        if callable(select):
+            entry = select(useragent)
+        else:
+            entries = getattr(self, "entries", ())
+            entry = next((e for e in entries if e.applies_to(useragent)), getattr(self, "default_entry", None))
+        return entry is not None and any(
+            rule.allowance is True and rule.path and rule.applies_to(literal_path) for rule in entry.rulelines
+        )
+
     def can_fetch(self, useragent: str, url: str) -> bool:
         return super().can_fetch(useragent, url) and (
             self._specific is None or self._specific.can_fetch(useragent, url)

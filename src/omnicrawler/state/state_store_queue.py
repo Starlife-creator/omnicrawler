@@ -12,13 +12,14 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from ..core.errors import SessionExpiredError
 from ..core.models import CrawlRequest
 from ..core.utils import canonicalize_url, json_text, redact_headers, utcnow
-from .claim_index import claim_batch, prepare_heads
+from .claim_index import claim_batch, prepare_heads, temporary_ties
 
 LOGGER = logging.getLogger(__name__)
 
@@ -214,7 +215,8 @@ class QueueMixin:
               domain_capacity: Callable[[str], int] | None = None,
               domain_scope: Callable[[str], str] | None = None,
               worker: str | None = None, pagination: PaginationTurns | None = None,
-              host_stable: bool = False) -> list[CrawlRequest]:
+              host_stable: bool = False,
+              feedback: Callable[[], Sequence[tuple[str, str]]] | None = None) -> list[CrawlRequest]:
         """原子认领 pending 请求为 in_progress。
 
         仅在一次认领中同一 hostname 总是解析到同一域、同一域的可用容量一致时，
@@ -258,11 +260,13 @@ class QueueMixin:
                 predicate = "status='pending'" + (f" AND {_NEXT_SQL}" if due else "")
                 pick_order = "id ASC" if due else order
                 if indexed and domain_capacity is not None and domain_scope is not None:
-                    rows = claim_batch(
-                        self.conn, dfs=strategy == "dfs", due=due, wanted=wanted,
-                        domain_scope=domain_scope, domain_capacity=domain_capacity,
-                        recent=recent, claimed_by_domain=claimed_by_domain,
-                    )
+                    ties = feedback() if strategy == "priority" and feedback is not None and not due else ()
+                    with temporary_ties(self.conn, ties) if ties else nullcontext():
+                        rows = claim_batch(
+                            self.conn, dfs=strategy == "dfs", due=due, wanted=wanted,
+                            domain_scope=domain_scope, domain_capacity=domain_capacity,
+                            recent=recent, claimed_by_domain=claimed_by_domain, live=bool(ties),
+                        )
                 elif domain_capacity is not None and domain_scope is not None:
                     query = (f"WITH eligible AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY claim_scope(url) ORDER BY {pick_order}) AS domain_rank "
                              f"FROM frontier WHERE {predicate}) SELECT * FROM eligible WHERE domain_rank<=claim_available(url) "

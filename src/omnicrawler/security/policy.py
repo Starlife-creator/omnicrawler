@@ -518,6 +518,7 @@ class _RobotsCacheEntry:
     last_modified: str = ""
     #: 上一次响应的 `ETag`；与 `last_modified` 同为重验证凭据。
     etag: str = ""
+    ranking_agent: str = ""
 
 
 @dataclass(slots=True)
@@ -530,6 +531,19 @@ class _RobotsLoad:
     etag: str = ""
     #: 本次是否是 304 重验证（沿用了上一份策略）。
     revalidated: bool = False
+    ranking_agent: str = ""
+
+
+def _ranking_response(response: Any, requested: str, headers: list[tuple[str, str]]) -> bool:
+    """Only an intact, direct, reusable HTTP 200 is positive ranking evidence."""
+    try:
+        return (response.status == 200 and response.url == requested
+                and not any((key.lower() == "cache-control" and ("no-store" in value.lower()
+                                                                 or "no-cache" in value.lower()))
+                            or (key.lower() == "age" and value.strip() != "0") for key, value in headers))
+    except Exception:
+        # Optional metadata must not change ordinary robots access or trigger a retry.
+        return False
 
 
 class RobotsPolicy:
@@ -588,6 +602,35 @@ class RobotsPolicy:
         #: 值是 `("max-age", 秒)` / `("expires", 秒)` / `("config", 秒)`。
         self.ttl_sources: dict[str, tuple[str, float]] = {}
 
+    def cached_explicitly_allows(self, url: str) -> bool:
+        """Positive *ranking* evidence only. Never load, revalidate or grant access."""
+        if not self.enabled or not self.fail_closed or not self.user_agent:
+            return False
+        if not re.fullmatch(r"https?://[A-Za-z0-9.\[\]:_-]+/[\w.~/-]*", url, re.ASCII):
+            return False
+        try:
+            parts = urlsplit(url)
+            if (not parts.hostname or parts.port == 0 or parts.path == "/robots.txt"
+                    or "//" in parts.path or any(p in {".", ".."} for p in parts.path.split("/"))):
+                return False
+            origin = f"{parts.scheme}://{parts.netloc}"
+            with self._lock:
+                entry = self._cache.get(origin)
+                if entry is None or entry.ranking_agent != self.user_agent or not entry.expires_at > time.monotonic():
+                    return False
+            # True can mean HTTP 4xx or fail-open. Even a parsed file may
+            # implicitly allow an unknown path or an unmatched user agent.
+            policy = entry.policy
+            if not isinstance(policy, ConservativeRobots) or getattr(policy, "url", None) != f"{origin}/robots.txt":
+                return False
+            if not policy.explicitly_allows(self.user_agent, url, parts.path):
+                return False
+            with self._lock:
+                return (self.enabled and self.fail_closed and self._cache.get(origin) is entry
+                        and entry.ranking_agent == self.user_agent and entry.expires_at > time.monotonic())
+        except (ValueError, AttributeError, TypeError):
+            return False
+
     def allowed(self, url: str) -> bool:
         if not self.enabled:
             return True
@@ -614,6 +657,7 @@ class RobotsPolicy:
                             policy,
                             last_modified=loaded.last_modified,
                             etag=loaded.etag,
+                            ranking_agent=loaded.ranking_agent,
                         )
                         # A-P3-1：缓存与锁表同步封顶；缓存淘汰后回收对应 origin 锁。
                         _bound_fifo(self._cache, _ROBOTS_CACHE_MAX_ORIGINS)
@@ -670,6 +714,7 @@ class RobotsPolicy:
                 with opener.open(request, timeout=self.timeout) as response:
                     body = read_bounded(response, self.max_bytes, egress=self._egress, label="robots.txt")
                     response_headers = header_items(getattr(response, "headers", None))
+                    rankable = _ranking_response(response, request.full_url, response_headers)
             text = body.decode("utf-8", errors="replace")
             parser.parse(text.splitlines())
             self._record_crawl_delay(origin, parser, text)
@@ -685,6 +730,8 @@ class RobotsPolicy:
                 ttl,
                 last_modified=_header_value(response_headers, "last-modified"),
                 etag=_header_value(response_headers, "etag"),
+                # A revalidation throttle is not an extension of consent.
+                ranking_agent=headers["User-Agent"] if rankable and source[0] != "floor" else "",
             )
         except urllib.error.HTTPError as exc:
             if exc.code == 304 and previous is not None:

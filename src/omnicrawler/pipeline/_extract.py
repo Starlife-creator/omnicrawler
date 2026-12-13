@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import mimetypes
@@ -10,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..core.errors import ExtractionError
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessResult
@@ -43,6 +45,50 @@ def _strip_placeholders(value: Any) -> Any:
         cleaned = _PLACEHOLDER_RE.sub("", value).strip()
         return re.sub(r"\s+", " ", cleaned)
     return value
+
+
+def _accepted_detail(
+    result: FetchResult, records: list[ExtractedRecord], fields: Any, keys: tuple[str, ...], seen: set[bytes],
+) -> bool:
+    """Only one contract-checked row with a real required business key, never raw input volume."""
+    from ..quality.output_metrics import record_quality_counts
+
+    if not keys or not isinstance(fields, dict):
+        return False
+    for key in keys:
+        rule = fields.get(key)
+        if (not isinstance(rule, dict) or rule.get("required") is not True or "default" in rule
+                or not isinstance(rule.get("selector"), str) or not rule["selector"].strip()
+                or rule.get("source") or "jsonld_path" in rule):
+            return False
+    # Storage identity includes the payload. A price revision is not a new
+    # entity. Remember only digests for this run, including multi-row lists.
+    fresh = False
+    for record in records:
+        if len(seen) >= 4096:
+            return False
+        values = [record.data.get(key) for key in keys]
+        if not all(isinstance(v, str) and v.strip() for v in values):
+            continue
+        digest = hashlib.sha256(json.dumps([str(v).strip() for v in values]).encode()).digest()
+        fresh = digest not in seen
+        seen.add(digest)
+    return (len(records) == 1 and fresh and result.status == 200
+            and result.request.url == result.final_url and not result.request.render and result.request.kind == "page"
+            and result.request.method == "GET" and not result.request.body and not result.request.headers
+            and record_quality_counts([records[0].evidence])["valid"] == 1)
+
+
+def _detail_peer(parent: str, child: CrawlRequest, paths: list[str]) -> bool:
+    """Literal sibling in the same declared directory; never a pagination task."""
+    if (child.kind != "page" or child.render or child.method != "GET" or child.body or child.headers
+            or child.meta.get("_priority_next") or child.meta.get("_api_pagination_generated")):
+        return False
+    before, after = urlsplit(parent), urlsplit(child.url)
+    return (not before.path.endswith("/") and not after.path.endswith("/")
+            and before.scheme == after.scheme and before.netloc == after.netloc
+            and before.path.rpartition("/")[0] == after.path.rpartition("/")[0]
+            and before.path.rpartition("/")[0] in {prefix.rstrip("/") for prefix in paths})
 
 
 def _enqueue_processor_requests(
@@ -119,6 +165,8 @@ class _PipelineExtract(_PipelineBase):
         result: FetchResult,
         maximum_depth: int,
         *,
+        feedback: dict[str, str] | None = None,
+        seen_keys: set[bytes] | None = None,
         persist_response: bool = True,
         discover: bool = True,
         write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
@@ -192,6 +240,7 @@ class _PipelineExtract(_PipelineBase):
 
         # S4.5 P3#136：choose_processor 只调一次（binary 判定与提取选择共用）
         processor_name = extractors.choose_processor(result)
+        eligible = False
         is_binary = processor_name == "binary"
         if "plugin_batch" in self.config.section("extract") and (result.request.kind == "asset" or is_binary):
             raise ExtractionError("E_CONTRACT: record_batch pilot needs a non-binary file input")
@@ -433,10 +482,19 @@ class _PipelineExtract(_PipelineBase):
                 deduplicate_by = tuple(str(name) for name in extract_config.get("deduplicate_by", []))
                 if batch is None:
                     self._capture_capsules(run_id, result, outcome.records, extract_sec)
-                    accept_main_records(
+                    inserted = accept_main_records(
                         self, run_id, result.request, outcome.records, processor=processor_name,
                         deduplicate_by=deduplicate_by, response=result, write_records=write_records,
                     )
+                    if feedback is not None and seen_keys is not None and persist_response and discover:
+                        from ..sources.sources import GenericSource
+
+                        eligible = (type(self.source) is GenericSource and type(processor) is extractors.HTMLProcessor
+                                    and not parser_name and not extractor_name and per_url_extract is None
+                                    and not self._transformers and not scene_name
+                                    and _accepted_detail(result, outcome.records, fields, deduplicate_by, seen_keys)
+                                    and inserted == 1
+                                    and self.robots.cached_explicitly_allows(result.final_url))
                 else:
                     request = batch.bind_accepted(outcome.records)
                     # Keep accepted field-quality facts in the same SQLite
@@ -467,7 +525,8 @@ class _PipelineExtract(_PipelineBase):
                 raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
 
         # === Stage: Discover ===
-        self._discover_checked(run_id, result, maximum_depth, discover=discover)
+        self._discover_checked(run_id, result, maximum_depth, discover=discover,
+                               feedback=feedback if eligible else None)
 
     def _reuse_notification_observation(self, run_id: str, result: FetchResult) -> bool:
         from ..services.record_notifications import notification_binding
@@ -482,12 +541,16 @@ class _PipelineExtract(_PipelineBase):
             ignored_fields=set(updates.get("ignored_fields", ["fetched_at", "updated_at", "crawl_time", "timestamp"])),
         )
 
-    def _discover_checked(self, run_id: str, result: FetchResult, maximum_depth: int, *, discover: bool) -> None:
+    def _discover_checked(
+        self, run_id: str, result: FetchResult, maximum_depth: int, *, discover: bool,
+        feedback: dict[str, str] | None = None,
+    ) -> None:
         try:
             with self.state.observed_step(run_id, "discover", result.request.fingerprint,
                                           parent_id="fetch:" + result.request.fingerprint) as summary:
                 try:
-                    self._enqueue_discovered(result, maximum_depth, discover=discover, summary=summary, run_id=run_id)
+                    self._enqueue_discovered(result, maximum_depth, discover=discover, summary=summary,
+                                             run_id=run_id, feedback=feedback)
                     collection = result.meta.get("collection", {})
                     if collection:
                         summary["browser_collection"] = collection
@@ -508,6 +571,7 @@ class _PipelineExtract(_PipelineBase):
         maximum_depth: int,
         *,
         discover: bool, summary: dict[str, Any] | None = None, run_id: str | None = None,
+        feedback: dict[str, str] | None = None,
     ) -> None:
         """按统一的主题与作用域规则发现并入队子请求。"""
         summary = summary if summary is not None else {}
@@ -536,6 +600,11 @@ class _PipelineExtract(_PipelineBase):
                     decision, reason = "topic_prefilter", "selection.topic.strict_link_prefilter"
                 elif self.state.enqueue(child):
                     decision, reason = "enqueued", ""
+                    if (feedback is not None and len(feedback) < 32
+                            and _detail_peer(result.final_url, child, self.config.section("crawl")["priority_detail_paths"])
+                            and self.robots.cached_explicitly_allows(child.url)):
+                        feedback[child.fingerprint] = child.url
+                        reason = "accepted_detail_peer_candidate"
                 else:
                     decision, reason = "duplicate", "already in frontier"
                 summary[{"enqueued": "enqueued", "duplicate": "duplicates"}.get(decision, "rejected")] += 1

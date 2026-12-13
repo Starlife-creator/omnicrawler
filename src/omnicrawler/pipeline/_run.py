@@ -321,6 +321,33 @@ class _PipelineRun(_PipelineBase):
         extract_expected_items = max(1, limit)
         extract_processed = 0
 
+        def plain_crawl() -> bool:
+            source, http = self.config.section("source"), self.config.section("http")
+            topic = self.config.section("selection").get("topic")
+            extract = self.config.section("extract")
+            return (not self.config.trial and self.config.source_kind == "crawl" and strategy == "priority"
+                    and bool(crawl.get("priority_detail_paths")) and not crawl.get("allow_write_patterns")
+                    and self.robots.enabled and self.robots.fail_closed and self._auth_provider is None
+                    and not http.get("headers") and not http.get("proxy") and http.get("verify_tls") is True
+                    and http.get("dns_fail_closed") is True and crawl.get("same_host") is True
+                    and not self.config.section("session").get("persist_cookies")
+                    and not self.config.section("updates").get("enabled")
+                    and not any(source.get(key) for key in ("login", "auth_check", "headers", "payload",
+                                                           "pagination", "seed_template_overrides"))
+                    and all(isinstance(seed, str) and "@" not in seed for seed in source.get("seeds", []))
+                    and extract.get("mode") == "html" and bool(extract.get("item_selector"))
+                    and isinstance(topic, dict) and not topic.get("enabled"))
+
+        feedback_enabled = (crawl.get("priority_feedback") is True and not (resume or retry_failed or retry_batch_from)
+                            and plain_crawl())
+        seen_keys: set[bytes] = set()
+        hints: dict[str, tuple[str, str]] = {}
+
+        def eligible_hints() -> list[tuple[str, str]]:
+            # A pause, queue delay or a concurrent refresh can invalidate the initial verdict.
+            return [(key, url) for key, (parent, url) in hints.items()
+                    if self.robots.cached_explicitly_allows(parent) and self.robots.cached_explicitly_allows(url)]
+
         def consume(future: Future[FetchResult]) -> None:
             nonlocal processed, frontier_exhausted, extract_processed, status
             request = inflight.pop(future, None)
@@ -338,7 +365,11 @@ class _PipelineRun(_PipelineBase):
                 admission.observe(result.elapsed_seconds, domain=_resolve_scope(request.url),
                                   failed=result.status >= 400, rate_limited=result.status == 429)
                 consume_started = time.monotonic()
-                self._handle_result(run_id, result, maximum_depth)
+                candidates: dict[str, str] = {}
+                if feedback_enabled:
+                    self._handle_result(run_id, result, maximum_depth, feedback=candidates, seen_keys=seen_keys)
+                else:
+                    self._handle_result(run_id, result, maximum_depth)
                 self.metrics.record_stage("result_processing", time.monotonic() - consume_started)
                 frontier_exhausted = False
                 # 已成功处理重定向响应后，把精确最终 URL 记为同一请求的已完成别名。
@@ -352,6 +383,11 @@ class _PipelineRun(_PipelineBase):
                     request.fingerprint,
                     {"url": result.final_url, "status": result.status},
                 )
+                if candidates:
+                    for key, url in candidates.items():
+                        if len(hints) >= 32:
+                            break
+                        hints[key] = result.final_url, url
                 processed += 1
                 extract_processed += 1
                 LOGGER.info("[%s/%s] %s %s", processed, limit, result.status, result.final_url)
@@ -525,7 +561,8 @@ class _PipelineRun(_PipelineBase):
                     )
                     batch = self.state.claim(want, strategy, domain_scope=_resolve_scope,
                                              domain_capacity=domain_capacity, pagination=pagination,
-                                             host_stable=True)
+                                             host_stable=True, feedback=eligible_hints if hints else None)
+                    hints.clear()
                     if not batch:
                         # Domain slots can be occupied while pending work remains.
                         # A temporary admission gap must not end the crawl after
