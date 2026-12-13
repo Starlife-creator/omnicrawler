@@ -421,6 +421,13 @@ def _run_templates(args: argparse.Namespace) -> None:
         _json(install_template(args.template_id, config_path=args.config or "",
                                catalog=args.catalog, version=args.expect_version))
         return
+    examples = getattr(args, "example_rows", None)
+    held = getattr(args, "holdout_rows", None)
+    if examples is not None or held is not None:
+        if (getattr(args, "_ambiguous_fixture", False)
+                or not examples or len(examples) != 1 or not examples[0] or args.url and args.url_option
+                or held is not None and (len(held) != 1 or not held[0])):
+            raise ValueError("请仅给一份 --example-rows、至多一份 --holdout-rows 和一个来源 URL")
     result = cmd_template.execute(
         args.templates_command,
         query=getattr(args, 'query', ''), category=getattr(args, 'category', ''),
@@ -440,6 +447,7 @@ def _run_templates(args: argparse.Namespace) -> None:
         config=getattr(args, 'config', ''), acceptance=getattr(args, 'acceptance', ''),
         parameter_file=getattr(args, 'parameters', ''), run_id=getattr(args, 'run_id', ''),
         expected=getattr(args, 'expected', ''),
+        example_rows=examples[0] if examples else '', holdout_rows=held[0] if held else '',
     )
     if isinstance(result, dict) and result.get("ok") is False:
         _json(result)

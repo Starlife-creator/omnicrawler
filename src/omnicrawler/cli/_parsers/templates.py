@@ -11,6 +11,18 @@ from __future__ import annotations
 import argparse
 
 
+class _FixtureArgument(argparse.Action):
+    """Keep ordinary last-value semantics, but retain ambiguity for explicit example checks."""
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
+                 values: object, option_string: str | None = None) -> None:
+        marker = "_supplied_" + self.dest
+        if getattr(namespace, marker, False) or not values:
+            namespace._ambiguous_fixture = True
+        setattr(namespace, marker, True)
+        setattr(namespace, self.dest, values)
+
+
 def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     templates = sub.add_parser("templates", help="搜索、识别和生成采集模板")
     templates_sub = templates.add_subparsers(dest="templates_command", required=True)
@@ -31,7 +43,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     template_recommend = templates_sub.add_parser("recommend", help="根据URL和页面证据推荐模板")
     template_recommend.add_argument("url", nargs="?", default="", help="目标网址（位置参数）；也可用 --url")
     template_recommend.add_argument(
-        "--url", dest="url_option", default="", help="目标网址（选项形式，与位置参数二选一）"
+        "--url", dest="url_option", default="", action=_FixtureArgument, help="目标网址（选项形式，与位置参数二选一）"
     )
     template_recommend.add_argument(
         "--header",
@@ -40,8 +52,12 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         metavar="NAME:VALUE",
         help="附加请求头，形如 Cookie:abc；可重复",
     )
-    template_recommend.add_argument("--body-file", help="页面 HTML 样本文件路径（离线推荐用）")
-    template_recommend.add_argument("--json-file", help="页面 JSON 响应样本文件路径")
+    template_recommend.add_argument("--body-file", action=_FixtureArgument, help="页面 HTML 样本文件路径（离线推荐用）")
+    template_recommend.add_argument("--json-file", action=_FixtureArgument, help="页面 JSON 响应样本文件路径")
+    template_recommend.add_argument("--example-rows", action="append", metavar="FILE",
+                                    help="仅按本地结果格式样例找内置场景方法；2–50 行 JSON，不是来源或已采记录")
+    template_recommend.add_argument("--holdout-rows", action="append", metavar="FILE",
+                                    help="与 --example-rows 同用：另给不同标识的完整真值、来源 URL 和本地 HTML/JSON 页面")
     template_recommend.add_argument("--limit", type=int, default=5, help="最多返回几条推荐（默认 5）")
 
     template_install = templates_sub.add_parser("install", help="从已签名市场安装模板到项目 templates_installed")

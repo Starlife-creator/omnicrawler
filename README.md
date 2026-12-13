@@ -260,6 +260,18 @@ omnicrawler templates recommend <url>   # 智能推荐
 omnicrawler templates validate          # 校验完整性
 ```
 
+没有网址、只有想要的**结果格式**时，可以先在本机找内置场景方法：
+
+```powershell
+omnicrawler templates recommend --example-rows format.json
+# 可选：只用另一批标识的真实值和本地页面核对处理器输出。URL 仅供解析相对链接、区分历史复验范围。
+omnicrawler templates recommend --example-rows format.json --url https://example.test/list --json-file page.json --holdout-rows expected.json
+```
+
+`format.json` 示例：`[{"sku":"model-1","title":"示例甲","price":12},{"sku":"model-2","title":"示例乙","price":19}]`。这里的样例只表示格式，不是采集结果，也不表示要找回这些实体。当前仅查看内置场景的稳定键（`sku`、`doi`、`notice_id`）和至少另一个同名输出字段。表头按原名匹配；同名不同主体不合并。键须是非空、互异的简短字符串；含多个身份列时先确认粒度。只提供列名对应关系，未知列用首行从 1 开始的列号标出。
+
+本地 JSON 样例限 2–50 行同列对象，每行最多 40 个标量字段，每个输入文件限 256 KiB。可另给不带凭据、查询串或片段的 HTTP(S) 标签、一个本地响应（HTML 用 `--body-file`；JSON 用 `--json-file`），以及 1–50 条完整、同序、同类型的人工留出真值。其标识不能与样例重合。仅当内置处理器完全匹配才标 `matched_local_processor`；报告里的字段只覆盖示例要求且有声明的列，并附模板和页面摘要。仅证明这份输入的处理器输出，不证明真实来源、独立性、业务身份、字段含义或访问授权。已有该来源的失败复验不会被覆盖。不会外发、运行任务、写入复验历史或生成种子地址。
+
 覆盖场景：通用（单页/列表详情/分页/无限滚动/表格/搜索/SPA API 发现） · 认证（API Key/Bearer/Cookie/表单登录） · 文档（PDF/Office/OCR/压缩包） · 协议（GraphQL/REST/RSS/Atom/Sitemap/WebSocket/SSE/长轮询） · 行业（新闻/政务/电商/招聘/地产/金融/论文/论坛/开放数据/招投标/公司公告） · 配方（新闻聚合/价格追踪/公告监控/动态主题 PDF 监控） · 场景（论文取证/公告取证/产品变更）。站点专用模板由 `gen-templates` 按 Apify 平台知识动态生成。
 
 ---

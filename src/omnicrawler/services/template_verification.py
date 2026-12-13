@@ -75,6 +75,15 @@ def _verify_fixture_case(catalog: Any, template_id: str, url: str, fixture: Path
         raise ValueError("固定样本复验需要不含明文凭据的HTTP(S)来源URL；不会访问网络")
     payload = _read_bounded(fixture)
     truth = json.loads(_read_bounded(expected).decode("utf8"))
+    report = _evaluate_fixture(catalog, record, url, fixture, payload, truth, values=values, expectation=expectation)
+    store.record(report)
+    return {"ok": report["status"] == "passed", **report,
+            "next_action": "review_fields_or_try_generic_template" if report["status"] != "passed" else "retain_as_historical_fixture_evidence"}
+
+
+def _evaluate_fixture(catalog: Any, record: Any, url: str, fixture: Path, payload: bytes, truth: Any,
+                      *, values: dict[str, Any] | None, expectation: str) -> dict[str, Any]:
+    """Compare already-read fixture bytes. Only the explicit verification command records history."""
     if expectation == "confirmed_empty":
         if truth != []:
             raise ValueError("确证空集合样本的真值必须为 []")
@@ -114,6 +123,4 @@ def _verify_fixture_case(catalog: Any, template_id: str, url: str, fixture: Path
             report["first_difference"] = _first_fixture_difference(truth, actual) or {"path": [], "kind": "digest"}
     except Exception as exc:
         report["diagnostic"] = type(exc).__name__
-    store.record(report)
-    return {"ok": report["status"] == "passed", **report,
-            "next_action": "review_fields_or_try_generic_template" if report["status"] != "passed" else "retain_as_historical_fixture_evidence"}
+    return report

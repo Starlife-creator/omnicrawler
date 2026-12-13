@@ -63,8 +63,15 @@ def execute(
     before: str = "", after: str = "",
     base: str = "", user: str = "", update: str = "",
     config: str = "", acceptance: str = "", parameter_file: str = "", run_id: str = "",
-    expected: str = "",
+    expected: str = "", example_rows: str = "", holdout_rows: str = "",
 ) -> Any:
+    if example_rows or holdout_rows:
+        if action != "recommend" or not example_rows:
+            raise ValueError("仅 templates recommend 支持 --example-rows，可另附留出真值")
+        from ..services.example_recommendation import recommend_examples
+
+        return recommend_examples(example_rows, limit=limit, url=url, body_file=body_file, json_file=json_file,
+                                  holdout=holdout_rows, headers=headers)
     # B4a：与 GUI 同源发现 <cwd>/templates 与 <cwd>/templates_installed（市场安装模板）
     catalog = bundled_template_catalog(user_template_dirs(Path.cwd()))
     if action == "verify-fixture":
