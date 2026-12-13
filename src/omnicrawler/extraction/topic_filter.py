@@ -24,6 +24,18 @@ class TopicDecision:
     reason: str
 
 
+def matches_focus_keyword(url: str, anchor: object, keywords: object) -> bool:
+    """Strict link admission uses visible keyword evidence, never a scheduling score."""
+    if not isinstance(keywords, list):
+        return False
+    address = url.casefold()
+    label = anchor.casefold() if isinstance(anchor, str) else ""
+    return any(
+        isinstance(term, str) and term.strip() and (term.casefold() in address or term.casefold() in label)
+        for term in keywords
+    )
+
+
 def evaluate_topic(value: Any, config: dict[str, Any]) -> TopicDecision:
     include_any = _terms(config.get("include_any", []))
     include_all = _terms(config.get("include_all", []))

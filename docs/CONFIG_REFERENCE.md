@@ -719,6 +719,8 @@ regression:
 
 ## selection
 
+`topic.strict_link_prefilter: true`（默认关闭）：只对 `source.kind: focused` 的普通页面链接，在入队前要求 URL 或锚文本实际命中 `crawl.focus_keywords` 中的非空字符串，忽略大小写。未提供有效关键词时不放行这类子页面。详情路径奖励、HTML 翻页标记、深度和随机排序不能代替主题命中。显式配置并实际生成的 Link 响应头续页沿用父请求原有条件；范围、robots 和记录过滤仍独立执行。
+
 ```yaml
 selection:
   topic:                      # 主题相关性过滤

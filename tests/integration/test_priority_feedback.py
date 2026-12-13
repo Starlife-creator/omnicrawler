@@ -30,6 +30,8 @@ def site():
             self.send_response(200 if self.path in pages else 404)
             self.send_header("Content-Type", "text/plain" if self.path == "/robots.txt" else "text/html")
             self.send_header("Content-Length", str(len(body)))
+            if (link := pages.get("Link:" + self.path)) is not None:
+                self.send_header("Link", link)
             self.end_headers()
             self.wfile.write(body)
 
@@ -216,3 +218,98 @@ def test_new_payload_with_same_business_key_is_not_a_new_entity(tmp_path, site):
     pages["/lot/a"] = _ITEM.replace("</article>", "<em>after</em></article>")
     fields = {"sku": {"selector": "b", "required": True}, "note": {"selector": "em"}}
     assert _run(tmp_path, site, extract={"fields": fields})[0][-1] == "/docs/other"
+
+
+@pytest.mark.parametrize("strategy,strict,kind,filtering", [
+    ("priority", True, "focused", True), ("dfs", True, "focused", True),
+    ("random", True, "focused", True), ("bfs", True, "focused", True),
+    ("priority", False, "focused", False), ("priority", True, "crawl", False),
+])
+def test_strict_topic_needs_a_keyword_not_a_ranking_bonus(tmp_path, site, strategy, strict, kind, filtering):
+    port, pages, visits = site
+    pages["/"] = ('<a href="/lot/other" rel="next">Unrelated</a>'
+                  '<a href="/lot/a">WaNtEd</a><a href="/docs/wanted">Document</a>')
+    pages["/lot/a"] = "<article><b>A</b></article>"
+    pages["/lot/other"] = "<article><b>irrelevant</b></article>"
+    pages["/docs/wanted"] = "<article><b>B</b></article>"
+    raw = _raw(tmp_path, port)
+    raw["source"]["kind"] = kind
+    raw["crawl"].pop("priority_feedback")
+    raw["crawl"].update(strategy=strategy, focus_keywords=["wanted"], max_requests=4, max_pages=4,
+                        priority_detail_paths=["/lot"] if strategy == "priority" else [])
+    if strategy == "priority":
+        raw["crawl"]["priority_pagination"] = {"after": 1}
+    raw["egress"]["maximum_requests"] = 5
+    raw["selection"] = {"topic": {"enabled": True, "strict_link_prefilter": strict,
+                                   "filter_records": False, "include_any": ["wanted"]}}
+    path = tmp_path / "task.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    cfg = load_config(path)
+    assert validate_config(cfg, strict=True)[0] == []
+    with Pipeline(cfg) as pipe:
+        result = pipe.run(run_pdf=False)
+        assert result["status"] == "succeeded"
+        eligible = {"/robots.txt", "/", "/lot/a", "/docs/wanted"}
+        assert set(visits) == (eligible if filtering else eligible | {"/lot/other"})
+        assert len(visits) == result["processed"] + 1 == (4 if filtering else 5)
+        other = pipe.state.rows("SELECT status FROM frontier WHERE url LIKE '%/lot/other'")
+        assert bool(other) is not filtering
+        edge = pipe.state.rows("SELECT status, payload_json FROM stage_checkpoints WHERE stage='discovery_edge' "
+                               "AND payload_json LIKE '%/lot/other%'")
+        assert len(edge) == 1
+        assert edge[0]["status"] == ("topic_prefilter" if filtering else "enqueued")
+        if filtering:
+            assert json.loads(edge[0]["payload_json"])["reason"] == "selection.topic.strict_link_prefilter"
+        if strategy == "priority":
+            scores = {r["url"].rsplit("/", 1)[1]: r["priority"] for r in pipe.state.rows("SELECT url,priority FROM frontier")}
+            assert scores["a"] == 3 and scores["wanted"] == 1
+        rows = (cfg.workspace / "output/records.jsonl").read_text(encoding="utf-8").splitlines()
+        delivered = {json.loads(row)["data"]["sku"] for row in rows}
+        assert delivered == ({"A", "B"} if filtering else {"A", "B", "irrelevant"})
+
+
+@pytest.mark.parametrize("keywords", [[], [""], [" "], [None], ["absent"]])
+def test_blank_or_unmatched_keywords_do_not_gain_topic_evidence(tmp_path, site, keywords):
+    port, pages, visits = site
+    pages["/"] = '<a href="/lot/other">none</a>'
+    pages["/lot/other"] = "<article><b>irrelevant</b></article>"
+    raw = _raw(tmp_path, port)
+    raw["source"]["kind"] = "focused"
+    raw["crawl"].pop("priority_feedback")
+    raw["crawl"]["focus_keywords"] = keywords
+    raw["selection"] = {"topic": {"enabled": True, "strict_link_prefilter": True, "filter_records": False}}
+    path = tmp_path / "task.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with Pipeline(load_config(path)) as pipe:
+        result = pipe.run(run_pdf=False)
+        assert visits == ["/robots.txt", "/"]
+        assert result["processed"] == 1
+        assert not pipe.state.rows("SELECT 1 FROM frontier WHERE url LIKE '%/lot/other'")
+
+
+@pytest.mark.parametrize("from_match", [True, False])
+def test_configured_link_continuation_keeps_the_existing_parent_gate(tmp_path, site, from_match):
+    port, pages, visits = site
+    raw = _raw(tmp_path, port)
+    raw["source"].update(kind="focused", pagination={"type": "link-header"})
+    raw["crawl"].pop("priority_feedback")
+    raw["crawl"].update(focus_keywords=["wanted"], priority_detail_paths=[], priority_pagination={"after": 1})
+    raw["selection"] = {"topic": {"enabled": True, "strict_link_prefilter": True, "filter_records": False}}
+    if from_match:
+        # Matched the parent URL, not its anchor. The continuation has no visible keyword of its own.
+        pages["/"] = '<a href="/wanted">Start</a>'
+        pages["/wanted"] = "<article><b>A</b></article>"
+        pages["Link:/wanted"] = '</page/2>; rel="next"'
+        pages["/page/2"] = "<article><b>B</b></article>"
+    else:
+        # A seed with no qualifying parent cannot gain eligibility from a header target alone.
+        pages["/"] = "<p>Index</p>"
+        pages["Link:/"] = '</wanted>; rel="next"'
+        pages["/wanted"] = "<article><b>unrelated</b></article>"
+    path = tmp_path / "task.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with Pipeline(load_config(path)) as pipe:
+        result = pipe.run(run_pdf=False)
+        assert visits == (["/robots.txt", "/", "/wanted", "/page/2"] if from_match else ["/robots.txt", "/"])
+        assert result["processed"] == len(visits) - 1
+        assert result["status"] == "succeeded"

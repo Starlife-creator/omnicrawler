@@ -19,7 +19,7 @@ from ..core.plugin_record_batch import IDENTITY_FIELD, batch_selection
 from ..extraction import extractors
 from ..extraction.api_discovery import write_discovery_bundle
 from ..extraction.html_tools import shared_document_scope
-from ..extraction.topic_filter import evaluate_topic, filter_records
+from ..extraction.topic_filter import evaluate_topic, filter_records, matches_focus_keyword
 from ..plugins.plugin_runtime import transform_record
 from ..quality.data_intelligence import enrich_records
 from ..quality.quality import assess_records
@@ -77,6 +77,17 @@ def _accepted_detail(
             and result.request.url == result.final_url and not result.request.render and result.request.kind == "page"
             and result.request.method == "GET" and not result.request.body and not result.request.headers
             and record_quality_counts([records[0].evidence])["valid"] == 1)
+
+
+def _strict_focus_link(result: FetchResult, child: CrawlRequest, keywords: object) -> bool:
+    """Keep the existing inherited gate for an explicitly generated Link continuation only."""
+    if child.meta.get("_api_pagination_generated") is True:
+        receipt = result.meta.get("pagination_diagnostic")
+        return (isinstance(receipt, dict) and receipt.get("pagination_kind") == "link-header"
+                and receipt.get("stop_reason") == "next_request_generated" and child.parent_url == result.final_url
+                and child.priority == result.request.priority > 0)
+    # An HTML rel=next or selector annotation is a scheduling hint, not evidence.
+    return matches_focus_keyword(child.url, child.meta.get("anchor"), keywords)
 
 
 def _detail_peer(parent: str, child: CrawlRequest, paths: list[str]) -> bool:
@@ -596,7 +607,8 @@ class _PipelineExtract(_PipelineBase):
                     decision = "scope_rejected"
                 elif depth_limited:
                     decision, reason = "depth_limit", "crawl.max_depth"
-                elif self.config.source_kind == "focused" and strict_prefilter and child.kind == "page" and child.priority <= 0:
+                elif (self.config.source_kind == "focused" and strict_prefilter and child.kind == "page"
+                      and not _strict_focus_link(result, child, self.config.section("crawl").get("focus_keywords"))):
                     decision, reason = "topic_prefilter", "selection.topic.strict_link_prefilter"
                 elif self.state.enqueue(child):
                     decision, reason = "enqueued", ""
