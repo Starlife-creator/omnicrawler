@@ -111,7 +111,9 @@ def _run_repair(args: argparse.Namespace) -> None:
     _json(execute(args.action, config_path=Path(args.config),
                   evidence=Path(args.evidence) if args.evidence else None,
                   candidate_path=Path(args.candidate) if args.candidate else None,
-                  generate=args.generate, max_rounds=args.max_rounds))
+                  generate=args.generate, max_rounds=args.max_rounds,
+                  preview_path=Path(args.from_preview) if args.from_preview else None,
+                  candidate_id=args.candidate_id))
 
 
 @_register("analyze-archive")

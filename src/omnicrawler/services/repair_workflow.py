@@ -15,7 +15,7 @@ import yaml
 
 from ..core.config import AppConfig, load_config
 from ..core.models import CrawlRequest, FetchResult
-from ..core.utils import atomic_write
+from ..core.utils import atomic_write, json_text
 from ..extraction.extractors import HTMLProcessor
 from ..fetching.session_lease import session_lease
 from ..quality.auto_apply import (
@@ -185,10 +185,78 @@ def _close_stable_repair(config: AppConfig, state: dict[str, Any], state_path: P
     return {"status": "closed", "candidate_id": candidate_id, "archive_sha256": digest}
 
 
+def _replay_binding(
+    config: AppConfig, training: ComparisonSample, current: list[ComparisonSample],
+    historical: list[ComparisonSample],
+) -> dict[str, Any]:
+    def fingerprints(samples: list[ComparisonSample]) -> list[tuple[Any, ...]]:
+        return [(s.sample_id, s.response.final_url, s.response.content_hash, s.expected) for s in samples]
+
+    evidence = [fingerprints([training]), fingerprints(current), fingerprints(historical)]
+    return {
+        "format": 1,
+        "config_sha256": config_digest(config.raw),
+        "project_sha256": hashlib.sha256(json_text([str(config.path), str(config.workspace)]).encode()).hexdigest(),
+        "evidence_sha256": hashlib.sha256(json_text(evidence).encode()).hexdigest(),
+    }
+
+
+def _replay_preview(
+    config: AppConfig, evidence: Path, preview: Path, selected_id: str,
+) -> dict[str, Any]:
+    """Re-run the selected rule as a normal extractor; never approve, apply or generate."""
+    training, current, historical = _evidence(evidence)
+    report = _read(preview)
+    binding = _replay_binding(config, training, current, historical)
+    if report.get("status") != "preview" or report.get("replay_binding") != binding:
+        raise ValueError("预览与当前任务或标注证据不一致，请重新生成并核对")
+    rows = report.get("candidates")
+    if not isinstance(rows, list):
+        raise ValueError("预览缺少候选")
+    chosen = [
+        row for row in rows if isinstance(row, dict) and isinstance(row.get("candidate"), dict)
+        and row["candidate"].get("candidate_id") == selected_id
+    ]
+    if len(chosen) != 1:
+        raise ValueError("请明确选择预览中唯一的候选编号")
+    entry = chosen[0]
+    rule = entry["candidate"]
+    field, kind, old, new = (rule.get(key) for key in ("field", "rule_type", "old_rule", "new_rule"))
+    if (not isinstance(field, str) or not isinstance(kind, str) or kind not in {"css", "xpath"} or not isinstance(old, str)
+            or not isinstance(new, str) or not new or len(new) > 4000 or rule.get("origin") != "llm"):
+        raise ValueError("只能复跑已记录的 AI CSS/XPath 候选")
+    spec = config.section("extract").get("fields", {}).get(field)
+    key = "selector" if kind == "css" else kind
+    if not isinstance(spec, dict) or spec.get(key) != old:
+        raise ValueError("候选原规则与当前任务不一致")
+    candidate = replace(candidate_rule(field, kind, old, new, ()), origin="llm")
+    if candidate.candidate_id != selected_id:
+        raise ValueError("候选规则与预览编号不一致")
+    check = compare_snapshots(config, candidate, current, historical)
+    result = {**asdict(check), "improves_safely": check.improves_safely}
+    if not check.evidence_sha256 or json_text(entry.get("comparison")) != json_text(result):
+        raise ValueError("候选复跑结果与原预览不一致")
+    return {
+        "status": "replayed",
+        "candidate_id": selected_id,
+        "rule": {"field": field, "rule_type": kind, "old_rule": old, "new_rule": new, "origin": "llm"},
+        "comparison": result,
+        "model_called": False,
+        "applied": False,
+    }
+
+
 def execute(
     action: str, *, config_path: Path, evidence: Path | None = None,
     candidate_path: Path | None = None, generate: bool = False, max_rounds: int = 1,
+    preview_path: Path | None = None, candidate_id: str | None = None,
 ) -> dict[str, Any]:
+    if action == "replay":
+        if evidence is None or preview_path is None or not candidate_id or generate or candidate_path is not None:
+            raise ValueError("复跑需要 --evidence、--from-preview 和 --candidate-id，不能同时生成或指定新规则")
+        return _replay_preview(load_config(config_path), evidence, preview_path, candidate_id)
+    if preview_path is not None or candidate_id is not None:
+        raise ValueError("--from-preview 和 --candidate-id 只用于 repair replay")
     if action not in {"preview", "apply", "observe", "rollback", "close"} or not 1 <= max_rounds <= 3:
         raise ValueError("修复动作或轮次无效；轮次限 1–3")
     config = load_config(config_path)
@@ -312,6 +380,8 @@ def execute(
             ) for candidate, comparison in evaluated]
             report = {"status": "preview", "historical_reference_only": True,
                       "candidates": [{"candidate": asdict(candidate), "comparison": {**asdict(comparison), "improves_safely": comparison.improves_safely}} for candidate, comparison in evaluated]}
+            if action == "preview" and generate:
+                report["replay_binding"] = _replay_binding(config, training, current, historical)
             atomic_write(report_path, json.dumps(report, ensure_ascii=False, indent=2).encode())
             if action == "preview" or not evaluated:
                 return {**report, "report": str(report_path)}

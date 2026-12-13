@@ -15,12 +15,14 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     analysis.add_argument("--ai", action="store_true", help="显式发送选定证据片段，按隐私和预算分析")
     repair = sub.add_parser("repair", help="用独立本地快照比较、应用、观察或回滚提取候选")
     repair.add_argument(
-        "action", choices=("preview", "apply", "observe", "rollback", "close"),
+        "action", choices=("preview", "replay", "apply", "observe", "rollback", "close"),
         help="修复动作：preview=预览差异；apply=应用；observe=观察；rollback=回滚；close=结案已稳定修复",
     )
     repair.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     repair.add_argument("--evidence", help="明确选择的格式 1 本地快照 JSON")
     repair.add_argument("--candidate", help="本地规则草案 JSON，不接受自评分")
+    repair.add_argument("--from-preview", help="只读复跑时使用的 AI 预览 JSON")
+    repair.add_argument("--candidate-id", help="在该预览中明确选定的候选编号")
     repair.add_argument("--generate", action="store_true", help="显式使用配置的 AI 生成候选，仅发送训练快照")
     repair.add_argument("--max-rounds", type=int, default=1, help="AI 请求上限，1–3；缺证据不应用")
     field_suggest = sub.add_parser("field-suggest", help="从保存的 HTML 自动推荐稳定字段选择器")

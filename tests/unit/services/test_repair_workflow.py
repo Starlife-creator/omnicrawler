@@ -320,3 +320,57 @@ def test_ordered_repetitions_without_declared_identity_are_valid(tmp_path, monke
     assert preview["candidate"]["supporting_samples"] == tuple(f"held-out:{i}" for i in range(14))
     assert preview["comparison"]["improves_safely"]
     assert workflow.execute("apply", config_path=config, evidence=evidence, generate=True)["tier"] == 2
+
+
+@pytest.mark.parametrize("tamper", [None, "rule", "old", "comparison", "duplicate", "evidence", "config", "other_id"])
+def test_replay_selected_ai_preview_does_not_call_model_or_apply(tmp_path, monkeypatch, capsys, tamper):
+    from omnicrawler.cli import main
+
+    path, _, evidence, bundle = _fixture(tmp_path, count=14)
+    provider = SimpleNamespace(
+        check_content_allowed=lambda *_args: None,
+        generate=lambda _messages: SimpleNamespace(text='{"rule_type":"css","selector":".new"}'),
+    )
+    monkeypatch.setattr(workflow, "build_provider", lambda *_a, **_k: provider)
+    main(["repair", "preview", "-c", str(path), "--evidence", str(evidence), "--generate"])
+    preview = json.loads(capsys.readouterr().out)
+    item = preview["candidates"][0]
+    preview_path = tmp_path / "chosen-preview.json"
+    cid = item["candidate"]["candidate_id"]
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Replay must not contact a provider, take an execution lease, or write state")
+
+    for name in ("build_provider", "_publish", "session_lease", "atomic_write"):
+        monkeypatch.setattr(workflow, name, forbidden)
+    if tamper == "rule":
+        item["candidate"]["new_rule"] = ".other"
+    elif tamper == "old":
+        item["candidate"]["old_rule"] = ".wrong"
+    elif tamper == "comparison":
+        item["comparison"]["new_quality"] = 0.5
+    elif tamper == "duplicate":
+        preview["candidates"].append(item)
+    elif tamper == "evidence":
+        bundle["current"][0]["expected"][0]["title"] = "Edited label"
+        evidence.write_text(json.dumps(bundle), encoding="utf-8")
+    elif tamper == "config":
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write("crawl: {max_pages: 21}\n")
+    elif tamper == "other_id":
+        cid = "not-selected"
+    preview_path.write_text(json.dumps(preview), encoding="utf-8")
+    before = {str(f): f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()}
+
+    if tamper:
+        with pytest.raises(ValueError):
+            workflow.execute("replay", config_path=path, evidence=evidence, preview_path=preview_path, candidate_id=cid)
+    else:
+        main(["repair", "replay", "-c", str(path), "--evidence", str(evidence), "--from-preview", str(preview_path),
+              "--candidate-id", cid])
+        replay = json.loads(capsys.readouterr().out)
+        assert replay["status"] == "replayed" and not replay["applied"] and not replay["model_called"]
+        assert replay["candidate_id"] == cid and replay["rule"]["new_rule"] == ".new"
+        assert replay["comparison"] == item["comparison"]
+        assert replay["comparison"]["new_records"] == 14 and replay["comparison"]["improves_safely"]
+    assert {str(f): f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()} == before
