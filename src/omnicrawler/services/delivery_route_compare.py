@@ -76,14 +76,16 @@ def _scan(source: RouteSource, view: DeliveryView, key: tuple[str, ...], columns
                 or check[1] != f"id:{task_id}" or not check[3] or check[4]
                 or load_unique_json(check[2]).get("config_sha256") != config_digest(config)):
             raise ValueError("运行、原始配置和未人工改写的成功交付无法共同核对")
-        with closing(_projected_rows(conn, run_id, view.selection, view.quality, privacy=policy, preview=True)) as rows:
+        comparable: set[tuple[str, ...]] = set()
+        with closing(_projected_rows(conn, run_id, view.selection, view.quality, privacy=policy, preview=True,
+                                     comparable=comparable)) as rows:
             try:
                 for index, (row, line) in enumerate(rows, start=1):
                     if index > _MAX_ROWS:
                         truncated = True
                         break
                     digest.update(line)
-                    identity = _scalar(field_value(row, key))
+                    identity = _scalar(field_value(row, key)) if key in comparable else None
                     if identity is None or len(identity) > 260:
                         unread_keys += 1
                         continue
@@ -93,7 +95,9 @@ def _scan(source: RouteSource, view: DeliveryView, key: tuple[str, ...], columns
                         duplicate.add(identity)
                         del records[identity]
                         continue
-                    records[identity] = tuple(_scalar(field_value(row, path)) for path in columns)
+                    records[identity] = tuple(
+                        _scalar(field_value(row, path)) if path in comparable else None for path in columns
+                    )
             except _PreviewScanLimitError:
                 truncated = True
     return records, duplicate, {"run": receipt, "unusable_keys": unread_keys,

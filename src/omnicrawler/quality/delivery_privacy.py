@@ -24,6 +24,7 @@ KINDS = ("email", "phone", "id_card", "bank_card", "ipv4", "secret_token")
 DEFAULT_KINDS = KINDS[:4]
 ACTIONS = ("label", "mask", "remove", "alias")
 _DROP = object()
+_Comparable = set[tuple[str, ...]]
 _NAMES = {
     "email": {"email", "emailaddress", "mail", "contactemail"},
     "phone": {"phone", "phonenumber", "mobile", "mobilenumber", "telephone", "contactphone"},
@@ -112,10 +113,12 @@ class DeliveryPrivacy:
             return "alias:" + hmac.new(self.alias_key, subject, hashlib.sha256).hexdigest()[:24]
         return f"[REDACTED:{kind}]"
 
-    def sanitize(self, value: Any, *, counts: Counter[str] | None = None) -> Any:
+    def sanitize(
+        self, value: Any, *, counts: Counter[str] | None = None, comparable: _Comparable | None = None,
+    ) -> Any:
         if not self.enabled:
             return value
-        return self._transform(value, (), counts if counts is not None else Counter(), {})
+        return self._transform(value, (), counts if counts is not None else Counter(), {}, comparable=comparable)
 
     def record(self, data: Any, evidence: Any, counts: Counter[str]) -> tuple[Any, Any]:
         if not self.enabled:
@@ -129,16 +132,19 @@ class DeliveryPrivacy:
         clean_evidence = self._transform(evidence, (), counts, originals, is_evidence=True)
         return clean_data, clean_evidence
 
-    def prepare_aliases_for_projection(self, data: Any, evidence: Any) -> Any:
+    def prepare_aliases_for_projection(
+        self, data: Any, evidence: Any, *, comparable: _Comparable | None = None,
+    ) -> Any:
         """Constrain retained aliases *before* selecting fields for external delivery."""
         if not self.enabled or not evidence:
             return data
         # Only the selected record fields reach the delivery and its counters;
         # provenance is an internal constraint, never an extra exported field.
-        return self._protect_conflict_values(data, evidence, Counter(), {})
+        return self._protect_conflict_values(data, evidence, Counter(), {}, comparable=comparable)
 
     def _protect_conflict_values(
         self, data: Any, evidence: Any, counts: Counter[str], originals: dict[str, str],
+        *, comparable: _Comparable | None = None,
     ) -> Any:
         if not isinstance(data, dict) or not isinstance(evidence, dict):
             return data
@@ -161,8 +167,12 @@ class DeliveryPrivacy:
                 for source, value in values.items():
                     # Never add an evidence-only value back to data. Even when
                     # drop_source=True, remember it so copied evidence is clean.
-                    safe = self._transform(value, (target,), counts, originals)
-                    if source != target and source in projected and projected[source] == value:
+                    retained = source != target and source in projected and projected[source] == value
+                    # The canonical rule applies here, but only a retained source
+                    # path can lose comparison evidence in the projected row.
+                    safe = self._transform(value, (target,), counts, originals,
+                                           comparable=comparable if retained else None, alias_root=source)
+                    if retained:
                         if safe is _DROP:
                             projected.pop(source)
                         else:
@@ -187,6 +197,7 @@ class DeliveryPrivacy:
     def _transform(
         self, value: Any, path: tuple[str, ...], counts: Counter[str], originals: dict[str, str],
         *, is_evidence: bool = False, inherited: tuple[str, str] | None = None,
+        comparable: _Comparable | None = None, alias_root: str | None = None,
     ) -> Any:
         if len(path) > 64:
             raise ValueError("交付脱敏的数据嵌套超过限制")
@@ -209,23 +220,32 @@ class DeliveryPrivacy:
                     counts["field_name"] += 1
                     continue
                 item_value = self._transform(item, (*path, str(name)), counts, originals,
-                                             is_evidence=is_evidence, inherited=current)
+                                             is_evidence=is_evidence, inherited=current,
+                                             comparable=comparable, alias_root=alias_root)
                 if item_value is not _DROP:
                     result[name] = item_value
             return result
         if isinstance(value, list):
             return [
                 None if (item := self._transform(child, (*path, str(index)), counts, originals,
-                                                is_evidence=is_evidence, inherited=current)) is _DROP else item
+                                                is_evidence=is_evidence, inherited=current, comparable=comparable,
+                                                alias_root=alias_root)) is _DROP else item
                 for index, child in enumerate(value)
             ]
         if value is None or isinstance(value, bool) or value == "":
             return value
         if is_evidence and isinstance(value, (str, int, float)) and str(value) in originals:
             return originals[str(value)]
+        selected_path = (alias_root, *path[1:]) if comparable is not None and alias_root is not None else path
         if current and current[0] == "keep":
-            return redact_log_text(value) if isinstance(value, str) else value
+            kept = redact_log_text(value) if isinstance(value, str) else value
+            if comparable is not None and kept != value:
+                comparable.discard(selected_path)
+            return kept
         if current:
+            if comparable is not None:
+                # Masking may return the very same characters (literal stars).
+                comparable.discard(selected_path)
             action, kind = current
             clean = self._replacement(action, kind, str(value))
             counts[kind] += 1
@@ -246,6 +266,8 @@ class DeliveryPrivacy:
         redacted = redact_pii(text, kinds=self.kinds,
                               replacement=lambda kind, raw: self._replacement(self.action, kind, raw))
         counts.update(redacted.counts)
+        if comparable is not None and (text != value or redacted.counts):
+            comparable.discard(selected_path)
         return redacted.text
 
     def sensitive_key(self, name: str) -> bool:

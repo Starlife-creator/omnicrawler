@@ -128,9 +128,15 @@ class _PreviewScanLimitError(Exception):
 def _projected_row(
     data: dict[str, Any], evidence: dict[str, Any] | None, selection: tuple[tuple[str, ...], ...],
     privacy: DeliveryPrivacy, redactions: Counter[str] | None, *, preview: bool = False,
+    comparable: set[tuple[str, ...]] | None = None,
 ) -> tuple[dict[str, Any], bytes]:
-    source = privacy.prepare_aliases_for_projection(data, evidence)
-    selected = privacy.sanitize(project_fields(source, selection), counts=redactions)
+    if comparable is not None:
+        # Current row only. Discard transformed paths during the real projection;
+        # do not keep any source values or infer masking from output characters.
+        comparable.clear()
+        comparable.update(selection)
+    source = privacy.prepare_aliases_for_projection(data, evidence, comparable=comparable)
+    selected = privacy.sanitize(project_fields(source, selection), counts=redactions, comparable=comparable)
     line = (json.dumps(selected, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
     if len(line) > _MAX_ROW:
         if preview:
@@ -142,6 +148,7 @@ def _projected_row(
 def _projected_rows(
     conn: sqlite3.Connection, run_id: str, selection: tuple[tuple[str, ...], ...], quality: tuple[str, ...], *,
     privacy: DeliveryPrivacy, preview: bool = False, redactions: Counter[str] | None = None,
+    comparable: set[tuple[str, ...]] | None = None,
 ) -> Generator[tuple[dict[str, Any], bytes], None, None]:
     if any(privacy.sensitive_key(part) for path in selection for part in path):
         raise ValueError("交付字段名称包含敏感信息")
@@ -176,7 +183,7 @@ def _projected_rows(
             if statuses and classify_record_quality(evidence) not in statuses:
                 continue
             yield _projected_row(_row(data), _row(evidence) if evidence and privacy.enabled else None,
-                                 selection, privacy, redactions, preview=preview)
+                                 selection, privacy, redactions, preview=preview, comparable=comparable)
 
 
 def preview_bundle(
