@@ -91,7 +91,7 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
             f"可用 {storage.free_bytes / 1024 ** 3:.2f} GB；安全保留 {minimum_free / 1024 ** 3:.2f} GB",
             None if disk_ok else {"action": "open_folder", "path": str(storage.directory)},
         ))
-    requirements = _required_dependencies(config)
+    requirements = _required_dependencies(config, issues=checks)
     pdf_settings = config.section("processors").get("pdf", {})
     ocr_settings = {"component": pdf_settings.get("ocr_component"), "backend": pdf_settings.get("ocr_backend", "none")}
     if pdf_settings.get("enabled") and not pdf_settings.get("skip_ocr"):
@@ -117,12 +117,15 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
             checks.append(PreflightCheck("ocr_component", "error", "OCR组件", str(exc) or type(exc).__name__))
     for label, module, install_hint in requirements:
         available = importlib.util.find_spec(module) is not None
+        message = "已安装" if available else f"未安装；{install_hint}"
+        if available and module == "selenium":
+            message = "已找到 Selenium Python 包；未启动浏览器或验证 WebDriver。"
         checks.append(
             PreflightCheck(
                 f"dependency_{label}",
                 "ok" if available else "error",
                 f"依赖：{label}",
-                "已安装" if available else f"未安装；{install_hint}",
+                message,
                 # 原生依赖缺失 ⇒ error（阻断）+ 可安装。requirement 为 pip 需求串，
                 # 供 GUI 的「下载并安装」按钮直接消费（决策三）。
                 (
@@ -290,10 +293,29 @@ def _install_requirement(label: str, install_hint: str) -> str:
     return label
 
 
-def _required_dependencies(config: AppConfig) -> list[tuple[str, str, str]]:
+def _required_dependencies(
+    config: AppConfig, *, issues: list[PreflightCheck] | None = None,
+) -> list[tuple[str, str, str]]:
     result = [("PyYAML", "yaml", "pip install PyYAML")]
     if config.source_kind == "browser":
-        result.append(("Playwright", "playwright", "pip install omnicrawler-platform[browser]"))
+        from ..fetching.browser_launch import resolve_browser_runtime
+
+        # The selected provider can override the legacy engine. An optional
+        # fallback renderer cannot replace the primary driver's Python package.
+        try:
+            driver = resolve_browser_runtime(config).driver_kind
+        except (TypeError, ValueError):
+            if issues is None:
+                raise
+            issues.append(PreflightCheck(
+                "browser_runtime", "error", "浏览器运行配置",
+                "无法确定浏览器运行方式；请核对引擎、内核、提供方和启动配置。", {"action": "open_config"},
+            ))
+        else:
+            if driver == "selenium":
+                result.append(("Selenium", "selenium", "pip install omnicrawler-platform[selenium]"))
+            else:
+                result.append(("Playwright", "playwright", "pip install omnicrawler-platform[browser]"))
     if config.section("processors").get("pdf", {}).get("enabled"):
         result.extend(
             [

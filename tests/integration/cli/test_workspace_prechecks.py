@@ -85,3 +85,35 @@ def test_unknown_free_space_is_a_warning_not_successful_measurement(tmp_path, mo
     assert preflight["ok"] is True
     disk_check = next(row for row in preflight["checks"] if row["code"] == "disk_space")
     assert disk_check["status"] == "warning" and "无法核实" in disk_check["message"]
+
+
+@pytest.mark.parametrize("engine,provider,selected,other", [
+    ("playwright", "selenium-firefox", "Selenium", "Playwright"),
+    ("selenium", "playwright-firefox", "Playwright", "Selenium"),
+])
+def test_preflight_cli_uses_resolved_provider_without_launching_either_engine(tmp_path, engine, provider, selected, other):
+    task = tmp_path / "browser.yaml"
+    task.write_text(yaml.safe_dump({
+        "project": {"name": "local-preflight", "workspace": str(tmp_path / "work")},
+        "source": {"kind": "browser", "seeds": ["http://127.0.0.1:1/"]},
+        "browser": {"engine": engine, "provider_id": provider},
+        "resources": {"minimum_free_disk_bytes": 0},
+    }), encoding="utf-8")
+    # Discovered package != launched engine. Importing either stub is a failure.
+    for module in ("playwright", "selenium"):
+        (tmp_path / f"{module}.py").write_text('raise AssertionError("preflight must not import browser SDKs")\n')
+    env = utf8_env({
+        "PYTHONPATH": str(Path(__file__).resolve().parents[3] / "src"),
+        "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "LOCALAPPDATA": str(tmp_path / "app"),
+        "OMNICRAWL_AI_PROVIDER": "disabled",
+    })
+    completed = subprocess.run(
+        [sys.executable, "-m", "omnicrawler", "preflight", "--json", "-c", str(task)],
+        cwd=tmp_path, env=env, encoding="utf-8", capture_output=True, timeout=45,
+    )
+    assert completed.returncode == 0, (completed.stdout, completed.stderr)
+    report = json.loads(completed.stdout)
+    checks = {item["code"]: item for item in report["checks"]}
+    assert report["ok"] and checks[f"dependency_{selected}"]["status"] == "ok"
+    assert f"dependency_{other}" not in checks and "browser_chromium_asset" not in checks
+    assert not (tmp_path / "work").exists()

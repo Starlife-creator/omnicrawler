@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from omnicrawler.core.config import DEFAULTS, AppConfig, deep_merge
 from omnicrawler.pipeline_ops.preflight import (
     _install_requirement,
@@ -125,3 +127,49 @@ def test_chromium_preflight_does_not_gate_other_routes(tmp_path: Path, monkeypat
     ):
         report = run_preflight(_make_config(tmp_path, source={"kind": source, "seeds": ["http://127.0.0.1:1/x"]}, browser=options))
         assert not any(row["code"] == "browser_chromium_asset" for row in report["checks"])
+
+
+@pytest.mark.parametrize("options,expected,other,extra", [
+    ({"engine": "selenium"}, "Selenium", "Playwright", "selenium"),
+    ({"engine": "playwright", "provider_id": "selenium-firefox"}, "Selenium", "Playwright", "selenium"),
+    ({"engine": "selenium", "provider_id": "playwright-webkit"}, "Playwright", "Selenium", "browser"),
+    ({"engine": "selenium", "selenium_fallback_engine": "playwright"}, "Selenium", "Playwright", "selenium"),
+])
+@pytest.mark.parametrize("available", [False, True])
+def test_preflight_requires_the_actual_driver_and_targets_its_own_extra(
+    tmp_path, monkeypatch, options, expected, other, extra, available,
+):
+    import importlib.util
+    from types import SimpleNamespace
+
+    original = importlib.util.find_spec
+
+    def find(name, *args, **kwargs):
+        if name in {"playwright", "selenium"}:
+            return SimpleNamespace() if (name == expected.lower()) == available else None
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib.util, "find_spec", find)
+    config = _make_config(tmp_path, source={"kind": "browser", "seeds": ["http://127.0.0.1:1/x"]}, browser=options)
+    report = run_preflight(config)
+    checks = {item["code"]: item for item in report["checks"]}
+    check = checks[f"dependency_{expected}"]
+    assert f"dependency_{other}" not in checks and "browser_chromium_asset" not in checks
+    assert report["ok"] is available
+    if available:
+        assert check["status"] == "ok" and check["fix"] is None
+    else:
+        assert check["status"] == "error" and check["fix"]["action"] == "install"
+        assert check["fix"]["requirement"] == f"omnicrawler-platform[{extra}]"
+
+
+def test_unresolvable_browser_selection_is_not_a_playwright_install_problem(tmp_path):
+    for options in ({"provider_id": "PRIVATE-INVALID"}, {"engine": "selenium", "kernel_family": "webkit"}):
+        config = _make_config(tmp_path, source={"kind": "browser", "seeds": ["http://127.0.0.1:1/x"]}, browser=options)
+        report = run_preflight(config)
+        checks = {item["code"]: item for item in report["checks"]}
+        assert not report["ok"] and checks["browser_runtime"]["status"] == "error"
+        assert "PRIVATE-INVALID" not in checks["browser_runtime"]["message"]
+        assert checks["browser_runtime"]["fix"] == {"action": "open_config"}
+        assert "dependency_PyYAML" in checks
+        assert not {"dependency_Playwright", "dependency_Selenium", "browser_chromium_asset"}.intersection(checks)
