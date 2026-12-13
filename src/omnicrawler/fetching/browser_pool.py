@@ -21,7 +21,7 @@ from typing import Any
 
 from ..core.browser_capture import api_capture_origins, capture_origin
 from ..core.config import AppConfig
-from ..core.errors import EgressBudgetExceededError, ResponseTooLargeError
+from ..core.errors import EgressBudgetExceededError, ResponseTooLargeError, TaskStoppedError
 from ..core.models import CrawlRequest, FetchResult
 from ..core.proxy_config import parse_proxy_endpoint
 from ..core.safe_data import safe_json_loads
@@ -29,7 +29,7 @@ from ..core.utils import canonicalize_url, human_bytes
 from ..security.egress import EgressBroker
 from ..security.policy import NetworkTargetPolicy
 from . import session_crypto, session_state
-from .browser_data import collect_virtual_items, wait_for_data
+from .browser_data import collect_virtual_items, remaining_ms, render_deadline, render_stop
 from .browser_engines import run_actions_for_page
 from .browser_guards import strip_cross_origin_credentials
 from .browser_launch import (
@@ -197,7 +197,10 @@ class PlaywrightPool:
 
     def _render(self, browser: Any, contexts: dict[str, Any], request: CrawlRequest, *, should_stop: Any = None) -> FetchResult:
         context_key = self._context_key(request)
+        deadline = render_deadline(self.config.section("browser"), self._fetch_timeout())
+        should_stop = render_stop(self.config.workspace, should_stop)
         for attempt in range(2):
+            remaining_ms(deadline)
             if should_stop and should_stop():
                 raise InterruptedError("browser render cancelled")
             context = contexts.get(context_key)
@@ -232,7 +235,7 @@ class PlaywrightPool:
                     response = page.goto(
                         request.url,
                         wait_until=wait_until,
-                        timeout=int(float(self.config.section("http").get("timeout_seconds", 25)) * 1000),
+                        timeout=min(remaining_ms(deadline), int(float(self.config.section("http").get("timeout_seconds", 25)) * 1000)),
                     )
                 except Exception as exc:  # noqa: BLE001 —— 只吞「等待条件超时」，其余原样抛出
                     # wait_until 超时**不等于**导航失败：页面通常已加载完，只是
@@ -260,21 +263,20 @@ class PlaywrightPool:
                 # bounded DOM for explicit authentication and diagnostics.
                 if response is not None and 400 <= response.status <= 599:
                     browser_config = {}
-                run_actions_for_page(page, browser_config.get("actions", []),
-                                     trace=request.meta.get("_browser_action_trace"), attempt=attempt + 1)
-                def read(expression: str, current_page: Any = page) -> Any:
-                    return current_page.evaluate(expression)
-                readiness = wait_for_data(read, browser_config.get("readiness", {}),
-                                          responses=readiness_signal, should_stop=should_stop)
+                readiness = run_actions_for_page(
+                    page, browser_config.get("actions", []), trace=request.meta.get("_browser_action_trace"),
+                    attempt=attempt + 1, readiness=browser_config.get("readiness", {}), responses=readiness_signal,
+                    should_stop=should_stop, deadline=deadline,
+                ) or {}
                 collection = browser_config.get("collection", {})
-                collection_status: dict[str, Any] = {}
+                collection_status = readiness if readiness.get("completeness") == "partial" else {}
                 if collection:
                     if collection.get("item_selector") != self.config.section("extract").get("item_selector"):
                         raise ValueError("browser collection item_selector must equal extract.item_selector")
                     html, collection_status = collect_virtual_items(
                         page.evaluate, collection,
                         maximum_bytes=int(self.config.section("http").get("max_response_bytes", 50_000_000)),
-                        should_stop=should_stop,
+                        should_stop=should_stop, deadline=deadline,
                     )
                     body = html.encode("utf-8")
                 else:
@@ -286,6 +288,7 @@ class PlaywrightPool:
                     raise ResponseTooLargeError(f"浏览器页面超过大小限制: {human_bytes(len(body))} > {human_bytes(maximum)}")
                 if should_stop and should_stop():
                     raise InterruptedError("browser render cancelled")
+                remaining_ms(deadline)
                 if not self.config.trial and not isinstance(request, FieldRenderRequest):
                     self.egress.record_response(len(body), url=final_url)
                     self._save_context(context, context_key)
@@ -321,9 +324,11 @@ class PlaywrightPool:
                         "collection": collection_status,
                     },
                 )
+            except (TaskStoppedError, InterruptedError):
+                raise
             except Exception as exc:
                 if (attempt == 0 and not self.config.trial and not isinstance(request, FieldRenderRequest)
-                        and not (should_stop and should_stop())):
+                        and deadline - time.monotonic() >= 0.001 and not should_stop()):
                     LOGGER.warning("浏览器渲染第 1 次尝试失败: %s", exc)
                     try:
                         context.close()

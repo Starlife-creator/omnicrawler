@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shutil
@@ -17,7 +16,7 @@ from ..core.utils import human_bytes
 from ..runtime.resource_profiles import effective_browser_pool
 from ..security.egress import EgressBroker
 from ..security.policy import HostRateLimiter, NetworkTargetPolicy
-from .browser_data import collect_virtual_items, wait_for_data
+from .browser_data import collect_virtual_items, remaining_ms, render_deadline, render_stop
 from .browser_engines import (
     BrowserAction as BrowserAction,
 )
@@ -287,6 +286,9 @@ class BrowserFetcher:
                 on_timeout=stop_owned_driver,
             )
             with watchdog:
+                browser_config = self.config.section("browser")
+                deadline = render_deadline(browser_config, watchdog_seconds)
+                should_stop = render_stop(self.config.workspace)
                 # Bound BiDi command waits as well as classic HTTP commands;
                 # closing the driver alone does not wake Selenium's reply poll.
                 client_config = getattr(getattr(driver, "command_executor", None), "client_config", None)
@@ -296,7 +298,7 @@ class BrowserFetcher:
                         float(self.config.section("http").get("timeout_seconds", 60)),
                     )
                 self._install_selenium_guard(driver, failure=guard_failed, stop_driver=stop_owned_driver)
-                driver.set_page_load_timeout(float(self.config.section("http").get("timeout_seconds", 60)))
+                driver.set_page_load_timeout(min(remaining_ms(deadline) / 1000, float(self.config.section("http").get("timeout_seconds", 60))))
                 # ChromeDriver can block network.continueRequest behind a
                 # classic page-source/navigation command waiting on that same
                 # paused request. A BiDi navigation allows interception commands
@@ -304,23 +306,26 @@ class BrowserFetcher:
                 context = driver.current_window_handle
                 driver.browsing_context.navigate(context=context, url=request.url, wait="complete")
                 adapter = SeleniumBiDiAdapter(driver, context)
-                run_actions(self.config.section("browser").get("actions", []), adapter,
-                            trace=request.meta.get("_browser_action_trace"))
-                def read(expression: str) -> Any:
-                    return json.loads(adapter._read_string("JSON.stringify(" + expression + ")"))
-                browser_config = self.config.section("browser")
                 if browser_config.get("readiness", {}).get("response_url"):
                     raise ValueError("Selenium data readiness does not support response_url; use Playwright")
-                readiness = wait_for_data(read, browser_config.get("readiness", {}))
-                final_url, body = adapter.read_document(float(self.config.section("http").get("timeout_seconds", 60)))
-                collection_status: dict[str, Any] = {}
+                readiness = run_actions(
+                    browser_config.get("actions", []), adapter, trace=request.meta.get("_browser_action_trace"),
+                    read=adapter.read_snapshot, readiness=browser_config.get("readiness", {}),
+                    should_stop=should_stop, deadline=deadline,
+                ) or {}
+                final_url, body = adapter.read_document(min(remaining_ms(deadline) / 1000,
+                                                           float(self.config.section("http").get("timeout_seconds", 60))))
+                collection_status = readiness if readiness.get("completeness") == "partial" else {}
                 collection = browser_config.get("collection", {})
                 if collection:
                     if collection.get("item_selector") != self.config.section("extract").get("item_selector"):
                         raise ValueError("browser collection item_selector must equal extract.item_selector")
-                    html, collection_status = collect_virtual_items(read, collection,
+                    html, collection_status = collect_virtual_items(adapter.read_snapshot, collection,
+                        should_stop=should_stop, deadline=deadline,
                         maximum_bytes=int(self.config.section("http").get("max_response_bytes", 50_000_000)))
                     body = html.encode("utf-8")
+                should_stop()
+                remaining_ms(deadline)
             if watchdog.fired:
                 # FINAL-D2：秒数取自实际配置，不再硬编码 90（与 :561 构造同源）
                 raise RuntimeError(

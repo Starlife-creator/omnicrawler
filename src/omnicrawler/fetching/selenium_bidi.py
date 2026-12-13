@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import time
 from fnmatch import fnmatch
+from typing import Any
 
 from .browser_engines import BrowserAction, SeleniumAdapter
 
@@ -66,6 +67,10 @@ class SeleniumBiDiAdapter(SeleniumAdapter):
                 or value.get("type") != "string" or not isinstance(value.get("value"), str)):
             raise RuntimeError("BiDi document read did not return a string")
         return value["value"]
+
+    def read_snapshot(self, expression: str) -> Any:
+        """Use the same intercepted BiDi context before and after scroll."""
+        return json.loads(self._read_string("JSON.stringify(" + expression + ")"))
 
     def wait_for_url(self, action: BrowserAction) -> None:
         pattern = str(action.value or "**/*").replace("**", "*")

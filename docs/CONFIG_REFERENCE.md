@@ -166,6 +166,9 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `headless/pool_size/wait_until`。
 - `selenium_fallback_engine`：默认 `none`；显式 `playwright` 允许 Selenium 受保护运行时不可用时使用相同出口策略的 Playwright，并保存 `renderer_fallback` 原因。只适用于公开任务；持久会话、浏览器持久配置或 `source.auth_check` 存在时拒绝回退，避免丢失登录状态。
 - `actions`：`wait_for`、`click`、`fill`、`press`、`scroll_bottom`、`wait_ms`。 Playwright 的 `wait_for` 在选择器命中的任一元素可见时完成，适用于等待列表；`click`、`fill` 等仍需要明确的操作目标。
+- `readiness.scroll_progress: true`：若最后一步是未指定 `pause_ms` 的 `scroll_bottom` / `scroll`，滚动前先核对 `readiness.selector`、`min_count`、`stable_ms` 和加载信号 `hidden_selector`。每步等待新 `identity_attribute` 值或新 `cursor_selector` 文本；未声明身份时只比较匹配元素的文本，不能证明已抓全。`required_selector` 要求每行有非空子字段且不等于 `text_not`。`end_selector` 可见且字段就绪才结束；若已到终点不再滚动。每步无变化窗口 `progress_timeout_ms` 默认 1000，整个就绪过程受 `timeout_ms` 限制。显式 `pause_ms`、`wait_ms` 不被自适应替换。
+- 该模式只读取最终页面。反复覆盖首屏的列表应改用 `collection`（不可和上述自适应滚动并用）。两者可声明 `error_selector`：错误优先于末尾；集合保留已经确认的行并报告 `declared_error`。无变化、次数上限不是到达终点；指定终点却没看到时标为部分。
+- `render_timeout_ms`（可选，1–120000）：导航、动作、就绪和收集合用的协作期限，受原线程池或看门狗限制。到期拒收迟到结果；不能强制中断驱动内部的同步命令。未设置时沿用原外层时限。
 - `api_capture_origins`：Playwright 默认只保留当前页面同源的 XHR、fetch 和 JSON 响应证据，交付前按最终页面来源再筛一次。来源必须匹配协议、主机和实际端口；HTTPS 默认 443、HTTP 默认 80，不自动包含子域或其他端口。若站点使用独立 API，如页面在 `https://shop.example`、接口在 `https://data.example:8443`，请显式配置 `browser.api_capture_origins: ["https://data.example:8443"]`。只填 HTTP(S) 来源，不填路径、凭据、查询、通配符或片段；国际化域名请用 ASCII 域名编码。
 - 此声明只扩展**证据采集**，不授权出网、不放宽 `egress`、不影响页面加载。跨源请求仍可满足显式 `readiness.response_url` 就绪条件，但未声明的跨源内容不进入 API 候选、字段、归档或模板。旧任务若从跨源接口提取字段或生成模板，需补充该接口来源。首次从旧版不限来源的采集结果切换过来，或变更许可来源时，比较范围变化：缺失记录只能视为可能删除，不以此发送确认删除通知。普通 HTTP 任务也可能自动升级到浏览器，因此同样适用。
 - `capture_api_responses`：是否读取许可来源的响应体；关闭时仍可记录许可来源的请求及响应元数据。

@@ -6,14 +6,19 @@
 - ``PlaywrightAdapter`` / ``SeleniumAdapter``：两个引擎实现
 - ``_dispatch_action`` / ``run_actions``：动作分派与批量执行
 
-无包内反向依赖（仅 stdlib + 本模块内互相引用），可独立单测。
+数据就绪条件由 browser_data 共用，适配器不互相依赖。
 """
 from __future__ import annotations
 
 import time
-from dataclasses import asdict, dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Protocol, runtime_checkable
+
+from ..core.errors import TaskStoppedError
+from .browser_data import Reader, remaining_ms, wait_for_data
 
 
 @dataclass(slots=True)
@@ -327,17 +332,27 @@ def _dispatch_action(action: BrowserAction, engine: BrowserEngine) -> None:
             raise ValueError(f"不支持的浏览器动作: {action.name}")
 
 def run_actions_for_page(page: Any, actions: list[dict[str, Any]], *, trace: list[dict[str, Any]] | None = None,
-                         attempt: int = 1) -> None:
+                         attempt: int = 1, **kwargs: Any) -> dict[str, Any] | None:
     """对 Playwright page 执行动作序列（run_actions + PlaywrightAdapter 的组合）。
 
     自 BrowserFetcher._run_actions 迁出实现；宿主保留同名静态委托以兼容测试调用点。
     """
-    run_actions(actions, PlaywrightAdapter(page), trace=trace, attempt=attempt)
+    return run_actions(actions, PlaywrightAdapter(page), trace=trace, attempt=attempt,
+                       read=lambda expression: page.evaluate(expression), **kwargs)
 
 def run_actions(actions: list[dict], engine: BrowserEngine, *, trace: list[dict[str, Any]] | None = None,
-                attempt: int = 1) -> None:
+                attempt: int = 1, read: Reader | None = None, readiness: dict[str, Any] | None = None,
+                responses: list[dict[str, Any]] | None = None, should_stop: Callable[[], bool] | None = None,
+                deadline: float | None = None) -> dict[str, Any] | None:
     """Iterate over raw action dicts, convert to :class:`BrowserAction`, and dispatch."""
+    def check() -> None:
+        if should_stop and should_stop():
+            raise InterruptedError("browser action cancelled")
+        if deadline is not None:
+            remaining_ms(deadline)
+
     for index, raw in enumerate(actions, 1):
+        check()
         action = BrowserAction.from_dict(raw)
         started = time.monotonic()
         supported = {"wait_for", "wait_for_url", "click", "fill", "press", "select_option", "check",
@@ -356,12 +371,43 @@ def run_actions(actions: list[dict], engine: BrowserEngine, *, trace: list[dict[
             if action.if_present and engine.locate(action) is None:
                 row["status"] = "skipped_absent"
                 continue
+            if (index == len(actions) and action.name in {"scroll_bottom", "scroll"} and "pause_ms" not in raw
+                    and readiness and readiness.get("scroll_progress") is True and read is not None):
+                # Only the final, explicitly opted-in implicit pause is adaptive.
+                # Both production drivers still execute their own single scroll.
+                steps = action.times if action.name == "scroll_bottom" else max(1, int(action.value or 1))
+                single = replace(action, name="scroll_bottom", times=1, pause_ms=0)
+                result = wait_for_data(read, readiness, responses=responses, should_stop=should_stop,
+                                       deadline=deadline, scroll=partial(engine.scroll_bottom, single), steps=steps)
+                row["status"] = "succeeded"
+                return result
+            if deadline is not None:
+                budget = remaining_ms(deadline)
+                if action.name in {"wait_for", "wait_for_url", "click", "fill", "press", "select_option", "check"}:
+                    action.timeout_ms = min(action.timeout_ms or budget, budget)
+                elif action.name in {"scroll_bottom", "scroll"}:
+                    count = action.times if action.name == "scroll_bottom" else max(1, int(action.value or 1))
+                    if count * action.pause_ms > budget:
+                        raise TimeoutError("browser scroll waits exceed render deadline")
+                elif action.name in {"wait_ms", "manual_pause"}:
+                    ms = int(action.value or 1000) if action.name == "wait_ms" else action.timeout_ms or 30000
+                    if ms > budget:
+                        raise TimeoutError("browser explicit wait exceeds render deadline")
             _dispatch_action(action, engine)
+            check()
             row["status"] = "succeeded"
+        except (TaskStoppedError, InterruptedError) as exc:
+            row.update(status="failed", error_type=type(exc).__name__)
+            raise
         except Exception as exc:
             row.update(status="optional_failed" if action.optional else "failed", error_type=type(exc).__name__)
             if action.optional:
                 continue
+            if isinstance(exc, TimeoutError) and deadline is not None:
+                raise
             raise RuntimeError(f"浏览器动作第 {index} 步失败 ({action.name}): {exc}") from exc
         finally:
             row.update(finished_at=datetime.now(UTC).isoformat(), duration_seconds=max(0.0, time.monotonic() - started))
+    if read is not None and readiness is not None:
+        return wait_for_data(read, readiness, responses=responses, should_stop=should_stop, deadline=deadline)
+    return None

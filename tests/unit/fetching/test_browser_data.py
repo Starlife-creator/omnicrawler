@@ -180,3 +180,111 @@ def test_late_final_frame_cannot_override_the_deadline(monkeypatch):
 
     _, status = collect_virtual_items(read, _BUSY_LIST, maximum_bytes=10000)
     assert status["stop_reason"] == "timeout" and status["records_collected"] == 0
+
+
+def test_readiness_checks_deadline_and_cancellation_after_the_driver_returns(monkeypatch):
+    sleeps = _collection_clock(monkeypatch)
+    config = {"selector": "article", "timeout_ms": 50, "stable_ms": 0}
+
+    def late_read(_expr):
+        sleeps.append(0.06)
+        return frame([1])
+
+    with pytest.raises(TimeoutError):
+        wait_for_data(late_read, config)
+    sleeps.clear()
+    with pytest.raises(InterruptedError):
+        wait_for_data(late_read, config, should_stop=lambda: bool(sleeps))
+
+
+def test_collection_error_trumps_a_premature_end_and_omits_failed_rows(monkeypatch):
+    _collection_clock(monkeypatch)
+    bad = {**frame([2], ended=True), "failed": True}
+    html, status = collect_virtual_items(reader([frame([1]), bad]), {**_BUSY_LIST, "error_selector": "#error"},
+                                         maximum_bytes=10000)
+    assert status["stop_reason"] == "declared_error" and status["completeness"] == "partial"
+    assert 'data-id="1"' in html and 'data-id="2"' not in html
+
+
+@pytest.mark.parametrize("template", ["generic/infinite-scroll", "recipes/ecommerce-price-tracker"])
+def test_builtin_scroll_templates_choose_declared_progress_without_fixed_sleeps(template):
+    from omnicrawler.templates.template_catalog import bundled_template_catalog
+
+    browser = bundled_template_catalog().render(template, {"seed_url": "https://example.invalid/"})["browser"]
+    assert browser["readiness"]["scroll_progress"] is True and browser["wait_until"] == "domcontentloaded"
+    assert browser["actions"][-1]["action"] == "scroll_bottom"
+    assert all(action["action"] != "wait_ms" and "pause_ms" not in action for action in browser["actions"])
+
+
+def test_scroll_wait_keeps_explicit_pauses_and_ignores_reordering(monkeypatch):
+    from omnicrawler.fetching.browser_engines import run_actions
+
+    sleeps = _collection_clock(monkeypatch)
+    events = []
+
+    class Engine:
+        def scroll_bottom(self, action):
+            events.append((action.pause_ms, action.times))
+
+        def wait_ms(self, action):
+            events.append(("wait", action.value))
+
+    config = {"selector": "article", "scroll_progress": True, "identity_attribute": "data-id",
+              "progress_timeout_ms": 100, "stable_ms": 0, "end_selector": "#end"}
+    run_actions([{"action": "wait_ms", "value": 120}, {"action": "scroll_bottom", "pause_ms": 350, "times": 3}],
+                Engine(), read=reader([frame([1], ended=True)]), readiness=config)
+    assert events == [("wait", "120"), (350, 3)]
+    result = run_actions([{"action": "scroll", "value": "3"}], Engine(),
+                         read=reader([frame([1, 2]), frame([2, 1])]), readiness=config)
+    assert events[-1] == (0, 1)
+    assert result == {"state": "ready", "completeness": "partial", "records_visible": 2,
+                      "stop_reason": "no_progress", "scrolls": 1}
+    assert sum(sleeps) == pytest.approx(0.1)
+
+
+def test_shared_deadline_is_not_restarted_for_the_collection(monkeypatch):
+    from omnicrawler.fetching.browser_data import render_deadline
+
+    sleeps = _collection_clock(monkeypatch)
+    deadline = render_deadline({"render_timeout_ms": 270}, 30)
+    sleeps.append(0.12)  # Navigation already cost 120 ms.
+    wait_for_data(reader([frame([1])]), {"selector": "article", "stable_ms": 100}, deadline=deadline)
+    _, result = collect_virtual_items(reader([frame([1], loading=True)]), _BUSY_LIST,
+                                      maximum_bytes=10000, deadline=deadline)
+    assert result["stop_reason"] == "timeout" and sum(sleeps) == pytest.approx(0.27)
+
+
+def test_lazy_field_can_require_a_scroll_but_is_mandatory_before_accepting(monkeypatch):
+    _collection_clock(monkeypatch)
+    attempts = []
+    replies = []
+    frames = iter([{**frame([1]), "pending": True}, {**frame([1]), "pending": True}, frame([1])])
+
+    def act():
+        attempts.append("scroll")
+        replies.append({"url": "https://example.invalid/inventory", "status": 200})
+
+    result = wait_for_data(lambda _: next(frames), {
+        "selector": "article", "required_selector": "b", "stable_ms": 0,
+        "identity_attribute": "data-id", "response_url": "*/inventory",
+    }, responses=replies, scroll=act, steps=1)
+    assert attempts == ["scroll"] and result["stop_reason"] == "step_limit"
+    assert result["completeness"] == "unknown"
+
+
+def test_browser_deadline_is_explicit_and_cannot_shift_an_old_plan(tmp_path):
+    from omnicrawler.core.config import load_config, validate_config
+
+    path = tmp_path / "task.yaml"
+    path.write_text("project: {name: test, workspace: work}\nsource: {seeds: [https://example.invalid/]}\n")
+    config = load_config(path)
+    browser = config.section("browser")
+    assert "render_timeout_ms" not in browser
+    browser["render_timeout_ms"] = 1000
+    assert not validate_config(config, strict=True)[0]
+    for invalid in (0, False, 120001, 3.5, "100"):
+        browser["render_timeout_ms"] = invalid
+        assert any("render_timeout_ms" in message for message in validate_config(config)[0])
+    browser["readiness"] = {"selector": "article", "scroll_progress": True}
+    browser["collection"] = {"item_selector": "article"}
+    assert any("scroll_progress" in message for message in validate_config(config)[0])

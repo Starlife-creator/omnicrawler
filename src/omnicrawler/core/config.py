@@ -481,6 +481,15 @@ def _validate_policy_sections(config: AppConfig, errors: list[str]) -> None:
         errors.append(str(exc))
     if config.section("browser").get("selenium_fallback_engine") not in {"none", "playwright"}:
         errors.append("browser.selenium_fallback_engine只能是none或playwright")
+    render_ms = config.section("browser").get("render_timeout_ms")
+    if render_ms is not None and (type(render_ms) is not int or not 1 <= render_ms <= 120000):
+        errors.append("browser.render_timeout_ms 必须是 1–120000 的整数")
+    readiness = config.section("browser").get("readiness")
+    if isinstance(readiness, dict) and "scroll_progress" in readiness:
+        if type(readiness["scroll_progress"]) is not bool:
+            errors.append("browser.readiness.scroll_progress 必须是布尔值")
+        elif readiness["scroll_progress"] and config.section("browser").get("collection"):
+            errors.append("browser.collection 需从首屏收集，不可搭配 readiness.scroll_progress")
     if config.source_kind == "browser" and not config.section("browser").get("engine"):
         errors.append("browser.engine不能为空")
     # 呈现层修正开关契约——非法值直接报错（确定性判据），运行期不做静默回退。
@@ -548,7 +557,8 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     # _builders.py、outputs.exporter_options/_exports.py、source.categorizer/
     # categorizer.py），此前会被误报"未知字段"，稀释拼写检查告警价值。
     section_whitelist = {
-        "browser": set(DEFAULTS["browser"]),
+        # An omitted cap must not change existing comparison or delivery fingerprints.
+        "browser": set(DEFAULTS["browser"]) | {"render_timeout_ms"},
         "crawl": set(DEFAULTS["crawl"]) | {
             "max_requests", "wait_timeout_seconds", "priority_feedback", "priority_feedback_max_batches",
         },

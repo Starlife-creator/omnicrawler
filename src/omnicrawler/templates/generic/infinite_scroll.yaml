@@ -8,9 +8,9 @@ template:
 
   category: generic/dynamic
 
-  description: 使用浏览器滚动与等待动作触发并采集无限滚动页面
+  description: 按内容变化滚动采集持续追加的列表页面
 
-  version: 1.0.0
+  version: 1.1.0
 
   tags: [动态加载, 无限滚动, 浏览器]
 
@@ -26,7 +26,7 @@ template:
 
   verified_at: '2026-07-17'
 
-  limitations: 依赖浏览器滚动触发加载；滚动到底的判断基于高度不再增长，站点若用虚拟列表可能提前停止。不保证取全量。
+  limitations: 按页面文本变化判断进展，未声明终点，不保证取全量。建议将 readiness.selector 改为实际行并提供稳定标识；若站点复用行，请改用 collection。
 
 project: {name: infinite_scroll, workspace: work/infinite_scroll}
 
@@ -40,11 +40,13 @@ browser:
 
   headless: true
 
+  wait_until: domcontentloaded
+
+  readiness: {selector: body, scroll_progress: true, stable_ms: 200, progress_timeout_ms: 1500, timeout_ms: 20000}
+
   actions:
 
-    - {action: wait_ms, value: "1500"}
-
-    - {action: scroll_bottom, times: 12, pause_ms: "1000"}
+    - {action: scroll_bottom, times: 12}
 
 http: {respect_robots: true, delay_seconds: "1.0"}
 
