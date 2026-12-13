@@ -14,16 +14,23 @@ def configured_exporters(outputs: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(name for name in names if name))
 
 
-def verify_jsonl_requested(outputs: dict[str, Any]) -> bool:
-    """Only the built-in primary writes the JSONL covered by the readback."""
-    enabled = outputs.get("verify_jsonl", False)
+def _readback(outputs: dict[str, Any], option: str, product: str) -> bool:
+    enabled = outputs.get(option, False)
     if not isinstance(enabled, bool):
-        raise ValueError("outputs.verify_jsonl 必须为布尔值")
+        raise ValueError(f"outputs.{option} 必须为布尔值")
     if enabled:
         primary = str(outputs.get("exporter", "default")).strip().casefold() or "default"
-        if primary != "default" or outputs.get("jsonl", True) is not True:
-            raise ValueError("outputs.verify_jsonl 需要内置主导出器 default 且 outputs.jsonl 为 true")
+        if primary != "default" or outputs.get(product, True) is not True:
+            raise ValueError(f"outputs.{option} 需要内置主导出器 default 且 outputs.{product} 为 true")
     return enabled
+
+
+def verify_jsonl_requested(outputs: dict[str, Any]) -> bool:
+    return _readback(outputs, "verify_jsonl", "jsonl")
+
+
+def verify_records_csv_requested(outputs: dict[str, Any]) -> bool:
+    return _readback(outputs, "verify_records_csv", "csv")
 
 
 def optional_exporters(outputs: dict[str, Any]) -> set[str]:

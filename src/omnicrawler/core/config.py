@@ -576,7 +576,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         "http": set(DEFAULTS["http"]) | {"retry_max", "render_missing_fields"},
         "incremental": set(DEFAULTS["incremental"]) | {"since_date"},
         # Keep the absent opt-in out of legacy plan/delivery fingerprints.
-        "outputs": set(DEFAULTS["outputs"]) | {"exporter_options", "page_markdown", "verify_jsonl"},
+        "outputs": set(DEFAULTS["outputs"]) | {"exporter_options", "page_markdown", "verify_jsonl", "verify_records_csv"},
         "plugins": set(DEFAULTS["plugins"]) | {
             # ★ 2026-12-03：**多索引配置**。`AppConfig.plugin_catalogs`（同文件）专门读它，
             #   `docs/CONFIG_REFERENCE.md` 的 plugins 示例里也写着它 —— 但白名单漏了，
@@ -1015,10 +1015,12 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             errors.append(str(exc))
     if not isinstance(outputs.get("plugin_exporters", []), list):
         errors.append("outputs.plugin_exporters必须是数组")
-    from .export_policy import optional_exporters, verify_jsonl_requested
+    from .export_policy import optional_exporters, verify_jsonl_requested, verify_records_csv_requested
     try:
         if verify_jsonl_requested(outputs) and config.source_kind in {"redis", "scrapy"}:
             errors.append("当前数据源不使用本机主交付流程，不支持 outputs.verify_jsonl")
+        if verify_records_csv_requested(outputs) and config.source_kind in {"redis", "scrapy"}:
+            errors.append("当前数据源不使用本机主交付流程，不支持 outputs.verify_records_csv")
     except ValueError as exc:
         errors.append(str(exc))
     try:

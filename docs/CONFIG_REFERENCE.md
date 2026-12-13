@@ -300,6 +300,7 @@ outputs:
   jsonl: true
   verify_jsonl: false
   csv: true
+  verify_records_csv: false
   xlsx: true
   parquet: false
   duckdb: false
@@ -319,6 +320,14 @@ outputs:
 来源、字段值、类型和证据。失败时保留上一份交付并报告文件和行号。成功时
 `summary.json` 的 `delivery.jsonl_readback` 记下 `status: matched` 和行数 `records`。
 这一步会多读和解析一次 JSONL，并保留每行的请求指纹。它不验证来源事实，也不复核 CSV、XLSX 或插件产物。
+
+需要在覆盖旧结果前核对主表 `records.csv` 时，可单独开启 `outputs.verify_records_csv: true`（默认关闭）。
+仅适用于本机内置主导出器 `default` 且须启用 `outputs.csv`；不适用于 Redis、Scrapy 或替代主导出器。
+直接导出和受保护交付都会在发布前读回暂存文件，按同一份脱敏记录独立重建列名、顺序及每行应交付的文本。
+逗号、双引号和单元格内换行按 CSV 解析，错误位置按逻辑行计数（表头为第 1 行）。复核失败保留上一份交付；
+成功时 `summary.json` 的 `delivery.records_csv_readback` 记下 `status: matched` 和数据行数 `records`。
+开启后会多读一次主表并逐行对照，沿用原有安全前缀、32700 字符截断及告警规则。它不恢复类型、
+区分同样写成空白的值或找回截断内容，也不验证表格软件的显示、其他 CSV、XLSX 或插件产物。
 
 正文自动交付默认关闭；显式设 `outputs.page_markdown: true` 后只从本次归档生成，可与结构化格式共存。已启用正文交付且没有明确的语义正文容器时，会尝试识别唯一可信的纯正文块；有多个候选或证据不足则按原有整页回退。不会为此默认开启归档、改变结构化采集规则，或关闭隐私过滤。[产物、独立回执与离线重试](DATA_DELIVERY.md#把网页正文读成-markdown而不是导出结果表)。
 
