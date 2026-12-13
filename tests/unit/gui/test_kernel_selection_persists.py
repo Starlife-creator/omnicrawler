@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
 from omnicrawler.core.config import DEFAULTS, AppConfig, deep_merge  # noqa: E402
 from omnicrawler.fetching.browser_launch import resolve_browser_runtime  # noqa: E402
@@ -31,12 +31,12 @@ def _window(path: Path | None):
     model = from_yaml("browser: {engine: playwright, channel: chrome, executable_path: stale-chrome.exe}")
     if path is not None:
         save_yaml(model, path)
-    window = SimpleNamespace(
-        _config=model, _config_path=path, _config_history=SimpleNamespace(snapshot=lambda *a, **kw: None),
-        _bind_application_controllers=lambda: None, _settings=SimpleNamespace(add_recent_file=lambda p: None),
-    )
+    window = QWidget()
+    window._config_history = SimpleNamespace(snapshot=lambda *a, **kw: None)
+    window._bind_application_controllers = lambda: None
+    window._settings = SimpleNamespace(add_recent_file=lambda p: None)
     delegate = ConfigManager(window)
-    delegate.mark_document_clean()
+    delegate.activate_document(load_yaml(path) if path is not None else model, path)
     return window, delegate
 
 
@@ -89,3 +89,16 @@ def test_pending_invalid_yaml_and_standalone_view_do_not_persist(tmp_path, gui):
     view._on_kernel_selected(_selection())
     assert window._config.passthrough["browser"] == before
     assert not list(tmp_path.glob("*.yaml"))
+
+
+def test_kernel_pick_keeps_draft_when_another_editor_changed_disk(tmp_path, gui, monkeypatch):
+    path = tmp_path / "user.yaml"
+    window, delegate = _window(path)
+    external = path.read_bytes() + b"\n# changed outside OmniCrawler\n"
+    path.write_bytes(external)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: warnings.append(args))
+    delegate.select_browser_kernel(_selection())
+    assert len(warnings) == 1 and warnings[0][0] is window
+    assert window._config.passthrough["browser"]["provider_id"] == "selenium-firefox"
+    assert delegate.has_unsaved_changes() and path.read_bytes() == external
