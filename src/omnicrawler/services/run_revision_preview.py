@@ -86,3 +86,74 @@ def preview_run_revision(base: AppConfig, proposed: AppConfig, run_id: str) -> d
             "new_access_approved": False,
             "applied": False,
         })
+
+
+def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -> dict[str, Any]:
+    """Find a conservative starting stage, not an automatic re-execution decision."""
+    from ..core.utils import json_text
+    from .delivery_bundle import _delivery_run
+
+    identity = base.section("project").get("task_id")
+    if not isinstance(identity, str) or not identity or identity != proposed.section("project").get("task_id"):
+        raise ValueError("重算预估须明确绑定同一任务")
+    if base.workspace != proposed.workspace or base.root != proposed.root or base.trial or proposed.trial:
+        raise ValueError("重算预估不能切换工作区或使用试跑")
+    database = base.workspace.resolve() / "state.sqlite3"
+    if database.resolve(strict=True) != database:
+        raise ValueError("状态库不是当前工作区的原件")
+
+    with _delivery_run(database, run_id) as (conn, receipt):
+        if receipt["status"] != "succeeded" or receipt["coverage"] == "partial":
+            raise ValueError("重算预估需要非残缺的成功运行")
+        row = conn.execute(
+            """
+            SELECT r.config_path, i.task_key, s.payload_json FROM runs r
+            JOIN run_identities i USING(run_id) JOIN stage_checkpoints s USING(run_id)
+            WHERE r.run_id=? AND s.stage='setup' AND s.idempotency_key='setup' AND s.status='succeeded'
+            """, (run_id,),
+        ).fetchone()
+        old_digest, new_digest = config_digest(base), config_digest(proposed)
+        if (not row or row[0] != str(base.path) or row[1] != "id:" + identity
+                or json.loads(row[2]).get("config_sha256") != old_digest):
+            raise ValueError("原任务不匹配本次运行的成功启动回执")
+
+        old_raw, new_raw = base.raw, proposed.raw
+        sections = {name for name in old_raw.keys() | new_raw.keys()
+                    if name not in old_raw or name not in new_raw or json_text(old_raw[name]) != json_text(new_raw[name])}
+        start, changed_fields, source_scope = "review_full_scope", [], None
+        if not sections and old_digest == new_digest:
+            start = "no_configuration_change"
+        elif sections == {"outputs"}:
+            old, new = base.section("outputs"), proposed.section("outputs")
+            formats = {"csv", "jsonl", "xlsx", "parquet", "duckdb"}
+            names = {name for name in old.keys() | new.keys()
+                     if name not in old or name not in new or json_text(old[name]) != json_text(new[name])}
+            if names and names <= formats and all(type(new.get(name)) is bool for name in names):
+                start = "delivery"
+        elif sections == {"extract"}:
+            old, new = base.section("extract"), proposed.section("extract")
+            old_fields, new_fields = old.get("fields", {}), new.get("fields", {})
+            if (old.get("mode") == new.get("mode") == "json" and not (old.get("parser") or old.get("extractor"))
+                    and isinstance(old_fields, dict) and isinstance(new_fields, dict)
+                    and json_text({k: v for k, v in old.items() if k != "fields"})
+                    == json_text({k: v for k, v in new.items() if k != "fields"})):
+                changed_fields = sorted(name for name in old_fields.keys() | new_fields.keys()
+                                        if name not in old_fields or name not in new_fields
+                                        or json_text(old_fields[name]) != json_text(new_fields[name]))
+                identity_fields = base.section("updates").get("identity_fields", [])
+                if changed_fields and not (set(changed_fields) & set(identity_fields)):
+                    bounded = conn.execute(
+                        "SELECT request_fingerprint FROM records WHERE run_id=? LIMIT 10001", (run_id,),
+                    ).fetchall()
+                    seen = bounded[:10000]
+                    start = "verify_source_before_projection"
+                    source_scope = {"distinct_seen": len({value[0] for value in seen if value[0]}),
+                                    "records_seen": len(seen), "scan_truncated": len(bounded) > len(seen)}
+
+    return redact_plan_output({
+        "status": "finished_impact_preview", "run_id": run_id, "start_from": start,
+        "changed_sections": sorted(sections), "changed_fields": changed_fields, "source_scope": source_scope,
+        "reuse_verified": False, "dependency_index_complete": False,
+        "network_requests": 0, "applied": False,
+        "note": "原件清单尚未验真；涉及去重、连接、聚合或未知边时须扩大核对，不凭这份预估复用或发布。",
+    })

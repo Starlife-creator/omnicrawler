@@ -1111,7 +1111,16 @@ def _run_workspace(args: argparse.Namespace) -> None:
 
 @_register("plan")
 def _run_plan(args: argparse.Namespace) -> None:
+    impact = getattr(args, "impact_run", None)
     share = getattr(args, "share_preview", None)
+    revision_run = getattr(args, "revision_run", None)
+    if impact is not None:
+        if not args.compare or args.output or revision_run is not None or share:
+            raise ValueError("重算预估需要 --compare；不能与暂停修订、共享预估或文件输出合用")
+        from ..services.run_revision_preview import preview_finished_impact
+
+        _json(preview_finished_impact(load_config(args.config), load_config(args.compare), impact))
+        return
     if share:
         if args.compare or args.output or getattr(args, "revision_run", None):
             raise ValueError("共享预估只输出到 stdout，不能与计划比较或运行修订合用")
@@ -1119,7 +1128,6 @@ def _run_plan(args: argparse.Namespace) -> None:
 
         _json(preview_shared_seeds([Path(args.config), *(Path(path) for path in share)]))
         return
-    revision_run = getattr(args, "revision_run", None)
     if revision_run is not None:
         if not args.compare or args.output:
             raise ValueError("运行改目标预览需要 --compare，且只能输出到 stdout")
