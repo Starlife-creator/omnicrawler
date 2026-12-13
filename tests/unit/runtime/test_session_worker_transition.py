@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import json
 import subprocess
-import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
-from omnicrawler.runtime.execution_backend import LocalWorkerBackend, WorkerSession, _read_session
+from omnicrawler.runtime.execution_backend import (
+    LocalWorkerBackend,
+    WorkerSession,
+    _read_session,
+    _write_session,
+)
 from omnicrawler.runtime.worker_main import WorkerRuntime
 
 
@@ -60,11 +65,19 @@ def test_worker_start_persists_resume_intent_and_old_session_defaults_false(tmp_
 
 
 def test_worker_runtime_passes_resume_to_application_service(tmp_path):
-    runtime = WorkerRuntime.__new__(WorkerRuntime)
-    runtime.session = SimpleNamespace(resume_from_checkpoint=True)
-    runtime._lock = threading.Lock()
+    session_file = tmp_path / "session.json"
+    _write_session(session_file, replace(_session(tmp_path), resume_from_checkpoint=True))
+    runtime = WorkerRuntime(session_file)
     calls = []
-    runtime.service = SimpleNamespace(run=lambda **kwargs: calls.append(kwargs) or {"status": "succeeded"})
+    active_id = "1" * 32
+
+    def fake_run(**kwargs):
+        calls.append(kwargs)
+        kwargs["callback"]("working_run_started", {"run_id": active_id})
+        return {"status": "succeeded", "run_id": active_id}
+
+    runtime.service = SimpleNamespace(run=fake_run)
     runtime._execute()
     assert calls and calls[0]["resume"] is True
     assert runtime.state["status"] == "succeeded"
+    assert runtime.state["working_run_id"] == runtime.state["run_id"] == active_id
