@@ -349,7 +349,7 @@ class _PipelineExports(_PipelineBase):
                     callback("completed", cancelled_summary)
                 return cancelled_summary
         delivery = None
-        if self.config.section("download").get("verified_pdf_manifest", False):
+        if status != "cancelled" and self.config.section("download").get("verified_pdf_manifest", False):
             from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
             delivery = write_configured_pdf_source_manifest(self.config, self.state, run_id=run_id)
         removals = None
@@ -360,7 +360,25 @@ class _PipelineExports(_PipelineBase):
             # successful delivery. Exporters must see the confirmed changes in
             # their initial input so the files and their receipts agree.
             removals = finalize_removed(self.config, self.state, run_id, provisional_collection_status=status)
-        exported = self._run_exports(run_id)
+        if status == "cancelled":
+            # A stopped run may leave valid working rows, not a new delivery.
+            # Keep its diagnostics available without touching the verified output.
+            from ..quality.error_center import build_error_center
+            from ..security.paths import require_workspace_path
+
+            exported: dict[str, Any] = {"delivery_outcome": {"status": "not_published", "reason": "cancelled"}}
+            try:
+                report_dir = self.workspace.resolve() / "diagnostics" / "cancelled" / run_id
+                if require_workspace_path(report_dir, root=self.workspace) != report_dir:
+                    raise ValueError("cancelled-run diagnostics directory was redirected")
+                policy = delivery_privacy(self.config, sharing=True)
+                exported["error_center"] = build_error_center(
+                    self.state, report_dir, run_id, sanitize=policy.sanitize,
+                )
+            except (OSError, ValueError):
+                exported["diagnostics_status"] = "unavailable"
+        else:
+            exported = self._run_exports(run_id)
         if status == "succeeded" and exported.get("delivery_outcome", {}).get("status") == "partial_success":
             status = "partial_success"
         batch_retry = self.state.checkpoint(run_id, "plugin_batch_retry", "parent")
@@ -387,7 +405,8 @@ class _PipelineExports(_PipelineBase):
         summary["adaptive"] = adaptive_checkpoint.get("payload", {})
         summary["template_health"] = self.template_monitor.summary()
         summary["resource_profile"] = profile_for(self.config).to_dict()
-        summary["metrics"] = self.metrics.write(self.workspace / "output", self.workspace)
+        if status != "cancelled":
+            summary["metrics"] = self.metrics.write(self.workspace / "output", self.workspace)
         summary["plugins"] = self.registry.describe()
         summary["storage"] = self.record_sinks.status()
         summary["storage_warnings"] = summary["storage"]["recent_errors"]
