@@ -20,10 +20,11 @@ def _integer(config: dict[str, Any], name: str, default: int, minimum: int, maxi
 def _snapshot_expression(config: dict[str, Any]) -> str:
     return "(() => { const cfg=" + json.dumps(config) + ";" + """
       const visible=e=>!!e && e.getClientRects().length>0 && getComputedStyle(e).visibility!=='hidden';
-      const items=[...document.querySelectorAll(cfg.item_selector || cfg.selector)];
+      const loading=cfg.hidden_selector?visible(document.querySelector(cfg.hidden_selector)):false;
+      const items=loading && cfg.container_selector?[]:[...document.querySelectorAll(cfg.item_selector || cfg.selector)];
       return {items:items.map(e=>({id:cfg.identity_attribute?e.getAttribute(cfg.identity_attribute):e.textContent,
                                   html:e.outerHTML,text:e.textContent})),
-              loading:cfg.hidden_selector?visible(document.querySelector(cfg.hidden_selector)):false,
+              loading,
               ended:cfg.end_selector?visible(document.querySelector(cfg.end_selector)):false};
     })()"""
 
@@ -76,12 +77,47 @@ def collect_virtual_items(read: Reader, config: dict[str, Any], *, maximum_bytes
     captured: dict[str, str] = {}
     total_bytes, stagnant = 0, 0
     reason, complete = "step_limit", False
-    started = time.monotonic()
+    deadline = time.monotonic() + timeout
     expression = _snapshot_expression(config)
-    for _step in range(steps):
+    has_loading_signal = bool(config.get("hidden_selector"))
+    fixed_pause = "pause_ms" in config or not has_loading_signal
+
+    def check_stopped() -> None:
         if should_stop and should_stop():
             raise InterruptedError("browser collection cancelled")
-        snapshot = read(expression)
+
+    def ready_frame(*, after_scroll: bool) -> dict[str, Any] | None:
+        # A recycling list can expose the next IDs and even its end marker
+        # before the fields are filled. Busy frames are not observations.
+        settle_until = min(deadline, time.monotonic() + pause) if after_scroll else 0.0
+        while True:
+            check_stopped()
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            if fixed_pause and now < settle_until:
+                time.sleep(min(0.05, settle_until - now))
+                continue
+            frame = read(expression)
+            check_stopped()
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            if has_loading_signal and frame["loading"]:
+                time.sleep(min(0.05, deadline - now))
+            elif now < settle_until and not frame["ended"] and all(item.get("id") in captured for item in frame["items"]):
+                # No progress yet: allow the scroll event its original bounded
+                # settling interval. New IDs need no additional implicit pause.
+                time.sleep(min(0.025, settle_until - now))
+            else:
+                return frame
+        return None
+
+    for step in range(steps):
+        snapshot = ready_frame(after_scroll=step > 0)
+        if snapshot is None:
+            reason = "timeout"
+            break
         progress = False
         for item in snapshot["items"]:
             identity = item.get("id")
@@ -115,18 +151,21 @@ def collect_virtual_items(read: Reader, config: dict[str, Any], *, maximum_bytes
         if stagnant >= stagnant_limit:
             reason = "no_progress"
             break
-        if time.monotonic() - started >= timeout:
+        if time.monotonic() >= deadline:
             reason = "timeout"
+            break
+        if step + 1 == steps:
             break
         # Produce a real position change for event-driven lists at their current bottom.
         read("(() => {const e=document.querySelector(" + json.dumps(config["container_selector"]) + ");"
              "if(!e)throw new Error('collection container missing');"
              "e.scrollTop=e.scrollTop>=e.scrollHeight-e.clientHeight-1?Math.max(0,e.scrollTop-1):e.scrollHeight;return true;})()")
-        time.sleep(min(pause, max(0, timeout - (time.monotonic() - started))))
+    check_stopped()
     markup = "".join(captured.values())
     html = read("(() => {const root=document.documentElement.cloneNode(true);const container=root.querySelector(" +
                 json.dumps(config["container_selector"]) + ");if(!container)throw new Error('collection container missing');"
                 "container.innerHTML=" + json.dumps(markup) + ";return root.outerHTML;})()")
+    check_stopped()
     if not isinstance(html, str) or len(html.encode()) > maximum_bytes:
         raise ValueError("collected browser document exceeds response budget")
     return html, {"completeness": "complete" if complete else "partial", "stop_reason": reason,
