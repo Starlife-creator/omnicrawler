@@ -5,6 +5,7 @@ from zipfile import ZipFile
 
 import pytest
 
+from omnicrawler.pipeline_ops.record_batch_delivery import batch_input_manifest
 from omnicrawler.services.delivery_bundle import create_bundle, verify_bundle
 from omnicrawler.state.state_store import StateStore
 
@@ -121,3 +122,121 @@ def test_creation_does_not_reparse_its_jsonl_but_verifier_still_does(tmp_path, m
     calls.clear()
     assert verify_bundle(path)["ok"]
     assert calls == [bytes] * 13  # The archive manifest plus all twelve rows.
+
+
+@pytest.mark.parametrize(("stage", "key", "status", "payload", "finished"), [
+    ("projected_records", "plugin-v1:old", "succeeded", {}, "succeeded"),
+    ("plugin_batch_inputs", "selection", "succeeded", {}, "succeeded"),
+    ("plugin_batch_error", "input", "failed", {}, "failed"),
+    ("plugin_batch_retry", "parent", "succeeded", {}, "partial_success"),
+    ("plugin_batch_reuse", "source", "succeeded", {}, "succeeded"),
+    ("plugin_batch_delivery", "required", "pending", {}, "succeeded"),
+    ("plugin_batch_delivery", "required", "failed", {"reason": "retry_export_incomplete"}, "failed"),
+    ("plugin_batch_delivery", "required", "succeeded", {"sources": 1, "accepted_sources": 1}, "cancelled"),
+    ("plugin_batch_delivery", "required", "succeeded", {"sources": 2, "accepted_sources": 1}, "succeeded"),
+    ("plugin_batch_delivery", "required", "succeeded", {"sources": 1, "accepted_sources": True}, "succeeded"),
+    ("plugin_batch_delivery", "required", "succeeded", {}, "succeeded"),
+    ("plugin_batch_delivery", "required", "succeeded", {"sources": 0, "accepted_sources": 0}, "succeeded"),
+])
+def test_bundle_rejects_unsealed_or_inconsistent_batch_before_staging(
+    tmp_path, monkeypatch, stage, key, status, payload, finished,
+):
+    from omnicrawler.services import delivery_bundle
+
+    db = tmp_path / "state.sqlite3"
+    with StateStore(db) as state:
+        run = state.start_run("batch", "task.yaml")
+        state.save_checkpoint(run, stage, key, payload, status=status)
+        if stage == "plugin_batch_delivery":
+            state.save_checkpoint(run, "plugin_batch_inputs", "selection", batch_input_manifest(["fp"]))
+            state.save_checkpoint(run, "projected_records", "plugin-v1:fp",
+                                  {"request_fingerprint": "fp", "record_ids": ["one"]})
+        state.finish_run(run, finished, {})
+    target = tmp_path / "never.zip"
+    monkeypatch.setattr(delivery_bundle, "NamedTemporaryFile", lambda **kw: pytest.fail("staging began"))
+    expected = "该次补跑的输入已接收" if payload.get("reason") == "retry_export_incomplete" else "插件批次"
+    with pytest.raises(ValueError, match=expected):
+        create_bundle(db, target, run, ["id"])
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("gap", ["missing", "empty", "extra", "failed", "error", "selection", "no_fingerprint",
+                                 "other_input", "missing_selection", "duplicate_source"])
+def test_bundle_batch_needs_same_run_source_receipts(tmp_path, gap):
+    db = tmp_path / "state.sqlite3"
+    with StateStore(db) as state:
+        run = state.start_run("batch", "task.yaml")
+        state.save_checkpoint(run, "plugin_batch_delivery", "required", {"sources": 1, "accepted_sources": 1})
+        if gap != "missing":
+            proof: dict[str, object] = {"record_ids": [] if gap == "empty" else ["one"]}
+            if gap != "no_fingerprint":
+                proof["request_fingerprint"] = "fp"
+            state.save_checkpoint(run, "projected_records", "plugin-v1:fp", proof,
+                                  status="failed" if gap == "failed" else "succeeded")
+        if gap == "extra":
+            state.save_checkpoint(run, "projected_records", "plugin-v1:another",
+                                  {"request_fingerprint": "another", "record_ids": ["two"]})
+        if gap == "error":
+            state.save_checkpoint(run, "plugin_batch_error", "another", {}, status="failed")
+        if gap == "duplicate_source":
+            state.save_checkpoint(run, "projected_records", "plugin-v1:dup",
+                                  {"request_fingerprint": "fp", "record_ids": ["two"]})
+        if gap != "missing_selection":
+            selection = batch_input_manifest(["other" if gap == "other_input" else "fp"])
+            if gap == "selection":
+                selection["count"] = 2
+            state.save_checkpoint(run, "plugin_batch_inputs", "selection", selection)
+        state.finish_run(run, "succeeded", {})
+    target = tmp_path / "never.zip"
+    with pytest.raises(ValueError, match="批次"):
+        create_bundle(db, target, run, ["id"])
+    assert not target.exists() and not list(tmp_path.glob(".delivery-*"))
+
+
+@pytest.mark.parametrize("finished", ["failed", "cancelled", "partial_success"])
+def test_bundle_keeps_ordinary_partial_run_eligible(tmp_path, finished):
+    db = tmp_path / "state.sqlite3"
+    with StateStore(db) as state:
+        run = state.start_run("ordinary", "task.yaml")
+        state.save_checkpoint(run, "projected_records", "builtin:one", {})
+        state.finish_run(run, finished, {})
+        other = state.start_run("batch", "task.yaml")
+        state.save_checkpoint(other, "plugin_batch_delivery", "required", {}, status="pending")
+        state.finish_run(other, "cancelled", {})
+    target = tmp_path / "ordinary.zip"
+    assert create_bundle(db, target, run, ["id"])["run"]["coverage"] == "partial"
+    assert verify_bundle(target)["ok"]
+
+
+def test_bundle_batch_seal_and_rows_use_same_read_snapshot(tmp_path, monkeypatch):
+    from omnicrawler.services import delivery_bundle
+
+    db, target = tmp_path / "state.sqlite3", tmp_path / "snapshot.zip"
+    with StateStore(db) as state:
+        run = state.start_run("batch", "task.yaml")
+        state.save_checkpoint(run, "plugin_batch_delivery", "required", {}, status="pending")
+        state.finish_run(run, "succeeded", {})
+        observed = delivery_bundle._run_receipt
+
+        def another_writer(*args):
+            result = observed(*args)
+            with state.conn:
+                state.conn.execute(
+                    "INSERT INTO records(record_id,source_url,record_type,created_at,data_json,"
+                    "evidence_json,run_id,request_fingerprint) VALUES(?,?,?,?,?,?,?,?)",
+                    ("one", "file:///local.txt", "row", "2026-12-06", '{"id":2}', "{}", run, "fp"),
+                )
+            state.save_checkpoint(run, "projected_records", "plugin-v1:fp",
+                                  {"request_fingerprint": "fp", "record_ids": ["one"]})
+            state.save_checkpoint(run, "plugin_batch_inputs", "selection", batch_input_manifest(["fp"]))
+            state.save_checkpoint(run, "plugin_batch_delivery", "required",
+                                  {"sources": 1, "accepted_sources": 1})
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(delivery_bundle, "_run_receipt", another_writer)
+            with pytest.raises(ValueError, match="批次"):
+                create_bundle(db, target, run, ["id"])
+        assert not target.exists()
+    assert create_bundle(db, target, run, ["id"])["resources"][0]["rows"] == 1
+    assert verify_bundle(target)["ok"]

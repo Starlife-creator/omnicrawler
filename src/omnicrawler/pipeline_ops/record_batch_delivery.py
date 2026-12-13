@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+import sqlite3
+from collections.abc import Callable, Iterable
+from typing import Any
 
 from ..core.config import AppConfig
 from ..core.run_state import COMPLETE_RUN_STATES, STATUS_ALIASES
@@ -101,13 +103,85 @@ def seal_batch_delivery(config: AppConfig, state: StateStore, run_id: str, statu
         raise BatchDeliveryIncompleteError(_NOT_READY)
 
 
+_BATCH_CHECKPOINT = (
+    "c.stage IN ('plugin_batch_delivery','plugin_batch_error','plugin_batch_inputs',"
+    "'plugin_batch_retry','plugin_batch_reuse','projected_records') AND "
+    "(c.stage!='projected_records' OR c.idempotency_key LIKE 'plugin-v1:%')"
+)
+_BATCH_ACTIVITY = f"SELECT 1 FROM stage_checkpoints c WHERE c.run_id=? AND ({_BATCH_CHECKPOINT}) LIMIT 1"
+
+
+def _checked_seal(
+    saved: dict[str, Any] | None, has_activity: Callable[[], bool],
+) -> dict[str, Any] | None:
+    """Return the seal or None for an ordinary run; an incomplete batch is neither."""
+    if saved is None:
+        if has_activity():
+            raise ValueError(_NOT_READY)
+        return None
+    payload = saved["payload"]
+    if saved["status"] != "succeeded":
+        if isinstance(payload, dict) and payload.get("reason") == "retry_export_incomplete":
+            raise ValueError(BATCH_EXPORT_INCOMPLETE)
+        raise ValueError(_NOT_READY)
+    if not isinstance(payload, dict):
+        raise ValueError(_NOT_READY)
+    return payload
+
+
+def _snapshot_checkpoint(
+    conn: sqlite3.Connection, run_id: str, stage: str, key: str,
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT status,payload_json FROM stage_checkpoints WHERE run_id=? AND stage=? AND idempotency_key=?",
+        (run_id, stage, key),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        payload = json.loads(row[1])
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError(_NOT_READY) from None
+    if not isinstance(payload, dict):
+        raise ValueError(_NOT_READY)
+    return {"status": row[0], "payload": payload}
+
+
+def require_bundle_seal(conn: sqlite3.Connection, run_id: str, run_status: str) -> None:
+    """Use the bundle reader's snapshot. Never open or migrate a writable StateStore."""
+    saved = _snapshot_checkpoint(conn, run_id, "plugin_batch_delivery", "required")
+    payload = _checked_seal(saved, lambda: conn.execute(_BATCH_ACTIVITY, (run_id,)).fetchone() is not None)
+    if payload is None:
+        return
+    # A new handoff, unlike an in-flight exporter, can check the final run and source receipts.
+    selected = _snapshot_checkpoint(conn, run_id, "plugin_batch_inputs", "selection")
+    if run_status != "succeeded" or not selected or selected["status"] != "succeeded":
+        raise ValueError(_NOT_READY)
+    expected = selected["payload"]
+    sources, accepted = payload.get("sources"), payload.get("accepted_sources")
+    if ("reason" in payload or type(sources) is not int or type(accepted) is not int
+            or type(expected.get("count")) is not int or sources <= 0 or sources != accepted or sources != expected["count"]):
+        raise ValueError(_NOT_READY)
+    # Count alone is insufficient: a different source can replace a selected one.
+    fingerprints: set[str] = set()
+    for fp, size in conn.execute(
+        "SELECT CASE WHEN stage='projected_records' AND status='succeeded' AND json_valid(payload_json) "
+        "THEN json_extract(payload_json,'$.request_fingerprint') END, "
+        "CASE WHEN json_valid(payload_json) THEN json_array_length(payload_json,'$.record_ids') END "
+        "FROM stage_checkpoints WHERE run_id=? AND stage IN ('plugin_batch_error','projected_records') "
+        "AND (stage='plugin_batch_error' OR idempotency_key LIKE 'plugin-v1:%')", (run_id,),
+    ):
+        if (not isinstance(fp, str) or not fp or fp in fingerprints or not size
+                or len(fingerprints) >= accepted):
+            raise ValueError(_NOT_READY)
+        fingerprints.add(fp)
+    if batch_input_manifest(fingerprints) != expected:
+        raise ValueError(_NOT_READY)
+
+
 def checked_batch_export(config: AppConfig, state: StateStore, run_id: str | None) -> str | None:
     required = "plugin_batch" in config.section("extract")
     explicit = run_id is not None
-    batch_checkpoint = (
-        "(c.stage='plugin_batch_delivery' AND c.idempotency_key='required') OR c.stage='plugin_batch_error' OR "
-        "(c.stage='projected_records' AND c.idempotency_key LIKE 'plugin-v1:%')"
-    )
     if run_id is None:
         if required:
             run_id = (state.latest_run() or {}).get("run_id")
@@ -117,21 +191,15 @@ def checked_batch_export(config: AppConfig, state: StateStore, run_id: str | Non
             # Legacy cumulative export remains available after successful
             # batches. It must not ingest unsealed rows from any failed run.
             if state.rows(
-                f"SELECT 1 FROM stage_checkpoints c WHERE ({batch_checkpoint}) AND NOT EXISTS ("
+                f"SELECT 1 FROM stage_checkpoints c WHERE ({_BATCH_CHECKPOINT}) AND NOT EXISTS ("
                 "SELECT 1 FROM stage_checkpoints s WHERE s.run_id=c.run_id "
                 "AND s.stage='plugin_batch_delivery' AND s.idempotency_key='required' AND s.status='succeeded') LIMIT 1"
             ):
                 raise ValueError("记录批次任务含未封存运行；请指定运行 ID 后导出，避免汇总未完成结果")
             return None
     saved = state.checkpoint(run_id, "plugin_batch_delivery", "required")
-    if saved is not None:
-        if saved["status"] != "succeeded":
-            if saved["payload"].get("reason") == "retry_export_incomplete":
-                raise ValueError(BATCH_EXPORT_INCOMPLETE)
-            raise ValueError(_NOT_READY)
+    if _checked_seal(saved, lambda: bool(state.rows(_BATCH_ACTIVITY, (run_id,)))) is not None:
         return run_id
-    if state.rows(f"SELECT 1 FROM stage_checkpoints c WHERE c.run_id=? AND ({batch_checkpoint}) LIMIT 1", (run_id,)):
-        raise ValueError(_NOT_READY)
     if required:
         # An explicit historical selection can refer to a previously completed
         # ordinary run. New batch runs are tagged from their creation.

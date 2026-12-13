@@ -218,9 +218,12 @@ def create_bundle(
     redactions: Counter[str] = Counter()
     if policy.enabled:
         profile = "omnicrawler-delivery-v3"
-    with _new_delivery_target(target) as (_, stream), _delivery_run(database, run_id) as (conn, receipt):
+    from ..pipeline_ops.record_batch_delivery import require_bundle_seal
+
+    with _delivery_run(database, run_id) as (conn, receipt):
+        require_bundle_seal(conn, run_id, receipt["status"])
         rows = _projected_rows(conn, run_id, selection, quality, privacy=policy, redactions=redactions)
-        with closing(rows):
+        with closing(rows), _new_delivery_target(target) as (_, stream):
             return _write_delivery(stream, rows, selection, profile, receipt, policy, redactions)
 
 
