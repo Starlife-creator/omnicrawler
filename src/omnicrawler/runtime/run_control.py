@@ -1,15 +1,66 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from ..core.file_lock import file_lock
+from ..core.file_lock import FileLockBusyError, file_lock
 from ..core.utils import atomic_write, utcnow
+
+
+def generation_stopped(current: object, expected: str) -> bool:
+    """Missing/invalid state is an error, not proof of a competing generation."""
+    active = current.get("generation") if isinstance(current, dict) else None
+    stopped = current.get("stop_requested") if isinstance(current, dict) else None
+    if (not isinstance(active, str) or not re.fullmatch("[0-9a-f]{32}", active)
+            or not re.fullmatch("[0-9a-f]{32}", expected) or type(stopped) is not bool):
+        raise RuntimeError("无法确认任务控制状态，未提交交付")
+    return active != expected or stopped
+
+
+class DeliveryConflictError(RuntimeError):
+    """Only a refused handoff, never a general write or unlock error."""
+
+    def __init__(self, claim: DeliveryClaim, *, busy: bool):
+        super().__init__("交付控制正在切换，未确认本次交付" if busy else "本次交付已停止或控制代次已更新")
+        self.claim = claim
+        self.busy = busy
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryClaim:
+    """Serialize only the final local commit with cooperating RunControl writers."""
+
+    path: Path
+    generation: str
+
+    @contextmanager
+    def hold(self, *, timeout: float = 0.0) -> Iterator[None]:
+        # Writers take their own RLock before this file lock. Never call
+        # RunControl.read() or arbitrary callbacks under the inverse order.
+        with ExitStack() as locks:
+            try:
+                locks.enter_context(file_lock(self.path.with_suffix(".lock"), timeout=timeout))
+            except FileLockBusyError as exc:
+                raise DeliveryConflictError(self, busy=True) from exc
+            try:
+                with self.path.open("rb") as stream:
+                    payload = stream.read(4097)
+                if len(payload) > 4096:
+                    raise ValueError
+                current = json.loads(payload.decode("utf-8"))
+            except (OSError, ValueError, RecursionError) as exc:
+                raise RuntimeError("无法确认任务控制状态，未提交交付") from exc
+            if generation_stopped(current, self.generation):
+                raise DeliveryConflictError(self, busy=False)
+            yield
 
 
 class RunControl:

@@ -15,7 +15,7 @@ import json
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any
 
 from ..core.extraction_diagnostic import empty_extraction_diagnostic
@@ -25,6 +25,7 @@ from ..core.run_state import (
     require_transition,
 )
 from ..core.utils import json_text, utcnow
+from ..runtime.run_control import DeliveryClaim
 
 if TYPE_CHECKING:
     import sqlite3
@@ -366,12 +367,29 @@ class RunsMixin:
                 if started:
                     self.conn.rollback()  # End only our own read snapshot.
 
+    @contextmanager
+    def _export_write(self, claim: DeliveryClaim | None) -> Iterator[None]:
+        with self._lock:
+            if claim is not None and self.conn.in_transaction:
+                raise RuntimeError("不能在外层事务中确认本次交付")
+            # Reverse exit order: commit or roll back before releasing the claim.
+            with ExitStack() as tail, self.conn:
+                yield
+                if claim is not None:
+                    # No waiting for a control writer under SQLite, nor SQLite
+                    # busy-handler sleeps while a control writer waits on us.
+                    timeout = int(self.conn.execute("PRAGMA busy_timeout").fetchone()[0])
+                    tail.callback(self.conn.execute, f"PRAGMA busy_timeout={timeout}")
+                    self.conn.execute("PRAGMA busy_timeout=0")
+                    tail.enter_context(claim.hold())
+
     def finish_export(
         self, idempotency_key: str, result: dict[str, Any], *,
         state_digest: str | None = None, input_fingerprint: str | None = None,
         output_receipts: dict[str, Any] | None = None,
+        delivery_claim: DeliveryClaim | None = None,
     ) -> None:
-        with self._lock, self.conn:
+        with self._export_write(delivery_claim):
             if state_digest is not None:
                 # Serialize the final freshness check with edits on other connections.
                 if not self.conn.in_transaction:

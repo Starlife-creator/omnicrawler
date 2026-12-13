@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
-from ..runtime.run_control import RunControl
+from ..runtime.run_control import RunControl, generation_stopped
 from ..state import StateStore
 
 
@@ -48,10 +48,7 @@ class DeliveryCutoff:
     def stopped(self, *, poll: bool = True) -> bool:
         # A late predicate belongs to this invocation only. Never send a
         # stop command to the current workspace on behalf of an older run.
-        current = self.control.read()
-        if not current.get("generation") or type(current.get("stop_requested")) is not bool:
-            raise RuntimeError("无法确认任务控制状态，未提交交付")
-        if current["generation"] != self.generation or current["stop_requested"]:
+        if generation_stopped(self.control.read(), self.generation):
             return True
         if poll and self.should_stop is not None:
             return self.should_stop() or self.stopped(poll=False)

@@ -7,6 +7,7 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from ..plugins.plugin_runtime import run_exporter
 from ..quality.artifact_integrity import verify_artifacts
 from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy, delivery_privacy_session
 from ..runtime.resource_profiles import profile_for
+from ..runtime.run_control import DeliveryClaim, DeliveryConflictError
 from ..state import StateStore
 from ._mixin_base import _PipelineBase
 from .delivery_cutoff import DeliveryCutoff, DeliveryStoppedError
@@ -48,7 +50,7 @@ def _export_error_code(exc: Exception) -> str:
 
 @dataclass
 class _DefaultReceipt:
-    """One operation, one ledger key. Never hold a writer lock across file I/O."""
+    """One key. Hash files outside the write lock; only a bounded control read overlaps commit."""
 
     state: StateStore
     workspace: Path
@@ -92,19 +94,41 @@ class _DefaultReceipt:
         receipts = capture_export_receipts(self.workspace, result)
         if cutoff is not None:
             cutoff.check()  # Still reversible; never reinterpret a committed success.
-        try:
-            self.state.finish_export(self.key, result, state_digest=self.digest,
-                                     input_fingerprint=self.fingerprint, output_receipts=receipts)
-        except BaseException as error:
-            if not self.protected:
-                raise
-            self.unresolved = True  # Even a subsequent observation error cannot turn unknown into failed.
-            if not self._committed(result, receipts):
+        claim = DeliveryClaim(cutoff.control.path, cutoff.generation) if cutoff else None
+        finish = partial(self.state.finish_export, delivery_claim=claim) if claim else self.state.finish_export
+        for attempt in range(2):
+            try:
+                finish(self.key, result, state_digest=self.digest,
+                       input_fingerprint=self.fingerprint, output_receipts=receipts)
+                break
+            except BaseException as error:
+                if not self.protected:
+                    raise
+                self.unresolved = True  # An observation error cannot turn unknown into failed.
+                if self._committed(result, receipts):
+                    # A lost acknowledgment must not undo or relabel durable success.
+                    self.late_error = error
+                    break
                 self.unresolved = False
-                raise
-            # The durable success must not be rolled back or labelled failed.
-            # Propagate the original error only after leaving the rollback window.
-            self.late_error = error
+                if (not isinstance(error, DeliveryConflictError) or claim is None or error.claim is not claim
+                        or cutoff is None):
+                    raise
+                if not error.busy:
+                    raise DeliveryStoppedError(cutoff) from error
+                # Only after verified rollback, with neither SQLite nor the
+                # store lock held. Retry the receipt, never publication or hooks.
+                try:
+                    with claim.hold(timeout=0.0 if attempt else 0.2):
+                        pass
+                except DeliveryConflictError as lost:
+                    if lost.claim is claim and not lost.busy:
+                        raise DeliveryStoppedError(cutoff) from lost
+                    raise
+                if attempt:
+                    raise
+                if (verify_artifacts(self.state, self.run_id, workspace=self.workspace) != self.artifacts
+                        or capture_export_receipts(self.workspace, result) != receipts):
+                    raise ValueError("等待交付确认时源文件或交付产物已变化，请重新导出") from error
         self.accepted = result
         self.unresolved = False
 

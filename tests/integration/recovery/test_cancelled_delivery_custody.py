@@ -84,6 +84,8 @@ def _ordinary_task(tmp_path, *, require_readback=False):
     "crawl", "predicate", "export_progress", "readback", "readback_predicate", "before_first_replace",
     "after_one_replace", "receipts", "new_generation", "late_success", "real_failure", "stale_generation",
     "last_replace", "last_predicate", "rollback_error", "no_control", "alias", "blank", "duplicates",
+    "inside_digest", "inside_generation", "inside_missing", "inside_invalid", "inside_large",
+    "inside_freshness", "inside_checkpoint", "invalid_generation", "inside_stop_type", "inside_json",
 ])
 def test_ordinary_delivery_stop_boundaries(tmp_path: Path, monkeypatch, point):
     """A new run has accepted records, but only a completed handoff makes them the delivery."""
@@ -112,8 +114,18 @@ def test_ordinary_delivery_stop_boundaries(tmp_path: Path, monkeypatch, point):
     def signal(where):
         if point == where and not fired:
             fired.append(where)
-            if where in ("new_generation", "stale_generation"):
+            if where in ("new_generation", "stale_generation", "inside_generation"):
                 turns.append(control.reset())
+            elif where == "inside_missing":
+                control.path.unlink()
+            elif where == "inside_stop_type":
+                control.path.write_text(json.dumps({**control.read(), "stop_requested": 0}), encoding="utf-8")
+            elif where == "inside_json":
+                control.path.write_text("{", encoding="utf-8")
+            elif where in {"inside_invalid", "invalid_generation"}:
+                control.path.write_text('{"generation": 1, "stop_requested": false}', encoding="utf-8")
+            elif where == "inside_large":
+                control.path.write_text(json.dumps({**control.read(), "padding": " " * 8192}), encoding="utf-8")
             elif where == "no_control":
                 control.path.write_text("{}", encoding="utf-8")
             elif where not in ("predicate", "readback_predicate", "last_predicate"):
@@ -152,6 +164,7 @@ def test_ordinary_delivery_stop_boundaries(tmp_path: Path, monkeypatch, point):
         signal("blank")
         signal("duplicates")
         signal("no_control")
+        signal("invalid_generation")
         return publish(*args, **kwargs)
 
     def move(path, target):
@@ -184,13 +197,45 @@ def test_ordinary_delivery_stop_boundaries(tmp_path: Path, monkeypatch, point):
             finish(*args, **kwargs)
             signal("late_success")
 
+        digest = pipe.state.export_input_digest
+
+        def snapshot_digest(run):
+            inside = pipe.state.conn.in_transaction
+            result = digest(run)
+            if inside:
+                for case in ("inside_digest", "inside_generation", "inside_missing", "inside_invalid",
+                             "inside_large", "inside_freshness", "inside_stop_type", "inside_json"):
+                    signal(case)
+                if point == "inside_freshness":
+                    return "changed"
+            return result
+
+        if point == "inside_checkpoint":
+            def after_receipt():
+                signal("inside_checkpoint")
+                return 1
+
+            pipe.state.conn.create_function("after_receipt", 0, after_receipt)
+            pipe.state.conn.execute("""
+                CREATE TEMP TRIGGER late_delivery_stop AFTER INSERT ON stage_checkpoints
+                WHEN NEW.stage='export_input' BEGIN SELECT after_receipt(); END
+            """)
+        monkeypatch.setattr(pipe.state, "export_input_digest", snapshot_digest)
         monkeypatch.setattr(pipe.state, "finish_export", accept)
         def should_stop():
+            assert not pipe.state.conn.in_transaction
             return bool(fired) and point in ("predicate", "readback_predicate", "last_predicate", "new_generation")
 
         options = {"callback": callback, "on_progress": progress, "run_pdf": False, "should_stop": should_stop}
         errors = {"real_failure": (ValueError, "incomplete staged file"),
                   "rollback_error": (exporters._DeliveryRecoveryError, "回滚"),
+                  "inside_freshness": (ValueError, "导出过程中记录"),
+                  "inside_missing": (RuntimeError, "控制状态"),
+                  "inside_stop_type": (RuntimeError, "控制状态"),
+                  "inside_json": (RuntimeError, "控制状态"),
+                  "invalid_generation": (RuntimeError, "控制状态"),
+                  "inside_invalid": (RuntimeError, "控制状态"),
+                  "inside_large": (RuntimeError, "控制状态"),
                   "no_control": (RuntimeError, "控制状态")}
         if point in errors:
             error, message = errors[point]
@@ -231,11 +276,11 @@ def test_ordinary_delivery_stop_boundaries(tmp_path: Path, monkeypatch, point):
             assert row[0] == "failed" and json.loads(row[1]) == {"error": "cancelled"}
     if point == "after_one_replace":
         assert len(replacements) == 1
-    elif point in ("receipts", "last_replace", "last_predicate"):
+    elif point in ("receipts", "last_replace", "last_predicate") or point.startswith("inside_"):
         assert len(replacements) > 1
     else:
         assert not replacements
-    if point in ("new_generation", "stale_generation"):
+    if point in ("new_generation", "stale_generation", "inside_generation"):
         assert turns == [control.read()] and not turns[0]["stop_requested"]
 
 
@@ -296,3 +341,190 @@ def test_custom_default_is_not_the_builtin_receipt_route(tmp_path, monkeypatch):
         monkeypatch.setitem(pipe.registry.exporters, "default", substitute)
         result = pipe.run(run_pdf=False)
     assert result["status"] == "succeeded" and selected == [None]
+
+
+@pytest.mark.parametrize("mode", ["stop", "resume", "again", "last_stop", "source", "proof", "unknown", "timeout"])
+def test_busy_control_waits_only_after_confirmed_receipt_rollback(tmp_path, monkeypatch, mode):
+    from contextlib import ExitStack
+
+    from omnicrawler.core.file_lock import file_lock
+    from omnicrawler.pipeline import _exports, exporters
+    from omnicrawler.runtime.run_control import DeliveryConflictError, RunControl
+
+    cfg, source = _ordinary_task(tmp_path)
+    control = RunControl(cfg.workspace)
+    db = cfg.workspace / "state.sqlite3"
+    with Pipeline(cfg) as before:
+        first = before.run(run_pdf=False)
+    old = {Path(p): Path(p).read_bytes() for p in first["export"]["files"].values()}
+    prior = _stored_receipts(db, first["run_id"])
+    source.write_bytes(b'[{"id":300}]')
+    seals, captures, writes, rollbacks, hooks = [], [], [], [], []
+    with ExitStack() as held, Pipeline(cfg) as pipe:
+        state = pipe.state
+        pipe.registry.register_hook("before_export", lambda **_kw: hooks.append("before"))
+        pipe.registry.register_hook("after_export", lambda **_kw: hooks.append("after"))
+        digest, commit = state.export_input_digest, state.export_commit
+        write, capture = exporters._publish_delivery, _exports.capture_export_receipts
+
+        def collide(run):
+            inside = state.conn.in_transaction
+            snapshot = digest(run)
+            if inside:
+                if not seals or mode in {"again", "last_stop"}:
+                    held.enter_context(file_lock(control.path.with_suffix(".lock"), timeout=0))
+                seals.append(run)
+            return snapshot
+
+        def inspect(key):
+            if seals and len(rollbacks) < len(seals):
+                assert not state.conn.in_transaction
+                with closing(sqlite3.connect(db, timeout=0)) as writer:
+                    writer.execute("BEGIN IMMEDIATE")
+                    assert writer.execute("SELECT status FROM export_commits WHERE idempotency_key=?", (key,)).fetchone() == ("running",)
+                    writer.rollback()
+                rollbacks.append(key)
+                if mode == "timeout":
+                    return commit(key)
+                held.close()
+                if mode == "unknown":
+                    raise sqlite3.OperationalError("cannot reconcile")
+                if mode == "stop" or (mode == "last_stop" and len(rollbacks) == 2):
+                    control.request_stop()
+                elif mode == "source" and len(rollbacks) == 1:
+                    row, = state.rows("SELECT record_id FROM records WHERE run_id=?", (seals[-1],))
+                    state.edit_record(row["record_id"], "id", 301)
+                else:
+                    control.pause()
+                    control.resume()
+            return commit(key)
+
+        def watch(*args, **kwargs):
+            writes.append(1)
+            return write(*args, **kwargs)
+
+        def proof(*args, **kwargs):
+            assert not state.conn.in_transaction
+            result = capture(*args, **kwargs)
+            captures.append(result)
+            return {} if mode == "proof" and len(captures) == 2 else result
+
+        monkeypatch.setattr(state, "export_input_digest", collide)
+        monkeypatch.setattr(state, "export_commit", inspect)
+        monkeypatch.setattr(exporters, "_publish_delivery", watch)
+        monkeypatch.setattr(_exports, "capture_export_receipts", proof)
+        errors = {"again": (DeliveryConflictError, "控制正在切换"), "timeout": (DeliveryConflictError, "控制正在切换"),
+                  "proof": (ValueError, "交付产物已变化"),
+                  "source": (ValueError, "导出过程中记录"), "unknown": (RuntimeError, "回执状态无法确认")}
+        if mode in errors:
+            error, message = errors[mode]
+            with pytest.raises(error, match=message):
+                pipe.run(run_pdf=False)
+            assert state.latest_run()["status"] == "failed"
+        else:
+            result = pipe.run(run_pdf=False)
+            assert result["status"] == ("cancelled" if mode in {"stop", "last_stop"} else "succeeded")
+        assert hooks == (["before", "after"] if mode == "resume" else ["before"])
+        assert len(writes) == 1 and len(rollbacks) == (2 if mode in {"again", "source", "last_stop"} else 1)
+        assert len(seals) == (1 if mode in {"stop", "unknown", "proof", "timeout"} else 2)
+        assert len(captures) == (1 if mode in {"stop", "unknown", "timeout"} else 2)
+        status = state.export_receipt_status(rollbacks[0])
+        assert status == {"resume": "succeeded", "unknown": "running"}.get(mode, "failed")
+        assert not state.conn.in_transaction
+        assert state.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 60000
+        if mode == "unknown":
+            backup, = (cfg.workspace / "output").glob(".delivery-*/.rollback")
+            assert all((backup / path.name).read_bytes() == data for path, data in old.items())
+        elif mode != "resume":
+            assert all(p.read_bytes() == data for p, data in old.items())
+        assert _stored_receipts(db, first["run_id"]) == prior
+
+
+@pytest.mark.parametrize("lost", ["none", "ack", "unlock"])
+def test_control_lock_brackets_actual_sqlite_commit(tmp_path, monkeypatch, lost):
+    from contextlib import contextmanager
+
+    from omnicrawler.core.file_lock import FileLockBusyError, file_lock
+    from omnicrawler.runtime import run_control
+    from omnicrawler.runtime.run_control import RunControl
+
+    cfg, _ = _ordinary_task(tmp_path)
+    control = RunControl(cfg.workspace)
+    observed = []
+    with Pipeline(cfg) as pipe:
+        state = pipe.state
+        conn = state.conn
+        finish = state.finish_export
+        leave = type(conn).__exit__
+        key = None
+
+        def observe():
+            with pytest.raises(FileLockBusyError), file_lock(control.path.with_suffix(".lock"), timeout=0):
+                pytest.fail("control writer entered while committing")
+            with closing(sqlite3.connect(state.path, timeout=0)) as other:
+                status, = other.execute("SELECT status FROM export_commits WHERE idempotency_key=?", (key,)).fetchone()
+            observed.append((conn.in_transaction, conn.execute("PRAGMA busy_timeout").fetchone()[0], status))
+
+        def trace(db, *args):
+            if db is not conn or not key:
+                return leave(db, *args)
+            observe()
+            result = leave(db, *args)
+            observe()
+            return result
+
+        def at_commit(name, *args, **kwargs):
+            nonlocal key
+            key = name
+            try:
+                finish(name, *args, **kwargs)
+            finally:
+                key = None
+            control.request_stop()
+            if lost == "ack":
+                raise OSError("lost commit response")
+
+        @contextmanager
+        def unlock(*args, **kwargs):
+            with file_lock(*args, **kwargs):
+                yield
+            if lost == "unlock" and key and kwargs.get("timeout") == 0:
+                control.request_stop()
+                raise FileLockBusyError("lost commit response")
+
+        monkeypatch.setattr(run_control, "file_lock", unlock)
+        conn.execute("PRAGMA busy_timeout=2171")
+        monkeypatch.setattr(state, "finish_export", at_commit)
+        monkeypatch.setattr(type(conn), "__exit__", trace)
+        if lost != "none":
+            with pytest.raises(OSError, match="lost commit response"):
+                pipe.run(run_pdf=False)
+            summary = json.loads((cfg.workspace / "output/pipeline_summary.json").read_bytes())
+            assert summary["export"]["delivery_outcome"]["publication"]["status"] == "committed"
+        else:
+            assert pipe.run(run_pdf=False)["status"] == "succeeded"
+        assert observed == [(True, 0, "running"), (False, 0, "succeeded")]
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 2171
+        run_id = state.latest_run()["run_id"]
+        assert state.export_receipt_status(f"{run_id}:export:default") == "succeeded"
+        assert json.loads((cfg.workspace / "output/summary.json").read_bytes())["run_id"] == run_id
+
+
+def test_live_receipt_never_commits_a_borrowed_transaction(tmp_path):
+    from omnicrawler.runtime.run_control import DeliveryClaim, RunControl
+
+    cfg, _ = _ordinary_task(tmp_path)
+    with Pipeline(cfg) as pipe:
+        state = pipe.state
+        control = RunControl(cfg.workspace)
+        claim = DeliveryClaim(control.path, control.reset()["generation"])
+        state.conn.execute("BEGIN IMMEDIATE")
+        state.conn.execute("CREATE TABLE outer_test(value INTEGER)")
+        try:
+            with pytest.raises(RuntimeError, match="外层事务"):
+                state.finish_export("other", {}, delivery_claim=claim)
+            assert state.conn.in_transaction
+            with closing(sqlite3.connect(state.path, timeout=0)) as peer:
+                assert peer.execute("SELECT name FROM sqlite_master WHERE name='outer_test'").fetchone() is None
+        finally:
+            state.conn.rollback()
