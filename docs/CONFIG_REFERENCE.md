@@ -149,6 +149,7 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   DNS 固定后端时默认 `dns_fail_closed: true` 并拒绝启动；只有明确接受 DNS 重绑定降级风险时
   才可设为 `false`，其他后端初始化异常不会被该开关吞掉。
 - `auto_browser_fallback`：检测到空壳动态页面时升级到浏览器。
+  - 例外：匿名只读 `static_html` 使用内置 HTTP 和 HTML 列表规则、显式配置 `collection_contract.empty_selector` 且关闭浏览器 API 响应捕获时，若小型 UTF-8 页面上唯一明确的空标记有文字、没有记录，且脚本都只是 JSON-LD 数据块，系统可保留原 HTTP 结果（指标 `confirmed_inert_empty`）。只识别受限的简单标记和选择器，仍由正式提取确定空集合。可执行脚本、事件处理器、框架、刷新、样式、交互或不能确定的情形仍走原路径。
 - `engine`：`urllib` 或 `httpx_async`。
 - `headers/proxy`：全局请求头和单个授权代理。未填写 `proxy` 时不会继承环境代理变量；显式代理
   被视为可信网络边界，OmniCrawler 验证并固定代理地址，但目标域名的最终解析由代理负责。仅接受明确的 HTTP(S) 主机和端口，不接受路径、查询或片段。若需要认证，用户名、口令须同时提供，保留字符须按 URL 编码。验证错误不显示输入值；Playwright 的服务器地址与认证字段分开传递。

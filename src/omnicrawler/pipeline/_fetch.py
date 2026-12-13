@@ -11,7 +11,7 @@ from ..core.errors import PermanentFetchError
 from ..core.models import CrawlRequest, FetchResult
 from ..core.utils import safe_filename
 from ..fetching.authentication import check_authentication
-from ..fetching.routing import browser_decision
+from ..fetching.routing import BrowserDecision, browser_decision
 from ..plugins.plugin_advice import choose_fetch_advice
 from ..plugins.plugin_runtime import prepare_request
 from ._mixin_base import _PipelineBase
@@ -168,7 +168,9 @@ class _PipelineFetch(_PipelineBase):
         name = "browser" if request.render else ("httpx_async" if http_engine == "httpx_async" else "http")
         fetcher = self._thread_fetcher(name)
         public_get = False
-        if self.config.source_kind == "rest" and not self.config.trial:
+        static_list = (self.config.source_kind == "static_html"
+                       and bool(self.config.section("extract").get("processor_options")))
+        if (self.config.source_kind == "rest" or static_list) and not self.config.trial:
             from ..fetching.http_client import HTTPFetcher
 
             public_get = (type(fetcher) is HTTPFetcher and name == "http" and not fetcher.cookie_jar
@@ -183,6 +185,12 @@ class _PipelineFetch(_PipelineBase):
         escalated = False
         decision = browser_decision(result)
         fallback_enabled = bool(self.config.section("http").get("auto_browser_fallback", True))
+        if (public_get and static_list and fallback_enabled and decision.code == "javascript_shell"
+                and not fetcher.cookie_jar):
+            from ._inert_collection import confirmed_inert_empty
+
+            if confirmed_inert_empty(self.config, result, self.source, self.registry):
+                decision = BrowserDecision(False, "confirmed_inert_empty")
         if name != "browser":
             self.metrics.increment(
                 "omnicrawler_browser_decisions_total", reason=decision.code,
@@ -226,7 +234,7 @@ class _PipelineFetch(_PipelineBase):
             error = PermanentFetchError(f"Browser main document: HTTP {result.status}")
             error.http_status = result.status  # type: ignore[attr-defined]
             raise error
-        if public_get and not escalated and result.final_url == request.url and not fetcher.cookie_jar:
+        if public_get and not static_list and not escalated and result.final_url == request.url and not fetcher.cookie_jar:
             observation["builtin_http_get"] = True
         self._emit("after_fetch", run_id=run_id, request=request, result=result, engine=name, escalated=escalated)
         return result
