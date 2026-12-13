@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
+import stat
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig, validate_config
+from ..core.plugin_references import data_plugin_roles
 from ..core.workspace_storage import DISK_SPACE_UNKNOWN, inspect_workspace_storage
 from ..plugins.plugin_dependency_check import (
     active_plugin_dependency_issues,
@@ -16,6 +19,7 @@ from ..plugins.plugin_dependency_check import (
 )
 from ..runtime.resource_profiles import profile_for
 from ..security.security_audit import scan_config_file
+from .task_ir import DEFAULT_PLUGIN_SEARCH_PATHS
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +58,80 @@ def _check_chromium_asset(config: AppConfig) -> PreflightCheck | None:
             "请检查 PLAYWRIGHT_BROWSERS_PATH 或在当前 Python 环境修复配套 Chromium 后重新预检。"
         )
     return PreflightCheck("browser_chromium_asset", status, "浏览器：Chromium 内核", message)
+
+
+def _plugin_search_gap(config: AppConfig) -> str:
+    """Only prove a gap in the actual loader's configured roots, never system-wide absence."""
+    paths = config.section("plugins").get("paths", [])
+    if not isinstance(paths, list):
+        return ""
+    if not paths:
+        return "plugins.paths 为空，正式任务未选择插件加载路径。"
+    if config.root.drive.startswith("\\\\"):
+        return ""
+    for entry in paths:
+        if not isinstance(entry, str) or entry not in DEFAULT_PLUGIN_SEARCH_PATHS:
+            return ""
+        # Do not follow links, inspect files or recursively scan for possible providers.
+        path = config.root / entry
+        try:
+            metadata = path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return ""
+        if (not stat.S_ISDIR(metadata.st_mode)
+                or getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return ""
+        try:
+            with os.scandir(path) as children:
+                if next(children, None) is not None:
+                    return ""
+        except OSError:
+            return ""
+    return "本任务配置的默认插件目录均为空或不存在。"
+
+
+def _check_data_plugins(config: AppConfig) -> list[PreflightCheck]:
+    required, optional_export = data_plugin_roles(config.raw, for_dispatch=True)
+    # Pipeline builds transformers at construction. The framework paths bypass
+    # normal extraction and export; streams choose a processor from each response.
+    if config.source_kind in {"redis", "scrapy"}:
+        required = tuple(role for role in required if role == "transformers")
+        optional_export = False
+    elif config.source_kind in {"websocket", "sse", "long_poll"}:
+        required = tuple(role for role in required if not role.startswith("extract."))
+    if not required and not optional_export:
+        return []
+    gap = _plugin_search_gap(config)
+    uncertain: set[str] = set()
+    # A template can replace an extraction rule for an individual input.
+    if config.section("source").get("seed_template_overrides"):
+        uncertain.update(role for role in required if role.startswith("extract."))
+    checks: list[PreflightCheck] = []
+    if gap:
+        missing = [role for role in required if role not in uncertain]
+        if missing:
+            checks.append(PreflightCheck(
+                "plugin_data_required", "error", "当前任务缺少必需插件来源",
+                gap + "请核对这些必需步骤的本地插件配置：" + "、".join(missing) + "。",
+            ))
+        if optional_export:
+            checks.append(PreflightCheck(
+                "plugin_data_optional", "warning", "可选附加导出缺少插件来源",
+                gap + "可选的 outputs.plugin_exporters 无法交付；请分别核对主导出与附加项回执。",
+            ))
+    else:
+        uncertain.update(required)
+        if optional_export:
+            uncertain.add("outputs.plugin_exporters")
+    if uncertain:
+        checks.append(PreflightCheck(
+            "plugin_data_unverified", "warning", "本地插件可用性未确认",
+            "未核验这些步骤的实际插件提供者或加载结果：" + "、".join(sorted(uncertain))
+            + "。本检查不联网确认最新撤销状态，正式运行仍须通过原有校验。",
+        ))
+    return checks
 
 
 def run_preflight(config: AppConfig) -> dict[str, Any]:
@@ -151,6 +229,8 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
             asset = _check_chromium_asset(config)
             if asset is not None:
                 checks.append(asset)
+    if not errors:
+        checks.extend(_check_data_plugins(config))
     # 插件声明依赖（#75 §D）：manifest 声明的是依赖**全集**，不等于本次配置一定都用到
     # （实测 playwright 只在 level 3 需要）⇒ 预检这里报 warning + 明确清单 + 安装选项。
     #

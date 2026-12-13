@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .config_defaults import SOURCE_KINDS
-from .export_policy import optional_exporters
+from .export_policy import configured_exporters, optional_exporters
 
 
 def _add(refs: dict[str, set[str]], name: Any, role: str) -> None:
@@ -44,27 +44,39 @@ _BUILTINS = {
 }
 
 
-def required_data_plugin_roles(config: Mapping[str, Any]) -> tuple[str, ...]:
+def data_plugin_roles(config: Mapping[str, Any], *, for_dispatch: bool) -> tuple[tuple[str, ...], bool]:
     """Static lower bound only. Provider identity, hooks and per-seed overrides need runtime verification."""
     def section(key: str) -> dict[str, Any]:
         value = config.get(key)
         return value if isinstance(value, dict) else {}
 
     outputs = section("outputs")
+    # A plan records declared names. Only local preflight should model the exporter's
+    # coercion and de-duplication; changing the declaration would rebind older plans.
+    selected = outputs
+    if for_dispatch:
+        primary, *supplements = configured_exporters(outputs)
+        selected = {"exporter": primary, "plugin_exporters": supplements}
     # Authentication is not a data-method slot; it keeps its existing credentials
     # declaration and runtime checks. Never copy that data into role diagnostics.
     refs = direct_references(
-        section("source").get("kind"), {}, section("extract"), config.get("transformers"), outputs,
+        section("source").get("kind"), {}, section("extract"), config.get("transformers"), selected,
     )
     optional = optional_exporters(outputs)
     # An explicit parser/extractor takes precedence over mode in the extraction pipeline.
     overrides_mode = any({"extract.parser", "extract.extractor"} & roles for roles in refs.values())
     required: set[str] = set()
+    optional_export = False
     for name, roles in refs.items():
         for role in roles:
             if name in _BUILTINS.get(role, set()) or (role == "extract.mode" and overrides_mode):
                 continue
             if role == "outputs.plugin_exporters" and (name in optional or section("plugins").get("fail_open") is True):
+                optional_export = True
                 continue
             required.add(role)
-    return tuple(sorted(required))
+    return tuple(sorted(required)), optional_export
+
+
+def required_data_plugin_roles(config: Mapping[str, Any]) -> tuple[str, ...]:
+    return data_plugin_roles(config, for_dispatch=False)[0]
