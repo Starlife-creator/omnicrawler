@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 from dataclasses import replace
 from typing import Any
@@ -215,11 +216,11 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         from ..widgets.form_feedback import clear_error_style
 
         clear_error_style(self._url_edit)
-        from ...services.ux_service import draft_quick_task
+        from ...services.natural_language_task import draft_canvas_task
 
-        intent = _intent_from_text(self._desc_edit.text())
+        description = self._desc_edit.text().strip()
         try:
-            draft = draft_quick_task(url, intent)
+            draft = draft_canvas_task(url, _intent_from_text(description), description)
         except ValueError as exc:
             ToastManager.instance().warning(str(exc))
             return
@@ -784,6 +785,9 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         formats = getattr(draft, "output_formats", ())
         if formats:
             self._config.output_formats = list(formats)
+        # A plain quick draft does not supersede saved field requirements.
+        if any(getattr(draft, key, ()) for key in ("fields", "unsupported", "post_processing")):
+            self._config.set_draft_goal(draft, preserve_fields=True)
         self._rebuild_from_config()
         self._set_source_badge(draft)
         self._clear_dirty()
@@ -1008,9 +1012,10 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         lines.append(f"<b>{_('采集方式')}</b>　{kind}　{editable}")
         lines.append(f"<b>{_('预计页数')}</b>　{cfg.max_pages}　{editable}")
         goal = cfg.passthrough.get("task", {})
+        if isinstance(goal, dict) and goal.get("unsupported"):
+            unsupported = "、".join(str(name) for name in goal["unsupported"])
+            lines.append(f"<b>{_('尚未支持的操作')}</b>　{html.escape(unsupported)}")
         if isinstance(goal, dict) and goal.get("requested_fields"):
-            import html
-
             requested = "、".join(str(name) for name in goal["requested_fields"])
             lines.append(f"<b>{_('需求字段')}</b>　{html.escape(requested)}")
             if goal.get("multi_value_fields"):

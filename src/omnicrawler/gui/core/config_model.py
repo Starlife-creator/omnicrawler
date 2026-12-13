@@ -8,8 +8,11 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from ...services.ux_service import QuickTaskDraft
 
 from ...core.config_defaults import DEFAULTS
 from ...core.field_value_source import (
@@ -269,6 +272,13 @@ class CrawlConfig:
         """写入列表项容器选择器（原地更新 ``passthrough['extract']``）。"""
         self._extract_passthrough()["item_selector"] = (value or "").strip()
 
+    def set_draft_goal(self, draft: QuickTaskDraft, *, preserve_fields: bool = False) -> None:
+        """Record requested outputs separately from the actual extraction rules."""
+        goal = self.passthrough.setdefault("task", {})
+        if draft.fields or not preserve_fields:
+            goal.update(requested_fields=list(draft.fields), multi_value_fields=list(draft.multi_value_fields))
+        goal.update(goal_warnings=list(draft.warnings), unsupported=list(draft.unsupported))
+
     def validate(self, *, require_seeds: bool = True) -> list[str]:
         """校验完整配置，返回错误列表，空列表表示校验通过。
 
@@ -287,6 +297,10 @@ class CrawlConfig:
             missing = [str(name) for name in goal.get("requested_fields", []) if name not in names]
             if missing:
                 errors.append(_("需求字段尚未配置：") + "、".join(missing))
+            multiple = goal.get("multi_value_fields") or []
+            single = [f.name for f in self.fields if not f.all_values and f.name in multiple]
+            if single:
+                errors.append(_("需求要求保留全部取值，请检查多值字段：") + "、".join(single))
             if goal.get("unsupported"):
                 errors.append(_("需求中仍有未支持的自动操作：") + "、".join(map(str, goal["unsupported"])))
 

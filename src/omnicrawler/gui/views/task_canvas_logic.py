@@ -68,7 +68,10 @@ def crawl_fingerprint(config: CrawlConfig) -> str:
     passthrough_keys = (
         "source", "crawl", "http", "browser", "pagination", "extract", "processors",
     )
+    goal = config.passthrough.get("task", {})
     payload = {
+        "goal": {key: goal[key] for key in ("requested_fields", "multi_value_fields", "unsupported")
+                 if isinstance(goal, dict) and key in goal},
         "seed_urls": config.seed_urls,
         "source_kind": config.source_kind,
         "max_pages": config.max_pages,
@@ -84,6 +87,7 @@ def crawl_fingerprint(config: CrawlConfig) -> str:
                 "attribute": field.attribute,
                 "regex": field.regex,
                 "required": field.required,
+                "all_values": field.all_values,
                 "fallback_xpath": field.fallback_xpath,
             }
             for field in config.fields

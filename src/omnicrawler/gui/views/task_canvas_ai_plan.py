@@ -79,12 +79,20 @@ class AiPlanReviewMixin(_Base):
         self._plan_worker = worker
         worker.start()
 
+    def _plan_matches_intent(self, draft: Any) -> bool:
+        url = self._url_edit.text().strip()
+        current = self._request_text()
+        return bool(url and getattr(draft.task, "url", "") == url and getattr(draft, "request", current) == current)
+
     def _on_ai_plan_ready(self, draft: Any) -> None:
         """AI 计划返回：展示审核卡片；仅接受当前 worker 的结果（restart 后旧结果丢弃）。"""
         if self.sender() is not self._plan_worker:
             return
         self._plan_worker = None
         if draft is None or not getattr(draft, "ai_enhanced", False):
+            return
+        if not self._plan_matches_intent(draft):
+            self._dismiss_plan()
             return
         self._ai_plan_draft = draft
         task = draft.task
@@ -132,6 +140,9 @@ class AiPlanReviewMixin(_Base):
         draft = self._ai_plan_draft
         self._ai_plan_draft = None
         self._plan_card.setVisible(False)
+        if not self._plan_matches_intent(draft):
+            ToastManager.instance().warning(_("当前网址或需求已改变，请重新生成草稿。"))
+            return
         self.apply_draft(draft.task)
         self._clear_dirty()
         self._sync_ui_state()

@@ -736,9 +736,7 @@ class MainWindow(QMainWindow):
         self._config.monitor_same_url = draft.monitor_changes
         self._config.incremental = draft.monitor_changes
         self._config.output_formats = list(draft.output_formats)
-        goal = self._config.passthrough.setdefault("task", {})
-        goal.update(requested_fields=list(draft.fields), multi_value_fields=list(draft.multi_value_fields),
-                    goal_warnings=list(draft.warnings), unsupported=list(draft.unsupported))
+        self._config.set_draft_goal(draft)
 
     def _show_getting_started(self) -> None:
         from .views.task_tools import open_task_tools

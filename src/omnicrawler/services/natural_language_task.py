@@ -283,6 +283,11 @@ def _demand_gap_warnings(names: Sequence[str]) -> tuple[str, ...]:
     )
 
 
+def draft_canvas_task(url: str, intent: str, description: str) -> QuickTaskDraft:
+    """Parse the goal without replacing the URL or intent chosen on the canvas."""
+    return _apply_request_semantics(draft_quick_task(url, intent), description)
+
+
 def _apply_request_semantics(
     task: QuickTaskDraft, request: str, *, extra_decisions: Sequence[str] = ()
 ) -> QuickTaskDraft:

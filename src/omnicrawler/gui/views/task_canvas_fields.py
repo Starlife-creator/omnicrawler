@@ -314,7 +314,12 @@ class FieldsAreaMixin(_Base):
             except ValueError as exc:
                 ToastManager.instance().warning(str(exc))
                 return
-            report = {**report, "fields": [{**field, "name": name} for name, field in aligned.items()]}
+            # A spelling suggestion is not a validated mapping to the requested column.
+            guesses = [name for name, field in aligned.items() if field.get("_matched_field")]
+            if guesses:
+                ToastManager.instance().warning(_("以下字段仅有近似名称，请手动确认：") + "、".join(guesses))
+            report = {**report, "fields": [{**field, "name": name} for name, field in aligned.items()
+                                            if not field.get("_matched_field")]}
         if report.get("follow_xpath"):
             self._config.passthrough.setdefault("source", {})["follow_xpath"] = report["follow_xpath"]
         existing = self._current_field_names()

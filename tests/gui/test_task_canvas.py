@@ -936,3 +936,125 @@ def test_requested_fields_all_values_and_trial_budget_round_trip(monkeypatch):
     assert restored.passthrough["source"]["follow_xpath"] == "//li[@class='next']/a"
     assert not restored.validate()
     canvas.deleteLater()
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_canvas_goal_survives_local_or_reviewed_plan_and_yaml(monkeypatch, reviewed):
+    from dataclasses import replace
+
+    from omnicrawler.gui.core.config_model import FieldDef
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+    from omnicrawler.services.natural_language_task import compile_natural_language
+
+    canvas = _make_canvas(monkeypatch)
+    canvas._ai_plan_enabled = False
+    canvas._config.passthrough["task"] = {"custom": "keep"}
+    canvas._url_edit.setText("https://example.org/news")
+    canvas._desc_edit.setText("采集前两页名言正文、作者和全部标签，导出 Excel。")
+    canvas._fields_model.append(FieldDef(name="备注", selector=".note"))
+    canvas._sync_form_to_config()
+    if reviewed:
+        draft = replace(compile_natural_language(canvas._request_text()), ai_enhanced=True)
+        _emit_ai_plan(canvas, draft)
+        assert canvas._config.passthrough["task"] == {"custom": "keep"}
+        canvas._accept_plan()
+    else:
+        canvas._on_start()
+    cfg = canvas._config
+    goal = cfg.passthrough["task"]
+    assert goal["requested_fields"] == ["正文", "作者", "标签"]
+    assert goal["multi_value_fields"] == ["标签"] and goal["custom"] == "keep"
+    assert cfg.max_pages == canvas.trial_pages() == 2 and cfg.output_formats == ["xlsx"]
+    assert "待配置字段" in canvas._summary_label.text()
+    assert any("正文" in error for error in cfg.validate())
+    assert not canvas._run_btn.isEnabled()
+    canvas.apply_analysis({"item_selector": "div.quote", "page_type": "list", "fields": [
+        {"name": "正文", "selector": ".text"}, {"name": "作者", "selector": ".author"},
+        {"name": "标签", "selector": ".tag"}, {"name": "其他", "selector": ".other"},
+    ]})
+    canvas._sync_form_to_config()
+    restored = from_yaml(to_yaml(cfg))
+    assert restored.passthrough["task"] == goal
+    assert {field.name: (field.required, field.all_values) for field in restored.fields} == {
+        "正文": (True, False), "作者": (True, False), "标签": (True, True), "备注": (False, False),
+    }
+    assert not restored.validate() and not canvas.trial_matches_fields()
+    canvas.deleteLater()
+
+
+def test_canvas_goal_unimplemented_action_is_not_lost_or_executed(monkeypatch):
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+
+    canvas = _make_canvas(monkeypatch)
+    canvas._ai_plan_enabled = False
+    canvas._url_edit.setText("https://example.org/news")
+    canvas._config.passthrough["task"] = {"requested_fields": ["标签"], "multi_value_fields": ["标签"]}
+    canvas._desc_edit.setText("点击展开。")
+    canvas._on_start()
+    cfg = from_yaml(to_yaml(canvas._config))
+    assert cfg.passthrough["task"]["unsupported"] == ["点击"]
+    assert cfg.passthrough["task"]["requested_fields"] == cfg.passthrough["task"]["multi_value_fields"] == ["标签"]
+    assert any("点击" in line for line in cfg.passthrough["task"]["goal_warnings"])
+    assert "点击" in canvas._summary_label.text()
+    assert any("点击" in error for error in cfg.validate())
+    assert not cfg.passthrough.get("browser", {}).get("actions")
+    assert not canvas._run_btn.isEnabled()
+    canvas.deleteLater()
+
+
+def test_canvas_goal_fuzzy_suggestion_is_not_an_accepted_column(monkeypatch):
+    from omnicrawler.extraction.intelligent_scraper import align_requested_fields
+
+    canvas = _make_canvas(monkeypatch)
+    canvas._ai_plan_enabled = False
+    canvas._config.passthrough["task"] = {"requested_fields": ["交付总价", "供应商"]}
+    candidates = {"交付均价": {"selector": ".average"}, "供应商": {"selector": ".name"}}
+    aligned = align_requested_fields(candidates, ["交付总价", "供应商"], [])
+    assert aligned["交付总价"]["_matched_field"] == "交付均价"
+    canvas.apply_analysis({"fields": [{"name": name, **value} for name, value in candidates.items()]})
+    assert "交付总价" not in {field.name for field in canvas._config.fields}
+    assert any("交付总价" in line for line in canvas._config.validate())
+    assert not canvas.trial_matches_fields()
+    canvas.deleteLater()
+
+
+def test_canvas_goal_changed_or_multivalue_changed_invalidates_old_trial(monkeypatch):
+    from omnicrawler.gui.core.config_model import FieldDef
+    from omnicrawler.gui.views.task_canvas_logic import crawl_fingerprint
+
+    canvas = _make_canvas(monkeypatch)
+    cfg = canvas._config
+    cfg.fields = [FieldDef(name="标签", selector=".tag", all_values=False)]
+    goal = cfg.passthrough["task"] = {"requested_fields": ["标签"]}
+    previous = crawl_fingerprint(cfg)
+    goal["multi_value_fields"] = ["标签"]
+    assert crawl_fingerprint(cfg) != previous
+    assert any("标签" in line for line in cfg.validate())
+    previous = crawl_fingerprint(cfg)
+    cfg.fields[0].all_values = True
+    canvas.set_trial_result(True, "old", input_fingerprint=previous)
+    assert not canvas.trial_matches_fields() and not canvas._run_btn.isEnabled()
+    assert all("标签" not in line for line in cfg.validate())
+    canvas.deleteLater()
+
+
+def test_canvas_goal_review_does_not_adopt_another_entry_or_stale_description(monkeypatch):
+    from dataclasses import replace
+
+    from omnicrawler.services.natural_language_task import compile_natural_language
+
+    canvas = _make_canvas(monkeypatch)
+    canvas._ai_plan_enabled = False
+    canvas._url_edit.setText("https://example.org/news")
+    canvas._desc_edit.setText("采集标题和作者")
+    draft = replace(compile_natural_language(canvas._request_text()), ai_enhanced=True)
+    _emit_ai_plan(canvas, replace(draft, task=replace(draft.task, url="https://example.com/")))
+    assert canvas._ai_plan_draft is None
+    _emit_ai_plan(canvas, draft)
+    assert canvas._ai_plan_draft is draft
+    canvas._desc_edit.setText("采集日期和正文")
+    canvas._accept_plan()
+    assert not canvas._config.passthrough.get("task", {}).get("requested_fields")
+    assert canvas._config.seed_urls == ["https://example.org/news"]
+    assert not canvas._run_btn.isEnabled()
+    canvas.deleteLater()
