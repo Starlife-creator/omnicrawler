@@ -114,7 +114,14 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
                                     market_root=config.root / "components") as runtime:
                 checks.append(PreflightCheck("ocr_component", "ok", "OCR组件", f"受信版本 {runtime.version}，冻结运行仍须产物验收"))
         except Exception as exc:  # noqa: BLE001 - dependency/signature/platform failures must block before execution
-            checks.append(PreflightCheck("ocr_component", "error", "OCR组件", str(exc) or type(exc).__name__))
+            # This is a required runtime check, not a Python install request.
+            # A project file can supply the name: never use a path or exception as a UI target.
+            ident = str(component_name)
+            checks.append(PreflightCheck(
+                "ocr_component", "error", "OCR组件", str(exc) or type(exc).__name__,
+                {"action": "review_component",
+                 "component_id": ident if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", ident) else ""},
+            ))
     for label, module, install_hint in requirements:
         available = importlib.util.find_spec(module) is not None
         message = "已安装" if available else f"未安装；{install_hint}"
@@ -175,7 +182,8 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
     #   用户装了插件、没装组件，只会在运行期撞 `ModuleNotFoundError`。
     #   与「插件依赖」同理：报 warning + 明确装哪个组件，**不阻断**运行
     #   （组件可能让用户在市场里现装，不该把能跑的 run 挡在门外）。
-    for plugin_id, missing, hint in plugin_component_requirements(config):
+    # A configured plug-in directory may also be the default install root.
+    for plugin_id, missing, hint in dict.fromkeys(plugin_component_requirements(config)):
         checks.append(
             PreflightCheck(
                 f"plugin_component_{plugin_id}",

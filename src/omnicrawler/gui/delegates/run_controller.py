@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging as _run_logging
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -212,38 +213,88 @@ class RunController(_BaseDelegate):
             return False
 
     def _ensure_dependencies(self) -> bool:
-        """运行前依赖检测 + 可选安装（同步版，供 run_task 前置调用）。
-
-        复用 ``pipeline_ops.preflight.run_preflight`` 的依赖判定与
-        ``pipeline_ops.preflight`` 里已标注 ``action == "install"`` 的两种依赖，
-        渲染成**带安装按钮**的对话框。返回 ``False`` 表示用户拒绝安装阻断类
-        （原生）依赖，调用方应中止本次运行。
-
-        任何内部异常都不阻断运行（依赖检测是保障，不该比业务本身更致命）。
-        """
+        """Handle component review separately from Python package installation."""
         mw = self._mw
+        if not mw._config_path:
+            return True
+        reviewing = False
         try:
             from ...core.config import load_config as load_core_config
             from ...pipeline_ops.preflight import run_preflight
-            from ..views.dependency_dialog import dependency_install_items, prompt_and_install
+            from ..core.config_serializer import verify_yaml_version
+            from ..views.dependency_dialog import (
+                component_checks,
+                dependency_install_items,
+                prompt_and_install,
+                review_components,
+            )
 
-            if not mw._config_path:
-                return True
-            report = run_preflight(load_core_config(mw._config_path))
+            path = Path(mw._config_path)
+            original = mw._config
+            # A failed probe is not permission to run with a required engine.
+            # An existing workbench project may override the task's OCR settings.
+            pdf = original.passthrough.get("processors", {}).get("pdf", {})
+            reviewing = bool(original.process_pdf and original.pdf_ocr != "never" and pdf.get("ocr_component"))
+            core = load_core_config(path)
+            report = run_preflight(core)
+            if reviewing:
+                checks = report.get("checks") or []
+                project = str(core.section("processors")["pdf"].get("project_config", "")).strip()
+                override = core.resolve(project) if project else core.workspace / "pdf/project.yaml"
+                if (not checks or any(c["code"] == "pdf_project" and c["status"] == "error" for c in checks)
+                        or (not override.is_file() and not any(
+                            c["code"] == "ocr_component" and c["status"] in {"ok", "error"} for c in checks))):
+                    raise ValueError("missing component preflight")
+            components = component_checks(report)
+            reviewing = bool(components)
+            if components:
+                # Bind to the already saved revision, not a new hash of a file that
+                # could have changed while the preflight was reading it.
+                version = mw._config_delegate.saved_version_for(path)
+                snapshot = deepcopy(original)
+
+                def current() -> bool:
+                    editor = getattr(mw, "_yaml_editor", None)
+                    if (not mw.isVisible() or mw._config_path != path or mw._config is not original
+                            or mw._config != snapshot or mw._task_runner.is_running
+                            or (editor is not None and editor.has_pending_edit())):
+                        return False
+                    verify_yaml_version(path, version)
+                    return True
+
+                if not current():
+                    return False
+                decision = review_components(mw, components)
+                if decision == "cancel" or not current():
+                    return False
+                if decision == "market":
+                    from ..navigation import NavKey
+                    from .navigation_host import goto_nav
+
+                    if getattr(mw, "_plugin_market", None) is not None and goto_nav(mw, NavKey.PLUGIN_MARKET):
+                        mw._plugin_market.show_components()
+                    else:
+                        ToastManager.instance().warning(_("无法打开组件市场，本次任务未启动。"))
+                    return False
+                if decision != "continue" or any(check["status"] == "error" for check in components):
+                    return False
+
             items = dependency_install_items(report)
             if not items:
                 return True
-            return prompt_and_install(
+            installed = prompt_and_install(
                 mw,
                 items,
                 registry=self._mirror_registry(),
                 config_raw=self._config_raw(),
                 persist_patch=self._persist_config_patch,
             )
-        except Exception as exc:  # noqa: BLE001 - 依赖检测失败不阻断运行
-            import logging
-
-            logging.getLogger(__name__).warning(_("运行前依赖检测失败，跳过：%s"), exc)
+            return installed and (not components or current())
+        except Exception as exc:  # noqa: BLE001 - a failed dialog cannot authorize a component branch
+            if reviewing:
+                _run_logging.getLogger(__name__).warning(_("组件检查已失效，请重新核对任务。"))
+                return False
+            _run_logging.getLogger(__name__).warning(_("运行前依赖检测失败，跳过：%s"), exc)
             return True
 
     def _config_raw(self) -> dict[str, Any]:

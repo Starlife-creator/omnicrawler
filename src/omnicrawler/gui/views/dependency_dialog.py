@@ -1,6 +1,7 @@
 """依赖缺失对话框与安装编排（决策三 / 决策七 / 决策八 的 GUI 落点）。
 
-职责单一：把预检产出的 ``action == "install"`` 检查项渲染成**可操作**的对话框，
+组件能力检查与 Python 安装分开：前者只供核对，可主动打开现有组件页。
+把预检产出的 ``action == "install"`` 检查项渲染成**可操作**的对话框，
 并把用户确认的安装交给后台 worker（多源回退安装器）。这样"检测到缺失 → 提示 →
 是否安装 → 装好 → 复检"闭环全在产品内完成，用户只做一次是/否判断。
 
@@ -14,8 +15,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, Literal
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from ..core.background_worker import BackgroundWorker, run_worker
@@ -43,6 +45,59 @@ def dependency_install_items(report: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return items
+
+
+def component_checks(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Component capabilities are not Python package names or authority to install."""
+    return [
+        check for check in report.get("checks", []) or []
+        if check.get("status") in {"error", "warning"}
+        and (check.get("code") == "ocr_component"
+             or (check.get("fix") or {}).get("action") in {"install_component", "review_component"})
+    ]
+
+
+def review_components(
+    parent: QWidget, checks: list[dict[str, Any]],
+) -> Literal["cancel", "continue", "market"]:
+    """One choice for this preflight. Closing the prompt never starts a run."""
+    blocking = any(check["status"] == "error" for check in checks)
+    names, details = [], []
+    for check in checks:
+        fix = check.get("fix") or {}
+        if check.get("code") == "ocr_component":
+            name = _("指定的 OCR 组件未通过预检：{0}").format(fix.get("component_id") or _("名称未确认"))
+            detail = _("请核对组件版本、模型、运行环境和使用权限。")
+        else:
+            plugin = fix.get("plugin_id") or check.get("title")
+            name = f"{plugin}: {', '.join(fix.get('missing_capabilities') or ())}"
+            detail = str(check.get("message") or "")
+        names.append(name)
+        details.append(name + "\n" + detail)
+    box = QMessageBox(parent)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setWindowTitle(_("检查组件"))
+    box.setIcon(QMessageBox.Icon.Critical if blocking else QMessageBox.Icon.Warning)
+    message = "\n".join(names)
+    box.setText(message if len(message) <= 360 else message[:360] + "…")
+    reason = (_("任务所需的组件不可用，本次不能运行。") if blocking
+              else _("这些插件声明的能力尚未确认可用。仅在本次不需要它们时继续。"))
+    box.setInformativeText(reason + "\n" + _("查看组件会停止本次启动，不会自动安装、启用或授权。"))
+    box.setDetailedText("\n\n".join(details))
+    market = box.addButton(_("打开组件市场（可能联网）"), QMessageBox.ButtonRole.ActionRole)
+    market.setObjectName("reviewComponents")
+    proceed = None
+    if not blocking:
+        proceed = box.addButton(_("继续运行"), QMessageBox.ButtonRole.ActionRole)
+        proceed.setObjectName("continueTask")
+    cancel = box.addButton(_("取消"), QMessageBox.ButtonRole.RejectRole)
+    cancel.setObjectName("cancelTask")
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    if box.clickedButton() is market:
+        return "market"
+    return "continue" if proceed is not None and box.clickedButton() is proceed else "cancel"
 
 
 def install_result_payload(result: Any, requirement: str) -> dict[str, Any]:

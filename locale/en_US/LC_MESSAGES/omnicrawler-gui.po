@@ -2707,3 +2707,47 @@ msgstr "A starting parameter value is too long to display in full. Render this t
 #: src/omnicrawler/gui/delegates/config_manager.py:604
 msgid "你填写的地址只用作请求参数，采集入口仍是当前任务的原地址。要更换入口，请使用新任务。"
 msgstr "The address you entered is used only as a request parameter. The task keeps its original entry URL. To change it, use a new task."
+
+#: src/omnicrawler/gui/views/dependency_dialog.py:69
+msgid "指定的 OCR 组件未通过预检：{0}"
+msgstr "The selected OCR component failed preflight: {0}"
+
+#: src/omnicrawler/gui/views/dependency_dialog.py:69
+msgid "名称未确认"
+msgstr "Name unavailable"
+
+#: src/omnicrawler/gui/views/dependency_dialog.py:70
+msgid "请核对组件版本、模型、运行环境和使用权限。"
+msgstr "Check the component version, model, runtime and permissions."
+
+#: src/omnicrawler/gui/views/dependency_dialog.py:79
+msgid "检查组件"
+msgstr "Review components"
+
+#: src/omnicrawler/gui/views/dependency_dialog.py:83
+msgid "任务所需的组件不可用，本次不能运行。"
+msgstr "A required component is unavailable. This task cannot start."
+
+#: src/omnicrawler/gui/views/dependency_dialog.py:84
+msgid "这些插件声明的能力尚未确认可用。仅在本次不需要它们时继续。"
+msgstr "These plug-ins need capabilities that have not been verified. Continue only if this run does not need them."
+
+#: src/omnicrawler/gui/views/dependency_dialog.py:85
+msgid "查看组件会停止本次启动，不会自动安装、启用或授权。"
+msgstr "Opening the component list cancels this start. Nothing will be installed, enabled or authorized automatically."
+
+#: src/omnicrawler/gui/views/dependency_dialog.py:87
+msgid "打开组件市场（可能联网）"
+msgstr "Open component market (may go online)"
+
+#: src/omnicrawler/gui/views/dependency_dialog.py:91
+msgid "继续运行"
+msgstr "Continue running"
+
+#: src/omnicrawler/gui/delegates/run_controller.py:277
+msgid "无法打开组件市场，本次任务未启动。"
+msgstr "Could not open the component market. The task was not started."
+
+#: src/omnicrawler/gui/delegates/run_controller.py:295
+msgid "组件检查已失效，请重新核对任务。"
+msgstr "The component check is no longer valid. Review the task again."

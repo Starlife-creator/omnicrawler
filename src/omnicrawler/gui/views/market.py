@@ -298,10 +298,10 @@ class MarketView(
 
         self._tabs = QTabWidget()
         self._tabs.setObjectName("marketTabs")
-        market_pane = QWidget()
+        market_pane = self._market_pane = QWidget()
         market_layout = QVBoxLayout(market_pane)
         market_layout.setContentsMargins(0, 0, 0, 0)
-        market_tabs = QTabWidget()
+        market_tabs = self._market_tabs = QTabWidget()
         plugin_pane = QWidget()
         self._build_plugin_pane(plugin_pane)
         market_tabs.addTab(plugin_pane, _("插件"))
@@ -330,6 +330,11 @@ class MarketView(
         self._tabs.addTab(market_pane, _("市场"))
         build_market_home_tabs(self._base, self._tabs)
         root.addWidget(self._tabs, 1)
+
+    def show_components(self) -> None:
+        """Select the existing catalog pane. Never install or activate on navigation."""
+        self._market_tabs.setCurrentWidget(self._component_manager)
+        self._tabs.setCurrentWidget(self._market_pane)
 
     def _build_plugin_pane(self, pane: QWidget) -> None:
         root = QVBoxLayout(pane)
