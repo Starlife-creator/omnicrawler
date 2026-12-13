@@ -1392,6 +1392,15 @@ def _run_delivery(args: argparse.Namespace) -> None:
         assert view is not None
         _json(preview_delivery_branches(database, args.run_id, view, Path(args.conditions), privacy=privacy))
         return
+    if args.delivery_action == "route-preview":
+        from ..services.delivery_route_compare import preview_routes
+
+        candidate = load_config(args.against_config)
+        assert view is not None
+        _json(preview_routes((config, args.run_id, privacy),
+                             (candidate, args.against_run_id, delivery_privacy(candidate, sharing=True)),
+                             view, Path(args.definition)))
+        return
     if args.delivery_action == "trend-preview":
         from ..services.delivery_trend import preview_delivery_trend
 
