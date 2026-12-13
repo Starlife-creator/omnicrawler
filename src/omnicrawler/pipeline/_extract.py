@@ -16,6 +16,7 @@ from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessRes
 from ..core.plugin_record_batch import IDENTITY_FIELD, batch_selection
 from ..extraction import extractors
 from ..extraction.api_discovery import write_discovery_bundle
+from ..extraction.html_tools import shared_document_scope
 from ..extraction.topic_filter import evaluate_topic, filter_records
 from ..plugins.plugin_runtime import transform_record
 from ..quality.data_intelligence import enrich_records
@@ -111,6 +112,7 @@ def _enqueue_processor_requests(
         stage.state.save_discovery_edges(run_id, result.request.fingerprint, edges)
 
 class _PipelineExtract(_PipelineBase):
+    @shared_document_scope()
     def _handle_result(
         self,
         run_id: str,

@@ -29,7 +29,6 @@ from .html_tools import (
     node_attr,
     node_markup,
     node_text,
-    parse_html,
     parse_html_shared,
     select_nodes,
 )
@@ -1183,7 +1182,8 @@ class TableProcessor:
         self.config = config
 
     def process(self, result: FetchResult) -> ProcessResult:
-        document = parse_html(decode_body(result))
+        # Table expansion uses a separate Python grid and does not mutate the DOM.
+        document = parse_html_shared(decode_body(result))
         selector = str(self.config.section("extract").get("table_selector", "table"))
         # S2.5.32：extract.fields 参与列选择/过滤，不再被忽略
         raw_fields = self.config.section("extract").get("fields", {})

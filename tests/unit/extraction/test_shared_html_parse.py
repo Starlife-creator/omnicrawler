@@ -120,3 +120,24 @@ def test_reuse_is_much_cheaper_than_parsing_again() -> None:
     assert hit_ms * 10 < fresh_ms, (
         f"命中 {hit_ms:.3f} ms vs 重新解析 {fresh_ms:.1f} ms —— 看起来没跳过解析"
     )
+
+
+def test_response_scopes_do_not_share_identical_documents_across_tasks():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    html = "<table><tr><td>same-text-but-separate-task</td></tr></table>"
+    barrier = Barrier(2)
+
+    def task():
+        with html_tools.shared_document_scope():
+            doc = html_tools.parse_html_shared(html)
+            barrier.wait(timeout=6)
+            assert html_tools.parse_html_shared(html) is doc
+            return doc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = tuple(pool.map(lambda _: task(), range(2)))
+    assert a is not b
+    with html_tools.shared_document_scope():
+        assert html_tools.parse_html_shared(html) is not a

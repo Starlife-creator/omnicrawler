@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import html
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
@@ -138,6 +140,26 @@ def parse_html(text: str) -> Any:
 _SHARED_DOCUMENT: tuple[bytes, Any] | None = None
 
 
+@dataclass(slots=True)
+class _DocumentSlot:
+    document: tuple[bytes, Any] | None = None
+
+
+_ACTIVE_DOCUMENT: ContextVar[_DocumentSlot | None] = ContextVar("active_html_document", default=None)
+
+
+@contextmanager
+def shared_document_scope() -> Iterator[None]:
+    """Keep one read-only tree during one response's processing; never cross tasks."""
+    slot = _DocumentSlot()
+    token = _ACTIVE_DOCUMENT.set(slot)
+    try:
+        yield
+    finally:
+        slot.document = None
+        _ACTIVE_DOCUMENT.reset(token)
+
+
 def parse_html_shared(text: str) -> Any:
     """解析 HTML 并**在同一份内容上复用**上一次的结果（只读契约）。
 
@@ -157,18 +179,26 @@ def parse_html_shared(text: str) -> Any:
     # 非安全摘要的 FIPS 类环境里直接 raise，而这里本来只想把 200 KB HTML 归一个短键。
     # 同一形态在 ``core/utils.safe_filename`` 已标过（它也是命名用的摘要）。
     digest = hashlib.sha1(text.encode("utf-8", errors="replace"), usedforsecurity=False).digest()[:16]
-    cached = _SHARED_DOCUMENT
+    slot = _ACTIVE_DOCUMENT.get()
+    cached = _SHARED_DOCUMENT if slot is None else slot.document
     if cached is not None and cached[0] == digest:
         return cached[1]
     document = parse_html(text)
-    _SHARED_DOCUMENT = (digest, document)
+    if slot is None:
+        _SHARED_DOCUMENT = (digest, document)
+    else:
+        slot.document = (digest, document)
     return document
 
 
 def clear_shared_document() -> None:
     """丢掉共享解析缓存（长跑进程/测试之间清理用）。"""
     global _SHARED_DOCUMENT
-    _SHARED_DOCUMENT = None
+    slot = _ACTIVE_DOCUMENT.get()
+    if slot is None:
+        _SHARED_DOCUMENT = None
+    else:
+        slot.document = None
 
 
 #: 编译后的 CSS 选择器缓存。
