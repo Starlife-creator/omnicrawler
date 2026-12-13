@@ -383,7 +383,13 @@ class _PipelineExtract(_PipelineBase):
                 # N1：场景基因增强（默认关闭：无 extract.scene 时零行为）
                 # 在归一化前补提缺失字段，让增强值经过 _normalize_records 收敛类型
                 scene_name = str(extract_sec.get("scene", "") or "")
-                if scene_name:
+                item_selector = str(extract_sec.get("item_selector") or "")
+                # Only native untransformed HTML items retain the original DOM ordinal.
+                # A page-wide fallback is never a substitute for list-row evidence.
+                if scene_name and item_selector and (type(processor) is not extractors.HTMLProcessor
+                        or parser_name or extractor_name or self._transformers or extract_sec.get("embedded_json")):
+                    scene_name = ""
+                if scene_name and (item_selector or len(outcome.records) == 1):
                     try:
                         from ..quality.gene_augment import gene_augment_html
 
@@ -394,6 +400,7 @@ class _PipelineExtract(_PipelineBase):
                             fields_map if isinstance(fields_map, dict) else {},
                             scene_name,
                             Path(self.config.workspace) / "scene.sqlite3",
+                            item_selector=item_selector,
                         )
                         # ★ 把增强结果**记进指标**：此前返回值被直接丢弃，于是配了
                         #   `extract.scene` 的运行跑完之后，从日志、指标、产物里都读不到
@@ -420,7 +427,7 @@ class _PipelineExtract(_PipelineBase):
                         )
                         LOGGER.debug("场景基因增强完成：%s", gene_stats)
                     except Exception:  # noqa: BLE001 — 基因增强失败绝不阻断提取
-                        LOGGER.warning("基因增强失败", exc_info=True)
+                        LOGGER.warning("基因增强失败：已跳过本次补提")
                 # AutoDataCleaner 值清洗：L1 幂等 + L2 规则（quality.normalize，默认开），
                 # 在主题筛选前执行，让 enrich/质量评估/导出消费已清洗的值
                 self._normalize_records(outcome.records)

@@ -151,3 +151,73 @@ def test_gene_augment_metrics_absent_without_scene(tmp_path: Path, local_site: s
     leaked = [name for name in _GENE_COUNTERS if name in counters]
     assert leaked == [], f"未配 scene 却出现了基因增强指标：{leaked}"
     assert "omnicrawler_gene_augment_active" not in gauges
+
+
+@pytest.mark.parametrize(("kind", "selector", "fallback", "expected"), [
+    ("css", ".alt", "", None),
+    ("css", ".alt", '<span class="alt">29</span>', "29"),
+    ("css", ".alt", '<span class="alt">29</span><span class="alt">30</span>', None),
+    ("xpath", ".//span[@class='alt']", '<span class="alt">29</span>', "29"),
+    ("xpath", "//span[@class='alt']", '<span class="alt">29</span>', None),
+    ("regex", r"Offer:\s*(\d+)", "<span>Offer: 29</span>", "29"),
+    ("regex", r"Offer:\s*(\d+)", "", None),
+])
+def test_scene_gap_recovery_never_transfers_prices_between_rows(tmp_path, kind, selector, fallback, expected):
+    import json
+
+    from omnicrawler.core.config import load_config
+
+    page = tmp_path / "对照.html"
+    page.write_text(
+        '<html><body><article><i class="sku">A</i><b class="primary">0</b>'
+        '<span class="alt">19</span><div>Offer: 19</div></article>'
+        f'<article><i class="sku">B</i>{fallback}</article>'
+        '<aside><span class="alt">99</span></aside></body></html>', encoding="utf-8",
+    )
+    path = tmp_path / "task.yaml"
+    path.write_text(json.dumps({
+        "project": {"name": "scene-local", "workspace": "work"},
+        "source": {"kind": "file", "local_root": str(tmp_path), "local_files": [page.name], "seeds": [page.as_uri()]},
+        "crawl": {"max_pages": 1, "max_depth": 0, "max_requests": 1, "concurrency": 1},
+        "extract": {"mode": "html", "scene": "catalog", "item_selector": "article", "fields": {
+            "sku": {"selector": ".sku", "required": True}, "price": {"selector": ".primary", "evidence_required": True},
+        }},
+        "outputs": {"jsonl": True, "csv": True, "xlsx": False}, "ai": {"mode": "disabled"},
+    }), encoding="utf-8")
+    config = load_config(path)
+    db = config.workspace / "scene.sqlite3"
+    with SceneStore(db) as store:
+        store.upsert_gene("catalog", "price", selector, selector_type=kind)
+    with Pipeline(config) as pipe:
+        summary = pipe.run()
+        assert summary["responses"] == 1 and summary["records"] == 2
+        counters = _counters(pipe)
+    rows = [json.loads(line) for line in (config.workspace / "output/records.jsonl").read_bytes().splitlines()]
+    items = {row["data"]["sku"]: row for row in rows}
+    assert items["A"]["data"]["price"] == "0"
+    assert items["B"]["data"].get("price") == expected
+    proof = items["B"]["evidence"]["price"]
+    with SceneStore(db) as store:
+        gene, = store.top_genes("catalog", "price", min_trials=0)
+    assert counters["omnicrawler_gene_augment_hits_total"] == gene["hits"] == int(expected is not None)
+    if expected is None:
+        assert proof["matches"] == 0 and "scene_augmentation" not in proof
+        if kind == "xpath" or fallback:
+            assert gene["misses"] == 0  # Ambiguous or ineligible is not a failed selector.
+    else:
+        assert proof["source_url"] == page.as_uri() and proof["clean_value"] == expected
+        assert proof["scene_augmentation"]["item"] == 2 and proof["scene_augmentation"]["selector_type"] == kind
+        assert proof["previous_attempt"]["matches"] == 0
+        assert proof["matches"] == 1 and items["B"]["evidence"]["_quality"]["evidence_status"]["price"] == "supported"
+
+
+def test_scene_gap_failure_is_nonfatal_and_does_not_log_values(tmp_path, local_site, monkeypatch, caplog):
+    def unavailable(*args, **kwargs):
+        raise ValueError("synthetic-private-field-marker")
+
+    monkeypatch.setattr("omnicrawler.quality.gene_augment.gene_augment_html", unavailable)
+    with Pipeline(_config(tmp_path, local_site, scene="catalog")) as pipe:
+        summary = pipe.run()
+    assert summary["records"] == 1
+    assert any("基因增强失败" in record.getMessage() for record in caplog.records)
+    assert "synthetic-private-field-marker" not in caplog.text

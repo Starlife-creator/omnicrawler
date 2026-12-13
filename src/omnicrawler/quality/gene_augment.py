@@ -5,7 +5,8 @@
 - 字段级去重：一页内每个缺失字段只补一次（``MAX_AUGMENT_FIELDS_PER_PAGE`` 硬上限），
   满足「基因进化只需要样本反馈」，避免 100 条记录 × N 字段的查询风暴。
 - 只补提第一个缺失该字段的记录，不做跨记录值复用（列表页同字段值可能不同，复用会填错）。
-- 单节点 → str / 多节点 → list（自然对齐 list/标量槽位）；空 → 视为未命中不写回。
+- HTML 列表只在原行片段中补提；归属不明确时不试。标量候选有多值时保持缺项。
+- 整文档单节点 → str / 多节点 → list；空 → 视为未命中不写回。
 - 全程 try/except，任何失败仅告警，绝不阻断主流程（提取/保存/导出）。
 
 选择器类型：css / xpath 沿用本模块原有的 lxml 抽取（保留「多节点 → list」
@@ -28,9 +29,12 @@ cssselect() 必抛 SelectorSyntaxError 并被吞成 None，再被记为 miss —
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 from typing import Any
+
+from .quality import _field_missing
 
 LOGGER = logging.getLogger(__name__)
 
@@ -49,6 +53,7 @@ def gene_augment_html(
     fields: dict[str, Any],
     scene: str,
     db_path: str | Path,
+    *, item_selector: str = "",
 ) -> dict[str, Any]:
     """对缺失字段做基因补提并反馈，返回统计；任何异常静默降级。
 
@@ -58,6 +63,7 @@ def gene_augment_html(
         fields: extract.fields 配置（name -> rule dict）。
         scene: 场景 ID（GenePool.recommend/record 的场景键）。
         db_path: scene.sqlite3 路径。
+        item_selector: 原生 HTML 列表的行选择器；不能确定行归属时不补提。
 
     Returns:
         ``{"active", "augmented", "hit", "miss", "skipped_no_gene",
@@ -82,11 +88,7 @@ def gene_augment_html(
     except Exception:  # noqa: BLE001
         lxml_html = None
     try:
-        # 第 1 批精简：抽取器入口移到宿主侧（services.text_extraction），
-        # 不再直接依赖 doc_extractors —— 那是文档子系统，而基因增强属于支柱①。
-        # 实现仍是同两个类，行为不变。
         from ..extraction.extractors import decode_body
-        from ..services.text_extraction import HTMLDocExtractor, TextDocExtractor
     except Exception:  # noqa: BLE001
         return stats
     stats["active"] = True
@@ -95,13 +97,18 @@ def gene_augment_html(
     missing: dict[str, Any] = {}
     for record in records:
         data = getattr(record, "data", None) or {}
-        if not isinstance(data, dict):
+        evidence = getattr(record, "evidence", {})
+        if not isinstance(data, dict) or not isinstance(evidence, dict) or evidence.get("_review"):
             continue
         for name, rule in fields.items():
             if not isinstance(rule, dict) or name in missing:
                 continue
-            value = data.get(str(name))
-            if value in (None, "", []):
+            if item_selector:
+                trace = evidence.get(name)
+                if (record.record_type != "html_item" or name in data
+                        or not _confirmed_gap(trace, result.final_url)):
+                    continue
+            if _field_missing(data, str(name), rule):
                 missing[name] = record
                 if len(missing) >= MAX_AUGMENT_FIELDS_PER_PAGE:
                     break
@@ -110,74 +117,147 @@ def gene_augment_html(
     if not missing:
         return stats
 
-    # 2. 取页面文本 + 建 DOM（DOM 仅 css/xpath 需要，缺失时该两型跳过）
     try:
-        from ..extraction.extractors import decode_body
+        from ..state.scene_store import SceneStore
+        from .gene_pool import GenePool
 
         html_text = decode_body(result)
-        document = lxml_html.fromstring(html_text) if lxml_html is not None else None
-    except Exception:  # noqa: BLE001
-        LOGGER.warning("基因增强：正文解析失败", exc_info=True)
-        return stats
-
-    # 3. 逐字段取最优基因，按类型分派（任何异常仅告警）
-    try:
-        from ..quality.gene_pool import GenePool
-        from ..state.scene_store import SceneStore, SlotDefinition
-
+        groups = _scoped_groups(html_text, item_selector, records, missing, result.final_url)
+        if not groups:
+            return stats
         with SceneStore(db) as store:
             pool = GenePool(store)
-            lxml_targets: dict[str, Any] = {}
-            html_defs: list[Any] = []
-            text_defs: list[Any] = []
-            targets: dict[str, Any] = {}
-            for field, record in missing.items():
-                # min_trials=0：让 YAML 播种的冷启动基因也参与补提，
-                # 否则 0 尝试基因被过滤，闭环永远无法启动（无反馈可积累）
-                genes = pool.recommend(scene, field, limit=1, min_trials=0)
-                if not genes:
-                    stats["skipped_no_gene"] += 1
-                    continue
-                gene = genes[0]
-                if gene.selector_type not in _SUPPORTED_SELECTOR_TYPES:
-                    # 不支持的类型：跳过，且不写反馈——否则每轮都会记一个
-                    # 必然失败的 miss，把好基因持续压低。
-                    stats["skipped_unsupported_type"] += 1
-                    continue
-                if gene.selector_type in _LXML_SELECTOR_TYPES:
-                    if document is None:
-                        stats["skipped_no_document"] += 1
-                        continue
-                    lxml_targets[field] = (record, gene)
-                    continue
-                targets[field] = (record, gene)
-                definition = SlotDefinition(
-                    scene=scene,
-                    slot_key=field,
-                    extractor_type=gene.selector_type,
-                    pattern=gene.selector,
-                )
-                (text_defs if gene.selector_type == "text" else html_defs).append(definition)
-
-            # 转交类：一次解析、一次分派，避免逐字段重复建树
-            hits: dict[str, Any] = {}
-            for extractor, definitions in (
-                (HTMLDocExtractor(), html_defs),
-                (TextDocExtractor(), text_defs),
-            ):
-                for slot_hit in extractor.extract(html_text, definitions):
-                    if slot_hit.value not in (None, "", []):
-                        hits[slot_hit.slot_key] = slot_hit.value
-            for field, (record, gene) in targets.items():
-                _apply(pool, stats, scene, field, record, gene, hits.get(field))
-
-            # css/xpath：沿用本模块原有语义（多节点 → list）
-            for field, (record, gene) in lxml_targets.items():
-                value = _extract_with_selector(document, gene.selector, gene.selector_type)
-                _apply(pool, stats, scene, field, record, gene, value)
-    except Exception:  # noqa: BLE001 — 基因增强失败绝不阻断主流程
-        LOGGER.warning("基因增强失败: %s", exc_info=True)
+            for item, fragment, targets in groups:
+                document = lxml_html.fromstring(fragment) if lxml_html is not None else None
+                _augment_group(pool, stats, scene, fields, targets, item, fragment, document)
+    except Exception:  # noqa: BLE001 — 补提错误不阻断原始提取，不输出页面或选择器内容
+        LOGGER.warning("场景补提未完成，保留未补齐的字段")
     return stats
+
+
+def _confirmed_gap(trace: Any, url: str) -> bool:
+    """Only a real miss can be supplemented, not an existing blank or a failed rule."""
+    if not isinstance(trace, dict) or trace.get("source_url") != url:
+        return False
+    if trace.get("candidate") is not None or trace.get("error") or trace.get("conflicts"):
+        return False
+    if trace.get("clean_value") is not None or trace.get("raw_value") is not None:
+        return False
+    if "matches" in trace and (type(trace["matches"]) is not int or trace["matches"] != 0):
+        return False
+    attempts = trace.get("attempts", [trace])
+    return (isinstance(attempts, list) and bool(attempts)
+            and all(isinstance(step, dict) and type(step.get("matches")) is int and step["matches"] == 0
+                    and step.get("source_url", url) == url and not step.get("error") and not step.get("conflicts")
+                    and step.get("clean_value") is None and step.get("raw_value") is None
+                    for step in attempts))
+
+
+def _scoped_groups(
+    text: str, selector: str, records: list[Any], missing: dict[str, Any], url: str,
+) -> list[tuple[int | None, str, dict[str, Any]]]:
+    """Use the original HTML processor's ordinal and tree; never guess by output order."""
+    if not selector:
+        return [(None, text, missing)]
+    from ..extraction.html_tools import node_markup, parse_html_shared, select_nodes
+
+    nodes = select_nodes(parse_html_shared(text), selector)
+    rows = [r for r in records if r.record_type == "html_item"]
+    if len(nodes) != len(rows):
+        return []
+    identities = {id(node) for node in nodes}
+    grouped: dict[int, dict[str, Any]] = {}
+    for name, record in missing.items():
+        grouped.setdefault(id(record), {})[name] = record
+
+    result: list[tuple[int | None, str, dict[str, Any]]] = []
+    for ordinal, (node, row) in enumerate(zip(nodes, rows, strict=True), 1):
+        index = row.evidence.get("item")
+        if type(index) is not int or index != ordinal or row.source_url != url:
+            return []
+        # Nested matches are not disjoint item scopes. Do not count them as misses.
+        parent = node.parent
+        while parent is not None:
+            if id(parent) in identities:
+                return []
+            parent = parent.parent
+        selected = grouped.get(id(row))
+        if selected:
+            result.append((ordinal, node_markup(node), selected))
+    return result
+
+
+def _augment_group(
+    pool: Any, stats: dict[str, Any], scene: str, fields: dict[str, Any], missing: dict[str, Any],
+    item: int | None, html_text: str, document: Any,
+) -> None:
+    """One isolated fragment per selected row, still one recommendation per field per page."""
+    from ..services.text_extraction import HTMLDocExtractor, TextDocExtractor
+    from ..state.scene_store import SlotDefinition
+
+    lxml_targets: dict[str, Any] = {}
+    html_defs: list[Any] = []
+    text_defs: list[Any] = []
+    targets: dict[str, Any] = {}
+    for field, record in missing.items():
+        # min_trials=0：让 YAML 播种的冷启动基因也参与补提，
+        # 否则 0 尝试基因被过滤，闭环永远无法启动（无反馈可积累）
+        genes = pool.recommend(scene, field, limit=1, min_trials=0)
+        if not genes:
+            stats["skipped_no_gene"] += 1
+            continue
+        gene = genes[0]
+        if gene.selector_type not in _SUPPORTED_SELECTOR_TYPES:
+            # 不支持的类型：跳过，且不写反馈——否则每轮都会记一个
+            # 必然失败的 miss，把好基因持续压低。
+            stats["skipped_unsupported_type"] += 1
+            continue
+        if item is not None:
+            # Do not reinterpret page-absolute XPath or compound alternatives as relative.
+            if gene.selector_type == "xpath" and (not gene.selector.strip().startswith("./") or "|" in gene.selector):
+                continue
+            # Text-only fallback cannot satisfy attribute/transformation contracts.
+            rule = fields[field]
+            if (any(rule.get(k) for k in ("attr", "regex", "count_selector", "transforms", "value_map"))
+                    or rule.get("join") is not None
+                    or any(not isinstance(candidate, str) for candidate in (rule.get("selectors") or []))):
+                continue
+        if gene.selector_type in _LXML_SELECTOR_TYPES:
+            if document is None:
+                stats["skipped_no_document"] += 1
+                continue
+            lxml_targets[field] = (record, gene)
+            continue
+        targets[field] = (record, gene)
+        definition = SlotDefinition(
+            scene=scene,
+            slot_key=field,
+            extractor_type=gene.selector_type,
+            pattern=gene.selector,
+        )
+        (text_defs if gene.selector_type == "text" else html_defs).append(definition)
+
+    # 转交类：一次解析、一次分派，避免逐字段重复建树
+    hits: dict[str, Any] = {}
+    ambiguous: set[str] = set()
+    for extractor, definitions in (
+        (HTMLDocExtractor(), html_defs),
+        (TextDocExtractor(), text_defs),
+    ):
+        for slot_hit in extractor.extract(html_text, definitions):
+            if item is not None and (slot_hit.evidence.get("error") or slot_hit.evidence.get("matches", 1) > 1):
+                ambiguous.add(slot_hit.slot_key)
+            elif slot_hit.value not in (None, "", []):
+                hits[slot_hit.slot_key] = slot_hit.value
+    for field, (record, gene) in targets.items():
+        if field in ambiguous:
+            continue
+        _apply(pool, stats, scene, field, record, gene, hits.get(field), item=item, rule=fields[field])
+
+    # css/xpath：沿用本模块原有语义（多节点 → list）
+    for field, (record, gene) in lxml_targets.items():
+        value = _extract_with_selector(document, gene.selector, gene.selector_type)
+        _apply(pool, stats, scene, field, record, gene, value, item=item, rule=fields[field])
 
 
 def _apply(
@@ -188,6 +268,9 @@ def _apply(
     record: Any,
     gene: Any,
     value: Any,
+    *,
+    item: int | None,
+    rule: dict[str, Any],
 ) -> None:
     """把一次补提结果写回记录并记反馈，命中/未命中共用。"""
     if value in (None, "", []):
@@ -195,8 +278,21 @@ def _apply(
         stats["miss"] += 1
         return
     data = getattr(record, "data", None)
-    if isinstance(data, dict):
-        data[field] = value
+    if not isinstance(data, dict) or not _field_missing(data, field, rule):
+        return
+    if item is not None:
+        if isinstance(value, list) and not rule.get("all"):
+            return
+        if rule.get("all") and not isinstance(value, list):
+            value = [value]
+        record.evidence[field] = {
+            "source_url": record.source_url, "clean_value": value,
+            "matches": len(value) if isinstance(value, list) else 1,
+            "previous_attempt": record.evidence[field],
+            "scene_augmentation": {"item": item, "selector_type": gene.selector_type,
+                                   "selector_sha256": hashlib.sha256(gene.selector.encode("utf8")).hexdigest()},
+        }
+    data[field] = value
     pool.record(scene, field, gene.selector, hit=True)
     stats["hit"] += 1
     stats["augmented"] += 1

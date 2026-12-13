@@ -287,3 +287,81 @@ def test_corrupt_db_failsafe(tmp_path) -> None:
     db.write_bytes(b"not a sqlite db")
     stats = gene_augment_html(_html("<h1>x</h1>"), [_rec({"t": ""})], _fields("t"), "scene", db)
     assert stats["augmented"] == 0
+
+
+def test_scene_gap_preserves_intentional_null_empty_false_zero_and_review(tmp_path):
+    db = tmp_path / "scene.sqlite3"
+    data = {"price": 0, "stock": False, "nothing": None, "blank": "", "empty": []}
+    record = _rec(dict(data))
+    reviewed = _rec({"confirmed": ""})
+    reviewed.evidence["_review"] = {"edits": [{"field": "confirmed"}]}
+    for name in [*data, "confirmed"]:
+        _seed_gene(db, "catalog", name, ".alt")
+    fields = {key: {"strict_json": True, "nullable": True, "allow_empty": True} for key in data}
+    result = _html('<span class="alt">29</span>')
+    first = gene_augment_html(result, [record], fields, "catalog", db)
+    second = gene_augment_html(result, [reviewed], _fields("confirmed"), "catalog", db)
+    assert first["hit"] == second["hit"] == 0
+    assert record.data == data and reviewed.data == {"confirmed": ""}
+    with SceneStore(db) as store:
+        assert all(row["hits"] == row["misses"] == 0 for row in store.top_genes("catalog", limit=10, min_trials=0))
+
+
+def test_scene_gap_row_scope_requires_native_unique_anchors_and_original_trace(tmp_path):
+    db = tmp_path / "scene.sqlite3"
+    _seed_gene(db, "catalog", "price", ".alt")
+    fields = {"price": {"selector": ".primary"}}
+    result = _html('<article><span class="alt">19</span></article><article><span class="alt">29</span></article>')
+
+    def row(index):
+        return ExtractedRecord(_FIXTURE_URL, "html_item", {"sku": "x"}, {
+            "item": index, "price": {"source_url": _FIXTURE_URL, "matches": 0, "clean_value": None},
+        })
+
+    for case in ("duplicate", "boolean", "missing_trace", "wrong_source", "nested", "conflict",
+                 "unproven", "empty_match", "foreign_attempt", "contradiction"):
+        records = [row(1), row(2)]
+        page = result
+        if case == "duplicate":
+            records[1].evidence["item"] = 1
+        elif case == "boolean":
+            records[0].evidence["item"] = True
+        elif case == "missing_trace":
+            records[0].evidence.pop("price")
+            records[1].evidence.pop("price")
+        elif case == "wrong_source":
+            records[0].source_url = "https://example.invalid/other"
+        elif case == "unproven":
+            for record in records:
+                record.evidence["price"] = {"source_url": _FIXTURE_URL}
+        elif case == "empty_match":
+            for record in records:
+                record.evidence["price"] = {"source_url": _FIXTURE_URL, "candidate": None, "attempts": [{"matches": 1}]}
+        elif case in {"foreign_attempt", "contradiction"}:
+            for record in records:
+                record.evidence["price"]["attempts"] = [{"matches": 0}]
+                if case == "foreign_attempt":
+                    record.evidence["price"]["attempts"][0]["source_url"] = "https://example.invalid/other"
+                else:
+                    record.evidence["price"]["matches"] = 1
+        elif case == "conflict":
+            for record in records:
+                record.evidence["price"]["conflicts"] = ["not resolved"]
+        else:
+            page = _html('<article><article><span class="alt">19</span></article></article>')
+        stats = gene_augment_html(page, records, fields, "catalog", db, item_selector="article")
+        assert stats["hit"] == stats["miss"] == 0 and all("price" not in rec.data for rec in records), case
+
+
+def test_scene_gap_keeps_explicit_multi_value_scope_and_same_page_cap(tmp_path):
+    db = tmp_path / "scene.sqlite3"
+    _seed_gene(db, "catalog", "tag", ".alt")
+    records = [ExtractedRecord(_FIXTURE_URL, "html_item", {"sku": index}, {
+        "item": index, "tag": {"source_url": _FIXTURE_URL, "matches": 0, "clean_value": None},
+    }) for index in (1, 2)]
+    page = _html('<article><b class="alt">x</b><b class="alt">y</b></article>'
+                 '<article><b class="alt">different</b></article>')
+    counts = gene_augment_html(page, records, {"tag": {"all": True}}, "catalog", db, item_selector="article")
+    assert counts["hit"] == 1 and counts["augmented"] == 1
+    assert records[0].data["tag"] == ["x", "y"] and records[0].evidence["tag"]["matches"] == 2
+    assert "tag" not in records[1].data
