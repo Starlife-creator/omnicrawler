@@ -247,7 +247,13 @@ class RecoveryCenter:
     def coverage(
         self, limit: int = 100, *, offset: int = 0, run_id: str | None = None,
         independent_lists: tuple[int, int] | None = None,
+        check_all: tuple[int, int] | None = None,
     ) -> dict[str, Any]:
+        if check_all is not None and (
+            independent_lists is not None or not run_id or any(type(pos) is not int for pos in check_all)
+            or sorted(check_all) != [1, 2] or not self.database.is_file()
+        ):
+            raise ValueError("核对全称命题需要原运行和单独指定的命题与检查记录序号")
         if independent_lists is not None and (
             not run_id or any(type(pos) is not int for pos in independent_lists)
             or sorted(independent_lists) != [1, 2] or not self.database.is_file()
@@ -262,14 +268,20 @@ class RecoveryCenter:
             selected = run_id or (latest["run_id"] if latest else None)
             if selected is None:
                 return {"status": "not_started", "site_coverage": "unknown", "gap_paths": []}
-            if independent_lists is None:
+            if independent_lists is None and check_all is None:
                 return state.discovery_coverage(selected, limit=limit, offset=offset)
-            from ..services.group_evidence import compare_lists
 
             with state.conn:
                 state.conn.execute("BEGIN")
                 report = state.discovery_coverage(selected, limit=limit, offset=offset)
-                report["group_check"] = compare_lists(self.config, state.conn, selected, independent_lists)
+                if check_all is not None:
+                    from ..services.proposition_evidence import check_all as review_claims
+
+                    report["proposition_check"] = review_claims(self.config, state.conn, selected, check_all)
+                elif independent_lists is not None:
+                    from ..services.group_evidence import compare_lists
+
+                    report["group_check"] = compare_lists(self.config, state.conn, selected, independent_lists)
                 return report
 
     def retry_discovery(self, fingerprints: list[str], *, run_id: str | None = None) -> dict[str, Any]:

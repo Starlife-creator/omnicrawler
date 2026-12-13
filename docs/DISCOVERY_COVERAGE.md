@@ -39,6 +39,28 @@ omnicrawler recovery --config task.yaml coverage --run-id RUN_ID --independent-l
 
 `group_check.groups` 只返回核查线索：`reference_row` / `primary_row` 从 1 开始，按本轮旁证 / 主清单的归档数组定位。主清单未出现的组如有独立的参与行，可标 `pending`，仍须核对范围与遗漏原因；空位、状态冲突、已有主体跨组等只标 `unknown`。优先列待核组，再按举证行排列，最多 100 组，超出标 `truncated`。`no_group_signal` 只指本次对照未见整组线索，不排除组内漏项。没有新企业计数、补采或自动入表；既有路径统计和 `site_coverage: unknown` 不变。
 
+## 核对已归档的有限全称命题
+
+```powershell
+omnicrawler recovery -c task.yaml coverage --run-id RUN_ID --check-all 1 2
+```
+
+只问「**列出的每一个渠道**在指定时点是否都是某个值」。两个序号对应 `source.local_files` 的命题和检查记录，按实际顺序也可以是 `2 1`，不要同用 `--independent-lists`。与上面的双清单对照一样，需要这次成功运行的两份本地 JSON 数组、配置摘要、本地原件与同序观察回执。不是新的访问、购买或授权操作，不改变覆盖统计。
+
+例如针对一个渠道，两个数组分别为：
+
+```json
+[{"subject_key":"sku17","variant_key":"size42","region_key":"east","method_key":"availability.v1","channel_key":"store-a","quantifier":"all","window_start":"2020-01-02T00:00:00Z","as_of":"2020-01-02T12:00:00Z","expected_value":"off","counterexample_value":"ready"}]
+```
+
+```json
+[{"subject_key":"sku17","variant_key":"size42","region_key":"east","method_key":"availability.v1","channel_key":"store-a","lineage_key":"catalog-a","observed_at":"2020-01-02T11:00:00Z","valid_until":"2020-01-02T13:00:00Z","review":"verified","value":"ready"}]
+```
+
+- 命题每个渠道一行（1–100 个，不能重复），仅渠道可不同。明确对象、规格、地区、判定方法版本、预期值和与其互斥的反例值。时间均为上示 UTC 秒格式，须 `window_start ≤ observed_at ≤ as_of < valid_until`，且评估时刻不晚于运行结束。历史结论不代表当前状态。
+- 检查记录最多 2000 行。除时间外都是最多 96 位的小写标识（首位为英文字母或数字，另允许 `_.:-`，不可用 `unknown/none/null/na/true/false`）。`review` 为 `verified`（输入方已核）、`unverified` 或 `unavailable`（不可达，可用空字符串作值）。来源相同的转载填写同一 `lineage_key`；它们不能跨渠道举证。核对的是归档行和输入方声明，不会认证来源独立或替你判断「预售」是否等于「在售」。
+- `proposition_check.channels` 按命题顺序列出原因和两份数组的 1 起算行号。一个无争议反例即可 `refuted`，即使另一路无法访问。同一渠道中互斥的已核值为 `conflict`，不遮蔽其他渠道的明确反例。只有列出的所有渠道都逐项支持且无疑点才返回 `supported_in_list`，不证明现实渠道已列全。其他情况 `unresolved`：核查缺失、失效、同源或未确定的条目；无匹配反例不等于命题成立。
+
 ## 补采
 
 先核对原因，必要时调整任务的深度、过滤或允许范围。GUI 在配置变化后需重新打开工具并重新读取。选择清单中的父请求指纹：

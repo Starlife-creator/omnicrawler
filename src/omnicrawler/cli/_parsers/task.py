@@ -221,6 +221,10 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         "--independent-lists", action="append", type=int, nargs=2, metavar=("MAIN", "REFERENCE"),
         help="仅 coverage + --run-id：声明两份本地清单来源独立且非镜像，按 local_files 序号指定主清单和旁证（1 2 或 2 1）",
     )
+    recovery.add_argument(
+        "--check-all", action="append", type=int, nargs=2, metavar=("CLAIMS", "OBSERVATIONS"),
+        help="仅 coverage + --run-id：按 local_files 序号核对已归档的有限全称命题和检查记录（1 2 或 2 1）",
+    )
     recovery.add_argument("--offset", type=int, default=0, help="failures / coverage 清单分页偏移，默认 0")
     recovery.add_argument("--limit", type=int, help="单次返回条目上限（分页用）")
     recovery.add_argument("--fingerprint", action="append", help="retry-failed 选择失败请求；retry-discovery 选择发现清单中的父请求；可重复")

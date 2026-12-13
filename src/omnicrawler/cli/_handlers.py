@@ -1148,6 +1148,12 @@ def _run_recovery(args: argparse.Namespace) -> None:
     load_config(args.config)
     fingerprints = getattr(args, "fingerprint", None)
     selection = getattr(args, "independent_lists", None)
+    check = getattr(args, "check_all", None)
+    if check is not None and (
+        selection is not None or args.action != "coverage" or not args.run_id
+        or len(check) != 1 or sorted(check[0]) != [1, 2]
+    ):
+        raise ValueError("check-all 仅用于显式 --run-id 的 coverage；请单独指定一次命题和检查记录的序号 1 2 或 2 1")
     if selection is not None and (
         args.action != "coverage" or not args.run_id or len(selection) != 1 or sorted(selection[0]) != [1, 2]
     ):
@@ -1160,7 +1166,8 @@ def _run_recovery(args: argparse.Namespace) -> None:
         raise ValueError("offset 仅用于 coverage / failures 分页")
     _json(cmd_recovery.execute(args.config, args.action, limit=args.limit, backup=args.backup or "",
                               fingerprints=fingerprints, run_id=args.run_id, offset=args.offset,
-                              independent_lists=tuple(selection[0]) if selection else None))
+                              independent_lists=tuple(selection[0]) if selection else None,
+                              check_all=tuple(check[0]) if check else None))
 
 
 @_register("compare-runs")
