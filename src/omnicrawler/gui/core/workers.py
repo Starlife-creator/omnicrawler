@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import sqlite3
 from collections import deque
@@ -179,15 +180,36 @@ class ActionRecorderWorker(BackgroundWorker):
 class SampleRunWorker(BackgroundWorker):
     """小样本试跑后台任务（独立工作区，不改变正式任务断点）。"""
 
-    def __init__(self, config_path: Path, pages: int = 3, parent: QObject | None = None) -> None:
+    def __init__(
+        self, config_path: Path, pages: int = 3, parent: QObject | None = None, *,
+        expected_sha256: str,
+    ) -> None:
+        from ...core.config import load_config
+        from ..i18n import _
+
+        # Read exactly once: the bytes we approve are the bytes we parse.
+        path = config_path.resolve()
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected_sha256:
+            raise ValueError(_("保存的任务版本已改变，请重新打开核对后试跑。"))
+        sample_config = load_config(path, yaml_text=raw.decode("utf-8"))
         super().__init__(parent)
         self._config_path = config_path
+        self._config_target = path
+        self._expected_sha256 = expected_sha256
         self._pages = pages
-        from ...core.config import load_config
+        self._sample_config = sample_config
 
-        # Capture before the background thread starts: edits on disk must not
-        # change the input of an already requested trial.
-        self._sample_config = load_config(config_path)
+    def input_version_current(self) -> bool:
+        from .config_serializer import verify_yaml_version
+
+        try:
+            if self._config_path.resolve() != self._config_target:
+                return False
+            verify_yaml_version(self._config_path, self._expected_sha256)
+        except (OSError, RuntimeError, ValueError):
+            return False
+        return True
 
     def work(self) -> Any:
         from ...pipeline_ops.preflight import run_sample

@@ -260,6 +260,12 @@ class ConfigManager(_BaseDelegate):
         self.schedule_draft()
         ToastManager.instance().info(_("浏览器已在当前项目中切换，保存项目后持久化"))
 
+    def saved_version_for(self, path: Path) -> str:
+        version = self._disk_baseline
+        if version is None or version[0] != path.resolve():
+            raise ValueError(_("无法核对原任务版本，请重新打开核对，或另存当前草稿。"))
+        return version[1]
+
     def persist_dependency_patch(self, patch: dict) -> bool:
         """Keep the patch in the draft if the version on disk changed."""
         if not patch:
@@ -278,12 +284,10 @@ class ConfigManager(_BaseDelegate):
             return False
         try:
             check_task_destination(mw._config, path)
-            version = self._disk_baseline
-            if version is None or version[0] != path.resolve():
-                raise ValueError(_("无法核对原任务版本，请重新打开核对，或另存当前草稿。"))
-            verify_yaml_version(path, version[1])
+            version = self.saved_version_for(path)
+            verify_yaml_version(path, version)
             mw._config_history.snapshot(path, reason="before_save")
-            saved_sha256 = save_yaml(mw._config, path, expected_sha256=version[1])
+            saved_sha256 = save_yaml(mw._config, path, expected_sha256=version)
             self._disk_baseline = path.resolve(), saved_sha256
             if editor := getattr(mw, "_yaml_editor", None):
                 editor.set_config(mw._config)

@@ -401,7 +401,23 @@ class RunController(_BaseDelegate):
 
         input_fingerprint = crawl_fingerprint(mw._config)
         input_config = mw._config
-        worker = SampleRunWorker(mw._config_path, pages, parent=mw)
+        input_path = mw._config_path
+        try:
+            version = mw._config_delegate.saved_version_for(input_path)
+            worker = SampleRunWorker(input_path, pages, parent=mw, expected_sha256=version)
+        except (OSError, RuntimeError, ValueError) as exc:
+            mw._task_canvas.set_trial_result(
+                False, _("未开始试跑：{0}").format(exc), input_fingerprint=input_fingerprint,
+            )
+            ToastManager.instance().warning(_("请核对保存的任务后重新试跑"))
+            return
+
+        def still_current() -> bool:
+            return (
+                mw._config is input_config and mw._config_path == input_path
+                and crawl_fingerprint(mw._config) == input_fingerprint
+                and worker.input_version_current()
+            )
 
         def completed(result: dict[str, Any]) -> None:
             if mw._close_after_background_jobs:
@@ -414,14 +430,16 @@ class RunController(_BaseDelegate):
             summary = _("只读试跑处理了 {0} 页，提取了 {1} 条记录。").format(processed, records)
             if not ok:
                 summary += _(" 运行状态为 {0}，未通过试跑判定。").format(status)
-            current = mw._config is input_config and crawl_fingerprint(mw._config) == input_fingerprint
+            current = still_current()
             mw._task_canvas.set_trial_result(
                 ok and current,
                 summary if current else _("配置已变化，旧试跑仅供参考。") + "\n" + summary,
-                sample,
+                sample if current else None,
                 input_fingerprint=input_fingerprint,
             )
-            if ok and current:
+            if not current:
+                ToastManager.instance().warning(_("配置已变化，请用当前版本重新试跑"))
+            elif ok:
                 ToastManager.instance().success(_("小样本试跑完成：请在工作台查看结果"))
             else:
                 ToastManager.instance().warning(_("试跑未通过：请按工作台中的诊断建议修正"))
@@ -429,13 +447,14 @@ class RunController(_BaseDelegate):
         def failed(message: str) -> None:
             if mw._close_after_background_jobs:
                 return
+            current = still_current()
             mw._task_canvas.set_trial_result(
                 False,
-                _("试跑失败：{0}").format(message),
-                dict(status="failed", processed=0, records=0, error=message),
+                _("试跑失败：{0}").format(message) if current else _("配置已变化，旧试跑失败不用于诊断当前任务。"),
+                dict(status="failed", processed=0, records=0, error=message) if current else None,
                 input_fingerprint=input_fingerprint,
             )
-            ToastManager.instance().warning(_("小样本试跑失败：请在工作台查看诊断"))
+            ToastManager.instance().warning(_("小样本试跑未通过，请在工作台查看结果"))
 
         worker.succeeded.connect(completed)
         worker.failed.connect(failed)
