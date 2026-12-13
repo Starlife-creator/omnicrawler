@@ -9842,3 +9842,18 @@ msgstr ""
 msgid "🤖 AI 计划已生成"
 msgstr ""
 
+#: src/omnicrawler/gui/delegates/config_manager.py:600
+msgid "未应用模板"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/config_manager.py:601
+msgid "组合模板会保留原入口，无法应用你填写的新入口。请在新任务中使用该模板，并重新确认访问权限。"
+msgstr ""
+
+#: src/omnicrawler/gui/views/template_parameters.py:66
+msgid "模板参数初始值过长，无法完整显示。请使用命令行渲染模板。"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/config_manager.py:604
+msgid "你填写的地址只用作请求参数，采集入口仍是当前任务的原地址。要更换入口，请使用新任务。"
+msgstr ""

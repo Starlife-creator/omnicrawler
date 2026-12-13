@@ -113,6 +113,83 @@ def test_required_parameter_is_marked_accessible(qapp) -> None:
         dialog.deleteLater()
 
 
+@pytest.mark.parametrize("default", [100, 0, False, 1.5, ["007", 2, False], {"limit": 10}])
+def test_untyped_defaults_keep_their_native_type_until_edited(qapp, default):
+    from omnicrawler.templates.parameters import validate_parameters
+
+    spec = {"value": {"default": default}, "limit": {"type": "integer", "default": 1}}
+    dialog = _make(spec, qapp=qapp)
+    try:
+        dialog.inputs["limit"].setText("007")
+        actual = dialog.values()
+        assert actual == validate_parameters(spec, {"limit": "007"}, strict=True)
+        assert type(actual["value"]) is type(default)
+        assert type(actual["limit"]) is int and actual["limit"] == 7
+        for text in ("007", "false", "007/local", '["test"]'):
+            dialog.inputs["value"].setText(text)
+            assert dialog.values()["value"] == text
+    finally:
+        dialog.deleteLater()
+
+
+def test_nontext_initial_is_visible_and_isolated(qapp):
+    initial = {"options": {"limit": 4}}
+    dialog = _make({"options": {"default": "unused"}}, initial, qapp=qapp)
+    try:
+        values = dialog.values()
+        assert values == initial
+        values["options"]["limit"] = 9
+        assert dialog.values()["options"] == {"limit": 4}
+        assert initial["options"]["limit"] == 4
+    finally:
+        dialog.deleteLater()
+
+
+def test_oversized_default_is_never_shown_as_an_accepted_prefix(qapp):
+    with pytest.raises(ValueError) as error:
+        _make({"options": {"default": ["private-example" * 2000]}}, qapp=qapp)
+    assert "private-example" not in str(error.value)
+
+
+def test_default_types_match_cli_render_after_gui_draft_and_editor_round_trip(qapp, tmp_path, monkeypatch):
+    import json
+
+    import yaml
+
+    from omnicrawler.cli import main
+    from omnicrawler.gui.core.config_serializer import load_yaml, save_yaml
+    from omnicrawler.services.market_template_trial import write_new_draft
+    from omnicrawler.templates.template_catalog import TemplateCatalog
+
+    monkeypatch.chdir(tmp_path)
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    (templates / "local.yaml").write_text(
+        "template:\n  id: local/search\n  name: Search\n  placeholders:\n"
+        "    query: {required: true}\n    page_size: {default: 100}\n"
+        "    flags: {default: [true, false]}\n    full: {default: false}\n"
+        "project: {name: search}\nsource:\n  kind: rest\n  seeds: ['https://catalog.invalid/search']\n"
+        "  params: {q: '{{query}}', size: '{{page_size}}', flags: '{{flags}}', full: '{{full}}'}\n",
+        encoding="utf-8",
+    )
+    catalog = TemplateCatalog(templates)
+    record, = catalog.discover()
+    dialog = _make(record.metadata.placeholders, qapp=qapp)
+    try:
+        dialog.inputs["query"].setText("007/books")
+        draft = catalog.render(record, dialog.values())
+        write_new_draft(tmp_path / "draft.yaml", draft)
+    finally:
+        dialog.deleteLater()
+    save_yaml(load_yaml(tmp_path / "draft.yaml"), tmp_path / "saved.yaml")
+    main(["templates", "render", "local/search", "--set", "query=007/books", "-o", str(tmp_path / "cli.yaml")])
+    expected = catalog.render(record, {"query": "007/books"})["source"]["params"]
+    assert expected == {"q": "007/books", "size": 100, "flags": [True, False], "full": False}
+    for name in ("cli.yaml", "draft.yaml", "saved.yaml"):
+        data = yaml.safe_load((tmp_path / name).read_text(encoding="utf-8"))
+        assert json.dumps(data["source"]["params"], sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
 def test_labels_are_display_only_and_fall_back_to_parameter_keys(qapp) -> None:
     dialog = _make({
         "limit": {"label": "最大条数", "type": "integer", "required": True, "default": 5, "minimum": 1},

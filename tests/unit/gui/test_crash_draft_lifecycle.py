@@ -362,6 +362,86 @@ def test_template_preview_does_not_replace_unapproved_edits(window, library_task
         assert window._config.project_name == edit.project_name
 
 
+@pytest.mark.parametrize("case", [
+    "changed", "english", "embedded", "array", "same", "empty", "cancel", "dual", "other-dual", "port-dual",
+])
+def test_composition_does_not_discard_an_explicit_entry_edit(window, library_task, tmp_path, monkeypatch, case):
+    import json
+
+    import yaml
+
+    from omnicrawler.gui.i18n import get_current_language, set_language
+    from omnicrawler.gui.views.template_parameters import TemplateParametersDialog
+
+    old = "https://old.invalid/products.json"
+    fresh = "https://new.invalid/products.json"
+    seeds = [] if case in {"empty", "cancel"} else [old, "https://old.invalid/more"]
+    if case.endswith("dual"):
+        seeds = [old]
+    original = CrawlConfig(project_name="Original", workspace="work/items", seed_urls=seeds, max_pages=3)
+    config_serializer.save_yaml(original, library_task)
+    window._config_delegate.activate_document(original, library_task)
+    window._refresh_canvas()
+    before = library_task.read_bytes()
+    entry, spec, text = ["{{products_url}}"], {"required": True}, old if case == "same" else fresh
+    if case == "embedded":
+        entry, text = ["https://new.invalid/{{products_url}}"], "products.json"
+    if case == "array":
+        entry, spec, text = "{{products_url}}", {"type": "array", "required": True}, json.dumps([fresh])
+    template = {
+        "template": {"id": "local/products", "name": "Products", "placeholders": {"products_url": spec}},
+        "project": {"name": "Catalog"},
+        "source": {"kind": "rest", "seeds": entry},
+        "crawl": {"max_pages": 7},
+    }
+    if case.endswith("dual"):
+        template["source"]["params"] = {"entry": "{{products_url}}"}
+        if case == "dual":
+            text = "https://old.invalid/catalog"
+        elif case == "port-dual":
+            text = "https://old.invalid:8443/catalog"
+    (tmp_path / "templates/library.yaml").write_text(yaml.safe_dump(template), encoding="utf-8")
+    previews, warnings = [], []
+
+    def edit(dialog):
+        dialog.inputs["products_url"].setText(text)
+        dialog._validate()
+        return dialog.result()
+
+    def decide(box):
+        previews.append(box.text())
+        return QMessageBox.StandardButton.Cancel if case == "cancel" else QMessageBox.StandardButton.Apply
+
+    monkeypatch.setattr(TemplateParametersDialog, "exec", edit)
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, message: warnings.append(message))
+    monkeypatch.setattr(QMessageBox, "exec", decide)
+    language = get_current_language()
+    try:
+        set_language("en_US" if case == "english" else "zh_CN")
+        window._config_delegate.show_template_library()
+    finally:
+        set_language(language)
+
+    conflict = case in {"changed", "english", "embedded", "array", "other-dual", "port-dual"}
+    assert len(previews) == (0 if conflict else 1)
+    assert len(warnings) == int(conflict)
+    if case == "dual":
+        assert "请求参数" in previews[0] and "原地址" in previews[0] and text not in previews[0]
+        assert window._config.passthrough["source"]["params"]["entry"] == text
+    if conflict:
+        if case == "english":
+            assert "entry" in warnings[0] and "new task" in warnings[0]
+        else:
+            assert "入口" in warnings[0] and "新任务" in warnings[0]
+        assert all(part not in warnings[0] for part in ("old.invalid", "new.invalid", "products.json"))
+    for model in (window._config, window._yaml_editor.get_config(), window._task_canvas.get_config()):
+        assert model.seed_urls == ([fresh] if case == "empty" else seeds)
+        assert model.max_pages == (7 if case in {"same", "empty", "dual"} else 3)
+        assert model.task_id == original.task_id and model.workspace == original.workspace
+    assert library_task.read_bytes() == before
+    assert window._config_delegate.has_unsaved_changes() is (case in {"same", "empty", "dual"})
+
+
 def test_reapplying_unchanged_template_keeps_existing_trial(window, library_task, monkeypatch):
     from omnicrawler.gui.i18n import _
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -31,6 +32,8 @@ class TemplateParametersDialog(QDialog):
         self.resize(560, 460)
         self.declarations = declarations
         self.inputs: dict[str, QLineEdit | QComboBox] = {}
+        self.edited_names: set[str] = set()
+        self._native_defaults: dict[str, Any] = {}
         outer = QVBoxLayout(self)
         outer.addWidget(QLabel(_("填写当前任务参数；通过校验后仍需检查组合预览和试跑。")))
         scroll = QScrollArea(self)
@@ -52,11 +55,19 @@ class TemplateParametersDialog(QDialog):
                     control.addItem(json.dumps(value, ensure_ascii=False), value)
                     if type(default) is type(value) and default == value:
                         control.setCurrentIndex(control.count() - 1)
+                control.currentIndexChanged.connect(lambda _index, key=name: self.edited_names.add(key))
             else:
                 control = QLineEdit()
                 control.setMaxLength(20000)
                 if default is not None:
-                    control.setText(json.dumps(default, ensure_ascii=False) if isinstance(default, (list, dict)) else str(default))
+                    text = json.dumps(default, ensure_ascii=False) if isinstance(default, (list, dict)) else str(default)
+                    control.setText(text)
+                    if control.text() != text:
+                        raise ValueError(_("模板参数初始值过长，无法完整显示。请使用命令行渲染模板。"))
+                    # Match CLI rendering: omitted untyped defaults stay native; edits are literal text.
+                    if spec.get("type") is None and isinstance(default, (int, float, list, dict)):
+                        self._native_defaults[name] = deepcopy(default)
+                control.textChanged.connect(lambda _text, key=name: self.edited_names.add(key))
                 if spec.get("sensitive"):
                     control.setEchoMode(QLineEdit.EchoMode.Password)
                 control.setPlaceholderText(str(spec.get("description", spec.get("type", ""))))
@@ -76,6 +87,8 @@ class TemplateParametersDialog(QDialog):
     def values(self) -> dict[str, Any]:
         values = {name: control.currentData() if isinstance(control, QComboBox) else control.text()
                   for name, control in self.inputs.items()}
+        for name in self._native_defaults.keys() - self.edited_names:
+            values[name] = deepcopy(self._native_defaults[name])
         return validate_parameters(self.declarations, values, strict=True)
 
     def _validate(self) -> None:

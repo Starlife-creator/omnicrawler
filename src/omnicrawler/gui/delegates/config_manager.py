@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from ..._version import __version__ as APP_VERSION  # noqa: N812
 from ...templates.evidence import formal_reference
 from ...templates.recipe_engine import compose_recipe, diff_config
-from ...templates.template_catalog import bundled_template_catalog
+from ...templates.template_catalog import PLACEHOLDER_RE, bundled_template_catalog
 from ..core.config_serializer import from_yaml, load_yaml_versioned, to_yaml, verify_yaml_version
 from ..core.validator import check_task_destination
 from ..core.workers import SiteInspectionWorker
@@ -46,6 +46,40 @@ def _safe_int(value: object, default: int) -> int:
         return int(str(value))
     except (TypeError, ValueError):
         return default
+
+
+def _would_discard_seed_edit(record: TemplateRecord, recipe: dict[str, Any],
+                             current: list[str], edited: set[str]) -> bool:
+    """Composition keeps existing seeds. Never silently discard an edited binding."""
+    source = record.config.get("source")
+    if not current or not edited or not isinstance(source, dict):
+        return False
+    original = source.get("seeds")
+    target = recipe["source"].get("seeds")
+    if isinstance(original, str):
+        # A whole-list parameter represents the complete ordered scope.
+        return not edited.isdisjoint(PLACEHOLDER_RE.findall(original)) and target != current
+    if isinstance(original, list):
+        for index, entry in enumerate(original):
+            if isinstance(entry, str) and not edited.isdisjoint(PLACEHOLDER_RE.findall(entry)):
+                if index >= len(current) or current[index] != target[index]:
+                    return True
+    return False
+
+
+def _keeps_same_origin_parameter(record: TemplateRecord, recipe: dict[str, Any], current: list[str]) -> bool:
+    """An exact dual binding may retain the value as a request parameter, not a new seed."""
+    from ...core.browser_capture import capture_origin
+
+    source = record.config["source"]
+    entries, params = source["seeds"], source.get("params")
+    if len(current) != 1 or not isinstance(entries, list) or len(entries) != 1 or not isinstance(params, dict):
+        return False
+    entry = entries[0]
+    if not isinstance(entry, str) or not PLACEHOLDER_RE.fullmatch(entry) or entry not in params.values():
+        return False
+    origin = capture_origin(current[0])
+    return origin is not None and capture_origin(recipe["source"]["seeds"][0]) == origin
 
 
 def _formal_merge_notice(record: TemplateRecord) -> str:
@@ -549,6 +583,7 @@ class ConfigManager(_BaseDelegate):
             revision = self._document_snapshot(mw._config)
             current = yaml.safe_load(revision[1]) or {}
             recipe = dict(record.config)
+            entry_note = ""
             if record.metadata.placeholders:
                 initial: dict[str, Any] = {}
                 seeds = current.get("source", {}).get("seeds", [])
@@ -560,9 +595,16 @@ class ConfigManager(_BaseDelegate):
                 if parameters.exec() != QDialog.DialogCode.Accepted:
                     return
                 recipe = catalog.render(record, parameters.values(), strict=True)
+                if _would_discard_seed_edit(record, recipe, seeds, parameters.edited_names):
+                    if not _keeps_same_origin_parameter(record, recipe, seeds):
+                        QMessageBox.warning(mw, _("未应用模板"), _(
+                            "组合模板会保留原入口，无法应用你填写的新入口。请在新任务中使用该模板，并重新确认访问权限。"
+                        ))
+                        return
+                    entry_note = _("你填写的地址只用作请求参数，采集入口仍是当前任务的原地址。要更换入口，请使用新任务。")
             application = apply_template(current, recipe, preserve_choices=True)
             if not application.changes:
-                ToastManager.instance().info(_("没有需要修改的配置"))
+                ToastManager.instance().info(entry_note or _("没有需要修改的配置"))
                 return
             candidate = from_yaml(yaml.safe_dump(application.after, allow_unicode=True, sort_keys=False))
         except Exception as exc:  # noqa: BLE001
@@ -576,7 +618,8 @@ class ConfigManager(_BaseDelegate):
         box = QMessageBox(mw)
         box.setWindowTitle(_("组合模板"))
         box.setAccessibleName(_("组合模板确认"))
-        box.setText(_("将模板能力组合到当前任务，不覆盖名称、入口网址、主题、已有字段和输出选择。"))
+        summary = _("将模板能力组合到当前任务，不覆盖名称、入口网址、主题、已有字段和输出选择。")
+        box.setText(f"{summary}\n{entry_note}" if entry_note else summary)
         box.setInformativeText(template.why or template.description)
         box.setDetailedText(preview)
         box.setStandardButtons(QMessageBox.StandardButton.Apply | QMessageBox.StandardButton.Cancel)
