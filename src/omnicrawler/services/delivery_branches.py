@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import math
+import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core.config import AppConfig
 from ..core.utils import json_text
 from ..quality.delivery_privacy import DeliveryPrivacy
-from .delivery_bundle import _delivery_run, _PreviewScanLimitError, _projected_rows
+from .delivery_bundle import _MAX_PREVIEW_SCAN_ROWS, _delivery_run, _PreviewScanLimitError, _projected_rows
 from .delivery_views import _MISSING, DeliveryView, _view_name, field_value, load_unique_json
 
 
@@ -84,8 +86,63 @@ def _matches(row: dict[str, Any], conditions: tuple[_Condition, ...]) -> bool | 
     return None if unknown else True
 
 
+def _check_parent(conn: sqlite3.Connection, config: AppConfig, run_id: str) -> str:
+    """Verify the parent in the projection transaction; never infer approval from it."""
+    from ..templates.capture import config_digest
+
+    reason = "父运行与当前任务、配置或交付版本无法共同核对，请检查所选运行"
+    row = conn.execute(
+        """
+        SELECT r.project_name, r.config_path, i.task_key, s.status,
+               CASE WHEN length(CAST(s.payload_json AS BLOB))<=? THEN s.payload_json END,
+               e.status, CASE WHEN length(CAST(e.result_json AS BLOB))<=? THEN e.result_json END,
+               EXISTS(SELECT 1 FROM stage_checkpoints c WHERE c.run_id=r.run_id AND c.stage='setup')
+        FROM runs r LEFT JOIN run_identities i ON i.run_id=r.run_id
+        LEFT JOIN stage_checkpoints s ON s.run_id=r.run_id AND s.stage='setup' AND s.idempotency_key='setup'
+        LEFT JOIN export_commits e ON e.run_id=r.run_id AND e.exporter='default' AND e.idempotency_key=?
+        WHERE r.run_id=?
+        """, (1024**2, 4 * 1024**2, f"{run_id}:export:default", run_id),
+    ).fetchone()
+    task_id = config.section("project").get("task_id")
+    expected = "id:" + task_id if task_id else "legacy:" + config.project_name
+    if not row or row[:3] != (config.project_name, str(config.path), expected):
+        raise ValueError(reason)
+    # Check only IDs in the same bounded prefix as _projected_rows, never edit values.
+    limit = _MAX_PREVIEW_SCAN_ROWS + 1
+    count, edited = conn.execute(
+        """
+        SELECT COUNT(*), MAX(changed) FROM (
+            SELECT EXISTS(SELECT 1 FROM record_edits e WHERE e.record_id=r.record_id) AS changed
+            FROM records r WHERE r.run_id=? ORDER BY r.created_at, r.record_id LIMIT ?
+        )
+        """, (run_id, limit),
+    ).fetchone()
+    if edited:
+        raise ValueError("父运行有人工更正，无法按原交付快照预览分支")
+    if not task_id and not row[7] and row[5] is None:
+        # Legacy export keys are not necessarily canonical; only test for existence, never enumerate runs.
+        if conn.execute(
+            "SELECT 1 FROM stage_checkpoints WHERE run_id=? AND stage IN ('export', 'export_input') LIMIT 1",
+            (run_id,),
+        ).fetchone() or conn.execute("SELECT 1 FROM export_commits LIMIT 1").fetchone():
+            raise ValueError("旧运行缺少启动凭证且工作区已有交付记录，无法确认父运行归属")
+        return "legacy_unverified"
+    if row[3] != "succeeded" or row[5] != "succeeded" or not row[4] or not row[6]:
+        raise ValueError(reason)
+    try:
+        setup, delivery = load_unique_json(row[4]), load_unique_json(row[6])
+    except (ValueError, RecursionError):
+        raise ValueError(reason) from None
+    if (not isinstance(setup, dict) or setup.get("config_sha256") != config_digest(config)
+            or not isinstance(delivery, dict) or delivery.get("run_id") != run_id
+            or type(delivery.get("records")) is not int or min(delivery["records"], limit) != count):
+        raise ValueError(reason)
+    return "matched_setup"
+
+
 def preview_delivery_branches(
     database: Path, run_id: str, view: DeliveryView, conditions: Path, *, privacy: DeliveryPrivacy,
+    config: AppConfig | None = None,
 ) -> dict[str, Any]:
     """Evaluate every branch once per scoped row, without writing or fetching."""
     with conditions.open("rb") as stream:
@@ -97,9 +154,15 @@ def preview_delivery_branches(
     snapshot = hashlib.sha256()
     seen = 0
     truncated = False
+    if config is None or database.resolve(strict=True) != config.workspace.resolve(strict=True) / "state.sqlite3":
+        raise ValueError("请使用父运行对应的任务配置与工作区")
     with _delivery_run(database, run_id) as (conn, receipt):
         if receipt["status"] != "succeeded":
             raise ValueError("分支预览要求成功的父运行")
+        try:
+            parent_check = _check_parent(conn, config, run_id)
+        except sqlite3.Error:
+            raise ValueError("父运行缺少可核对的配置或交付记录") from None
         with closing(_projected_rows(conn, run_id, view.selection, view.quality, privacy=privacy, preview=True)) as rows:
             try:
                 for row, line in rows:
@@ -112,7 +175,7 @@ def preview_delivery_branches(
                 truncated = True
     digest = snapshot.hexdigest()
     return {
-        "status": "branch_preview", "parent_run": receipt, "view": view.name,
+        "status": "branch_preview", "parent_run": receipt, "parent_config_check": parent_check, "view": view.name,
         "view_sha256": hashlib.sha256(json_text(view.to_dict()).encode()).hexdigest(),
         "conditions_sha256": hashlib.sha256(raw).hexdigest(),
         "projected_evidence_sha256": digest, "projected_rows_scanned": seen, "scan_truncated": truncated,

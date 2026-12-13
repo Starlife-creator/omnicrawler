@@ -257,6 +257,10 @@ http:
 
 `omnicrawler delivery branch-preview -c task.yaml --run-id RUN_ID --view Products --conditions branches.json`
 只读扫描同一次成功运行中的现有视图，不复制工作区，不采集，不发布。
+使用原任务配置和工作区。父运行路径、任务身份或启动配置不符，或预览范围内有人工更正时拒绝混用。
+`parent_config_check: matched_setup` 表示核对了启动配置和默认交付记录，不证明当前文件字节、独立授权或全量数据完整。
+旧式同名同路径、无稳定任务 ID 的历史库，仅在该运行无 `setup`、`export`、`export_input` 且整库无交付回执时允许只读预览。
+此时标记 `legacy_unverified`，不能视为已绑定的父快照。混有其他轮次的交付回执时，不推断旧运行的归属，拒绝旧式回退。
 
 ```json
 {"version":1,"branches":[{"name":"All","conditions":[]},{"name":"Budget","conditions":[{"path":["price"],"op":"lte","value":50}]}]}
