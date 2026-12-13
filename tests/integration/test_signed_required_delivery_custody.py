@@ -25,7 +25,7 @@ def _ids(path):
     return [json.loads(line)["data"]["id"] for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def _task(root, label, plugin, settings, *, valid=True, optional=False):
+def _task(root, label, plugin, settings, *, valid=True, optional=False, verify_jsonl=False):
     source = root / (label + ".json")
     row = {"id": label, "title": "Fixture " + label, "content_text": "Local " + label}
     source.write_text(json.dumps([row]), encoding="utf-8")
@@ -40,6 +40,8 @@ def _task(root, label, plugin, settings, *, valid=True, optional=False):
                                          "name": f"custody-{label}.feed.json"}},
         },
     }
+    if verify_jsonl:
+        config["outputs"]["verify_jsonl"] = True
     task = root / "task.json"
     task.write_text(json.dumps(config), encoding="utf-8")
     return ApplicationService(task)
@@ -120,6 +122,34 @@ def _check_three_runs(tmp_path, plugin, settings):
 def test_state_only_exporter_host_custody(tmp_path, monkeypatch):
     plugin, settings = _fixtures(monkeypatch)
     _check_three_runs(tmp_path, plugin, settings)
+
+
+def test_incomplete_private_jsonl_is_not_receipted_or_promoted(tmp_path, monkeypatch):
+    from omnicrawler.pipeline import exporters
+
+    plugin, settings = _fixtures(monkeypatch)
+    first = _task(tmp_path, "A", plugin, settings, verify_jsonl=True).run()
+    original = {Path(p): Path(p).read_bytes() for p in first["export"]["files"].values()}
+    report = exporters.build_quality_report
+
+    def lose_record(*args, **kwargs):
+        result = report(*args, **kwargs)
+        path = kwargs["output_dir"] / "records.jsonl"
+        assert path.parent.parent.parent.name == "delivery-attempts"
+        assert _ids(path) == ["B"]
+        path.write_bytes(b"")
+        return result
+
+    monkeypatch.setattr(exporters, "build_quality_report", lose_record)
+    with pytest.raises(ValueError, match=r"records\.jsonl.*第 1 行"):
+        _task(tmp_path, "B", plugin, settings, verify_jsonl=True).run()
+    assert first["export"]["delivery"]["jsonl_readback"] == {"status": "matched", "records": 1}
+    assert all(path.read_bytes() == data for path, data in original.items())
+    assert not list((tmp_path / "work/output").rglob("custody-B.feed.json"))
+    with StateStore(tmp_path / "work/state.sqlite3") as state:
+        failed, = state.rows("SELECT run_id FROM runs WHERE status='failed'")
+        key = f"{failed['run_id']}:export:default"
+        assert state.export_receipt_status(key) == "failed"
 
 
 def test_published_required_feed_custody_after_success(tmp_path, monkeypatch):

@@ -18,6 +18,7 @@ from time import sleep
 from typing import Any, NamedTuple
 
 from ..core.config import AppConfig
+from ..core.export_policy import verify_jsonl_requested
 from ..core.file_lock import file_lock
 from ..core.safe_data import safe_json_loads
 from ..core.utils import excel_integer_needs_text, excel_safe, utcnow
@@ -30,6 +31,7 @@ from ..security.paths import require_workspace_path
 from ..security.redaction import redact_log_text
 from ..state import StateStore
 from .export_receipts import validate_default_export_directory
+from .record_readback import RecordLabel, verify_records_jsonl
 from .submission_budget import submission_receipt
 
 LOGGER = logging.getLogger("omnicrawler")
@@ -495,15 +497,7 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                     primary.add_note(note)
 
 
-class _RecordLabel(NamedTuple):
-    record_id: str
-    run_id: str
-    source_url: str
-    record_type: str
-    created_at: str
-
-
-def _quality_rows(labels: list[_RecordLabel], evidence_rows: list[Any]) -> Iterator[dict[str, Any]]:
+def _quality_rows(labels: list[RecordLabel], evidence_rows: list[Any]) -> Iterator[dict[str, Any]]:
     for label, evidence in zip(labels, evidence_rows, strict=True):
         counts = record_quality_counts([evidence])
         quality = evidence.get("_quality", {}) if isinstance(evidence, dict) else {}
@@ -531,7 +525,10 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
     outputs = config.section("outputs")
     files: dict[str, str] = {}
-    labels: list[_RecordLabel] = []
+    # Keep only the missing provenance field, and only when readback is requested.
+    fingerprints: list[str] | None = [] if verify_jsonl_requested(outputs) else None
+    longest_jsonl_line = 0
+    labels: list[RecordLabel] = []
     # The report still needs the parsed objects. Keep them, not a second copy
     # of every raw string, flattened field dictionary and quality row.
     parsed_data: list[Any] = []
@@ -544,21 +541,26 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             staged = resources.enter_context(atomic_output(path, {}))
             jsonl = resources.enter_context(staged.open("w", encoding="utf-8"))
             files["jsonl"] = str(path)
+            encode_record = json.JSONEncoder(ensure_ascii=False, allow_nan=False).encode
         for row in resources.enter_context(state.delivery_record_rows(run_id)):
             data, evidence = privacy.record(
                 json.loads(row.pop("data_json")), json.loads(row.pop("evidence_json")), redactions,
             )
             # All formats must use the same sanitized URL and count it only once.
             source = privacy.sanitize(redact_log_text(str(row["source_url"] or "")), counts=redactions)
-            labels.append(_RecordLabel(row["record_id"], row["run_id"], source, row["record_type"], row["created_at"]))
+            labels.append(RecordLabel(row["record_id"], row["run_id"], source, row["record_type"], row["created_at"]))
             parsed_data.append(data)
             parsed_evidence.append(evidence)
             if jsonl is not None:
                 # JSONL already validates every value. Do not serialize arrays
                 # again merely to discover which columns the table will use.
                 _flatten_paths((), data, first_paths, names_only=True)
+                if fingerprints is not None:
+                    fingerprints.append(row["request_fingerprint"])
                 row.update(source_url=source, data=data, evidence=evidence)
-                jsonl.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+                written = jsonl.write(encode_record(row) + "\n")
+                if fingerprints is not None:
+                    longest_jsonl_line = max(longest_jsonl_line, written)
             else:
                 # Preserve strict nested-array validation even with no table output.
                 fields: dict[tuple[str, ...], Any] = {}
@@ -999,6 +1001,10 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     }
     if privacy.enabled:
         summary["privacy"] = {"policy_sha256": privacy.fingerprint(), "counts": dict(redactions)}
+    if fingerprints is not None:
+        verify_records_jsonl(output / "records.jsonl", labels, fingerprints,
+                             parsed_data, parsed_evidence, longest_jsonl_line)
+        delivery["jsonl_readback"] = {"status": "matched", "records": len(labels)}
     summary_path = output / "summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     files["summary"] = str(final / summary_path.name)

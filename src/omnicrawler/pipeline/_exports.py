@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..core.export_policy import optional_exporters
+from ..core.export_policy import optional_exporters, verify_jsonl_requested
 from ..core.run_state import SUCCESS_RUN_STATES
 from ..core.utils import atomic_write, json_text
 from ..plugins.plugin_runtime import run_exporter
@@ -123,6 +123,9 @@ class _PipelineExports(_PipelineBase):
         options_by_name = outputs.get("exporter_options", {})
         if not isinstance(options_by_name, dict):
             raise TypeError("outputs.exporter_options must be a mapping")
+        verify_jsonl = verify_jsonl_requested(outputs)
+        if verify_jsonl and self.registry.exporters.get("default") is not export_all:
+            raise ValueError("outputs.verify_jsonl 仅支持内置主导出器 default")
         optional = optional_exporters(outputs)
         if self.config.section("plugins").get("fail_open", False):
             optional.update(names[1:])  # Preserve the legacy global continuation policy.
@@ -185,7 +188,9 @@ class _PipelineExports(_PipelineBase):
                 artifact_snapshot = verify_artifacts(self.state, run_id, workspace=self.workspace)
                 input_fingerprint = hashlib.sha256(json.dumps(
                     {"state": state_digest, "config": self.config.raw, "artifacts": artifact_snapshot,
-                     "privacy": privacy.fingerprint()},
+                     "privacy": privacy.fingerprint(),
+                     # Older versions accepted unknown options without performing the check.
+                     **({"jsonl_readback_version": 1} if verify_jsonl else {})},
                     sort_keys=True, ensure_ascii=False, default=str,
                 ).encode("utf-8")).hexdigest()
                 receipt = _DefaultReceipt(self.state, self.workspace, run_id, idempotency_key, state_digest,

@@ -281,6 +281,7 @@ PDF 子项目的 parser、OCR、retrieval、extraction、normalization、validat
 ```yaml
 outputs:
   jsonl: true
+  verify_jsonl: false
   csv: true
   xlsx: true
   parquet: false
@@ -294,6 +295,13 @@ outputs:
   page_markdown: false
   privacy: null
 ```
+
+需要在覆盖旧结果前逐行复核 `records.jsonl` 时，设置 `outputs.verify_jsonl: true`（默认关闭）。
+仅适用于本机内置主导出器 `default` 且须启用 `outputs.jsonl`；不能用于 Redis、Scrapy 或替代主导出器。
+直接导出和受保护交付都会在发布前读回暂存文件，对照同一份脱敏后的记录，核对行数、顺序、编号、
+来源、字段值、类型和证据。失败时保留上一份交付并报告文件和行号。成功时
+`summary.json` 的 `delivery.jsonl_readback` 记下 `status: matched` 和行数 `records`。
+这一步会多读和解析一次 JSONL，并保留每行的请求指纹。它不验证来源事实，也不复核 CSV、XLSX 或插件产物。
 
 正文自动交付默认关闭；显式设 `outputs.page_markdown: true` 后只从本次归档生成，可与结构化格式共存。已启用正文交付且没有明确的语义正文容器时，会尝试识别唯一可信的纯正文块；有多个候选或证据不足则按原有整页回退。不会为此默认开启归档、改变结构化采集规则，或关闭隐私过滤。[产物、独立回执与离线重试](DATA_DELIVERY.md#把网页正文读成-markdown而不是导出结果表)。
 

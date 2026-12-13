@@ -1,7 +1,19 @@
-"""An extra exporter may be explicitly optional; the primary never is."""
+"""Policy for the built-in delivery and required or optional supplemental exporters."""
 from __future__ import annotations
 
 from typing import Any
+
+
+def verify_jsonl_requested(outputs: dict[str, Any]) -> bool:
+    """Only the built-in primary writes the JSONL covered by the readback."""
+    enabled = outputs.get("verify_jsonl", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("outputs.verify_jsonl 必须为布尔值")
+    if enabled:
+        primary = str(outputs.get("exporter", "default")).strip().casefold() or "default"
+        if primary != "default" or outputs.get("jsonl", True) is not True:
+            raise ValueError("outputs.verify_jsonl 需要内置主导出器 default 且 outputs.jsonl 为 true")
+    return enabled
 
 
 def optional_exporters(outputs: dict[str, Any]) -> set[str]:
