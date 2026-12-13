@@ -352,4 +352,40 @@ COLUMN_REVISION_DDL = (
                      OR (run_id=NEW.run_id AND record_id=NEW.record_id AND field_name=NEW.field_name))
         BEGIN SELECT RAISE(ABORT, 'column revision already exists'); END;""",
 )
-SCHEMA += RECORDS_DELIVERY_INDEX + DELIVERY_SCHEMA + "\n" + "\n".join((*ARTIFACT_RECEIPT_DDL, *COLUMN_REVISION_DDL)) + "\n"
+# The working view captures invalidations, never evidence or delivery payloads.
+# A run enrolled at creation has a known empty starting point; old runs do not.
+WORKING_RECORD_DDL = (
+    """CREATE TABLE IF NOT EXISTS working_record_streams (
+        run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+        stream_id TEXT NOT NULL UNIQUE
+    );""",
+    """CREATE TABLE IF NOT EXISTS working_record_changes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL REFERENCES working_record_streams(run_id) ON DELETE CASCADE,
+        record_id TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('upsert', 'remove'))
+    );""",
+    """CREATE INDEX IF NOT EXISTS idx_working_record_cursor ON working_record_changes(run_id, seq);""",
+    """CREATE TRIGGER IF NOT EXISTS working_record_update AFTER UPDATE ON records
+        WHEN OLD.run_id IS NOT NEW.run_id OR OLD.record_id IS NOT NEW.record_id
+          OR OLD.data_json IS NOT NEW.data_json OR OLD.evidence_json IS NOT NEW.evidence_json
+          OR OLD.source_url IS NOT NEW.source_url OR OLD.record_type IS NOT NEW.record_type
+          OR OLD.request_fingerprint IS NOT NEW.request_fingerprint
+        BEGIN
+            INSERT INTO working_record_changes(run_id,record_id,action)
+            SELECT OLD.run_id,OLD.record_id,'remove'
+            WHERE (OLD.run_id IS NOT NEW.run_id OR OLD.record_id IS NOT NEW.record_id)
+                AND EXISTS (SELECT 1 FROM working_record_streams WHERE run_id=OLD.run_id);
+            INSERT INTO working_record_changes(run_id,record_id,action)
+            SELECT NEW.run_id,NEW.record_id,'upsert'
+            WHERE EXISTS (SELECT 1 FROM working_record_streams WHERE run_id=NEW.run_id);
+        END;""",
+    """CREATE TRIGGER IF NOT EXISTS working_record_delete AFTER DELETE ON records
+        WHEN EXISTS (SELECT 1 FROM working_record_streams WHERE run_id=OLD.run_id)
+        BEGIN
+            INSERT INTO working_record_changes(run_id,record_id,action) VALUES(OLD.run_id,OLD.record_id,'remove');
+        END;""",
+)
+SCHEMA += RECORDS_DELIVERY_INDEX + DELIVERY_SCHEMA + "\n" + "\n".join(
+    (*ARTIFACT_RECEIPT_DDL, *COLUMN_REVISION_DDL, *WORKING_RECORD_DDL),
+) + "\n"

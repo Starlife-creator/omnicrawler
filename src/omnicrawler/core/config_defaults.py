@@ -369,6 +369,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "storage": {
         "records_fts_enabled": False,
+        "working_records_enabled": False,
         "objects": {"backend": "local", "local_directory": "."},
         "records": {
             "backends": [], "fail_open": False, "max_errors": 200, "include_pdf_projections": False,

@@ -311,6 +311,7 @@ Art. 53(1)(d) 要求的「训练内容公开摘要」，按委员会 2025-07-24 
 ```yaml
 storage:
   records_fts_enabled: false
+  working_records_enabled: false
   objects:
     backend: local        # local 或 s3
     local_directory: .
@@ -330,6 +331,13 @@ storage:
 ```
 
 `records_fts_enabled` 默认关闭。设为 `true` 后，运行任务或执行 `omnicrawler search` 会为已有记录建立索引。关闭后再次运行任务即停止维护索引。
+
+`working_records_enabled` 默认关闭。仅在需要读取运行中的工作记录时启用；
+从启用后的新运行开始记录实际接收、修改和移除的记录 ID，不给旧运行补造历史，
+也不会把工作记录发布为交付。可使用 `omnicrawler status -c task.yaml --working-run RUN_ID`
+读取有界分页，并用返回的 `cursor.stream_id` 与 `cursor.sequence` 组成
+`--working-cursor STREAM:SEQ` 续读。取消任务的 working 记录仍可查看，旧交付保持不变。
+
 
 SQLite 始终是本地恢复权威；外部后端是记录镜像。`max_errors` 限制摘要中保留的最近失败数（`0` 表示不保留样本），但 `storage.error_counts` 始终记录每个镜像后端的完整失败计数，避免长任务因重复故障无限占用内存。错误样本同时保留在兼容字段 `storage_warnings`。
 

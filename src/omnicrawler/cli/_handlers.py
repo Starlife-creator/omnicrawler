@@ -1237,6 +1237,29 @@ def _run_run_or_resume(args: argparse.Namespace) -> None:
 @_register("status")
 def _run_status(args: argparse.Namespace) -> None:
     output_format = "json" if getattr(args, "json", False) else args.format
+    working_run = getattr(args, "working_run", None)
+    cursor_input = getattr(args, "working_cursor", None)
+    limit = getattr(args, "working_limit", None)
+    if working_run is not None:
+        from dataclasses import asdict
+
+        from ..services.result_working_changes import WorkingCursor, read_working_changes
+
+        if output_format != "json":
+            raise ValueError("工作视图使用 JSON 输出")
+        cursor = None
+        if cursor_input is not None:
+            stream, separator, seq = cursor_input.partition(":")
+            if not separator or not stream or not seq.isascii() or not seq.isdecimal() or len(seq) > 19:
+                raise ValueError("工作视图游标必须为 STREAM:SEQ")
+            cursor = WorkingCursor(working_run, stream, int(seq))
+        config = load_config(args.config)
+        page = read_working_changes(config.workspace / "state.sqlite3", working_run,
+                                    cursor=cursor, limit=100 if limit is None else limit)
+        _json({"kind": "working_record_changes", "delivery": False, **asdict(page)})
+        return
+    if cursor_input is not None or limit is not None:
+        raise ValueError("工作视图游标和条数要求同时指定 --working-run")
     result = cmd_status.execute(args.config, output_format=output_format)
     if output_format == "json":
         _json(result)

@@ -132,6 +132,8 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
                 else StateStore(
                     self.workspace / "state.sqlite3",
                     records_fts_enabled=config.section("storage").get("records_fts_enabled") is True,
+                    working_records_enabled=(not config.trial
+                                             and config.section("storage").get("working_records_enabled") is True),
                 )
             )
             self.state = track(state) if self._manage_state else state

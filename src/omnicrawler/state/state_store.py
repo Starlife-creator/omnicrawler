@@ -76,9 +76,11 @@ class StateStore(
     # 防注入/穿越（与 capsule_store._RUN_ID_RE 同源约定：纯安全字符，最长 80）。
     _RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
-    def __init__(self, path: Path, *, records_fts_enabled: bool | None = None) -> None:
+    def __init__(self, path: Path, *, records_fts_enabled: bool | None = None,
+                 working_records_enabled: bool = False) -> None:
         """任务运行者显式应用 FTS 配置，普通调用沿用库的索引状态。"""
         self.path = path
+        self.working_records_enabled = working_records_enabled
         self._lock = threading.RLock()
         path.parent.mkdir(parents=True, exist_ok=True)
         self._lease = database_lease(path)

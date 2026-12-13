@@ -1087,6 +1087,8 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     storage = config.section("storage")
     if not isinstance(storage.get("records_fts_enabled", False), bool):
         errors.append("storage.records_fts_enabled必须是布尔值")
+    if not isinstance(storage.get("working_records_enabled", False), bool):
+        errors.append("storage.working_records_enabled 必须为布尔值")
     record_storage = storage.get("records", {})
     if not isinstance(record_storage, dict):
         errors.append("storage.records必须是YAML对象")

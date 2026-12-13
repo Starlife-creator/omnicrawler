@@ -35,6 +35,7 @@ class RunsMixin:
 
     # ---- 宿主契约 ----
     conn: sqlite3.Connection
+    working_records_enabled: bool = False
     _lock: Any
 
     if TYPE_CHECKING:
@@ -47,6 +48,11 @@ class RunsMixin:
                 "INSERT INTO runs(run_id, project_name, config_path, started_at, status) VALUES(?,?,?,?,?)",
                 (run_id, project_name, config_path, utcnow(), "pending"),
             )
+            if self.working_records_enabled:
+                self.conn.execute(
+                    "INSERT INTO working_record_streams(run_id,stream_id) VALUES(?,?)",
+                    (run_id, uuid.uuid4().hex),
+                )
             self.conn.execute(
                 "INSERT INTO run_state_events(run_id, from_state, to_state, reason, details_json, created_at) "
                 "VALUES(?,?,?,?,?,?)",

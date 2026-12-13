@@ -57,8 +57,26 @@ _RECORD_SINGLE = {key: sql + _RECORD_VALUES for key, sql in _RECORD_PREFIX.items
 _RECORD_MULTI = {key: sql + ",".join([_RECORD_VALUES] * _RECORD_BATCH_ROWS) for key, sql in _RECORD_PREFIX.items()}
 
 
-def _write_record_tail(conn: sqlite3.Connection, stable: bool, rows: list[tuple[str, ...]]) -> int:
-    return sum(conn.execute(_RECORD_SINGLE[stable], row).rowcount for row in rows)
+def _write_record_tail(
+    conn: sqlite3.Connection, stable: bool, rows: list[tuple[str, ...]], accepted: list[str] | None = None,
+) -> int:
+    affected = 0
+    for row in rows:
+        count = conn.execute(_RECORD_SINGLE[stable], row).rowcount
+        affected += count
+        if accepted is not None and count:
+            accepted.append(row[0])
+    return affected
+
+
+def _flush_working_inserts(conn: sqlite3.Connection, run_id: str, accepted: list[str] | None) -> None:
+    if accepted:
+        conn.execute(
+            "INSERT INTO working_record_changes(run_id,record_id,action) "
+            "SELECT ?,value,'upsert' FROM json_each(?) ORDER BY CAST(key AS INTEGER)",
+            (run_id, json_text(accepted)),
+        )
+        accepted.clear()
 
 
 def _verify_ignored_projection(
@@ -285,12 +303,17 @@ class RecordsMixin:
         inserted = 0
         proof: dict[str, tuple[str, str, str]] = {}
         with self._lock, self.conn:
+            accepted: list[str] | None = [] if self.conn.execute(
+                "SELECT 1 FROM working_record_streams WHERE run_id=?", (run_id,),
+            ).fetchone() else None
             # Multi-VALUES helps active FTS triggers, but can regress on a
             # file-backed database without FTS. Keep its scalar writer.
             batch = (
                 self.fts_enabled and len(records) >= _RECORD_BATCH_ROWS
                 and self.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) >= 8 * _RECORD_BATCH_ROWS
-                and self.conn.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) >= len(_RECORD_MULTI[False])
+                and self.conn.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) >= (
+                    len(_RECORD_MULTI[False]) + (len(" RETURNING record_id") if accepted is not None else 0)
+                )
                 and records_fts_ready(self.conn)  # A historical table alone is not an active index.
             )
             pending: list[tuple[str, ...]] = []
@@ -311,18 +334,34 @@ class RecordsMixin:
                         and isinstance(record.record_type, str) and sum(map(len, row)) <= _RECORD_CHARS_PER_ROW):
                     pending.append(row)
                     if len(pending) == _RECORD_BATCH_ROWS:
-                        inserted += self.conn.execute(
-                            _RECORD_MULTI[mode], tuple(chain.from_iterable(pending)),
-                        ).rowcount
+                        args = tuple(chain.from_iterable(pending))
+                        if accepted is None:
+                            inserted += self.conn.execute(_RECORD_MULTI[mode], args).rowcount
+                        else:
+                            saved = self.conn.execute(_RECORD_MULTI[mode] + " RETURNING record_id", args).fetchall()
+                            inserted += len(saved)
+                            # SQLite does not promise RETURNING order; restore ingress order.
+                            saved_ids = {item[0] for item in saved}
+                            for pending_row in pending:
+                                if pending_row[0] in saved_ids:
+                                    accepted.append(pending_row[0])
+                                    saved_ids.remove(pending_row[0])
+                            _flush_working_inserts(self.conn, run_id, accepted)
                         pending.clear()
                     continue
                 if pending:
-                    inserted += _write_record_tail(self.conn, mode, pending)
+                    inserted += _write_record_tail(self.conn, mode, pending, accepted)
                     pending.clear()
                 mode = stable
-                inserted += self.conn.execute(_RECORD_SINGLE[stable], row).rowcount
+                count = self.conn.execute(_RECORD_SINGLE[stable], row).rowcount
+                inserted += count
+                if accepted is not None and count:
+                    accepted.append(record_id)
+                    if len(accepted) >= 256:
+                        _flush_working_inserts(self.conn, run_id, accepted)
             if pending:
-                inserted += _write_record_tail(self.conn, mode, pending)
+                inserted += _write_record_tail(self.conn, mode, pending, accepted)
+            _flush_working_inserts(self.conn, run_id, accepted)
             ids = list(proof)
             if slots is not None:
                 if len(ids) != len(slots):
