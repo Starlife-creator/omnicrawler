@@ -1368,6 +1368,12 @@ def _run_delivery(args: argparse.Namespace) -> None:
     database = config.workspace / "state.sqlite3"
     view_dir = Path(args.view_dir) if args.view_dir else config.workspace / "delivery_views"
     view = load_view(view_dir, args.view) if args.view else None
+    if args.delivery_action == "branch-preview":
+        from ..services.delivery_branches import preview_delivery_branches
+
+        assert view is not None
+        _json(preview_delivery_branches(database, args.run_id, view, Path(args.conditions), privacy=privacy))
+        return
     if args.delivery_action == "view-preview":
         assert view is not None
         _json(preview_bundle(database, args.run_id, view, limit=args.limit, offset=args.offset, privacy=privacy))

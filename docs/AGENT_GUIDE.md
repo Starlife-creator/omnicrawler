@@ -252,3 +252,15 @@ http:
 同一次最多 64 个格、16 组来源和规则。同源同规则合并验证，输出仅含明确选中的格，
 已有值（包括 null、0、false 和空文本）不当成缺项。
 标为 `ready_for_review` 的格可单独复核；过期或缺原件不补写，其他格不受影响。
+
+### 在同一份交付视图上预览多个本地分支
+
+`omnicrawler delivery branch-preview -c task.yaml --run-id RUN_ID --view Products --conditions branches.json`
+只读扫描同一次成功运行中的现有视图，不复制工作区，不采集，不发布。
+
+```json
+{"version":1,"branches":[{"name":"All","conditions":[]},{"name":"Budget","conditions":[{"path":["price"],"op":"lte","value":50}]}]}
+```
+
+仅用视图允许展示的字段做类型明确的比较；缺字段、脱敏或类型无法核对记为未知，不当作不匹配。
+返回父运行、视图和已扫描证据的摘要。扫描达到上限时标记截断，计数不是全量；结果不是新的交付。
