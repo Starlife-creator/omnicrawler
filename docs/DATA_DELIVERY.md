@@ -137,6 +137,32 @@ omnicrawler delivery revision-preview revisions.json --json
 
 报告保留每个有效值的来源、摘要、定位符和生效修订 ID。原始日期不自动换时区，显式 null 区别于遗漏；没有写入的字段与未出现的实体不会自动删除。重复内容幂等，乱序输入按明确前驱重新排序；断链、同版冲突和分叉只保留无争议的前缀，其余必须人工核对。可传 --materials 显式选择一份本地 JSON（修订 ID 到相对文件名），按清单所在目录限制读取并复验摘要。摘要一致不等于发布机构身份可信。该命令只输出本地预览，不下载原件、不发通知、不改主数据或发布。
 
+### 仅预览跨来源前件候选
+
+    omnicrawler delivery revision-preview revisions.json --materials files.json --review-links
+
+这是显式输入的局部检查，不搜索网站、不合并或撤销已保存的记录、不判定优先级或生效时间。
+`files.json` 如 `{"a":"original.json","b":"change.json"}`，仅选本机普通文件。示例材料：
+
+```json
+{"source":"portal-a","document":"doc-007","version":"v01","kind":"original","predecessor":null,
+ "rows":[{"key":["district:authority-8","2026","project-42","02"],"parent_row":null,"values":{"deadline":"2026-10-01"}}]}
+```
+
+```json
+{"source":"portal-b","document":"corr-009","version":"v02","kind":"correction",
+ "predecessor":["portal-a","doc-007","v01"],
+ "rows":[{"key":["district:authority-8","2026","project-42","02"],"parent_row":1,"values":{"deadline":"2026-10-09"}}]}
+```
+
+使用上面的格式 1 修订包，仅一对直接前后件：基线 a，b 的 `parent` 为 a。各自 `evidence.source` 与材料的来源命名空间完全相同，`sha256` 取实际材料的字节摘要。
+`writes` 按本件行序列出同样的 `key`、`values`，每行另有 `locators`，例如首行 `{"deadline":"/rows/0/values/deadline"}`（下标从 0 开始）。
+每件最多 2 MiB、1–128 行，键按辖区:机构标识、四位年度、项目、标段精确匹配。标识与字段名为 1–64 位 ASCII 字母数字或 `.-_`，首字符须为字母数字；来源用小写字母起首、分隔符不连续也不结尾。值只接收非空文本，常见未知占位符拒收。不同年份、机构、标段和前导零不归一化。
+
+后件须指明原来源、文号、版本，以及每行的原件行号 `parent_row`（从 1 开始）。只有原件已有字段的文本发生变化，且证据、行指针与键全部吻合，才列入 `links` 待人工审核。
+转载、不明前件、同源或两处文号与版本都相同均不建候选。来源与更正类型为输入声明，绝不代表认证、真实独立或与其他材料无冲突。
+`selection.keys` 可把预览缩到后件中明确选定的不重复业务键（空列表不选，不能用 `fields`）；核对后才筛选，`excluded` 和 `unresolved` 分开显示。移除筛选即可恢复；不改两份原件。返回的材料摘要按前、后件排序，行号从 1 开始。
+
 ## 单独分享已确认的一格新值
 
 已用 `column-accept` 明确确认后，可先在发件端用 `column-show` 核对，再指定一个不存在的新文件：

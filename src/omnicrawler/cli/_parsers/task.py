@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import argparse
 
+from .templates import _FixtureArgument
+
 
 def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     # 走查 R3.3：中文需求解析此前只有 GUI 可达；命令行的"用户要什么"这一层本该在这里。
@@ -116,7 +118,9 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     share.add_argument("-o", "--output", required=True, help="新数据 ZIP 的路径，不覆盖已有文件")
     revision = commands.add_parser("revision-preview", help="按显式前驱离线预览字段修订，不发布")
     revision.add_argument("fixture", help="格式 1 修订输入 JSON")
-    revision.add_argument("--materials", help="可选：修订 ID 到本地相对材料路径的清单 JSON")
+    revision.add_argument("--review-links", action="store_true",
+                          help="仅复核两份来源材料的明示前件与行键，须配合 --materials；不合并、不发布")
+    revision.add_argument("--materials", action=_FixtureArgument, help="可选：修订 ID 到本地相对材料路径的清单 JSON")
     verify = commands.add_parser("verify", help="离线核对交付包，不解压到磁盘")
     verify.add_argument("bundle", help="需验证的 OmniCrawler 数据交付 ZIP")
     notification_preview = sub.add_parser("preview-notifications", help="离线对照两份通知规则；不会发通知")

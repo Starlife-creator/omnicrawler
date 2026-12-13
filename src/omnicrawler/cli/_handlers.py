@@ -1337,6 +1337,12 @@ def _run_delivery(args: argparse.Namespace) -> None:
     from ..services.delivery_views import load_unique_json, load_view, save_view
 
     if args.delivery_action == "revision-preview":
+        if getattr(args, "review_links", False):
+            from ..services.revision_links import review_revision_links
+
+            unambiguous = args.materials and not getattr(args, "_ambiguous_fixture", False)
+            _json(review_revision_links(Path(args.fixture), Path(args.materials) if unambiguous else None))
+            return
         from ..services.document_facade import preview_revisions
 
         with Path(args.fixture).open("rb") as stream:
