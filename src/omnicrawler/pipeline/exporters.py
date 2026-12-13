@@ -30,6 +30,7 @@ from ..quality.schema_registry import ALLOWED_EXPORT_SQL_TYPES, export_types_fro
 from ..security.paths import require_workspace_path
 from ..security.redaction import redact_log_text
 from ..state import StateStore
+from .delivery_cutoff import DeliveryCutoff
 from .export_receipts import validate_default_export_directory
 from .record_readback import RecordLabel, verify_records_jsonl
 from .submission_budget import submission_receipt
@@ -248,7 +249,8 @@ class _DeliveryReceiptUnknownError(_DeliveryRecoveryError):
 
 
 def _publish_delivery(final: Path, staged: Path, names: list[Path], *,
-                      confirm: Callable[[], None] | None = None) -> None:
+                      confirm: Callable[[], None] | None = None,
+                      cutoff: DeliveryCutoff | None = None) -> None:
     """Commit summary last; if replacing a file fails, roll back already-replaced paths."""
     backups = staged / ".rollback"
     backups.mkdir()
@@ -267,6 +269,9 @@ def _publish_delivery(final: Path, staged: Path, names: list[Path], *,
                     shutil.copy2(target, saved)
             source = staged / name
             identity = source.lstat() if confirm is not None else None
+            if cutoff is not None:
+                # Do not run a client callback over a half-replaced delivery.
+                cutoff.check(poll=not replaced)
             source.replace(target)
             replaced.append((target, saved, identity))
         # Expose no plugin interface here. Only the built-in receipt can delay
@@ -1009,7 +1014,8 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     files["summary"] = str(final / summary_path.name)
     _publish_delivery(final, output, [*(Path(name) for name in preserved), *names, Path(summary_path.name)],
-                      confirm=(lambda: confirm(summary)) if confirm is not None else None)
+                      confirm=(lambda: confirm(summary)) if confirm is not None else None,
+                      cutoff=DeliveryCutoff.for_run(state, run_id) if confirm is not None else None)
     return summary
 
 

@@ -20,6 +20,7 @@ from ..core.errors import (
     TaskStoppedError,
     describe_error,
 )
+from ..core.export_policy import configured_exporters
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
 from ..extraction import extractors
 from ..fetching.domain_semaphore import _resolve_scope
@@ -36,6 +37,7 @@ from ..state.page_commit import PageCommit
 from ..state.state_store_queue import PaginationTurns
 from ._mixin_base import _PipelineBase
 from ._reprocess_source import archived_content_type, latest_source_archives
+from .delivery_cutoff import DeliveryCutoff
 from .feedback_rotation import FeedbackRotation
 from .record_ingress import accept_main_records, accept_stream_records
 from .submission_budget import submission_role
@@ -703,6 +705,22 @@ class _PipelineRun(_PipelineBase):
             if callback:
                 callback("crawl", crawl_status)
 
+            # A stop can arrive after the scheduler's last poll. Bind the
+            # remaining checks to this invocation, not to a workspace-global flag.
+            from .exporters import export_all
+
+            cutoff = None
+            outputs = self.config.section("outputs")
+            if (status in {"succeeded", "partial_success"} and not required_batch and not self.config.trial
+                    and configured_exporters(outputs) == ["default"]
+                    and self.registry.exporters.get("default") is export_all and not self.state.conn.in_transaction
+                    and not self.config.section("download").get("verified_pdf_manifest")
+                    and not self.config.section("updates").get("notifications", {}).get("include_removed")):
+                cutoff = DeliveryCutoff(self.state, run_id, self.run_control, control["generation"], should_stop)
+                if cutoff.stopped():
+                    status = "cancelled"
+                    self.egress.disconnect_task()
+
             # === Stage: PDF ===
             # 阶段定义（启用判据、指标、检查点）在 pipeline_ops.pdf_stage；这里只调用。
             pdf_summary = run_pdf_stage(
@@ -747,7 +765,13 @@ class _PipelineRun(_PipelineBase):
 
             # === Stage: Export ===
             tracker.begin_stage("export")
-            exported = self._stage_exports(run_id, status, processed, pdf_summary, callback)
+            if cutoff and status in {"succeeded", "partial_success"} and cutoff.stopped():
+                status = "cancelled"
+                self.egress.disconnect_task()
+            with cutoff.active() if cutoff and status in {"succeeded", "partial_success"} else nullcontext():
+                exported = self._stage_exports(run_id, status, processed, pdf_summary, callback)
+            if exported.get("status") == "cancelled":
+                status = "cancelled"
             tracker.end_stage("export")
             if status == "cancelled":
                 tracker.cancel()

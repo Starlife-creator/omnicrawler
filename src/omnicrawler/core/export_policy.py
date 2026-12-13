@@ -4,6 +4,16 @@ from __future__ import annotations
 from typing import Any
 
 
+def configured_exporters(outputs: dict[str, Any]) -> list[str]:
+    """Resolve actual names in invocation order; the first entry is the primary."""
+    primary = str(outputs.get("exporter", "default")).strip().casefold() or "default"
+    extras_raw = outputs.get("plugin_exporters", [])
+    if not isinstance(extras_raw, list):
+        raise TypeError("outputs.plugin_exporters must be a list")
+    names = [primary, *(str(item).strip().casefold() for item in extras_raw)]
+    return list(dict.fromkeys(name for name in names if name))
+
+
 def verify_jsonl_requested(outputs: dict[str, Any]) -> bool:
     """Only the built-in primary writes the JSONL covered by the readback."""
     enabled = outputs.get("verify_jsonl", False)

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..core.export_policy import optional_exporters, verify_jsonl_requested
+from ..core.export_policy import configured_exporters, optional_exporters, verify_jsonl_requested
 from ..core.run_state import SUCCESS_RUN_STATES
 from ..core.utils import atomic_write, json_text
 from ..plugins.plugin_runtime import run_exporter
@@ -19,6 +19,7 @@ from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy, delive
 from ..runtime.resource_profiles import profile_for
 from ..state import StateStore
 from ._mixin_base import _PipelineBase
+from .delivery_cutoff import DeliveryCutoff, DeliveryStoppedError
 from .export_receipts import capture_export_receipts, export_receipts_match
 from .exporters import _DeliveryReceiptUnknownError, _observed_export, export_all
 from .primary_delivery_custody import guard_configured_primary
@@ -82,9 +83,15 @@ class _DefaultReceipt:
         raise _DeliveryReceiptUnknownError("无法判定交付回执是否已提交")
 
     def finish(self, result: dict[str, Any]) -> None:
+        cutoff = DeliveryCutoff.for_run(self.state, self.run_id) if self.protected else None
+        if cutoff is not None:
+            # Poll only over a complete file set, before hashing any of it.
+            cutoff.check(poll=True)
         if verify_artifacts(self.state, self.run_id, workspace=self.workspace) != self.artifacts:
             raise ValueError("导出过程中源文件已变化，请重新导出")
         receipts = capture_export_receipts(self.workspace, result)
+        if cutoff is not None:
+            cutoff.check()  # Still reversible; never reinterpret a committed success.
         try:
             self.state.finish_export(self.key, result, state_digest=self.digest,
                                      input_fingerprint=self.fingerprint, output_receipts=receipts)
@@ -114,12 +121,8 @@ class _PipelineExports(_PipelineBase):
                                 retry_exporter: str | None = None) -> dict[str, Any]:
         self._failed_delivery = None
         outputs = self.config.section("outputs")
-        primary = str(outputs.get("exporter", "default")).strip().casefold() or "default"
-        extras_raw = outputs.get("plugin_exporters", [])
-        if not isinstance(extras_raw, list):
-            raise TypeError("outputs.plugin_exporters must be a list")
-        names = [primary, *(str(item).strip().casefold() for item in extras_raw)]
-        names = list(dict.fromkeys(name for name in names if name))
+        names = configured_exporters(outputs)
+        primary = names[0]
         options_by_name = outputs.get("exporter_options", {})
         if not isinstance(options_by_name, dict):
             raise TypeError("outputs.exporter_options must be a mapping")
@@ -263,6 +266,9 @@ class _PipelineExports(_PipelineBase):
                             failure["files"] = receipt.accepted["files"]
                         self._failed_delivery = (run_id, failure)
                         raise
+                    if isinstance(exc, DeliveryStoppedError) and exc.cutoff is DeliveryCutoff.for_run(self.state, run_id):
+                        self.state.fail_export(idempotency_key, "cancelled")
+                        raise
                     if not isinstance(exc, Exception):
                         self.state.fail_export(idempotency_key, "交付在确认前中断")
                 if not isinstance(exc, Exception):
@@ -367,13 +373,25 @@ class _PipelineExports(_PipelineBase):
             removals = finalize_removed(self.config, self.state, run_id, provisional_collection_status=status)
         held = (status != "succeeded" and bool(self.config.section("http").get("render_missing_fields"))
                 and self.config.section("http").get("auto_browser_fallback") is True)
+        exported: dict[str, Any]
+        if status != "cancelled":
+            if held:
+                exported = {"delivery_outcome": {"status": "not_published", "reason": "incomplete_field_run"}}
+            else:
+                try:
+                    exported = self._run_exports(run_id)
+                except DeliveryStoppedError as stop:
+                    if stop.cutoff is not DeliveryCutoff.for_run(self.state, run_id) or self._failed_delivery is not None:
+                        raise
+                    status = "cancelled"
+                    self.egress.disconnect_task()
         if status == "cancelled":
             # A stopped run may leave valid working rows, not a new delivery.
             # Keep its diagnostics available without touching the verified output.
             from ..quality.error_center import build_error_center
             from ..security.paths import require_workspace_path
 
-            exported: dict[str, Any] = {"delivery_outcome": {"status": "not_published", "reason": "cancelled"}}
+            exported = {"delivery_outcome": {"status": "not_published", "reason": "cancelled"}}
             try:
                 report_dir = self.workspace.resolve() / "diagnostics" / "cancelled" / run_id
                 if require_workspace_path(report_dir, root=self.workspace) != report_dir:
@@ -384,10 +402,6 @@ class _PipelineExports(_PipelineBase):
                 )
             except (OSError, ValueError):
                 exported["diagnostics_status"] = "unavailable"
-        elif held:
-            exported = {"delivery_outcome": {"status": "not_published", "reason": "incomplete_field_run"}}
-        else:
-            exported = self._run_exports(run_id)
         if status == "succeeded" and exported.get("delivery_outcome", {}).get("status") == "partial_success":
             status = "partial_success"
         batch_retry = self.state.checkpoint(run_id, "plugin_batch_retry", "parent")
