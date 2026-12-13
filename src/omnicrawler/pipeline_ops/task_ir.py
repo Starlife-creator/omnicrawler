@@ -139,7 +139,15 @@ class TaskIR:
         project = deep_merge(config.get("project", {}), self.identity)
         if self.goal.get("intent"):
             project["intent"] = self.goal["intent"]
-        if self.goal.get("description") or "description" in project:
+        # Only an explicit clear of a loaded legacy value needs a new override.
+        # Do not shadow a description supplied solely by the caller's base.
+        saved_task = passthrough.get("task") if isinstance(passthrough, dict) else None
+        cleared_legacy = (
+            self.goal.get("description") == ""
+            and isinstance(saved_task, dict)
+            and saved_task.get("description", "") != ""
+        )
+        if self.goal.get("description") or "description" in project or cleared_legacy:
             project["description"] = self.goal.get("description", "")
         crawl = deep_merge(config.get("crawl", {}), self.scope)
         browser = deep_merge(config.get("browser", {}), {"actions": copy.deepcopy(self.actions)})

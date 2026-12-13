@@ -19,6 +19,51 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize(
+    ("project", "task", "expected"),
+    [
+        ({"description": "Project"}, {}, "Project"),
+        ({}, {"description": "Legacy"}, "Legacy"),
+        ({}, {"description": "  Legacy  "}, "  Legacy  "),
+        ({"description": "Project"}, {"description": "Legacy"}, "Project"),
+        ({"description": ""}, {"description": "Legacy"}, ""),
+        ({"description": "  "}, {"description": "Legacy"}, "  "),
+        ({}, {}, ""),
+    ],
+)
+def test_description_edit_and_clear_follow_the_plan_without_rewriting_legacy_keys(
+    project: dict, task: dict, expected: str,
+) -> None:
+    import json
+
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+    from omnicrawler.pipeline_ops.task_ir import TaskIR
+
+    task = {**task, "requested_fields": ["sku", "amount"]}
+    config = from_yaml(json.dumps({"project": project, "task": task}))
+    assert config.task_description == expected
+    unchanged = from_yaml(to_yaml(config)).passthrough
+    assert ("description" in unchanged["project"]) == ("description" in project)
+    assert unchanged["project"].get("description") == project.get("description")
+    assert unchanged["task"] == task
+
+    for edited in ("", "Changed", ""):
+        config.task_description = edited
+        config = from_yaml(to_yaml(config))
+        assert config.task_description == edited
+        assert config.passthrough["task"] == task
+        assert TaskIR.from_config(config.passthrough).goal["description"] == edited
+
+
+def test_description_save_keeps_existing_project_normalization_and_legacy_spacing() -> None:
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+
+    config = from_yaml('project: {description: "  Current  "}\ntask: {description: "  Legacy  "}')
+    saved = from_yaml(to_yaml(config)).passthrough
+    assert saved["project"]["description"] == "Current"
+    assert saved["task"]["description"] == "  Legacy  "
+
+
 def test_gui_round_trip_preserves_advanced_template_sections() -> None:
     from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
 

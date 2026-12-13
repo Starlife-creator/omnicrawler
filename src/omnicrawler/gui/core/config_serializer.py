@@ -80,8 +80,15 @@ def to_yaml(config: CrawlConfig, *, include_generated_header: bool = True) -> st
     project["task_id"] = config.task_id
     project["workspace"] = config.workspace
     project["intent"] = config.task_intent
-    if config.task_description.strip():
-        project["description"] = config.task_description.strip()
+    description = config.task_description.strip()
+    original = _saved_description(config)
+    if description:
+        # Preserve existing trimming, but do not migrate an untouched legacy task.
+        if "description" in _passthrough_section(config, "project") or description != original.strip():
+            project["description"] = description
+    elif original and config.task_description != original:
+        # Omission would restore the old project value or expose task.description.
+        project["description"] = ""
     root["project"] = project
 
     # source
@@ -295,9 +302,7 @@ def from_yaml(yaml_str: str) -> CrawlConfig:
             config.task_id = project["task_id"].strip()
         config.workspace = str(project.get("workspace", config.workspace))
         config.task_intent = str(project.get("intent", config.task_intent))
-        description = project.get("description")
-        if description is not None:
-            config.task_description = str(description)
+    config.task_description = _saved_description(config)
 
     # ---- source ----
     source = raw.get("source", {})
@@ -551,6 +556,14 @@ def format_yaml(yaml_str: str) -> str:
     stream = StringIO()
     yaml_handler.dump(data, stream)
     return stream.getvalue()
+
+
+def _saved_description(config: CrawlConfig) -> str:
+    """Match TaskIR's project-first precedence, including explicit blanks."""
+    project = _passthrough_section(config, "project")
+    task = _passthrough_section(config, "task")
+    value = project.get("description", task.get("description"))
+    return str(value) if value is not None else ""
 
 
 def _passthrough_section(config: CrawlConfig, name: str) -> dict:

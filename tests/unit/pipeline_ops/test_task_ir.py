@@ -88,6 +88,24 @@ def test_api_candidate_fragment_validates_url_and_method_whitelist() -> None:
     assert fragment["extensions"]["api_candidate_evidence"]["url"] == "https://example.com/api"
 
 
+def test_cleared_goal_shadows_only_the_loaded_legacy_description() -> None:
+    task = {"description": "Original", "requested_fields": ["sku", "amount"]}
+    ir = TaskIR.from_mapping(TaskIR.from_config({"task": task}).to_mapping())
+    assert ir.goal["description"] == "Original"
+    ir.goal["description"] = ""
+    restored = ir.to_config()
+    assert restored["project"]["description"] == ""
+    assert restored["task"] == task
+    assert TaskIR.from_config(restored).goal["description"] == ""
+
+
+@pytest.mark.parametrize("task", [{}, {"requested_fields": ["sku"]}, {"description": ""}])
+def test_empty_goal_does_not_invent_a_description_for_untouched_tasks(task: dict) -> None:
+    ir = TaskIR.from_config({"task": task})
+    assert "description" not in ir.to_config()["project"]
+    assert "description" not in ir.to_config({"task": {"description": "Base"}})["project"]
+
+
 def test_from_config_round_trip_restores_seeds() -> None:
     ir = TaskIR.from_config({
         "project": {"name": "round-trip"},
