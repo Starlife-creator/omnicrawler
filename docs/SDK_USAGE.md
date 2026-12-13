@@ -101,6 +101,7 @@ def handle(operation, payload):
 | `compile(path, capabilities=None)` | stable | 返回计划映射，含 `ir`、`estimates`、`conflicts` 和 `plan_hash` |
 | `run(path, resume=False)` | preview | 运行或恢复采集 |
 | `query(path)` | preview | 查询运行状态与统计 |
+| `replay_repair(path, *, evidence_path, preview_path, candidate_id)` | preview | 用原标注只读复跑指定的 AI 修复候选 |
 
 `compile` 不会启动任务或检测组件是否已安装。默认 `capabilities=None` 不比对目标环境的能力；传入列表才比对，`[]` 表示没有可用能力。缺少必需能力时会返回计划并在 `conflicts` 中列出原因，而不是抛异常。配置文件本身读不出或不合法则另行报错。
 
@@ -114,6 +115,24 @@ if plan["conflicts"]:
 else:
     print("计划未发现冲突：", plan["plan_hash"])
 ```
+
+## 只读复跑提取规则
+
+使用[规则修复预览](REPAIR_WORKFLOW.md)中的原任务、原标注证据和预览文件。
+从该预览中选定一条规则，把它的 `candidate_id` 明确传入，不默认选第一条。
+
+```python
+from omnicrawler import sdk
+
+replay = sdk.replay_repair(
+    config_path, evidence_path=evidence_path, preview_path=preview_path, candidate_id=candidate_id,
+)
+print(replay["status"], replay["comparison"]["improves_safely"])
+```
+
+与 `repair replay` 一样，复跑不调用模型，不审批或应用规则。`replayed` 只表示结果可复现；
+即使复跑成功，历史样本退化时 `improves_safely` 仍为 `False`。
+任务、标注、规则或比较结果与原预览不一致，或候选编号不唯一时，会抛出 `ValueError`。
 
 ## 数据契约
 

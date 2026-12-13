@@ -19,6 +19,7 @@
     "compile",
     "compile_task_plan",
     "query",
+    "replay_repair",
     "run",
     "sample",
     "validate"
@@ -32,6 +33,7 @@
     "run": "preview",
     "query": "preview",
     "sample": "preview",
+    "replay_repair": "preview",
     "protocols": "preview"
   },
   "plugin_sdk_exports": [

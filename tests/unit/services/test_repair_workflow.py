@@ -322,16 +322,15 @@ def test_ordered_repetitions_without_declared_identity_are_valid(tmp_path, monke
     assert workflow.execute("apply", config_path=config, evidence=evidence, generate=True)["tier"] == 2
 
 
-@pytest.mark.parametrize("tamper", [None, "rule", "old", "comparison", "duplicate", "evidence", "config", "other_id"])
+@pytest.mark.parametrize("tamper", [
+    None, "rule", "old", "comparison", "duplicate", "evidence", "config", "other_task", "legacy", "other_id",
+])
 def test_replay_selected_ai_preview_does_not_call_model_or_apply(tmp_path, monkeypatch, capsys, tamper):
+    from omnicrawler import sdk
     from omnicrawler.cli import main
 
     path, _, evidence, bundle = _fixture(tmp_path, count=14)
-    provider = SimpleNamespace(
-        check_content_allowed=lambda *_args: None,
-        generate=lambda _messages: SimpleNamespace(text='{"rule_type":"css","selector":".new"}'),
-    )
-    monkeypatch.setattr(workflow, "build_provider", lambda *_a, **_k: provider)
+    _fixture_provider(monkeypatch)
     main(["repair", "preview", "-c", str(path), "--evidence", str(evidence), "--generate"])
     preview = json.loads(capsys.readouterr().out)
     item = preview["candidates"][0]
@@ -341,8 +340,9 @@ def test_replay_selected_ai_preview_does_not_call_model_or_apply(tmp_path, monke
     def forbidden(*_args, **_kwargs):
         pytest.fail("Replay must not contact a provider, take an execution lease, or write state")
 
-    for name in ("build_provider", "_publish", "session_lease", "atomic_write"):
+    for name in ("build_provider", "_publish", "session_lease", "atomic_write", "ObservationStore"):
         monkeypatch.setattr(workflow, name, forbidden)
+    monkeypatch.setattr("socket.socket.connect", forbidden)
     if tamper == "rule":
         item["candidate"]["new_rule"] = ".other"
     elif tamper == "old":
@@ -357,14 +357,26 @@ def test_replay_selected_ai_preview_does_not_call_model_or_apply(tmp_path, monke
     elif tamper == "config":
         with path.open("a", encoding="utf-8") as stream:
             stream.write("crawl: {max_pages: 21}\n")
+    elif tamper == "other_task":
+        copy = tmp_path / "other.yaml"
+        copy.write_bytes(path.read_bytes())
+        path = copy
+    elif tamper == "legacy":
+        del preview["replay_binding"]
     elif tamper == "other_id":
         cid = "not-selected"
     preview_path.write_text(json.dumps(preview), encoding="utf-8")
     before = {str(f): f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()}
 
+    def sdk_replay():
+        return sdk.replay_repair(path, evidence_path=str(evidence), preview_path=preview_path, candidate_id=cid)
+
     if tamper:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as rejected:
             workflow.execute("replay", config_path=path, evidence=evidence, preview_path=preview_path, candidate_id=cid)
+        with pytest.raises(ValueError) as sdk_error:
+            sdk_replay()
+        assert str(sdk_error.value) == str(rejected.value)
     else:
         main(["repair", "replay", "-c", str(path), "--evidence", str(evidence), "--from-preview", str(preview_path),
               "--candidate-id", cid])
@@ -373,4 +385,33 @@ def test_replay_selected_ai_preview_does_not_call_model_or_apply(tmp_path, monke
         assert replay["candidate_id"] == cid and replay["rule"]["new_rule"] == ".new"
         assert replay["comparison"] == item["comparison"]
         assert replay["comparison"]["new_records"] == 14 and replay["comparison"]["improves_safely"]
+        # The SDK keeps Python tuples; compare the complete wire representation.
+        encoded = json.dumps(sdk_replay())
+        assert json.loads(encoded) == replay
+        assert "Title 0" not in encoded and "example.test" not in encoded and "<div" not in encoded
     assert {str(f): f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()} == before
+
+
+def test_sdk_replay_without_workspace_reproduces_history_regression(tmp_path, monkeypatch):
+    from omnicrawler import sdk
+
+    path, _, evidence, bundle = _fixture(tmp_path, count=14)
+    _fixture_provider(monkeypatch)
+    historical = bundle["historical"][0]
+    historical["html"] = historical["html"].replace('class="old new"', 'class="old"')
+    evidence.write_text(json.dumps(bundle), encoding="utf-8")
+    preview = workflow.execute("preview", config_path=path, evidence=evidence, generate=True)
+    entry = preview["candidates"][0]
+    # Only the explicit preview is needed, not cached observations or the original provider.
+    workspace = tmp_path / "work"
+    archived = workspace.rename(tmp_path / "archived")
+    monkeypatch.setattr(workflow, "build_provider", lambda *a, **kw: pytest.fail("unexpected model access"))
+    result = sdk.replay_repair(
+        str(path), evidence_path=evidence, preview_path=str(archived / "repair-preview.json"),
+        candidate_id=entry["candidate"]["candidate_id"],
+    )
+    assert result["status"] == "replayed" and not result["applied"] and not result["model_called"]
+    assert result["comparison"] == entry["comparison"]
+    assert not result["comparison"]["historical_compatible"]
+    assert not result["comparison"]["improves_safely"]
+    assert not workspace.exists()

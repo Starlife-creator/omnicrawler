@@ -20,7 +20,7 @@ SDK_VERSION = "1.0-preview"
 API_STABILITY = {
     "TaskSpec": "stable", "TaskIR": "stable", "TaskPlan": "stable",
     "validate": "stable", "compile": "stable", "run": "preview",
-    "query": "preview", "sample": "preview", "protocols": "preview",
+    "query": "preview", "sample": "preview", "replay_repair": "preview", "protocols": "preview",
 }
 
 
@@ -77,6 +77,26 @@ def sample(config_path: str | Path, *, pages: int = 3) -> dict[str, Any]:
     return ApplicationService(config_path).sample(pages=pages)
 
 
+def replay_repair(
+    config_path: str | Path, *, evidence_path: str | Path, preview_path: str | Path, candidate_id: str,
+) -> dict[str, Any]:
+    """Replay one explicitly selected AI repair rule against local labeled snapshots.
+
+    Use the original task, evidence and AI preview. A missing or ambiguous candidate
+    or a mismatch with the recorded task, evidence, rule or comparison raises
+    ValueError. No model is called and no change is applied. A "replayed" status
+    means reproducible, not approved: inspect comparison["improves_safely"].
+
+    Stability: preview
+    """
+    from ..services.repair_workflow import execute
+
+    return execute(
+        "replay", config_path=Path(config_path), evidence=Path(evidence_path),
+        preview_path=Path(preview_path), candidate_id=candidate_id,
+    )
+
+
 def run(config_path: str | Path, *, resume: bool = False, require_sample_match: bool = False) -> dict[str, Any]:
     """Execute a crawl task defined by *config_path*.
 
@@ -122,5 +142,5 @@ def query(config_path: str | Path) -> dict[str, Any]:
 __all__ = [
     "API_STABILITY", "SDK_VERSION", "ApplicationService", "ArtifactInfo", "CredentialProvider", "DatasetReader", "Exporter", "Extractor",
     "Fetcher", "Processor", "Source", "TaskIR", "TaskPlan", "TaskSpec", "compile", "compile_task_plan",
-    "query", "run", "sample", "validate",
+    "query", "replay_repair", "run", "sample", "validate",
 ]
