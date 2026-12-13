@@ -33,6 +33,46 @@ def _task(tmp_path: Path, object_root: str) -> tuple[Path, Path, Path]:
     return task, input_pdf, expected_dir
 
 
+@pytest.mark.parametrize("selection,expected", [
+    ("current_verified_batch", 1), ("legacy_directory_scan", 2), (None, 2),
+])
+def test_pdf_input_count_uses_negotiated_scope_not_unrelated_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str | None, expected: int,
+) -> None:
+    from omnicrawler.core.config import load_config
+    from omnicrawler.core.models import CrawlRequest, FetchResult
+    from omnicrawler.pipeline_ops import pdf_integration
+    from omnicrawler.state import StateStore
+
+    task, source, root = _task(tmp_path, ".")
+    cfg = load_config(task)
+    cfg.raw["processors"]["pdf"]["main_records"] = "pages"
+    root.mkdir(parents=True)
+    chosen = root / "chosen.pdf"
+    chosen.write_bytes(source.read_bytes())
+    (root / "unrelated.PDF").write_bytes(b"not selected")
+    project = SimpleNamespace(input_dir=root, database=cfg.workspace / "state.db",
+                              work_dir=cfg.workspace, output_dir=cfg.workspace)
+    monkeypatch.setattr(pdf_integration, "_resolve_pdf_project", lambda _cfg: (task, False, root))
+    monkeypatch.setattr(document_facade, "load_pdf_config", lambda _path: project)
+
+    def observe(_path, *, selected_sources, **kwargs):
+        assert len(selected_sources) == 2  # Two provenance receipts, one selected file.
+        assert {item["file_path"] for item in selected_sources} == {str(chosen)}
+        return {"input_selection": selection} if selection else {}
+
+    monkeypatch.setattr(document_facade, "run_pdf_extraction", observe)
+    with StateStore(cfg.workspace / "state.sqlite3") as state:
+        run_id = state.start_run("pdf", str(task))
+        for url in ("https://example.test/en", "https://example.test/fr"):
+            req = CrawlRequest(url, kind="asset")
+            state.save_artifact(run_id, FetchResult(req, url, 200, {}, chosen.read_bytes(), 0), chosen)
+        summary = pdf_integration.run_pdf_pipeline(cfg, state, run_id=run_id)
+        assert summary["documents"] == expected
+        evidence = summary["source_manifest"]["run_evidence"]
+        assert evidence["verified_receipts"] == 2 and evidence["distinct_contents"] == 1
+
+
 @pytest.mark.parametrize("object_root", [".", "local copies/archive"])
 def test_local_pdf_keeps_its_verified_source_at_the_workbench_handoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_root: str,
@@ -71,6 +111,8 @@ def test_local_pdf_keeps_its_verified_source_at_the_workbench_handoff(
     manifest.write_text("old receipt\n", encoding="utf-8")
     exported = app.export(result["run_id"])
     assert Path(exported["pdf_delivery"]["path"]) == manifest
+    assert exported["pdf_delivery"]["run_evidence"] == result["pdf_delivery"]["run_evidence"]
+    assert exported["pdf_delivery"]["run_evidence"]["verified_receipts"] == 1
     assert json.loads(manifest.read_text(encoding="utf-8")) == source
     if object_root != ".":
         assert not (tmp_path / "workspace/artifacts/pdf/source_manifest.jsonl").exists()

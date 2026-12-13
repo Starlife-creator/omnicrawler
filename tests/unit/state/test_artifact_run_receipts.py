@@ -59,6 +59,31 @@ def test_same_bytes_keep_global_inventory_and_only_actual_fetches_have_run_recei
         assert {row["sha256"] for row in history if row["current_run"]} == {original[0]["sha256"]}
 
 
+def test_pdf_manifest_separates_current_verified_bytes_from_history_and_missing(tmp_path: Path) -> None:
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        old = state.start_run("pdf", "config.yaml")
+        run = state.start_run("pdf", "config.yaml")
+        unvisited = state.start_run("pdf", "config.yaml")
+        _capture(state, old, tmp_path, b"historical")
+        _capture(state, old, tmp_path, b"gone before this run")
+        _capture(state, run, tmp_path, b"same bytes")
+        _capture(state, run, tmp_path, b"same bytes", kind="source")
+        _capture(state, run, tmp_path, b"current missing")
+        for missing in (b"current missing", b"gone before this run"):
+            (tmp_path / "artifacts/pdf" / (hashlib.sha256(missing).hexdigest() + ".pdf")).unlink()
+
+        receipt = write_pdf_source_manifest(tmp_path, state, run_id=run)
+        assert receipt["documents"] == 3 and receipt["missing_files"] == 2
+        assert receipt["run_evidence"] == {
+            "source_receipts": 3, "verified_receipts": 2, "missing_receipts": 1, "distinct_contents": 1,
+            "evidence": "file_integrity_only", "site_coverage": "unknown",
+        }
+        empty = write_pdf_source_manifest(tmp_path, state, run_id=unvisited)
+        assert empty["documents"] == 2
+        assert empty["run_evidence"]["source_receipts"] == empty["run_evidence"]["distinct_contents"] == 0
+        assert write_pdf_source_manifest(tmp_path, state)["run_evidence"] is None
+
+
 def test_different_requests_for_identical_object_do_not_overwrite_lineage(tmp_path: Path) -> None:
     with StateStore(tmp_path / "state.sqlite3") as state:
         run = state.start_run("pdf", "config.yaml")

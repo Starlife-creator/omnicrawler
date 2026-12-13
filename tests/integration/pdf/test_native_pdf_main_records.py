@@ -144,12 +144,16 @@ def test_real_pdf_records_and_default_sidecars(tmp_path, signed_workbench):
     workbench = second["pdf"]["result"]
     if os.environ.get("OMNI_TEST_PDF_CANDIDATE") == "1.1.0":
         assert workbench["input_selection"] == "current_verified_batch"
+        assert second["pdf"]["documents"] == 1
         assert workbench["processing"]["ingest"]["found"] == 1
         rows = [json.loads(line) for line in (output / "pdf/pages.jsonl").read_text(encoding="utf-8").splitlines()]
         assert len(rows) == 2 and {row["doc_id"] for row in rows} == {digest}
         assert "QA-2026-0008" not in (output / "pdf/results.csv").read_text(encoding="utf-8-sig")
     else:
         assert workbench["input_selection"] == "legacy_directory_scan"
+        assert second["pdf"]["documents"] == 2
+    assert second["pdf_delivery"]["documents"] == 2
+    assert second["pdf_delivery"]["run_evidence"]["distinct_contents"] == 1
     sidecars = {p:p.read_bytes() for p in (output / "pdf/results.csv", output / "pdf/pages.jsonl")}
     from omnicrawler.cli._main import main
 
@@ -208,6 +212,10 @@ def test_valid_and_invalid_documents_report_partial_without_stale_imports(tmp_pa
     task.write_text(yaml.safe_dump(config),encoding="utf-8")
     result = ApplicationService(task).run()
     assert result["status"] == "partial_success"
+    # File integrity is evidence of a download, not of usable content.
+    evidence = result["pdf_delivery"]["run_evidence"]
+    assert evidence["verified_receipts"] == evidence["distinct_contents"] == 2
+    assert evidence["evidence"] == "file_integrity_only"
     assert result["pdf"]["main_records"] == {"mode":"pages_and_documents", "status":"partial",
         "sources":2, "records":2, "incomplete_sources":1, "issues":{"document_not_ready":1}}
     delivered = [json.loads(line) for line in (work/"output/records.jsonl").read_text().splitlines()]

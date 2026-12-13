@@ -151,7 +151,10 @@ def _run_project_pipeline(
             f"如需处理本次采集的附件及来源清单，请将该项目的 input_dir 设为 {pdf_input}。"
         )
     selection = {"selected_sources": current_sources} if main_records else {}
-    summary["result"] = run_extraction(
+    # Multiple source receipts may point to one file. Count before handing
+    # the selection to the workbench, but only use it for a negotiated batch.
+    selected_files = len({Path(item["file_path"]) for item in current_sources})
+    result = run_extraction(
         project_path,
         auto_prepare=True,
         run_ocr=not settings.get("skip_ocr", False),
@@ -159,4 +162,7 @@ def _run_project_pipeline(
         should_stop=should_stop,
         **selection,
     )
+    summary["result"] = result
+    if main_records and isinstance(result, dict) and result.get("input_selection") == "current_verified_batch":
+        summary["documents"] = selected_files
     return summary

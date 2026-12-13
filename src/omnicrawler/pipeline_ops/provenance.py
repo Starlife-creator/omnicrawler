@@ -83,7 +83,10 @@ def _write_pdf_source_manifest(
     verified_hashes: dict[Path, str] = {}
     items: list[dict[str, Any]] = []
     missing = 0
+    run_missing = run_verified = 0
+    run_contents: set[str] = set()
     for row in rows:
+        current = bool(run_id and row["run_id"] == run_id)
         # B06-004：DB 内 local_path 不应含 `~`；不走 expanduser，防止 DB 数据污染时
         # 意外展开到用户目录。
         #
@@ -100,6 +103,8 @@ def _write_pdf_source_manifest(
         )
         if not path.is_file():
             missing += 1
+            if current:
+                run_missing += 1
             continue
         if path.stat().st_size != row["size_bytes"]:
             raise ValueError("PDF 交付大小与完成记录不一致")
@@ -108,6 +113,9 @@ def _write_pdf_source_manifest(
                 verified_hashes[path] = hashlib.file_digest(handle, "sha256").hexdigest()
         if verified_hashes[path] != row["sha256"]:
             raise ValueError("PDF 交付哈希与完成记录不一致")
+        if current:
+            run_verified += 1
+            run_contents.add(verified_hashes[path])
         request_meta = safe_json_loads(row.get("meta_json") or "{}", default={})
         item = {
             "filename": path.name,
@@ -115,7 +123,7 @@ def _write_pdf_source_manifest(
             "source_url": row["source_url"],
             "parent_url": row.get("parent_url"),
             "crawl_run_id": row["run_id"],
-            "current_run": bool(run_id and row["run_id"] == run_id),
+            "current_run": current,
             "request_fingerprint": row["request_fingerprint"],
             "content_type": row["content_type"],
             "size_bytes": row["size_bytes"],
@@ -139,5 +147,15 @@ def _write_pdf_source_manifest(
         "path": str(manifest),
         "documents": len(items),
         "missing_files": missing,
+        # The combined manifest can include history and several origins for the
+        # same bytes. Neither file integrity nor an empty queue proves recall.
+        "run_evidence": {
+            "source_receipts": run_verified + run_missing,
+            "verified_receipts": run_verified,
+            "missing_receipts": run_missing,
+            "distinct_contents": len(run_contents),
+            "evidence": "file_integrity_only",
+            "site_coverage": "unknown",
+        } if run_id else None,
         "generated_at": utcnow(),
     }
