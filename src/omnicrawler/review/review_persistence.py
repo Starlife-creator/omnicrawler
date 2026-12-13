@@ -1,16 +1,7 @@
-"""A-P1-3：复核决策与反馈语料的 SQLite 持久化。
+"""Persist review decisions and corpus samples without applying record changes.
 
-复用既有 ``record_edits`` / ``audit_events`` 表结构，不新增独立表：
-
-- 复核决策（:class:`~omnicrawler.review.review_models.ReviewDecision`）写入
-  ``record_edits``（old/new/actor=reviewer/reason=scope），并在 ``audit_events``
-  落一条 ``review_decision`` 事件，附带 ``reviewer`` / ``created_at`` / 内容哈希 /
-  版本号 / schema 版本；
-- 反馈样本（:class:`~omnicrawler.review.review_models.FeedbackSample`）落
-  ``audit_events`` 的 ``review_feedback`` 事件，同样带内容哈希与版本号。
-
-内容哈希 = 规范化 JSON 的 SHA-256；版本号按业务键递增（决策按 record_id，
-反馈按 sample_id），便于后续做版本化复核与回归语料溯源。
+Decisions are audit-only intents. The state writer records real changes in
+record_edits only when it applies them to records under the same transaction.
 """
 from __future__ import annotations
 
@@ -23,6 +14,7 @@ from .review_models import FeedbackSample, ReviewDecision
 
 #: 持久化结构版本：字段口径变化时递增，便于旧库兼容判断。
 REVIEW_SCHEMA_VERSION = 1
+REVIEW_DECISION_SCHEMA_VERSION = 2
 
 
 def content_hash(payload: dict[str, Any]) -> str:
@@ -58,28 +50,8 @@ class ReviewStore:
                 (decision.record_id,),
             ).fetchone()
             version = int(row["n"]) + 1
-            # record_edits 外键约束要求父记录存在；合成复核目标（尚未入库的候选记录）
-            # 只写不可变的 audit_events 决策日志，父记录已存在时才同步进 record_edits。
-            parent = self._state.conn.execute(
-                "SELECT 1 FROM records WHERE record_id=?", (decision.record_id,),
-            ).fetchone()
-            if parent is not None:
-                self._state.conn.execute(
-                    """
-                    INSERT INTO record_edits(
-                        record_id, field_name, old_value_json, new_value_json, actor, reason, created_at
-                    ) VALUES(?,?,?,?,?,?,?)
-                    """,
-                    (
-                        decision.record_id,
-                        decision.field,
-                        json_text(decision.old_value),
-                        json_text(decision.new_value),
-                        decision.reviewer,
-                        f"review:{decision.scope}",
-                        created_at,
-                    ),
-                )
+            # record_edits protects reprocessing and failed-batch retry. A
+            # stored intent has not applied a value and must not acquire that lock.
             self._state.conn.execute(
                 """
                 INSERT INTO audit_events(run_id, action, actor, details_json, created_at)
@@ -93,12 +65,13 @@ class ReviewStore:
                         **payload,
                         "version": version,
                         "content_hash": digest,
-                        "schema_version": REVIEW_SCHEMA_VERSION,
+                        "schema_version": REVIEW_DECISION_SCHEMA_VERSION,
+                        "applied": False,
                     }),
                     created_at,
                 ),
             )
-        return {"version": version, "content_hash": digest, "created_at": created_at}
+        return {"version": version, "content_hash": digest, "created_at": created_at, "applied": False}
 
     def decisions(self, record_id: str | None = None) -> list[dict[str, Any]]:
         """读取复核决策事件（按时间升序），可按 record_id 过滤。"""
