@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .._version import __version__
+from ..core.archived_source import read_archived_source
 from ..core.config import AppConfig, load_config
 from ..core.config_defaults import DEFAULTS
 from ..core.config_loader import parse_yaml_mapping
@@ -22,7 +23,6 @@ from ..pipeline_ops.task_ir import TaskIR
 from ..services.column_preview import _checkpoint, _column_snapshot, _validate_path
 from ..services.delivery_bundle import _run_receipt
 from ..services.delivery_views import load_unique_json
-from ..services.page_markdown_delivery import read_archived_source
 from ..sources.sources import GenericSource
 from .capture import _public_extract, config_digest, formal_cursor_document
 

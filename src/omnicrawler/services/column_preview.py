@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from ..core.archived_source import read_archived_source
 from ..core.config import AppConfig
 from ..core.database_lease import pending_restore_path
 from ..core.json_path_syntax import split_path
@@ -25,7 +26,7 @@ from ..security.redaction import is_sensitive_query_name
 from ..state.migrations import SCHEMA_VERSION
 from ..templates.capture import config_digest
 from .delivery_views import field_names, load_unique_json
-from .page_markdown_delivery import _Snapshot, read_archived_source
+from .page_markdown_delivery import _Snapshot
 
 _PRIVACY = DeliveryPrivacy(enabled=True, kinds=frozenset(KINDS))
 _MAX_BYTES = 8 * 1024 * 1024

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
+from ..core.archived_source import PageMarkdownError as PageMarkdownError
 from .html_tools import BeautifulSoup, parse_html
 from .intelligent_scraper.pattern_detector import _class_is_chrome
 from .markdown_reducer import _SKIP_TAGS, _ReducerParser
@@ -19,12 +20,6 @@ _NOISE_CLASSES = {"ad-slot", "advertisement", "cookie-banner", "cookie-consent"}
 _HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)", re.I)
 # Some Markdown viewers enable raw HTML; block bidi overrides and control bytes in reader-facing text.
 _CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
-
-
-class PageMarkdownError(ValueError):
-    """A safe, actionable reason for an optional page delivery (never raw input/paths)."""
-
-    retryable = False
 
 
 def _safe_href(href: str, base: str) -> str:

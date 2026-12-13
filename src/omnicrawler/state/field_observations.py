@@ -54,7 +54,7 @@ class FieldHistory:
     def _archive_matches(self, row: sqlite3.Row) -> bool:
         # Never follow an arbitrary database path, download missing bytes, or treat
         # a fresh local extraction time as an observation. Other stores stay unknown.
-        from ..services.page_markdown_delivery import read_archived_source
+        from ..core.archived_source import read_archived_source
 
         if row["status_code"] == 304:
             return True  # A link to check against a preceding 200, not proof on its own.

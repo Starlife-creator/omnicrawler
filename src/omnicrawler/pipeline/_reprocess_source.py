@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
+from ..core.archived_source import archived_content_type as archived_content_type
 from ..core.models import CrawlRequest, FetchResult
 
 
@@ -29,12 +30,6 @@ class SourceReviewPipeline(Protocol):
     def config(self) -> SourceReviewConfig: ...
     workspace: Path
     _handle_result: Callable[..., None]
-
-
-def archived_content_type(row: dict[str, Any]) -> str:
-    mime = str(row.get("content_type") or "application/octet-stream")
-    charset = row.get("charset")
-    return f"{mime}; charset={charset}" if charset else mime
 
 
 def latest_source_archives(
