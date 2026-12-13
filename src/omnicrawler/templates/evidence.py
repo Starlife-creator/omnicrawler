@@ -2,7 +2,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from typing import Any
+
+from .formal_scope import check_scope
+
+FORMAL_CURSOR = "formal_rest_cursor_v1"
+
+
+def formal_reference(document: Mapping[str, Any]) -> dict[str, Any] | None:
+    metadata = document.get("template")
+    reference = metadata.get("acceptance_reference") if isinstance(metadata, dict) else None
+    return reference if isinstance(reference, dict) and reference.get("kind") == FORMAL_CURSOR else None
 
 
 def template_binding(record: Any, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -19,3 +30,15 @@ def template_binding(record: Any, parameters: dict[str, Any]) -> dict[str, Any]:
         "parameters_sha256": digest(parameters),
         "historical_reference_only": True,
     }
+
+
+def requires_formal_trial(raw: Mapping[str, Any]) -> bool:
+    """Only narrow authority. Historical/trial metadata is not itself a grant or a formal task marker."""
+    if formal_reference(raw):
+        raise ValueError("请先重新绑定正式方法并另存为新任务")
+    project = raw.get("project")
+    binding = project.get("template_binding") if isinstance(project, dict) else None
+    if not isinstance(binding, dict) or binding.get("kind") != FORMAL_CURSOR:
+        return False
+    check_scope(dict(raw), binding)
+    return True

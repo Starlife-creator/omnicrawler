@@ -68,6 +68,7 @@ class TemplateLibraryDialog(QDialog):
         )
         open_button = buttons.button(QDialogButtonBox.StandardButton.Open)
         assert open_button is not None
+        self._select_button = open_button
         open_button.setText(_("加载模板"))
         buttons.accepted.connect(self._accept_selected)
         buttons.rejected.connect(self.reject)
@@ -123,6 +124,7 @@ class TemplateLibraryDialog(QDialog):
         self, item: QListWidgetItem | None, _previous: QListWidgetItem | None = None
     ) -> None:
         template = self._find(item)
+        self._select_button.setText(_("另存为新任务") if template and template.formal_method_digest else _("加载模板"))
         if template:
             capabilities = "、".join(template.capabilities) or _("未声明")
             source = _("内置模板") if template.is_builtin else _("用户模板")

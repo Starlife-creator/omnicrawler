@@ -10,6 +10,7 @@ import logging
 from dataclasses import fields
 from pathlib import Path
 
+from ...templates.evidence import formal_reference
 from ...templates.template_catalog import TemplateCatalog, TemplateRecord
 from ..i18n import _
 from .config_model import CrawlConfig, FieldDef
@@ -35,6 +36,7 @@ class TemplateInfo:
         recommended_when: str = "",
         limitations: str = "",
         why: str = "",
+        formal_method_digest: str = "",
     ) -> None:
         self.name = name
         self.filepath = filepath
@@ -49,6 +51,7 @@ class TemplateInfo:
         self.recommended_when = recommended_when
         self.limitations = limitations
         self.why = why
+        self.formal_method_digest = formal_method_digest
 
     @property
     def display_name(self) -> str:
@@ -237,6 +240,7 @@ class TemplateLoader:
     @staticmethod
     def _to_info(record: TemplateRecord) -> TemplateInfo:
         metadata = record.metadata
+        reference = formal_reference(record.config)
         return TemplateInfo(
             name=metadata.name,
             filepath=record.path,
@@ -251,6 +255,7 @@ class TemplateLoader:
             recommended_when=metadata.recommended_when,
             limitations=metadata.limitations,
             why=metadata.why,
+            formal_method_digest=str(reference.get("method_sha256") or "invalid") if reference else "",
         )
 
     @staticmethod

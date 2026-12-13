@@ -228,10 +228,12 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
     from ..pipeline import Pipeline
     from ..services.component_manager import ComponentManager
     from ..templates.capture import trial_reference
+    from ..templates.evidence import requires_formal_trial
     from .plan_compiler import compile_task_plan
     from .task_ir import TaskIR
     from .trial import assess_trial, trial_config, trial_feedback
 
+    requires_formal_trial(config.raw)  # Check original endpoint before any sample I/O.
     plan = compile_task_plan(TaskIR.from_config(config.raw))
     if plan.conflicts:
         raise ValueError("、".join(plan.conflicts))

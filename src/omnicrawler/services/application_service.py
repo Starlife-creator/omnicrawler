@@ -162,6 +162,9 @@ class ApplicationService:
         config = self._ensure_config()
         plan = compile_task_plan(TaskIR.from_config(config.raw))
         self._require_runnable(plan)
+        from ..templates.evidence import requires_formal_trial
+
+        require_sample_match = requires_formal_trial(config.raw) or require_sample_match
         if require_sample_match:
             from ..pipeline_ops.trial import require_matching_trial
 

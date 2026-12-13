@@ -10,7 +10,7 @@ from ...runtime.execution_backend import LocalWorkerBackend
 from ..core.config_model import CrawlConfig
 from ..core.config_serializer import save_yaml
 from ..core.run_states import is_terminal, normalize_state
-from ..core.validator import plugin_source_kinds, validate_full_config
+from ..core.validator import check_task_destination, plugin_source_kinds, validate_full_config
 from ..i18n import _
 from .log_parser import LogParser
 from .run_summary import build_run_summary_card, load_pipeline_summary
@@ -144,17 +144,21 @@ class WorkerTaskRunner(QObject):
         timestamp = (config.created_at or utcnow()).replace(":", "-").replace("T", "_")[:19]
         self._yaml_path = configs / f"{config.project_name}_{timestamp}.yaml"
         self.delivery_run_id = ""
+        created = False
         try:
+            check_task_destination(config, self._yaml_path)
+            new_snapshot = not self._yaml_path.exists() and not self._yaml_path.is_symlink()
             save_yaml(config, self._yaml_path)
+            created = new_snapshot
             result = self._backend.start(self._yaml_path, resume=True) if resume else self._backend.start(self._yaml_path)
         except Exception as exc:
             # S3.1.8：启动失败清理残留配置（backend.start 失败不留孤 YAML）
-            if self._yaml_path is not None:
+            if created and self._yaml_path is not None:
                 try:
                     self._yaml_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-                self._yaml_path = None
+            self._yaml_path = None
             self.log_line.emit(_(f"本地Worker启动失败: {type(exc).__name__}: {exc}"), "error")
             self._set_state("failed")
             return False

@@ -868,8 +868,7 @@ class MainWindow(QMainWindow):
         RunController.run_task() —— 本方法只是三个调用点之一，
         闸门留在这一处等于另外两条路都能绕过。
         """
-        self._config_delegate.save_config()
-        if not self._config_path:
+        if not self._config_delegate.save_config() or not self._config_path:
             return
         self._run_delegate.run_task()
 
@@ -879,11 +878,8 @@ class MainWindow(QMainWindow):
         navigation_host.goto_nav(self, NavKey.YAML_EDITOR)
 
     def _show_preflight(self) -> None:
-        if not self._config_path:
-            self._config_delegate.save_config_as()
-        if not self._config_path:
+        if not self._config_delegate.save_config() or not self._config_path:
             return
-        self._config_delegate.save_config()
         # S3.1.1：预检移入后台线程，避免冻结界面
         from .core.background_worker import BackgroundWorker, run_worker
 

@@ -19,7 +19,6 @@ from ..services.config_history import ConfigHistory
 #   `extraction.extractors` / `bs4`，累计约 170 ms。本模块被 `cli._handlers`
 #   顶层导入 ⇒ 这一处 eager import 会让**每条 CLI 命令**都付这 170 ms，
 #   而 `templates list` / `templates search` 根本不做站点探测。
-from ..templates.evidence import template_binding
 from ..templates.template_catalog import TemplateProbe, bundled_template_catalog, user_template_dirs
 from ..templates.template_diff import compare_template_files, merge_template_files
 from ..templates.template_health import TemplatePack, validate_catalog
@@ -143,21 +142,13 @@ def execute(
         ]
     if action == "render":
         parameters = _key_values(sets or [], "=")
-        rendered = catalog.render(template_id, parameters)
-        rendered.setdefault("project", {})["template_id"] = template_id
+        from ..services.template_receiver import render_task
+
         rendered_record = catalog.get(template_id)
         if rendered_record is None:
-            raise KeyError(template_id)
-        metadata = rendered_record.config.get("template")
-        reference = metadata.get("acceptance_reference") if isinstance(metadata, dict) else None
-        if isinstance(reference, dict) and reference.get("kind") == "formal_rest_cursor_v1":
-            from ..templates.formal_capture import check_rebinding
-
-            if force:
-                raise ValueError("接收正式方法时须创建新任务，不能覆盖旧任务")
-            check_rebinding(rendered, reference, dict(rendered_record.config))
-        rendered["project"]["template_binding"] = template_binding(rendered_record, parameters)
+            raise KeyError(f"Unknown template: {template_id}")
         target_path = Path(output).expanduser().resolve()
+        rendered = render_task(catalog, rendered_record, parameters, target_path, force=force)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         if target_path.exists() and not force:
             raise FileExistsError(f"目标已存在；使用 --force 才会覆盖: {target_path}")

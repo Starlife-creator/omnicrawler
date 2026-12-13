@@ -7,7 +7,6 @@ import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from .._version import __version__
 from ..core.archived_source import read_archived_source
@@ -25,6 +24,7 @@ from ..services.delivery_bundle import _run_receipt
 from ..services.delivery_views import load_unique_json
 from ..sources.sources import GenericSource
 from .capture import _public_extract, config_digest, formal_cursor_document
+from .formal_scope import _endpoint, _RejectedError, _require, check_scope
 
 _JSON = dict[str, Any]
 _MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
@@ -33,27 +33,6 @@ _QUERY_NAMES = {"q", "query", "keyword", "keywords", "search", "region", "countr
 _CRAWL = ("max_pages", "max_depth", "concurrency", "per_domain_concurrency")
 _HTTP = ("timeout_seconds", "delay_seconds", "max_response_bytes", "retries")
 _QUOTAS = ("maximum_requests", "maximum_bytes", "maximum_concurrency", "maximum_runtime_seconds", "maximum_cost")
-
-
-class _RejectedError(ValueError):
-    """Only non-sensitive explanations may reach command callers."""
-
-
-def _require(ok: object, reason: str = "缺少同一次完整正式交付的有效回执") -> None:
-    if not ok:
-        raise _RejectedError(reason)
-
-
-def _endpoint(seed: str) -> tuple[str, str, int, str]:
-    url = urlsplit(seed)
-    host = url.hostname
-    if (url.scheme not in {"http", "https"} or not host or url.username is not None
-            or url.password is not None or url.query or url.fragment or "\\" in seed
-            or any(c.isspace() or ord(c) < 32 for c in seed)):
-        raise _RejectedError("需要单个无内嵌凭据和查询串的公开 HTTP 接口；业务输入请放在 params")
-    port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
-    digest = hashlib.sha256(json_text([url.scheme, host, port, url.path]).encode()).hexdigest()
-    return url.scheme, host, port, digest
 
 
 def _literal_inputs(raw: _JSON) -> None:
@@ -77,13 +56,28 @@ def check_rebinding(task: _JSON, reference: _JSON, document: _JSON) -> None:
     metadata = {**document["template"], "acceptance_reference": original}
     digest = hashlib.sha256(json_text({**document, "template": metadata}).encode()).hexdigest()
     _require(digest == reference.get("method_sha256"), "方法内容已变更，请用原正式回执重新另存")
-    scheme, host, port, scope = _endpoint(task["source"]["seeds"][0])
-    egress = task["egress"]
-    _require(scope == reference.get("endpoint_sha256") and egress.get("allowed_domains") == [host]
-             and egress.get("allowed_ports") == [port] and egress.get("allowed_schemes") == [scheme]
-             and task["crawl"].get("allow_domains") == [host] and task["crawl"].get("same_host") is True,
-             "请重新绑定原接口并单独指定准确的授权域名")
+    check_scope(task, reference)
     task["project"]["workspace"] = "work/cursor-" + uuid.uuid4().hex
+
+
+def check_projection(task: _JSON, document: _JSON, target: Path) -> None:
+    """A method checksum is not a signature. Accept only the original inert projection."""
+    import yaml
+
+    view = task.copy()
+    reason = "正式方法含非标准字段或权限，请用原正式回执重新另存"
+    _require(view.pop("plugins", None) == {"paths": [], "enabled_market_plugins": []}
+             and view.pop("template_version", None) == 1 and view.get("config_version") == 5
+             and document["template"].get("required_plugins") == [], reason)
+    # Projection validator only: the real task always retains the two empty plugin lists.
+    expected, declarations, _scope = _project(load_config(target, yaml_text=yaml.safe_dump(view)))
+    original = {key: value for key, value in document.items()
+                if key not in {"config_version", "template_version", "template"}}
+    workspace = original["project"]["workspace"]
+    _require(isinstance(workspace, str) and re.fullmatch(r"work/cursor-[a-f0-9]{32}", workspace), reason)
+    expected["project"]["workspace"] = workspace
+    _require(json_text(expected) == json_text(original)
+             and json_text(declarations) == json_text(document["template"]["placeholders"]), reason)
 
 
 def _project(config: AppConfig) -> tuple[_JSON, _JSON, str]:

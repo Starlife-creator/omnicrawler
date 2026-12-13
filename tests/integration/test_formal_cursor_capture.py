@@ -315,3 +315,238 @@ def test_private_or_unapproved_workflow_options_are_not_silently_dropped(api, tm
             _project(config)
         assert marker not in str(exc.value)
     assert not hits and not (tmp_path / "sender-work").exists()
+
+
+
+def _selected_receiver(tmp_path, task, url):
+    from omnicrawler.templates.template_catalog import TemplateCatalog
+
+    source = tmp_path / "templates" / "method.yaml"
+    outcome = ApplicationService(task).run()
+    _capture(task, outcome["run_id"], source)
+    catalog = TemplateCatalog(source.parent)
+    record = catalog.get("user/cursor")
+    assert record is not None
+    return catalog, record, {"seed_url_1": url, "approved_domain": "127.0.0.1", "param_q": "new"}
+
+
+def test_separate_receiver_requires_its_own_access_and_matching_trial(api, tmp_path):
+    from omnicrawler.services.template_receiver import prepare_receiver, save_receiver
+
+    task, url, hits = api
+    catalog, record, params = _selected_receiver(tmp_path, task, url)
+    original = record.path.read_bytes(), task.read_bytes(), _snapshot(tmp_path / "sender-work")
+    target = tmp_path / "chosen" / "receiver.yaml"
+    target.parent.mkdir()
+    draft = prepare_receiver(catalog, record, params, target, current_workspace=tmp_path / "sender-work")
+    assert draft.endpoint == url and draft.max_pages == 5
+    for result in (False, None, 1):
+        with pytest.raises(ValueError, match="授权"):
+            save_receiver(draft, access_confirmed=result)
+    assert len(hits) == 2 and not target.exists() and not draft.workspace.exists()
+    assert save_receiver(draft, access_confirmed=True) == target
+    assert draft.workspace.is_absolute() and not list(draft.workspace.iterdir())
+    raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+    binding = raw["project"]["template_binding"]
+    assert binding["kind"] == "formal_rest_cursor_v1"
+    assert binding["method_sha256"] == record.config["template"]["acceptance_reference"]["method_sha256"]
+    assert binding["historical_reference_only"] is True
+    assert not raw["http"].get("allow_private_network")
+    assert raw["plugins"] == {"paths": [], "enabled_market_plugins": []}
+    assert raw["source"]["params"] == {"q": "new"}
+    raw["http"].update(allow_private_network=True, delay_seconds=0)  # Only this isolated receiver.
+    target.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="试跑"):
+        ApplicationService(target).run()
+    assert len(hits) == 2
+    assert ApplicationService(target).sample(pages=2)["ok"]
+    snapshot = tmp_path / "configs" / "worker.yaml"
+    snapshot.parent.mkdir()
+    snapshot.write_bytes(target.read_bytes())
+    assert load_config(target).workspace == load_config(snapshot).workspace == draft.workspace
+    with pytest.raises(ValueError, match="试跑"):
+        ApplicationService(snapshot).run(max_pages=1)
+    snapshot.write_text(yaml.safe_dump({**raw, "egress": {**raw["egress"], "maximum_requests": 120}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="试跑"):
+        ApplicationService(snapshot).run(resume=True)
+    snapshot.write_bytes(target.read_bytes().replace(url.encode(), (url + "-another").encode()))
+    with pytest.raises(ValueError, match="重新绑定"):
+        ApplicationService(snapshot).sample(pages=2)
+    assert len(hits) == 4
+    snapshot.write_bytes(target.read_bytes())
+    second = ApplicationService(snapshot).run()
+    assert _items(second) == [(1, "new"), (2, "new")]
+    assert second["execution"]["bound_to_trial"] is True
+    assert hits[2:] == [("new", ""), ("new", "last-page")] * 2
+    assert original == (record.path.read_bytes(), task.read_bytes(), _snapshot(tmp_path / "sender-work"))
+
+
+def test_receiver_rechecks_selected_file_and_reserves_workspace_and_yaml(api, tmp_path):
+    from omnicrawler.services.template_receiver import prepare_receiver, save_receiver
+
+    task, url, hits = api
+    catalog, record, params = _selected_receiver(tmp_path, task, url)
+    target = tmp_path / "task.yaml"
+    old = tmp_path / "sender-work"
+    for path in (old / "wrong.yaml", record.path, task):
+        with pytest.raises(ValueError):
+            prepare_receiver(catalog, record, params, path, current_workspace=old)
+    draft = prepare_receiver(catalog, record, params, target, current_workspace=old)
+    assert not draft.workspace.exists()
+    draft.workspace.mkdir(exist_ok=True)
+    previous = draft.workspace / "worker-session.json"
+    previous.write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        save_receiver(draft, access_confirmed=True)
+    assert not target.exists() and previous.read_bytes() == b"old"
+    draft = prepare_receiver(catalog, record, params, target, current_workspace=old)
+    target.write_bytes(b"first writer")
+    with pytest.raises(FileExistsError):
+        save_receiver(draft, access_confirmed=True)
+    assert target.read_bytes() == b"first writer" and not draft.workspace.exists()
+    draft = prepare_receiver(catalog, record, params, tmp_path / "fresh.yaml", current_workspace=old)
+    record.path.write_text("project: {name: different}", encoding="utf-8")
+    with pytest.raises(ValueError, match="重新选择"):
+        save_receiver(draft, access_confirmed=True)
+    assert len(hits) == 2 and not draft.destination.exists() and not draft.workspace.exists()
+
+
+def test_method_checksum_cannot_grant_access_or_enter_default_values(api, tmp_path):
+    from omnicrawler.core.utils import json_text
+    from omnicrawler.services.template_receiver import prepare_receiver, receiver_inputs
+
+    task, url, hits = api
+    catalog, record, params = _selected_receiver(tmp_path, task, url)
+    target = tmp_path / "receiver.yaml"
+    original = record.path.read_bytes()
+    for case in ("defaults", "private", "plugin", "disabled"):
+        content = yaml.safe_load(original)
+        if case == "defaults":
+            content["template"]["placeholders"]["approved_domain"]["default"] = "127.0.0.1"
+        elif case == "private":
+            content["http"]["allow_private_network"] = True
+        elif case == "plugin":
+            content["plugins"]["enabled_market_plugins"] = ["other"]
+        else:
+            content["egress"]["enabled"] = False
+        reference = content["template"]["acceptance_reference"]
+        reference.pop("method_sha256")
+        reference["method_sha256"] = hashlib.sha256(json_text(content).encode()).hexdigest()
+        record.path.write_text(yaml.safe_dump(content), encoding="utf-8")
+        catalog.discover(refresh=True)
+        altered = catalog.get("user/cursor")
+        assert altered is not None
+        if case == "defaults":
+            with pytest.raises(ValueError, match="不接受预设值"):
+                receiver_inputs(altered)
+        with pytest.raises(ValueError):
+            prepare_receiver(catalog, altered, params, target, current_workspace=tmp_path / "sender-work")
+    assert len(hits) == 2 and not target.exists()
+
+
+def test_nonformal_template_keeps_the_ordinary_renderer(tmp_path):
+    from omnicrawler.services.template_receiver import render_task
+    from omnicrawler.templates.evidence import requires_formal_trial, template_binding
+    from omnicrawler.templates.template_catalog import TemplateCatalog
+
+    raw = {"template": {"id": "local/trial", "acceptance_reference": {"historical_reference_only": True},
+                        "placeholders": {"topic": {"type": "string", "default": "demo"}}},
+           "project": {"name": "old"}, "source": {"kind": "rest", "params": {"q": "{{topic}}"}}}
+    (tmp_path / "ordinary.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
+    catalog = TemplateCatalog(tmp_path)
+    record = catalog.get("local/trial")
+    assert record is not None
+    ordinary = render_task(catalog, record, {}, tmp_path / "unused.yaml", force=True)
+    expected = catalog.render("local/trial", {})
+    expected["project"].update(template_id="local/trial", template_binding=template_binding(record, {}))
+    assert ordinary == expected and not requires_formal_trial(ordinary)
+
+
+@pytest.mark.parametrize("approve", [False, True])
+def test_template_library_saves_a_separate_receiver_before_native_worker(api, tmp_path, monkeypatch, approve):
+    import contextlib
+    import os
+    import time
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    qt = pytest.importorskip("PySide6.QtWidgets")
+    from omnicrawler.gui.core.config_model import CrawlConfig
+    from omnicrawler.gui.core.template_loader import TemplateLoader
+    from omnicrawler.gui.delegates.config_manager import ConfigManager
+    from omnicrawler.gui.template_library_dialog import TemplateLibraryDialog
+    from omnicrawler.gui.views.template_parameters import TemplateParametersDialog
+    from omnicrawler.runtime.execution_backend import LocalWorkerBackend
+
+    app = qt.QApplication.instance() or qt.QApplication([])
+    task, url, hits = api
+    _catalog, record, params = _selected_receiver(tmp_path, task, url)
+    original = record.path.read_bytes(), task.read_bytes(), _snapshot(tmp_path / "sender-work")
+    target = tmp_path / "receiver.yaml"
+    window = qt.QWidget()
+    model = CrawlConfig(workspace=str(tmp_path / "sender-work"))
+    window._config, window._config_path, window._project_root = model, task, tmp_path
+    window._template_loader = TemplateLoader(record.path.parent)
+    manager = ConfigManager(window)
+    editor = Mock()
+    window._yaml_editor = editor
+    opened = Mock()
+    warning = Mock()
+    monkeypatch.setattr(manager, "_open_recent", opened)
+    monkeypatch.setattr(qt.QMessageBox, "warning", warning)
+
+    def select(dialog):
+        assert dialog._list.count() == 1 and dialog._find(dialog._list.currentItem()).formal_method_digest
+        assert dialog._select_button.text() != ""
+        dialog._select_button.click()
+        return dialog.result()
+
+    def fill(dialog):
+        assert all(not widget.text() for widget in dialog.inputs.values())
+        for key, value in params.items():
+            dialog.inputs[key].setText(value)
+        return qt.QDialog.DialogCode.Accepted
+
+    def decide(box):
+        assert url in box.informativeText()
+        assert box.defaultButton() == box.button(qt.QMessageBox.StandardButton.Cancel)
+        return qt.QMessageBox.StandardButton.Yes if approve else qt.QMessageBox.StandardButton.Cancel
+
+    monkeypatch.setattr(TemplateLibraryDialog, "exec", select)
+    monkeypatch.setattr(TemplateParametersDialog, "exec", fill)
+    monkeypatch.setattr(qt.QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    monkeypatch.setattr(qt.QMessageBox, "exec", decide)
+    monkeypatch.setattr(qt.QMessageBox, "question", lambda *_: qt.QMessageBox.StandardButton.Yes)
+    manager.show_template_library()
+    warning.assert_not_called()
+    assert window._config is model and window._config_path == task
+    editor.flush_pending_edit.assert_not_called()
+    assert len(hits) == 2  # Dialogs and saving cannot send requests.
+    assert target.exists() is approve
+    window.close()
+    app.processEvents()
+    if not approve:
+        opened.assert_not_called()
+        assert not list(tmp_path.glob("cursor-*"))
+        return
+    opened.assert_called_once_with(str(target))
+    raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+    raw["http"].update(allow_private_network=True, delay_seconds=0)  # Explicit synthetic receiver only.
+    target.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    assert ApplicationService(target).sample(pages=2)["ok"]
+    backend = LocalWorkerBackend()
+    try:
+        response = backend.start(target)
+        assert backend.session is not None and backend.session.pid != os.getpid()
+        deadline = time.monotonic() + 25
+        while response.get("status") not in {"succeeded", "partial", "failed", "cancelled"} and time.monotonic() < deadline:
+            time.sleep(0.05)
+            response = backend.status()
+        assert response.get("status") == "succeeded", response
+        assert response["execution"]["bound_to_trial"] is True
+        assert _items(response) == [(1, "new"), (2, "new")]
+        assert len(hits) == 6
+    finally:
+        with contextlib.suppress(Exception):
+            backend.shutdown()
+    assert original == (record.path.read_bytes(), task.read_bytes(), _snapshot(tmp_path / "sender-work"))

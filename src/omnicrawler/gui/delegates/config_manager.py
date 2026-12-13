@@ -24,9 +24,11 @@ from PySide6.QtWidgets import (
 )
 
 from ..._version import __version__ as APP_VERSION  # noqa: N812
+from ...templates.evidence import formal_reference
 from ...templates.recipe_engine import compose_recipe, diff_config
 from ...templates.template_catalog import bundled_template_catalog
 from ..core.config_serializer import from_yaml, to_yaml
+from ..core.validator import check_task_destination
 from ..core.workers import SiteInspectionWorker
 from ..i18n import _
 from ..template_library_dialog import TemplateLibraryDialog
@@ -48,9 +50,7 @@ def _safe_int(value: object, default: int) -> int:
 
 def _formal_merge_notice(record: TemplateRecord) -> str:
     # render() strips metadata. Trial templates also say historical_reference_only.
-    metadata = record.config.get("template")
-    reference = metadata.get("acceptance_reference") if isinstance(metadata, dict) else None
-    if not isinstance(reference, dict) or reference.get("kind") != "formal_rest_cursor_v1":
+    if not formal_reference(record.config):
         return ""
     return _(
         "正式交付生成的方法不能合并到当前任务。请用 omnicrawler templates render "
@@ -195,6 +195,11 @@ class ConfigManager(_BaseDelegate):
         try:
             path = Path(filepath)
             config = load_yaml(path)
+            if formal_reference(config.passthrough):
+                QMessageBox.information(mw, _("请另存为新任务"), _(
+                    "这是正式方法，不是可编辑任务。请用 omnicrawler templates render 重新绑定原接口、授权域名和参数。"
+                ))
+                return False
             if not self.confirm_unsaved_changes():
                 return False
             # Saving in the prompt can replace the file we just prevalidated.
@@ -206,6 +211,8 @@ class ConfigManager(_BaseDelegate):
                     reopening = path == current_path
                 if reopening:
                     config = load_yaml(path)
+                    if formal_reference(config.passthrough):
+                        raise ValueError(_("所选文件已变为正式方法，未打开"))
             self.activate_document(config, path)
             mw._bind_application_controllers()
             mw._config_label.setText(path.name)
@@ -254,6 +261,7 @@ class ConfigManager(_BaseDelegate):
         if not self._flush_editor():
             return False
         try:
+            check_task_destination(mw._config, path)
             mw._config_history.snapshot(path, reason="before_save")
             save_yaml(mw._config, path)
             if editor := getattr(mw, "_yaml_editor", None):
@@ -301,6 +309,7 @@ class ConfigManager(_BaseDelegate):
                 candidate.created_at = datetime.now().isoformat()
                 candidate.workspace = str(destination.parent / "work" / f"{destination.stem}_{candidate.task_id[:8]}")
         try:
+            check_task_destination(candidate, destination)
             mw._config_history.snapshot(destination, reason="before_save_as")
             save_yaml(candidate, destination)
             self._clear_draft()
@@ -445,6 +454,7 @@ class ConfigManager(_BaseDelegate):
         version_path = Path(str(_current.data(Qt.ItemDataRole.UserRole)))
         try:
             candidate = load_yaml(version_path)
+            check_task_destination(candidate, path)
             errors, _warnings = validate_full_config(
                 candidate,
                 extra_source_kinds=plugin_source_kinds(mw._project_root),
@@ -495,8 +505,14 @@ class ConfigManager(_BaseDelegate):
             record = next((item for item in catalog.discover() if item.path == template.filepath.resolve()), None)
             if record is None:
                 raise ValueError(_("所选模板记录不可用"))
-            if notice := _formal_merge_notice(record):
-                QMessageBox.information(mw, _("请另存为新任务"), notice)
+            if template.formal_method_digest or formal_reference(record.config):
+                reference = formal_reference(record.config)
+                if reference and template.formal_method_digest == "invalid" and not reference.get("method_sha256"):
+                    QMessageBox.information(mw, _("另存为新任务"), _formal_merge_notice(record))
+                    return
+                if not reference or reference.get("method_sha256") != template.formal_method_digest:
+                    raise ValueError(_("所选方法已变更，请重新打开模板库核对"))
+                self._save_formal_receiver(catalog, record)
                 return
             if not self._flush_editor(title=_("未应用模板")):
                 return
@@ -564,6 +580,48 @@ class ConfigManager(_BaseDelegate):
             )
         else:
             ToastManager.instance().success(_("模板能力已组合；建议先试跑 3 页"))
+
+    def _save_formal_receiver(self, catalog: Any, record: TemplateRecord) -> None:
+        """Save independently. Open only after a separate choice using the ordinary unsaved-edits guard."""
+        from ...services.template_receiver import prepare_receiver, receiver_inputs, save_receiver
+        from ..views.template_parameters import TemplateParametersDialog
+
+        mw = self._mw
+        parameters = TemplateParametersDialog(receiver_inputs(record), {}, mw)
+        if parameters.exec() != QDialog.DialogCode.Accepted:
+            return
+        target, _filter = QFileDialog.getSaveFileName(
+            mw, _("另存为新任务"), str(mw._project_root / "configs" / "new-cursor-task.yaml"),
+            _("YAML 文件 (*.yaml *.yml)"), options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not target:
+            return
+        destination = Path(target)
+        if not destination.suffix:
+            destination = destination.with_suffix(".yaml")
+        workspace = Path(mw._config.workspace).expanduser()
+        if not workspace.is_absolute():
+            workspace = mw._project_root / workspace
+        draft = prepare_receiver(catalog, record, parameters.values(), destination, current_workspace=workspace)
+        approval = QMessageBox(mw)
+        approval.setWindowTitle(_("确认新任务的访问范围"))
+        approval.setTextFormat(Qt.TextFormat.PlainText)
+        approval.setText(_("只保存新的独立任务，不会发送请求。确认此任务可访问以下接口？"))
+        approval.setInformativeText(f"{draft.endpoint}\n" + _("采集页数上限：%s") % draft.max_pages)
+        approval.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        approval.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if approval.exec() != QMessageBox.StandardButton.Yes:
+            return
+        active_path = mw._config_path
+        active_workspace = (mw._project_root / Path(mw._config.workspace).expanduser()).resolve()
+        if ((active_path is not None and draft.destination == active_path.resolve())
+                or draft.destination.is_relative_to(active_workspace) or draft.workspace.is_relative_to(active_workspace)):
+            raise ValueError(_("当前任务已变更，请重新选择目标位置"))
+        saved = save_receiver(draft, access_confirmed=True)
+        if QMessageBox.question(mw, _("已另存为新任务"), _("现在打开新任务？"),
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self._open_recent(str(saved))
 
     def inspect_site(self, url: str) -> None:
         mw = self._mw

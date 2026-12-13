@@ -53,6 +53,15 @@ XPATH_PATTERN = re.compile(r"^(?:/?/|\.?\./)?[\w*@\[\(].*$", re.IGNORECASE)
 JSONPATH_PATTERN = re.compile(r"^\$[.[].*$", re.IGNORECASE)
 
 
+def check_task_destination(config: CrawlConfig, path: Path) -> None:
+    """A raw formal method is not an editable task or a snapshot destination."""
+    from ...core.config_loader import parse_yaml_mapping
+    from ...templates.evidence import formal_reference
+
+    if formal_reference(config.passthrough) or (path.is_file() and formal_reference(parse_yaml_mapping(path))):
+        raise ValueError(_("正式方法不能作为任务保存或覆盖，请另存为新任务"))
+
+
 def validate_selector_format(field: FieldDef) -> list[str]:
     """校验选择器格式的基本合法性。
 
