@@ -10,6 +10,7 @@ from typing import Any
 
 from ..core.config import AppConfig
 from ..core.export_policy import optional_exporters
+from ..core.plugin_references import add_extract_references, direct_references
 from .plugin_contracts import MARKET_DIR_NAME
 from .plugin_preflight import _decode_plugin_source, _static_plugin_metadata
 
@@ -37,25 +38,10 @@ def entry_scope(path: Path, payload: bytes) -> str:
 
 def task_references(config: Any) -> dict[str, set[str]]:
     """The exact consumer slots read by the pipeline, including per-seed overrides."""
-    refs: dict[str, set[str]] = {}
-
-    def add(name: Any, role: str) -> None:
-        if isinstance(name, str) and name.strip():
-            refs.setdefault(name.strip().casefold(), set()).add(role)
-
-    def extract(options: dict[str, Any], prefix: str) -> None:
-        for key in ("parser", "extractor", "mode"):
-            add(options.get(key), prefix + key)
-
-    add(getattr(config, "source_kind", ""), "source.kind")
-    add(config.section("auth").get("provider"), "auth.provider")
-    extract(config.section("extract"), "extract.")
-    for item in getattr(config, "raw", {}).get("transformers", []) or []:
-        add(item.get("name") if isinstance(item, dict) else item, "transformers")
-    outputs = config.section("outputs")
-    add(outputs.get("exporter"), "outputs.exporter")
-    for name in outputs.get("plugin_exporters", []) or []:
-        add(name, "outputs.plugin_exporters")
+    refs = direct_references(
+        getattr(config, "source_kind", ""), config.section("auth"), config.section("extract"),
+        getattr(config, "raw", {}).get("transformers", []), config.section("outputs"),
+    )
     overrides = config.section("source").get("seed_template_overrides")
     if isinstance(overrides, dict) and overrides:
         from ..templates.template_catalog import bundled_template_catalog, user_template_dirs
@@ -66,7 +52,7 @@ def task_references(config: Any) -> dict[str, set[str]]:
             if record is not None:
                 rendered = catalog.render(record, {"seed_url": url}, strict=False)
                 if isinstance(rendered.get("extract"), dict):
-                    extract(rendered["extract"], "seed_template_overrides.extract.")
+                    add_extract_references(refs, rendered["extract"], "seed_template_overrides.extract.")
     return refs
 
 

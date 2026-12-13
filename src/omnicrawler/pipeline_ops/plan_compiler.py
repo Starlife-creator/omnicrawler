@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from ..core.plugin_references import required_data_plugin_roles
 from ..security.redaction import redact_log_text
 from .task_ir import TASK_IR_VERSION, TaskIR, source_domains
 
@@ -81,7 +82,15 @@ def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | Non
         conflicts.append(f"不支持的Task IR版本: {ir.ir_version}")
     if not seeds and not _has_non_seed_entry(ir):
         conflicts.append("至少需要一个数据源入口")
-    required = tuple(sorted(set(ir.capabilities)))
+    # Only the effective config survives recipe/IR merges. Do not grant permissions,
+    # load plugins or carry inferred roles from a discarded template passthrough.
+    roles = required_data_plugin_roles(config)
+    # Keep the source IR editable: persisting inferred roles as explicit capabilities
+    # would retain a phantom requirement after removing the last consumer.
+    requirements = set(ir.capabilities)
+    if roles:
+        requirements.add("plugin")
+    required = tuple(sorted(requirements))
     if available_capabilities is not None:
         missing = sorted(set(required) - set(available_capabilities))
         if missing:
@@ -131,6 +140,8 @@ def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | Non
         explanation.append("下载获准类型的附件；PDF按任务配置进入文本提取或OCR。")
     if ai.get("mode", "disabled") != "disabled":
         explanation.append("AI只执行声明的增强步骤，网络和费用仍受任务预算约束。")
+    if roles:
+        explanation.append("数据处理需要插件的位置：" + "、".join(roles) + "。尚未核验提供者、版本或授权。")
     if conflicts:
         warnings.append("计划存在冲突，解决前不能正式运行。")
     # Hash executable settings once. Translated text, estimates and a duplicated IR
