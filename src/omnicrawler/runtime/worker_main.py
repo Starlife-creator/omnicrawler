@@ -128,7 +128,10 @@ class WorkerRuntime:
             result = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
         if isinstance(result, dict):
             with self._lock:
+                active_run = self.state.get("working_run_id")
                 self.state = dict(result)
+                if active_run and self.state.get("run_id", active_run) == active_run:
+                    self.state["working_run_id"] = active_run
         else:
             # S2.5.47：非 dict 返回正常置终态，不卡 running
             with self._lock:
@@ -139,6 +142,14 @@ class WorkerRuntime:
 
         供 GUI 端 LogParser 解析驱动进度条；CLI 用户走 run_task 路径不经此分支。
         """
+        if event == "working_run_started":
+            run_id = details.get("run_id")
+            if isinstance(run_id, str) and len(run_id) == 32 and all(c in "0123456789abcdef" for c in run_id):
+                with self._lock:
+                    # Scope belongs to the native child; never infer it from the DB's latest run.
+                    if not self.state.get("working_run_id"):
+                        self.state["working_run_id"] = run_id
+            return
         if event != "crawl_progress":
             return
         # 数值安全转换：processed/limit 可能以字符串形式经外部事件传入，避免 str*int / str 除法崩溃

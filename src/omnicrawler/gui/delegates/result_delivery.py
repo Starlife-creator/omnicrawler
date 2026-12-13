@@ -50,6 +50,7 @@ def _manifest(workspace: Path) -> tuple[str, dict[str, Path]] | None:
     """None means no manifest; malformed/unavailable manifests never authorize a CSV fallback."""
     output = workspace / "output"
     latest: tuple[str, dict[str, Path]] | None = None
+    unpublished = False
     for name in ("pipeline_summary.json", "summary.json"):
         path = output / name
         if not path.is_file():
@@ -61,6 +62,12 @@ def _manifest(workspace: Path) -> tuple[str, dict[str, Path]] | None:
                 raise ValueError
             summary = json.loads(raw)
             export = summary["export"] if name == "pipeline_summary.json" else summary
+            outcome = export.get("delivery_outcome")
+            if (name == "pipeline_summary.json" and summary.get("status") == "cancelled"
+                    and isinstance(outcome, dict) and outcome.get("status") == "not_published"
+                    and outcome.get("reason") == "cancelled" and "files" not in export):
+                unpublished = True
+                continue  # The latest run is not the owner of the last verified delivery.
             files = export["files"]
             if not isinstance(files, dict):
                 raise ValueError
@@ -86,7 +93,7 @@ def _manifest(workspace: Path) -> tuple[str, dict[str, Path]] | None:
             latest = (run_id if isinstance(run_id, str) else "", found)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return ("", {})
-    return latest
+    return ("", {}) if unpublished and latest is None else latest
 
 
 @dataclass(frozen=True)
@@ -96,6 +103,7 @@ class _Selection:
     history: bool = False
     download_dir: Path | None = None
     explicit_csv: Path | None = None
+    verified: bool = False
 
 
 class ResultDelivery(_WindowDelegate[_DeliveryHost]):
@@ -134,6 +142,27 @@ class ResultDelivery(_WindowDelegate[_DeliveryHost]):
             goto_nav(self._mw, NavKey.RESULTS)
         finally:
             self._navigating = False
+
+    def open_current_working(self) -> None:
+        mw = self._mw
+        runner = mw._task_runner
+        workspace, run_id = runner.delivery_workspace, runner.working_run_id
+        if workspace is None or not run_id or workspace.resolve() != mw._run_delegate.current_workspace().resolve():
+            ToastManager.instance().info(_("没有可用的当前工作记录；任务需开启暂存变更记录。"))
+            return
+        database = workspace.resolve() / "state.sqlite3"
+        if not database.is_file() or database.resolve() != database:
+            ToastManager.instance().info(_("当前工作记录数据库不可用。"))
+            return
+        from ..views.working_records_dialog import WorkingRecordsDialog
+
+        dialog = WorkingRecordsDialog(database, run_id, mw._result_table)
+        dialog.exec()
+
+    def open_verified_delivery(self) -> None:
+        workspace = self._mw._run_delegate.current_workspace().resolve()
+        self._selection = _Selection(workspace, verified=True)
+        self.refresh()
 
     def open_history(self, workspace: str, run_id: str | None) -> None:
         path = (self._mw._project_root / Path(workspace).expanduser()).resolve()
@@ -196,6 +225,9 @@ class ResultDelivery(_WindowDelegate[_DeliveryHost]):
                     message += _(" 当前交付属于运行 {0}，未作为所选运行的结果显示。").format(owner)
                 message += (_(" 点击「整次运行质量」按此 ID 查看记录。") if database
                             else _(" 未找到可按此 ID 读取记录的状态库。"))
+        elif selection.verified:
+            if not owner or not files:
+                message = _("没有可核验的正式交付，不会读取暂存记录或无清单文件。")
         elif mw._task_runner.is_running and mw._task_runner.delivery_workspace == ws:
             message = _("任务正在运行，尚未交付本次结果。")
         elif run_id is not None and (not run_id or owner != run_id):

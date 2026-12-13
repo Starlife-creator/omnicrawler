@@ -196,6 +196,8 @@ class _PipelineRun(_PipelineBase):
         tracker.start()
         setup_started = time.monotonic()
         try:
+            if callback and self.state.working_records_enabled:
+                callback("working_run_started", {"run_id": run_id})
             self._emit("before_run", run_id=run_id, resume=resume, retry_failed=retry_failed)
             updates = self.config.section("updates")
             reset_all = (
@@ -877,6 +879,8 @@ class _PipelineRun(_PipelineBase):
         completed = 0
         status = "succeeded"
         try:
+            if callback and self.state.working_records_enabled:
+                callback("working_run_started", {"run_id": run_id})
             self._emit("before_run", run_id=run_id, resume=False, retry_failed=False)
             for request in self.source.seed():
                 if not self.run_control.wait_if_paused():

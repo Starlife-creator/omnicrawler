@@ -73,6 +73,7 @@ class WorkerTaskRunner(QObject):
         self._state = "idle"
         self._current_task_id = ""
         self.delivery_run_id = ""  # Pipeline identity, not the GUI task or worker session ID.
+        self.working_run_id = ""  # Separate active view; never used as a delivery receipt.
         self._yaml_path: Path | None = None
         # S3.3.1：日志解析器——增量读取 worker 日志，解析 PROGRESS 行驱动进度条
         self._parser = LogParser(on_progress=self.progress.emit)
@@ -124,6 +125,7 @@ class WorkerTaskRunner(QObject):
         if self.is_running:
             self.log_line.emit(_("任务正在运行，请先停止或等待完成。"), "warn")
             return False
+        self.working_run_id = ""
         errors, warnings = validate_full_config(
             config, extra_source_kinds=plugin_source_kinds(self._project_root)
         )
@@ -163,6 +165,8 @@ class WorkerTaskRunner(QObject):
             self._set_state("failed")
             return False
         self._current_task_id = config.task_id
+        active = result.get("working_run_id")
+        self.working_run_id = active if isinstance(active, str) else ""
         self._capture_run_id(result)
         self._set_state(_worker_state(result))
         self.log_line.emit(_("独立本地Worker已启动；关闭或重启GUI不会终止任务。"), "info")
@@ -179,12 +183,15 @@ class WorkerTaskRunner(QObject):
         return True
 
     def attach(self, session_file: Path) -> bool:
+        self.working_run_id = ""
         self.delivery_run_id = ""
         try:
             result = self._backend.attach(session_file)
         except Exception as exc:
             self.log_line.emit(_(f"无法重新连接Worker: {exc}"), "error")
             return False
+        active = result.get("working_run_id")
+        self.working_run_id = active if isinstance(active, str) else ""
         self._capture_run_id(result)
         self._set_state(_worker_state(result))
         self._poller.start()
@@ -284,6 +291,8 @@ class WorkerTaskRunner(QObject):
             self._set_state("failed")
             self.log_line.emit(_(f"Worker连接中断，可从会话文件重新连接: {exc}"), "error")
             return
+        active = result.get("working_run_id")
+        self.working_run_id = active if isinstance(active, str) else ""
         status = _worker_state(result)
         if is_terminal(status):
             self._poller.stop()

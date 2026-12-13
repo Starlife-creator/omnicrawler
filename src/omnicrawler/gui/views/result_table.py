@@ -664,6 +664,8 @@ class ResultTable(QWidget):
 
     # 用户请求在证据查看器中打开某条记录
     record_selected_for_review = Signal(object)
+    working_records_requested = Signal()
+    verified_delivery_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -695,6 +697,17 @@ class ResultTable(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
+
+        view_switch = QHBoxLayout()
+        working_button = QPushButton(_("本次工作记录"))
+        working_button.setToolTip(_("查看当前运行的最近暂存变更，不是正式交付"))
+        working_button.clicked.connect(self.working_records_requested)
+        view_switch.addWidget(working_button)
+        verified_button = QPushButton(_("上次已核验交付"))
+        verified_button.clicked.connect(self.verified_delivery_requested)
+        view_switch.addWidget(verified_button)
+        view_switch.addStretch()
+        layout.addLayout(view_switch)
 
         # 信息栏
         info_layout = QHBoxLayout()
