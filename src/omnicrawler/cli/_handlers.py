@@ -1154,9 +1154,19 @@ def _run_compare_runs(args: argparse.Namespace) -> None:
     from ..services.document_facade import compare_runs
     from ..state import StateStore  # 惰性：见模块 docstring
 
+    rules = getattr(args, "field_ttl", None) or []
+    as_of_arg = getattr(args, "freshness_at", None)
+    freshness = None
+    if rules or as_of_arg is not None:
+        from ..services.field_freshness import field_freshness, freshness_policy
+
+        freshness = freshness_policy(rules, as_of_arg)
     config = load_config(args.config)
     with StateStore(config.workspace / "state.sqlite3") as state:
-        report = compare_runs(state, args.before_run, args.after_run, field_times=getattr(args, "field_times", False))
+        report = compare_runs(state, args.before_run, args.after_run,
+                              field_times=getattr(args, "field_times", False) or freshness is not None)
+    if freshness is not None:
+        report["field_freshness"] = field_freshness(report["field_times"], as_of=freshness[0], rules=freshness[1])
     if args.output:
         target = Path(args.output).expanduser().resolve()
         target.parent.mkdir(parents=True, exist_ok=True)

@@ -182,3 +182,31 @@ def test_requested_clocks_honor_ignored_columns_and_do_not_publish_unrelated_val
         assert row["status"] == "verified" and set(row["fields"]) == {"sku", "stock"}
         assert "value" not in row["fields"]["sku"]
         assert "source_url" not in row and "sha256" not in row
+
+
+def test_explicit_field_ttl_uses_200_not_304_and_never_revives_missing(tmp_path, capsys):
+    from datetime import datetime, timedelta
+
+    task, runs, _ = _run_sequence(tmp_path, "observations")
+    seen = _compare(task, runs["A"], runs["B"], capsys)
+    proof = _item(seen)["fields"]["stock"]
+    observed = datetime.fromisoformat(proof["last_observed_200_at"])
+    checked = datetime.fromisoformat(proof["last_checked_304_at"])
+    assert checked > observed
+    timestamp = (checked + timedelta(minutes=2)).isoformat()
+
+    def fresh(before, after, as_of):
+        main(["compare-runs", "-c", str(task), runs[before], runs[after],
+              "--field-ttl", "stock=120", "--field-ttl", "not-observed=600", "--freshness-at", as_of])
+        result = json.loads(capsys.readouterr().out)
+        identity = _item(result)["identity"]
+        return next(row for row in result["field_freshness"]["rows"] if row["identity"] == identity)["fields"]
+
+    earlier = fresh("A", "B", (observed + timedelta(minutes=2)).isoformat())
+    assert earlier["stock"]["status"] == "fresh" and earlier["stock"]["age_seconds"] == 120
+    later = fresh("A", "B", timestamp)
+    assert later["stock"]["status"] == "stale" and later["stock"]["age_seconds"] > 120
+    assert later["not-observed"]["status"] == "unknown"
+    missing = fresh("A", "C", timestamp)
+    assert missing["stock"]["status"] == "missing"
+    assert "age_seconds" not in missing["stock"]
