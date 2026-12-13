@@ -35,6 +35,7 @@ from ..services.progress import ProgressTracker, StageSpec, TaskProgressEvent
 from ..state.state_store_queue import PaginationTurns
 from ._mixin_base import _PipelineBase
 from ._reprocess_source import archived_content_type, latest_source_archives
+from .feedback_rotation import FeedbackRotation
 from .record_ingress import accept_main_records, accept_stream_records
 from .submission_budget import submission_role
 
@@ -342,13 +343,17 @@ class _PipelineRun(_PipelineBase):
 
         feedback_enabled = (crawl.get("priority_feedback") is True and not (resume or retry_failed or retry_batch_from)
                             and plain_crawl())
+        maximum_batches = crawl.get("priority_feedback_max_batches")
+        turns = (FeedbackRotation(maximum_batches) if feedback_enabled and type(maximum_batches) is int
+                 and 1 <= maximum_batches <= 1000 else None)
         seen_keys: set[bytes] = set()
         hints: dict[str, tuple[str, str]] = {}
 
         def eligible_hints() -> list[tuple[str, str]]:
             # A pause, queue delay or a concurrent refresh can invalidate the initial verdict.
-            return [(key, url) for key, (parent, url) in hints.items()
-                    if self.robots.cached_explicitly_allows(parent) and self.robots.cached_explicitly_allows(url)]
+            allowed = [(key, url) for key, (parent, url) in hints.items()
+                       if self.robots.cached_explicitly_allows(parent) and self.robots.cached_explicitly_allows(url)]
+            return turns.offer(allowed) if turns is not None else allowed
 
         def consume(future: Future[FetchResult]) -> None:
             nonlocal processed, frontier_exhausted, extract_processed, status
@@ -564,6 +569,8 @@ class _PipelineRun(_PipelineBase):
                     batch = self.state.claim(want, strategy, domain_scope=_resolve_scope,
                                              domain_capacity=domain_capacity, pagination=pagination,
                                              host_stable=True, feedback=eligible_hints if hints else None)
+                    if turns is not None:
+                        turns.observe(batch)
                     hints.clear()
                     if not batch:
                         # Domain slots can be occupied while pending work remains.
@@ -642,6 +649,8 @@ class _PipelineRun(_PipelineBase):
                                                   "by_role": dict(by_role), "interrupted": interrupted},
                             "page_limit_reached": processed >= limit and status in {"succeeded", "partial_success"},
                             **self.state.stats(run_id)}
+            if turns is not None:
+                crawl_status["feedback_rotation"] = turns.receipt()
             self.state.save_checkpoint(run_id, "crawl", "crawl", crawl_status)
             self.metrics.record_stage("crawl", time.monotonic() - started_monotonic)
             if callback:

@@ -372,3 +372,118 @@ def test_submission_is_not_a_page_or_network_request(tmp_path, site):
         assert delivery["submission_budget"]["submitted"] == 2
         assert delivery["submission_budget"]["by_role"] == {"seed": 1, "page": 1}
         assert "crawl.max_requests" in " ".join(run["export"]["warnings"])
+
+
+def _feedback_chain(root, site, *, budget=4, settings=None, other=2, due=False, strong=False, resume=False):
+    port, pages, visits = site
+    visits.clear()
+    pages["/"] = _ROOT
+    if due:
+        pages["/"] += '<a rel="next" href="/next">Next</a>'
+        pages["/next"] = "<p>Next</p>"
+    pages["/docs/other"] = "<p>catalogue</p>" + "".join(f"<article><b>X{i}</b></article>" for i in range(other))
+    for name, child in zip("abcde", "bcdef", strict=True):
+        label = "important" if strong and name == "b" else child
+        pages[f"/lot/{name}"] = f'<article><b>{name}</b></article><a href="/lot/{child}">{label}</a>'
+    raw = _raw(root, port)
+    raw["crawl"].update(max_requests=budget, max_pages=budget, max_depth=6)
+    if due:
+        raw["crawl"]["priority_pagination"] = {"after": 2}
+    if strong:
+        raw["crawl"]["focus_keywords"] = ["important"]
+    raw["crawl"].update(settings or {})
+    raw["egress"]["maximum_requests"] = budget + 1
+    root.mkdir(exist_ok=True)
+    path = root / "task.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    cfg = load_config(path)
+    with Pipeline(cfg) as pipe:
+        if resume:  # A resumed run does not create its own seeds.
+            pipe.state.enqueue(next(iter(pipe.source.seed())))
+        result = pipe.run(run_pdf=False, resume=resume)
+        assert result["status"] == "succeeded" and result["processed"] == budget
+        assert visits[:2] == ["/robots.txt", "/"] and len(visits) == len(set(visits)) == budget + 1
+        assert not pipe.state.rows("SELECT 1 FROM claim_heads h JOIN frontier f ON f.id=h.id "
+                                   "WHERE h.priority<>f.priority OR h.depth<>f.depth")
+        saved = pipe.state.checkpoint(result["run_id"], "crawl", "crawl")["payload"]
+        assert saved["submission_budget"]["submitted"] == budget
+        return list(visits[2:]), result["export"]["delivery"]["records_delivered"], saved.get("feedback_rotation")
+
+
+@pytest.mark.parametrize("cap", [1, 2])
+def test_feedback_rotation_restores_ordinary_order_only_after_selected_peers(tmp_path, site, cap):
+    chain = [f"/lot/{c}" for c in "abcd"[:cap + 2]]
+    old = _feedback_chain(tmp_path / "old", site, budget=cap + 3)
+    assert old == (chain, cap + 2, None)
+    visits, count, receipt = _feedback_chain(tmp_path / "new", site, budget=cap + 3,
+                                            settings={"priority_feedback_max_batches": cap})
+    assert visits == [*chain[:-1], "/docs/other"]
+    assert count == cap + 3
+    assert receipt == {"policy": "bounded_ties_v1", "maximum": cap, "peer_batches": cap, "ordinary_turns": 1}
+
+
+@pytest.mark.parametrize("other", [0, 1])
+def test_feedback_rotation_can_trade_yield_for_an_earlier_other_route(tmp_path, site, other):
+    old = _feedback_chain(tmp_path / "old", site, other=other)
+    new = _feedback_chain(tmp_path / "new", site, other=other, settings={"priority_feedback_max_batches": 1})
+    assert old[0][-1] == "/lot/c" and old[1] == 3
+    assert new[0][-1] == "/docs/other" and new[1] == 2 + other
+
+
+@pytest.mark.parametrize("mode,expected", [("due", "/next"), ("strong", "/lot/c")])
+def test_feedback_rotation_cannot_outrank_page_turns_or_higher_scores(tmp_path, site, mode, expected):
+    old = _feedback_chain(tmp_path / "old", site, **{mode: True})
+    new = _feedback_chain(tmp_path / "new", site, settings={"priority_feedback_max_batches": 1}, **{mode: True})
+    assert new[:2] == old[:2] and new[0][-1] == expected
+    assert new[2]["ordinary_turns"] == int(mode != "due")
+
+
+def test_feedback_rotation_does_not_start_early_or_enable_on_resume(tmp_path, site):
+    options = {"priority_feedback_max_batches": 1}
+    short = _feedback_chain(tmp_path / "short", site, budget=3, settings=options)
+    assert short[:2] == (["/lot/a", "/lot/b"], 2) and short[2]["ordinary_turns"] == 0
+    resumed = _feedback_chain(tmp_path / "resume", site, budget=3, settings=options, resume=True)
+    assert resumed == (["/lot/a", "/docs/other"], 3, None)
+
+
+def test_feedback_rotation_restored_order_still_checks_robots_at_dispatch(tmp_path, site):
+    port, pages, visits = site
+    pages["/robots.txt"] = _ALLOW + "Disallow: /docs/other\n"
+    pages["/lot/b"] = '<article><b>B</b></article><a href="/lot/c">C</a>'
+    raw = _raw(tmp_path, port)
+    raw["crawl"].update(max_pages=4, max_requests=4, max_depth=4, priority_feedback_max_batches=1)
+    raw["egress"]["maximum_requests"] = 5
+    path = tmp_path / "task.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf8")
+    cfg = load_config(path)
+    assert validate_config(cfg, strict=True)[0] == []
+    with Pipeline(cfg) as pipe:
+        result = pipe.run(run_pdf=False)
+        assert result["status"] == "partial_success" and result["processed"] == 3
+        assert visits == ["/robots.txt", "/", "/lot/a", "/lot/b"]
+        assert pipe.state.rows("SELECT 1 FROM frontier WHERE url LIKE '%/docs/other' AND status='blocked'")
+        saved = pipe.state.checkpoint(result["run_id"], "crawl", "crawl")["payload"]
+        assert saved["feedback_rotation"]["ordinary_turns"] == 1
+        assert saved["submission_budget"]["submitted"] == 4
+
+
+def test_feedback_rotation_does_not_reward_denied_or_stale_peers(tmp_path, site):
+    _, pages, _ = site
+    options = {"priority_feedback_max_batches": 1}
+    pages["/robots.txt"] = _ALLOW + "Disallow: /lot/b\n"
+    denied = _feedback_chain(tmp_path / "denied", site, budget=3, settings=options)
+    assert denied[0] == ["/lot/a", "/docs/other"] and denied[2]["peer_batches"] == 0
+    pages.update({"/robots.txt": _ALLOW, "/lot/a": _ITEM, "/docs/other": "<p>notes</p>"})
+    stale = _run(tmp_path / "stale", site, expire=True, crawl=options)
+    assert stale == (["/robots.txt", "/", "/lot/a", "/robots.txt", "/docs/other"], ["A"])
+
+
+@pytest.mark.parametrize("cap,enabled", [(None, True), (False, True), (True, True), (0, True), (-1, True),
+                                         (1001, True), ("1", True), (1.5, True), (2, False)])
+def test_feedback_rotation_requires_explicit_feedback_and_a_positive_limit(tmp_path, cap, enabled):
+    raw = _raw(tmp_path, 8801)
+    raw["crawl"].update(priority_feedback=enabled, priority_feedback_max_batches=cap)
+    path = tmp_path / "task.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf8")
+    with pytest.raises(ConfigParseError, match="priority_feedback_max_batches"):
+        load_config(path)
