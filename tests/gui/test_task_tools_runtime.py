@@ -50,3 +50,26 @@ def test_suppressed_notice_explains_reason_and_cannot_be_retried(tmp_path):
     dialog.close()
     parent.close()
     app.processEvents()
+
+
+def test_discovery_view_separates_saved_and_current_counts_without_guessing_zero(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "task.yaml"
+    path.write_text("project: {name: example}\nsource: {kind: static_html, seeds: [https://example.org]}\n", encoding="utf-8")
+    parent = QWidget()
+    dialog = TaskToolsDialog(path, lambda: path, lambda: "task", lambda: None, parent)
+    try:
+        dialog._done("coverage", {}, {"run_id": "previous", "known_discovery_gaps": 2, "workspace_unfinished_requests": 0,
+                                      "coverage_at_run_end": {"known_discovery_gaps": 4, "workspace_unfinished_requests": 1}})
+        text = dialog.result_view.toPlainText()
+        assert "运行结束时：已知遗漏链接 4，未完成请求 1" in text
+        assert "当前仍未解决的链接：2" in text and "当前工作区未完成请求：0" in text
+        assert "全站覆盖：未知" in text
+        dialog._done("coverage", {}, {"status": "not_started", "gap_paths": []})
+        text = dialog.result_view.toPlainText()
+        assert "运行结束时：已知遗漏链接 未知" in text
+        assert "当前仍未解决的链接：未知" in text
+    finally:
+        dialog.close()
+        parent.close()
+        app.processEvents()

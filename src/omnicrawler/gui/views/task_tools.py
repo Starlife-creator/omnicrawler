@@ -504,11 +504,19 @@ class TaskToolsDialog(QDialog):
                 item.setData(Qt.ItemDataRole.UserRole, row["parent_fingerprint"])
                 item.setCheckState(Qt.CheckState.Unchecked)
                 self.discovery_gaps.addItem(item)
-            self.result_view.setPlainText(_("全站覆盖：未知\n本次已知遗漏链接：{0}\n当前工作区未完成请求：{1}\n历史未解决发现路径：{2}\n清单总路径：{3}；当前偏移：{4}").format(
-                result.get("known_discovery_gaps", 0), result.get("workspace_unfinished_requests", 0),
-                result.get("historical_gap_paths", 0), result.get("gap_paths_total", 0), self._coverage_offset) +
-                "\n" + _("历史遗漏可能已经过时，请按运行 ID 核对。") +
-                "\n" + json.dumps(result.get("historical_gap_runs", []), ensure_ascii=False))
+            saved = result.get("coverage_at_run_end", {})
+            unknown = _("未知")
+            self.result_view.setPlainText("\n".join([
+                _("全站覆盖：未知"),
+                _("运行结束时：已知遗漏链接 {0}，未完成请求 {1}").format(
+                    saved.get("known_discovery_gaps", unknown), saved.get("workspace_unfinished_requests", unknown)),
+                _("当前仍未解决的链接：{0}").format(result.get("known_discovery_gaps", unknown)),
+                _("当前工作区未完成请求：{0}").format(result.get("workspace_unfinished_requests", unknown)),
+                _("历史未解决发现路径：{0}").format(result.get("historical_gap_paths", unknown)),
+                _("清单总路径：{0}；当前偏移：{1}").format(result.get("gap_paths_total", unknown), self._coverage_offset),
+                _("历史遗漏可能已经过时，请按运行 ID 核对。"),
+                json.dumps(result.get("historical_gap_runs", []), ensure_ascii=False),
+            ]))
             return
         if name == "retry-discovery":
             self.discovery_gaps.clear()

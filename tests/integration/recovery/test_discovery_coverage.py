@@ -94,6 +94,9 @@ def test_depth_boundary_lists_missing_links_and_safe_revisit_completes_them(site
     current = center.coverage()
     assert current['known_discovery_gaps'] == 2  # real deny/write guards stay blocked
     historical = center.coverage(run_id=initial['run_id'])
+    assert historical["known_discovery_gaps"] == 2
+    assert historical["coverage_at_run_end"]["known_discovery_gaps"] == 4
+    assert historical["coverage_at_run_end"]["site_coverage"] == "unknown"
     assert {row['decision'] for row in historical['gap_paths']} == {'scope_rejected'}
     with StateStore(center.database) as state:
         row = state.conn.execute('SELECT meta_json FROM frontier WHERE fingerprint=?', (parent,)).fetchone()
@@ -109,6 +112,9 @@ def test_page_budget_reports_unfinished_work_and_resume_keeps_prior_gaps_visible
     resumed = ApplicationService(path).run(resume=True, max_pages=10)
     assert resumed['coverage']['workspace_unfinished_requests'] == 0
     assert resumed['coverage']['historical_gap_paths'] == 2
+    historical = RecoveryCenter(load_config(path)).coverage(run_id=first["run_id"])
+    assert historical["workspace_unfinished_requests"] == 0
+    assert historical["coverage_at_run_end"]["workspace_unfinished_requests"] == 2
     assert resumed['coverage']['observed_traversal'] == 'partial'
 
 
@@ -178,9 +184,12 @@ def test_cli_and_saved_task_actions_use_the_actual_discovery_ledger(site, tmp_pa
     main(['recovery', '--config', str(path), 'coverage', '--run-id', run['run_id'], '--limit', '1'])
     payload = json.loads(capsys.readouterr().out)
     assert payload['known_discovery_gaps'] == 4 and len(payload['gap_paths']) == 1
+    assert payload["coverage_at_run_end"]["known_discovery_gaps"] == 4
+    assert "gap_paths" not in payload["coverage_at_run_end"]
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     report = execute(TaskAction('coverage', path, digest, {'run_id': run['run_id']}))
     assert report['known_discovery_gaps'] == 4
+    assert report["coverage_at_run_end"] == payload["coverage_at_run_end"]
     with pytest.raises(ValueError, match='确认'):
         execute(TaskAction('retry-discovery', path, digest, {'fingerprints': [report['gap_paths'][0]['parent_fingerprint']]}))
 
@@ -299,3 +308,62 @@ def test_export_preserves_actual_run_budget_and_queue_after_later_changes(site, 
         assert delivery['frontier_pending'] == left
         assert delivery['budget_exhausted'] is True
         assert delivery['effective_max_pages'] == override
+
+
+def test_unrelated_inventory_cannot_mask_a_missing_parent_even_in_the_same_run(tmp_path):
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run = state.start_run("coverage", "task.yaml")
+        other = state.start_run("coverage", "task.yaml")
+        state.save_checkpoint(run, "discover", "step:page-A", {})
+        state.save_checkpoint(run, "discover", "step:page-B", {})
+        state.save_discovery_edges(run, "page-A", [])
+        state.save_discovery_edges(run, "unrelated", [])
+        state.save_discovery_edges(other, "page-B", [])
+        for invalid in (None, {"observed_edges": False}, {"observed_edges": -1}, {"other": 0}):
+            if invalid is not None:
+                state.save_checkpoint(run, "discovery_inventory", "page-B", invalid, status="recorded")
+            report = state.discovery_coverage(run)
+            assert report["unrecorded_discovery_steps"] == 1
+            assert report["observed_traversal"] == report["site_coverage"] == "unknown"
+            assert "coverage_at_run_end" not in report
+        with state.conn:
+            state.conn.execute("UPDATE stage_checkpoints SET payload_json='{' WHERE run_id=? "
+                               "AND stage='discovery_inventory' AND idempotency_key='page-B'", (run,))
+        assert state.discovery_coverage(run)["unrecorded_discovery_steps"] == 1
+        state.save_checkpoint(run, "discovery_inventory", "page-B", {"observed_edges": 0}, status="failed")
+        assert state.discovery_coverage(run)["unrecorded_discovery_steps"] == 1
+        state.save_checkpoint(run, "discovery_inventory", "page-B", {"observed_edges": 0}, status="recorded")
+        report = state.discovery_coverage(run)
+        assert report["unrecorded_discovery_steps"] == 0
+        assert report["observed_traversal"] == "observed_paths_exhausted"
+        assert report["site_coverage"] == "unknown"
+
+
+def test_coverage_projects_only_matching_run_end_facts_and_does_not_rewrite_them(tmp_path):
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run = state.start_run("coverage", "task.yaml")
+        state.finish_run(run, "succeeded", {"coverage": {
+            "run_id": run, "observed_traversal": "partial", "site_coverage": "complete",
+            "known_discovery_gaps": 7, "workspace_unfinished_requests": 0,
+            "failed_discovery_steps": True, "historical_gap_paths": -2,
+            "gap_paths": [{"url": "PRIVATE"}], "raw": "PRIVATE",
+        }, "other": "PRIVATE"})
+
+        def stored_summary():
+            return state.conn.execute("SELECT summary_json FROM runs WHERE run_id=?", (run,)).fetchone()[0]
+
+        before = stored_summary()
+        report = state.discovery_coverage(run)
+        assert report["coverage_at_run_end"] == {
+            "observed_traversal": "partial", "site_coverage": "unknown",
+            "known_discovery_gaps": 7, "workspace_unfinished_requests": 0,
+        }
+        assert report["known_discovery_gaps"] == 0 and "PRIVATE" not in json.dumps(report)
+        assert stored_summary() == before
+        for invalid in ('{"coverage":', '{}', 'null', json.dumps({"coverage": json.loads(before)["coverage"] | {"run_id": "foreign"}}),
+                        json.dumps({"coverage": json.dumps(json.loads(before)["coverage"])})):
+            with state.conn:
+                state.conn.execute("UPDATE runs SET summary_json=? WHERE run_id=?", (invalid, run))
+            report = state.discovery_coverage(run)
+            assert report["coverage_at_run_end"] == {"observed_traversal": "unknown", "site_coverage": "unknown"}
+            assert "PRIVATE" not in json.dumps(report) and stored_summary() == invalid

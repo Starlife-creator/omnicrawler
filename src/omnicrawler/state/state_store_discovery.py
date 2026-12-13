@@ -61,7 +61,12 @@ class DiscoveryMixin:
         if type(limit) is not int or not 1 <= limit <= 1000 or type(offset) is not int or offset < 0:
             raise ValueError('coverage limit must be 1..1000 and offset must be nonnegative')
         with self._lock:
-            if not self.conn.execute('SELECT 1 FROM runs WHERE run_id=?', (run_id,)).fetchone():
+            run = self.conn.execute(
+                "SELECT finished_at, CASE WHEN finished_at IS NOT NULL AND json_valid(summary_json) "
+                "THEN json_object('coverage', json_extract(summary_json, '$.coverage')) END AS end_summary "
+                "FROM runs WHERE run_id=?", (run_id,),
+            ).fetchone()
+            if run is None:
                 raise ValueError('coverage run does not exist')
             decisions = {row['status']: row['n'] for row in self.conn.execute(
                 "SELECT status, COUNT(*) n FROM stage_checkpoints WHERE run_id=? AND stage='discovery_edge' GROUP BY status",
@@ -81,9 +86,17 @@ class DiscoveryMixin:
                                      ' ORDER BY e.idempotency_key LIMIT ? OFFSET ?', (run_id, limit, offset)).fetchall()
             gaps = [{**json.loads(row['payload_json']), 'frontier_status': row['frontier_status']} for row in rows]
             queue = {row['status']: row['n'] for row in self.conn.execute('SELECT status, COUNT(*) n FROM frontier GROUP BY status')}
+            # Extra inventories (e.g. processor-discovered links) cannot stand
+            # in for the missing receipt of a different parent or another run.
             steps = self.conn.execute(
-                "SELECT COUNT(*), SUM(status!='succeeded') FROM stage_checkpoints WHERE run_id=? AND stage='discover'",
-                (run_id,),
+                "SELECT COUNT(*), SUM(s.status!='succeeded'), COUNT(*) - COUNT(i.idempotency_key) "
+                "FROM stage_checkpoints s LEFT JOIN stage_checkpoints i ON i.run_id=s.run_id "
+                "AND i.stage='discovery_inventory' AND i.status='recorded' "
+                "AND s.idempotency_key GLOB 'step:?*' AND i.idempotency_key=substr(s.idempotency_key, 6) "
+                "AND CASE WHEN json_valid(i.payload_json) THEN "
+                "json_type(i.payload_json, '$.observed_edges')='integer' "
+                "AND json_extract(i.payload_json, '$.observed_edges')>=0 ELSE 0 END "
+                "WHERE s.run_id=? AND s.stage='discover'", (run_id,),
             ).fetchone()
             pending = sum(queue.get(key, 0) for key in ('pending', 'in_progress', 'failed', 'blocked'))
             historical_sql = gap_sql.replace('e.run_id=?', 'e.run_id!=?')
@@ -91,12 +104,9 @@ class DiscoveryMixin:
             history_runs = self.conn.execute('SELECT e.run_id, COUNT(*) n' + historical_sql +
                                             ' GROUP BY e.run_id ORDER BY e.run_id LIMIT 20', (run_id,)).fetchall()
             history_total = self.conn.execute('SELECT COUNT(DISTINCT e.run_id)' + historical_sql, (run_id,)).fetchone()[0]
-            inventoried = self.conn.execute(
-                "SELECT COUNT(*) FROM stage_checkpoints WHERE run_id=? AND stage='discovery_inventory'", (run_id,),
-            ).fetchone()[0]
-            unrecorded = max(0, steps[0] - inventoried)
+            unrecorded = steps[2]
             partial = bool(unique or pending or steps[1] or historical)
-            return {
+            result: dict[str, Any] = {
                 'run_id': run_id, 'site_coverage': 'unknown',
                 'observed_traversal': 'partial' if partial else 'observed_paths_exhausted' if steps[0] and not unrecorded else 'unknown',
                 'discovery_decisions': decisions, 'known_discovery_gaps': unique,
@@ -108,6 +118,15 @@ class DiscoveryMixin:
                 'historical_runs_total': history_total, 'historical_runs_truncated': history_total > len(history_runs),
                 'unrecorded_discovery_steps': unrecorded,
                 'discovery_steps': steps[0], 'failed_discovery_steps': steps[1] or 0,
-                'scope': 'Discovery decisions belong to this run; frontier is the current workspace state.',
+                'scope': 'Gap paths reflect this run against the current workspace frontier; coverage_at_run_end is historical.',
                 'limitation': 'Only observed eligible links are counted; unseen pages and source-internal filters without diagnostics are unknown. Historical gaps may be stale and require review.',
             }
+            if run["finished_at"]:
+                # Never merge a stored gap list or arbitrary summary fields
+                # into the current, paginated candidates for recovery.
+                try:
+                    summary = json.loads(run["end_summary"] or "{}")
+                except (ValueError, RecursionError):
+                    summary = {}
+                result["coverage_at_run_end"] = run_end_coverage(summary, run_id)
+            return result
