@@ -2,9 +2,18 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import TYPE_CHECKING, Any
 
 from ..core.utils import json_text, utcnow
+from .browser_selection import BROWSER_SELECTION_KEY
+
+# Recovery must not trust receipts that our own coverage report rejects.
+_RECORDED_INVENTORY = (
+    "i.status='recorded' AND CASE WHEN json_valid(i.payload_json) THEN "
+    "json_type(i.payload_json, '$.observed_edges')='integer' "
+    "AND json_extract(i.payload_json, '$.observed_edges')>=0 ELSE 0 END"
+)
 
 
 def run_end_coverage(summary: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -30,6 +39,8 @@ class DiscoveryMixin:
     _lock: Any
 
     if TYPE_CHECKING:
+        _browser_selection: str | None
+
         @staticmethod
         def _require_run_id(run_id: str | None) -> str | None: ...
 
@@ -44,12 +55,37 @@ class DiscoveryMixin:
                 [(run_id, parent + ':' + edge['fingerprint'], edge['decision'], json_text(edge), now) for edge in edges],
             )
 
+            # Only the private parent inventory owns historical selection evidence.
+            # A later fresh seed can replace the frontier binding at the same fingerprint.
+            inventory: dict[str, Any] = {"observed_edges": len(edges)}
+            if self._browser_selection is not None and self.conn.execute(
+                "SELECT 1 FROM frontier WHERE fingerprint=? AND render<>0", (parent,),
+            ).fetchone():
+                inventory[BROWSER_SELECTION_KEY] = self._browser_selection
+            # Processor and source can both report this parent. Refresh only the count.
             self.conn.execute(
                 "INSERT INTO stage_checkpoints(run_id, stage, idempotency_key, status, payload_json, updated_at) "
                 "VALUES(?, 'discovery_inventory', ?, 'recorded', ?, ?) ON CONFLICT(run_id, stage, idempotency_key) "
-                "DO UPDATE SET payload_json=excluded.payload_json, updated_at=excluded.updated_at",
-                (run_id, parent, json_text({'observed_edges': len(edges)}), now),
+                "DO UPDATE SET payload_json=json_set(stage_checkpoints.payload_json, '$.observed_edges', ?), "
+                "updated_at=excluded.updated_at",
+                (run_id, parent, json_text(inventory), now, len(edges)),
             )
+
+    def _discovery_gap_receipt(self, run_id: str, parent: str) -> sqlite3.Row | None:
+        """Missing legacy evidence is not equivalent to a damaged receipt."""
+        self._require_run_id(run_id)
+        with self._lock:
+            receipt: sqlite3.Row | None = self.conn.execute(
+                "SELECT CASE WHEN i.idempotency_key IS NULL THEN '{}' "
+                f"WHEN {_RECORDED_INVENTORY} THEN i.payload_json ELSE 'null' END AS meta_json "
+                "FROM stage_checkpoints e LEFT JOIN stage_checkpoints i "
+                "ON i.run_id=e.run_id AND i.stage='discovery_inventory' AND i.idempotency_key=? "
+                "WHERE e.run_id=? AND e.stage='discovery_edge' "
+                "AND json_extract(e.payload_json,'$.parent_fingerprint')=? "
+                "AND e.status IN ('depth_limit','scope_rejected','topic_prefilter','follow_filter') LIMIT 1",
+                (parent, run_id, parent),
+            ).fetchone()
+            return receipt
 
     def clear_discovery_retry(self, fingerprint: str) -> None:
         with self._lock, self.conn:
@@ -91,11 +127,9 @@ class DiscoveryMixin:
             steps = self.conn.execute(
                 "SELECT COUNT(*), SUM(s.status!='succeeded'), COUNT(*) - COUNT(i.idempotency_key) "
                 "FROM stage_checkpoints s LEFT JOIN stage_checkpoints i ON i.run_id=s.run_id "
-                "AND i.stage='discovery_inventory' AND i.status='recorded' "
+                "AND i.stage='discovery_inventory' "
                 "AND s.idempotency_key GLOB 'step:?*' AND i.idempotency_key=substr(s.idempotency_key, 6) "
-                "AND CASE WHEN json_valid(i.payload_json) THEN "
-                "json_type(i.payload_json, '$.observed_edges')='integer' "
-                "AND json_extract(i.payload_json, '$.observed_edges')>=0 ELSE 0 END "
+                f"AND {_RECORDED_INVENTORY} "
                 "WHERE s.run_id=? AND s.stage='discover'", (run_id,),
             ).fetchone()
             pending = sum(queue.get(key, 0) for key in ('pending', 'in_progress', 'failed', 'blocked'))

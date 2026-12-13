@@ -20,12 +20,24 @@ from ..fetching.session import get_cookie_session, invalidate_cookie_sessions
 from ..fetching.session_bridge import select_bridgeable_cookies
 from ..fetching.session_lease import session_lease
 from ..fetching.session_state import context_key_for_request, require_session_state_path
+from ..pipeline_ops.browser_selection import (
+    require_resume_selection,
+    require_retry_selection,
+    selection_binding,
+)
 from ..pipeline_ops.record_batch_delivery import (
     BATCH_RECOVERY_GUIDANCE,
     batch_needs_fresh_run,
     require_partial_recovery_allowed,
 )
 from ..state import StateStore
+from ..state.browser_selection import (
+    BROWSER_SELECTION_KEY,
+    NO_BROWSER_SELECTION,
+    SELECTION_ISSUES,
+    require_selection,
+    selection_issue,
+)
 
 
 class RecoveryCenter:
@@ -52,6 +64,22 @@ class RecoveryCenter:
             if fresh_only:
                 for action in ("continue", "retry-failed"):
                     previews[action].update(available=False, effect=BATCH_RECOVERY_GUIDANCE)
+            elif previews["continue"]["available"] or previews["retry-failed"]["available"]:
+                # This is advice, never a reusable grant. Mutating paths check
+                # again under the workspace lease, including any narrower retry.
+                expected = selection_binding(self.config)
+                for action in ("continue", "retry-failed"):
+                    if not previews[action]["available"]:
+                        continue
+                    try:
+                        if action == "continue":
+                            require_resume_selection(state, expected)
+                        else:
+                            require_retry_selection(state, expected, None, None)
+                    except ValueError as exc:
+                        if str(exc) not in SELECTION_ISSUES:
+                            raise
+                        previews[action].update(available=False, effect=str(exc))
             return {
                 "status": "ready",
                 "database": str(self.database),
@@ -173,6 +201,7 @@ class RecoveryCenter:
         # queue must never clear a user's pause/stop request.
         with session_lease(self.config.workspace), StateStore(self.database) as state:
             require_partial_recovery_allowed(self.config, state)
+            require_resume_selection(state, selection_binding(self.config))
             recovered = state.recover_incomplete_runs()
         return {"recovered_runs": recovered, "next_command": f"omnicrawler resume -c {self.config.path}"}
 
@@ -185,12 +214,14 @@ class RecoveryCenter:
         # queue mutation, including bulk (not only explicitly selected) retries.
         with session_lease(self.config.workspace), StateStore(self.database) as state:
             require_partial_recovery_allowed(self.config, state)
-            if fingerprints is not None:
-                count = state.retry_failed_selected(fingerprints)
-                return {"retried": count, "selected": len(set(fingerprints)),
-                        "next_command": f"omnicrawler resume -c {self.config.path}",
-                        "authentication": "session_expired requires verified login recovery"}
-            count = state.retry_failed(limit)
+            with state.record_stage_transaction():
+                require_retry_selection(state, selection_binding(self.config), limit, fingerprints)
+                if fingerprints is not None:
+                    count = state.retry_failed_selected(fingerprints)
+                    return {"retried": count, "selected": len(set(fingerprints)),
+                            "next_command": f"omnicrawler resume -c {self.config.path}",
+                            "authentication": "session_expired requires verified login recovery"}
+                count = state.retry_failed(limit)
         return {"retried": count, "next_command": f"omnicrawler resume -c {self.config.path}"}
 
     def failed_requests(self, limit: int = 100, *, offset: int = 0) -> dict[str, Any]:
@@ -210,7 +241,7 @@ class RecoveryCenter:
                     SELECT counts.total, page.* FROM
                         (SELECT COUNT(*) AS total FROM frontier WHERE status='failed') AS counts
                     LEFT JOIN (
-                        SELECT id, fingerprint, url, kind, attempts, last_error, meta_json, worker, updated_at FROM frontier
+                        SELECT id, fingerprint, url, kind, attempts, last_error, meta_json, worker, updated_at, render FROM frontier
                         WHERE status='failed' ORDER BY id LIMIT ? OFFSET ?
                     ) AS page ON 1 ORDER BY page.id
                 """, (limit, min(offset, 2**63 - 1)))
@@ -220,6 +251,7 @@ class RecoveryCenter:
                     locate_failed_pages(self.config, state, rows)
         total = int(rows[0]["total"]) if rows else 0
         failures = []
+        expected = selection_binding(self.config) if any(row["render"] for row in rows) else None
         for row in rows:
             if row["id"] is None:
                 continue
@@ -229,7 +261,7 @@ class RecoveryCenter:
             try:
                 meta = json.loads(row["meta_json"] or "{}")
             except (TypeError, ValueError, RecursionError):
-                meta = {}
+                meta = None
             auth = meta.get("_auth_failure", {}) if isinstance(meta, dict) else {}
             expired = isinstance(auth, dict) and auth.get("code") == "session_expired"
             match = re.search(r"HTTP(?: Error)?[ :]+(\d{3})", str(row["last_error"] or ""))
@@ -238,6 +270,10 @@ class RecoveryCenter:
                              "attempts": row["attempts"], "reason": reason,
                              "next_action": ("verified_login_recovery" if expired else
                                              "repair_inputs_then_run_all" if fresh_only else "review_then_select_retry")})
+            if not expired and not fresh_only and row["render"] and expected is not None:
+                issue = selection_issue(meta, expected)
+                if issue:
+                    failures[-1].update(next_action="review_browser_selection", selection_issue=issue)
             if "pagination_position" in row:
                 failures[-1]["pagination_position"] = row["pagination_position"]
         end = offset + len(failures)
@@ -313,18 +349,21 @@ class RecoveryCenter:
                 raise ValueError("No discovery run")
             state._require_run_id(selected)
             policy = ScopePolicy(self.config)
+            expected = selection_binding(self.config)
             requests = []
             for fingerprint in fingerprints:
-                edge = state.conn.execute(
-                    "SELECT 1 FROM stage_checkpoints WHERE run_id=? AND stage='discovery_edge' "
-                    "AND json_extract(payload_json,'$.parent_fingerprint')=? "
-                    "AND status IN ('depth_limit','scope_rejected','topic_prefilter','follow_filter') LIMIT 1",
-                    (selected, fingerprint),
-                ).fetchone()
+                receipt = state._discovery_gap_receipt(selected, fingerprint)
                 row = state.conn.execute("SELECT * FROM frontier WHERE fingerprint=?", (fingerprint,)).fetchone()
-                if edge is None or row is None:
+                if receipt is None or row is None:
                     raise ValueError("Selected parent has no recorded discovery gap")
+                # The current row and the chosen run must agree. A matching
+                # fingerprint alone proves neither rendering nor the old selection.
+                selection = expected if row["render"] else NO_BROWSER_SELECTION
+                require_selection((row,), selection)
                 request = state._row_to_request(row)
+                # Even an explicit "none" on a fresh seed must not vouch for lost
+                # evidence from an older run. Only legacy rows inherit that exception.
+                require_selection((receipt,), selection, allow_legacy=BROWSER_SELECTION_KEY not in request.meta)
                 if request.fingerprint != fingerprint:
                     raise ValueError("Discovery parent identity cannot be restored from redacted headers; rebuild the entry from current configuration")
                 if request.method != "GET" or request.body is not None or request.kind == "asset":

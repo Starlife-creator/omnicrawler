@@ -26,6 +26,7 @@ from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
 from ..extraction import extractors
 from ..fetching.domain_semaphore import _resolve_scope
 from ..fetching.streams import collect_sse, collect_websocket
+from ..pipeline_ops.browser_selection import require_resume_selection, selection_binding
 from ..pipeline_ops.pdf_stage import after_pdf_stage, run_pdf_stage
 from ..plugins.plugin_runtime import prepare_request, transform_record
 from ..runtime.live_concurrency import MACHINE_SAMPLE_SECONDS, admission_from_tuning, local_resource_pressure
@@ -258,6 +259,24 @@ class _PipelineRun(_PipelineBase):
         max_requests = int(crawl.get("max_requests", max(1, limit * 5)))
         if max_requests < 1:
             raise ValueError(f"max_requests 不能小于 1: {max_requests}")
+        updates = self.config.section("updates")
+        reset_all = (
+            self.config.source_kind == "incremental"
+            or bool(updates.get("enabled") and updates.get("revisit_completed", True))
+        ) and not resume
+        source_pagination = self.config.section("source").get("pagination", {})
+        # ★ 2026-12-04：`link-header` 与游标一样是「派生请求」——下一页由上一页
+        #   的响应决定，不是预先生成的种子。若不在这里重置，**第二轮起上一轮的
+        #   第 2..N 页会被当成"已抓过"**，新一轮只更新第一页，而运行照样"成功"。
+        dependent_pages = isinstance(source_pagination, dict) and (
+            bool(source_pagination.get("next_path"))
+            or str(source_pagination.get("type") or "").strip().lower() in {"link-header", "link", "link_header"}
+        )
+        reset_api_pagination = not resume and (self.config.source_kind == "site_oai_pmh" or dependent_pages)
+        selection = selection_binding(self.config)
+        if resume or retry_failed:
+            require_resume_selection(self.state, selection, retry_failed=retry_failed,
+                                     reset_all=reset_all, reset_api_pagination=reset_api_pagination)
         # 进度协议初始化：task_id 先用 project_name，run_id 生成后再补
         tracker_task_id = ""
         try:
@@ -288,24 +307,11 @@ class _PipelineRun(_PipelineBase):
             if callback and self.state.working_records_enabled:
                 callback("working_run_started", {"run_id": run_id})
             self._emit("before_run", run_id=run_id, resume=resume, retry_failed=retry_failed)
-            updates = self.config.section("updates")
-            reset_all = (
-                self.config.source_kind == "incremental"
-                or bool(updates.get("enabled") and updates.get("revisit_completed", True))
-            ) and not resume
-            source_pagination = self.config.section("source").get("pagination", {})
-            # ★ 2026-12-04：`link-header` 与游标一样是「派生请求」——下一页由上一页
-            #   的响应决定，不是预先生成的种子。若不在这里重置，**第二轮起上一轮的
-            #   第 2..N 页会被当成"已抓过"**，新一轮只更新第一页，而运行照样"成功"。
-            dependent_pages = isinstance(source_pagination, dict) and (
-                bool(source_pagination.get("next_path"))
-                or str(source_pagination.get("type") or "").strip().lower() in {"link-header", "link", "link_header"}
-            )
-            reset_api_pagination = not resume and (self.config.source_kind == "site_oai_pmh" or dependent_pages)
             commit_pages = dependent_pages and self._local_page_commit()
             self.state.prepare_cycle(
                 reset_all=reset_all,
                 reset_api_pagination=reset_api_pagination,
+                browser_selection=selection,
             )
             if retry_failed:
                 self.state.retry_failed()

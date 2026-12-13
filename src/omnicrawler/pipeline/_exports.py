@@ -16,6 +16,7 @@ from ..core.export_policy import (
     optional_exporters,
     verify_jsonl_requested,
     verify_records_csv_requested,
+    verify_records_xlsx_requested,
 )
 from ..core.run_state import SUCCESS_RUN_STATES
 from ..core.utils import atomic_write, json_text
@@ -163,6 +164,9 @@ class _PipelineExports(_PipelineBase):
         verify_csv = verify_records_csv_requested(outputs)
         if verify_csv and self.registry.exporters.get("default") is not export_all:
             raise ValueError("outputs.verify_records_csv 仅支持内置主导出器 default")
+        verify_xlsx = verify_records_xlsx_requested(outputs)
+        if verify_xlsx and self.registry.exporters.get("default") is not export_all:
+            raise ValueError("outputs.verify_records_xlsx 仅支持内置主导出器 default")
         optional = optional_exporters(outputs)
         if self.config.section("plugins").get("fail_open", False):
             optional.update(names[1:])  # Preserve the legacy global continuation policy.
@@ -228,7 +232,8 @@ class _PipelineExports(_PipelineBase):
                      "privacy": privacy.fingerprint(),
                      # Older versions accepted unknown options without performing the check.
                      **({"jsonl_readback_version": 1} if verify_jsonl else {}),
-                     **({"records_csv_readback_version": 1} if verify_csv else {})},
+                     **({"records_csv_readback_version": 1} if verify_csv else {}),
+                     **({"records_xlsx_readback_version": 1} if verify_xlsx else {})},
                     sort_keys=True, ensure_ascii=False, default=str,
                 ).encode("utf-8")).hexdigest()
                 receipt = _DefaultReceipt(self.state, self.workspace, run_id, idempotency_key, state_digest,

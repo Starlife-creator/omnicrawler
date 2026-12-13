@@ -124,6 +124,16 @@ class MenuBuilder(_BaseDelegate):
             return
         mw._inspect_site(url)
 
+    def _add_sample_templates(self, task_menu: QMenu) -> None:
+        templates = task_menu.addMenu(_("复制试跑模板（不含路径）"))
+        assert templates is not None
+        for label, use_sdk in (("CLI", False), ("Python SDK", True)):
+            action = templates.addAction(label)
+            assert action is not None
+            action.triggered.connect(
+                lambda _checked=False, sdk=use_sdk: self._mw._config_delegate.copy_sample_template(sdk=sdk)
+            )
+
     def setup(self) -> None:
         """Set up the menu bar with all menus and actions."""
         mw = self._mw
@@ -224,6 +234,7 @@ class MenuBuilder(_BaseDelegate):
         preflight_action = QAction(_("运行前检查与小样本试跑..."), mw)
         preflight_action.triggered.connect(mw._show_preflight)
         task_menu.addAction(preflight_action)
+        self._add_sample_templates(task_menu)
 
         error_center_action = QAction(_("打开统一错误中心"), mw)
         error_center_action.triggered.connect(mw._open_error_center)

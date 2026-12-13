@@ -1,9 +1,10 @@
-"""Read the host's staged JSONL independently against the sanitized delivery snapshot."""
+"""Independent projections of the sanitized snapshot for built-in delivery checks."""
 from __future__ import annotations
 
 import json
 import math
 import stat
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -14,6 +15,58 @@ class RecordLabel(NamedTuple):
     source_url: str
     record_type: str
     created_at: str
+
+
+_BASE = ("record_id", "source_url", "record_type", "created_at")
+_Field = tuple[str, ...]
+
+
+def _leaves(value: Any, path: _Field = ()) -> Iterator[tuple[_Field, Any]]:
+    if isinstance(value, dict):
+        for key, entry in value.items():
+            yield from _leaves(entry, (*path, str(key)))
+    else:
+        yield path, value
+
+
+def _schema(rows: list[Any], declared: Any, check: Callable[[], None] | None) -> tuple[list[str], dict[_Field, str]]:
+    # Column order comes from the approved snapshot, not the writer or its
+    # flattened rows. A literal dotted key on a later page wins its plain name.
+    paths: dict[_Field, str] = {}
+    for index, data in enumerate(rows):
+        if check is not None and index % 256 == 0:
+            check()
+        for path, _ in _leaves(data):
+            if path not in paths:
+                paths[path] = ".".join(path)
+    used = set(_BASE)
+    reserved = set(paths.values())
+    for path in sorted(paths, key=lambda p: (paths[p], len(p), p)):
+        name = paths[path]
+        if name in used:
+            name = "data." + name
+            while name in used or name in reserved:
+                name = "data." + name
+            paths[path] = name
+        used.add(name)
+    fields = map(str, declared) if isinstance(declared, dict) else ()
+    return list(dict.fromkeys((*_BASE, *fields, *paths.values()))), paths
+
+
+def expected_table_rows(labels: list[RecordLabel], data_rows: list[Any], declared: Any,
+                        check: Callable[[], None] | None) -> Iterator[list[Any]]:
+    """Build the common CSV/XLSX header and raw rows independently of the writer."""
+    headers, names = _schema(data_rows, declared, check)
+    yield headers
+    for position, (label, data) in enumerate(zip(labels, data_rows, strict=True), 2):
+        if check is not None and position % 256 == 0:
+            check()
+        values: dict[str, Any] = dict(zip(_BASE, (label.record_id, label.source_url, label.record_type, label.created_at), strict=True))
+        for field, value in _leaves(data):
+            if isinstance(value, (list, tuple)):
+                value = json.dumps(value, ensure_ascii=False, allow_nan=False)
+            values[names[field]] = value
+        yield [values.get(key) for key in headers]
 
 
 def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

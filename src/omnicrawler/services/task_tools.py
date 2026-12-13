@@ -82,6 +82,22 @@ def repair_binding(evidence: Path, candidate: Path) -> tuple[str, tuple[bytes, b
     return digest.hexdigest(), (payloads[0], payloads[1])
 
 
+def repair_replay_arguments(evidence: str, preview_path: str, candidate_id: str) -> dict[str, str]:
+    """Bind an explicit local replay selection, never an approval to apply a candidate."""
+    if not all(isinstance(value, str) and value.strip() for value in (evidence, preview_path, candidate_id)):
+        raise ValueError("请选择独立快照证据、原预览文件并填写候选编号")
+    paths = (Path(evidence), Path(preview_path))
+    for path in paths:
+        if not path.is_absolute() or str(path).startswith(("//", "\\\\")) or path.drive.startswith("\\\\"):
+            raise ValueError("请选择本机文件")
+    if any(path.resolve() != path or not path.is_file() for path in paths):
+        raise ValueError("请选择本机文件")
+    binding, _ = repair_binding(*paths)
+    digest = hashlib.sha256(f"replay:{candidate_id}:{binding}".encode()).hexdigest()
+    return {"evidence": evidence, "preview_path": preview_path, "candidate_id": candidate_id,
+            "replay_digest": digest}
+
+
 def _manifest_digest(path: Path) -> str:
     with path.open("rb") as handle:
         payload = handle.read(2 * 1024**2 + 1)
@@ -189,6 +205,12 @@ def execute(action: TaskAction) -> dict[str, Any]:
     if action.name.startswith("repair:"):
         from .repair_workflow import execute as repair
         operation = action.name.partition(":")[2]
+        if operation == "replay":
+            if (set(args) != {"evidence", "preview_path", "candidate_id", "replay_digest"}
+                    or args != repair_replay_arguments(args["evidence"], args["preview_path"], args["candidate_id"])):
+                raise ValueError("复跑输入已变化，请重新核对")
+            return repair("replay", config_path=action.config_path, evidence=Path(args["evidence"]),
+                          preview_path=Path(args["preview_path"]), candidate_id=args["candidate_id"])
         if operation in {"apply", "rollback", "observe"} and args.get("confirmed") is not True:
             raise ValueError("修改配置前需要确认")
         if operation in {"preview", "apply"}:

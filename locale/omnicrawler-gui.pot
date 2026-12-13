@@ -9973,3 +9973,75 @@ msgstr ""
 #: src/omnicrawler/gui/delegates/theme.py:103
 msgid "专业模式 → YAML 查看：{0}"
 msgstr ""
+
+#: src/omnicrawler/gui/delegates/menu.py:128
+msgid "复制试跑模板（不含路径）"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:166
+msgid "只读复跑沿用上方的独立快照证据，无需本地候选规则。"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:167
+msgid "原 AI 预览文件"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:169
+msgid "原预览中的候选编号"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:170
+msgid "从预览复制 candidate_id"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:171
+msgid "候选编号"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:172
+msgid "只读复跑所选规则"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:533
+msgid "复跑输入已变化，请重新核对。"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:547
+msgid "请选择本机的独立快照证据、原 AI 预览文件并填写候选编号。"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:553
+msgid "无法复现原预览，请核对保存的任务、独立快照证据、预览文件和候选编号。"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:563
+msgid "任务或复跑输入已变化，请重新核对。"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:568
+msgid "已复现原预览。未调用 AI，未应用规则。"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:569
+msgid "候选编号：{0}"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:570
+msgid "字段：{0}（{1}）\n原规则：{2}\n候选规则：{3}"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:572
+msgid "改善且兼容历史：否"
+msgstr ""
+
+#: src/omnicrawler/gui/views/task_tools.py:572
+msgid "改善且兼容历史：是"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/config_manager.py:323
+msgid "请先保存并核对当前任务，再复制试跑模板。"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/config_manager.py:332
+msgid "已复制注释模板，未运行。请按终端或 Python 语法转义原任务路径，替换 <SAVED_YAML> 后再移除行首的 #。"
+msgstr ""

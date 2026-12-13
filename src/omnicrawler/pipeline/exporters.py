@@ -18,7 +18,11 @@ from time import sleep
 from typing import Any, NamedTuple
 
 from ..core.config import AppConfig
-from ..core.export_policy import verify_jsonl_requested, verify_records_csv_requested
+from ..core.export_policy import (
+    verify_jsonl_requested,
+    verify_records_csv_requested,
+    verify_records_xlsx_requested,
+)
 from ..core.file_lock import file_lock
 from ..core.safe_data import safe_json_loads
 from ..core.utils import excel_integer_needs_text, excel_safe, utcnow
@@ -533,6 +537,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     # Keep only the missing provenance field, and only when readback is requested.
     fingerprints: list[str] | None = [] if verify_jsonl_requested(outputs) else None
     verify_csv = verify_records_csv_requested(outputs)
+    verify_xlsx = verify_records_xlsx_requested(outputs)
     longest_jsonl_line = 0
     labels: list[RecordLabel] = []
     # The report still needs the parsed objects. Keep them, not a second copy
@@ -736,6 +741,8 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             from openpyxl import Workbook
             from openpyxl.styles import Font, PatternFill
         except ImportError:
+            if verify_xlsx:
+                raise ValueError("outputs.verify_records_xlsx 需要 openpyxl，未发布本次结果") from None
             # S2.5.24：xlsx 缺 openpyxl 显式告警（与 parquet/duckdb 一致），不再静默丢弃
             LOGGER.warning(
                 "xlsx 导出已启用但未安装 openpyxl；跳过 xlsx（pip install openpyxl）"
@@ -1018,6 +1025,13 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
         verify_records_csv(output / "records.csv", labels, parsed_data, extract_fields,
                            cutoff.check if cutoff is not None else None)
         delivery["records_csv_readback"] = {"status": "matched", "records": len(labels)}
+    if verify_xlsx:
+        from .xlsx_readback import verify_records_xlsx
+
+        cutoff = DeliveryCutoff.for_run(state, run_id) if confirm is not None else None
+        verify_records_xlsx(output / "extraction_results.xlsx", labels, parsed_data, extract_fields,
+                            cutoff.check if cutoff is not None else None)
+        delivery["records_xlsx_readback"] = {"status": "matched", "records": len(labels)}
     summary_path = output / "summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     files["summary"] = str(final / summary_path.name)

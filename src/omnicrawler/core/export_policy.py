@@ -33,6 +33,10 @@ def verify_records_csv_requested(outputs: dict[str, Any]) -> bool:
     return _readback(outputs, "verify_records_csv", "csv")
 
 
+def verify_records_xlsx_requested(outputs: dict[str, Any]) -> bool:
+    return _readback(outputs, "verify_records_xlsx", "xlsx")
+
+
 def optional_exporters(outputs: dict[str, Any]) -> set[str]:
     raw = outputs.get("optional_plugin_exporters", [])
     if not isinstance(raw, list) or any(not isinstance(item, str) or not item.strip() for item in raw):

@@ -2827,3 +2827,169 @@ msgstr "Advanced sections retained: {0} (not necessarily enabled)"
 #: src/omnicrawler/gui/delegates/theme.py:103
 msgid "专业模式 → YAML 查看：{0}"
 msgstr "Review in Professional mode → YAML: {0}"
+
+#: src/omnicrawler/gui/delegates/menu.py:128
+msgid "复制试跑模板（不含路径）"
+msgstr "Copy sample template (path omitted)"
+
+#: src/omnicrawler/gui/delegates/menu.py:245
+msgid "模板、交付分析与恢复..."
+msgstr "Templates, delivery analysis and recovery..."
+
+#: src/omnicrawler/gui/views/task_tools.py:58
+msgid "模板、交付分析与恢复"
+msgstr "Templates, delivery analysis and recovery"
+
+#: src/omnicrawler/gui/views/task_tools.py:59
+#: src/omnicrawler/gui/views/task_tools.py:807
+#: src/omnicrawler/gui/views/task_tools.py:810
+msgid "任务工具"
+msgstr "Task tools"
+
+#: src/omnicrawler/gui/views/task_tools.py:81
+msgid "基于当前已保存任务操作。分析默认本地；保存的模板仍需用新参数验证和试跑。"
+msgstr "Tools use the saved task. Analysis is local by default. Validate and try saved templates with new inputs."
+
+#: src/omnicrawler/gui/views/task_tools.py:83
+msgid "任务工具分类"
+msgstr "Task tool categories"
+
+#: src/omnicrawler/gui/views/task_tools.py:160
+msgid "规则修复"
+msgstr "Rule repair"
+
+#: src/omnicrawler/gui/views/task_tools.py:161
+msgid "独立快照证据"
+msgstr "Snapshot evidence"
+
+#: src/omnicrawler/gui/views/task_tools.py:162
+msgid "本地候选规则"
+msgstr "Local candidate rule"
+
+#: src/omnicrawler/gui/views/task_tools.py:163
+msgid "应用已预览候选"
+msgstr "Apply previewed candidate"
+
+#: src/omnicrawler/gui/views/task_tools.py:163
+msgid "预览比较"
+msgstr "Preview comparison"
+
+#: src/omnicrawler/gui/views/task_tools.py:164
+msgid "回滚本次修复"
+msgstr "Roll back this repair"
+
+#: src/omnicrawler/gui/views/task_tools.py:164
+msgid "用新证据观察"
+msgstr "Check against new evidence"
+
+#: src/omnicrawler/gui/views/task_tools.py:166
+msgid "只读复跑沿用上方的独立快照证据，无需本地候选规则。"
+msgstr "Replay uses the snapshot evidence above, not a local candidate file."
+
+#: src/omnicrawler/gui/views/task_tools.py:167
+msgid "原 AI 预览文件"
+msgstr "Original AI preview file"
+
+#: src/omnicrawler/gui/views/task_tools.py:169
+msgid "原预览中的候选编号"
+msgstr "Candidate ID from the original preview"
+
+#: src/omnicrawler/gui/views/task_tools.py:170
+msgid "从预览复制 candidate_id"
+msgstr "Copy candidate_id from the preview"
+
+#: src/omnicrawler/gui/views/task_tools.py:171
+msgid "候选编号"
+msgstr "Candidate ID"
+
+#: src/omnicrawler/gui/views/task_tools.py:172
+msgid "只读复跑所选规则"
+msgstr "Replay selected rule (read-only)"
+
+#: src/omnicrawler/gui/views/task_tools.py:225
+msgid "操作结果和候选比较"
+msgstr "Results and candidate comparison"
+
+#: src/omnicrawler/gui/views/task_tools.py:228
+msgid "打开结果文件"
+msgstr "Open result file"
+
+#: src/omnicrawler/gui/views/task_tools.py:232
+msgid "结束操作并关闭"
+msgstr "Stop and close"
+
+#: src/omnicrawler/gui/views/task_tools.py:248
+msgid "选择…"
+msgstr "Browse…"
+
+#: src/omnicrawler/gui/views/task_tools.py:414
+msgid "当前任务或草稿已变化，请保存后重新打开任务工具。"
+msgstr "The task or draft changed. Save it and reopen task tools."
+
+#: src/omnicrawler/gui/views/task_tools.py:424
+msgid "正在处理，请稍候…"
+msgstr "Working. Please wait…"
+
+#: src/omnicrawler/gui/views/task_tools.py:430
+msgid "操作已结束，请核对原任务的交付或配置。"
+msgstr "Operation stopped. Check the original task’s output or settings."
+
+#: src/omnicrawler/gui/views/task_tools.py:533
+msgid "复跑输入已变化，请重新核对。"
+msgstr "Replay inputs changed. Review them again."
+
+#: src/omnicrawler/gui/views/task_tools.py:547
+msgid "请选择本机的独立快照证据、原 AI 预览文件并填写候选编号。"
+msgstr "Choose local snapshot evidence and the original AI preview, then enter a candidate ID."
+
+#: src/omnicrawler/gui/views/task_tools.py:553
+msgid "无法复现原预览，请核对保存的任务、独立快照证据、预览文件和候选编号。"
+msgstr "Could not reproduce the preview. Check the saved task, snapshot evidence, preview file and candidate ID."
+
+#: src/omnicrawler/gui/views/task_tools.py:563
+msgid "任务或复跑输入已变化，请重新核对。"
+msgstr "The task or replay inputs changed. Review them again."
+
+#: src/omnicrawler/gui/views/task_tools.py:568
+msgid "已复现原预览。未调用 AI，未应用规则。"
+msgstr "Preview reproduced. No AI call was made and no rule was applied."
+
+#: src/omnicrawler/gui/views/task_tools.py:569
+msgid "候选编号：{0}"
+msgstr "Candidate ID: {0}"
+
+#: src/omnicrawler/gui/views/task_tools.py:570
+msgid "字段：{0}（{1}）\n原规则：{2}\n候选规则：{3}"
+msgstr "Field: {0} ({1})\nOriginal rule: {2}\nCandidate rule: {3}"
+
+#: src/omnicrawler/gui/views/task_tools.py:572
+msgid "改善且兼容历史：否"
+msgstr "Improves results and matches historical samples: No"
+
+#: src/omnicrawler/gui/views/task_tools.py:572
+msgid "改善且兼容历史：是"
+msgstr "Improves results and matches historical samples: Yes"
+
+#: src/omnicrawler/gui/views/task_tools.py:591
+msgid "操作结果属于原任务；当前任务已变化，请重新打开工具核对。"
+msgstr "These results belong to the previous task. Reopen task tools for the current task."
+
+#: src/omnicrawler/gui/views/task_tools.py:777
+msgid "正在结束操作，请稍候；结果保留在原任务。"
+msgstr "Stopping. Results stay with the original task."
+
+#: src/omnicrawler/gui/views/task_tools.py:807
+msgid "请先保存当前任务配置。"
+msgstr "Save the current task first."
+
+#: src/omnicrawler/gui/views/task_tools.py:810
+msgid "请先保存当前编辑，再打开任务工具。"
+msgstr "Save your edits before opening task tools."
+
+#: src/omnicrawler/gui/delegates/config_manager.py:323
+msgid "请先保存并核对当前任务，再复制试跑模板。"
+msgstr "Save and verify the current task before copying a sample template."
+
+#: src/omnicrawler/gui/delegates/config_manager.py:332
+msgid "已复制注释模板，未运行。请按终端或 Python 语法转义原任务路径，替换 <SAVED_YAML> 后再移除行首的 #。"
+msgstr "Copied as comments. Nothing ran. Escape the original task path for your shell or Python, replace <SAVED_YAML>, then remove each leading #."

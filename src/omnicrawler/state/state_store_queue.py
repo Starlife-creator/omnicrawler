@@ -11,14 +11,15 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Sequence
-from contextlib import nullcontext
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 
 from ..core.errors import SessionExpiredError
 from ..core.models import CrawlRequest
 from ..core.utils import canonicalize_url, json_text, redact_headers, utcnow
+from .browser_selection import BROWSER_SELECTION_KEY, require_selection
 from .claim_index import claim_batch, prepare_heads, temporary_ties
 
 LOGGER = logging.getLogger(__name__)
@@ -40,6 +41,10 @@ class QueueMixin:
     # ---- 宿主契约：实例属性（由 StateStore.__init__ 建立）----
     conn: sqlite3.Connection
     _lock: Any
+    _browser_selection: str | None = None
+
+    if TYPE_CHECKING:
+        def page_transaction(self) -> AbstractContextManager[None]: ...
 
     _CLAIM_ORDER: dict[str, str] = {
         "bfs": "priority DESC, depth ASC, id ASC",
@@ -52,8 +57,10 @@ class QueueMixin:
         *,
         reset_all: bool = False,
         reset_api_pagination: bool = False,
+        browser_selection: str | None = None,
     ) -> None:
         with self._lock, self.conn:
+            self._browser_selection = browser_selection
             self.conn.execute("UPDATE frontier SET status='pending', updated_at=? WHERE status='in_progress'", (utcnow(),))
             if reset_api_pagination:
                 # 游标子页属于上一轮响应派生出的临时链。新运行必须从种子返回的
@@ -107,7 +114,7 @@ class QueueMixin:
                     break
                 want = batch if remaining is None else min(batch, remaining)
                 rows = self.conn.execute(
-                    "SELECT fingerprint FROM frontier WHERE status='failed' ORDER BY updated_at LIMIT ?",
+                    "SELECT fingerprint FROM frontier WHERE status='failed' ORDER BY updated_at,id LIMIT ?",
                     (want,),
                 ).fetchall()
                 if not rows:
@@ -121,12 +128,19 @@ class QueueMixin:
                 break
         return total
 
+    def _queue_meta(self, request: CrawlRequest) -> str:
+        if request.render and self._browser_selection is not None:
+            return json_text({**request.meta, BROWSER_SELECTION_KEY: self._browser_selection})
+        if BROWSER_SELECTION_KEY in request.meta:
+            return json_text({k: v for k, v in request.meta.items() if k != BROWSER_SELECTION_KEY})
+        return json_text(request.meta)
+
     def enqueue(self, request: CrawlRequest, *, force: bool = False) -> bool:
         now = utcnow()
         values = (
             request.fingerprint, request.url, request.method.upper(), json_text(redact_headers(request.headers)),
             request.body, request.kind, int(request.render), request.priority, request.depth,
-            request.parent_url, json_text(request.meta), now, now,
+            request.parent_url, self._queue_meta(request), now, now,
         )
         with self._lock, self.conn:
             cursor = self.conn.execute(
@@ -146,6 +160,15 @@ class QueueMixin:
                     "UPDATE frontier SET status='pending', last_error=NULL, priority=?, updated_at=? WHERE fingerprint=?",
                     (request.priority, now, request.fingerprint),
                 )
+                # Only an explicitly reissued render seed owns a replacement binding.
+                # A duplicate discovery, stale child or non-render fingerprint collision does not.
+                if request.render and self._browser_selection is not None:
+                    self.conn.execute(
+                        "UPDATE frontier SET meta_json=json_set(meta_json, ?, ?) "
+                        "WHERE fingerprint=? AND render=1 AND url=? AND depth=? AND parent_url IS ?",
+                        ("$." + BROWSER_SELECTION_KEY, self._browser_selection, request.fingerprint,
+                         request.url, request.depth, request.parent_url),
+                    )
             # The same fingerprint may be linked normally before another page
             # explicitly identifies it as Next. Keep one row, never revive done work.
             if not inserted and request.meta.get("_priority_next") is True:
@@ -194,7 +217,7 @@ class QueueMixin:
             alias.fingerprint, alias.url, alias.method.upper(),
             json_text(redact_headers(alias.headers)), alias.body, alias.kind,
             int(alias.render), alias.priority, alias.depth, alias.parent_url,
-            json_text(alias.meta), "done", now, now,
+            self._queue_meta(alias), "done", now, now,
         )
         with self._lock, self.conn:
             cursor = self.conn.execute(
@@ -210,6 +233,22 @@ class QueueMixin:
                 values,
             )
             return cursor.rowcount > 0
+
+    @contextmanager
+    def _claim_transaction(
+        self, pagination: PaginationTurns | None,
+    ) -> Iterator[tuple[dict[str, int], PaginationTurns | None]]:
+        """Publish local fairness counters only after the entire claim succeeds."""
+        with self._lock:
+            recent: dict[str, int] = dict(getattr(self, "_claim_domain_recent", {}))
+            turns = replace(pagination) if pagination is not None else None
+            # A plain Connection context would also commit or roll back an
+            # existing BEGIN. Let the host isolate this claim with a savepoint.
+            with self.page_transaction() if self.conn.in_transaction else self.conn:
+                yield recent, turns
+            self._claim_domain_recent = recent
+            if pagination is not None and turns is not None:
+                pagination.since_next = turns.since_next
 
     def claim(self, limit: int, strategy: str = "bfs", *,
               domain_capacity: Callable[[str], int] | None = None,
@@ -234,14 +273,14 @@ class QueueMixin:
             order = self._CLAIM_ORDER["bfs"]
         claimed: list[sqlite3.Row] = []
         claimed_at = utcnow()
-        with self._lock, self.conn:
-            recent: dict[str, int] = getattr(self, "_claim_domain_recent", {})
+        with self._claim_transaction(pagination) as (recent, turns):
             claimed_by_domain: dict[str, int] = {}
             indexed = (host_stable is True and strategy != "random"
                        and domain_capacity is not None and domain_scope is not None)
+            # A binding must not change between SELECT and UPDATE, including random order.
+            if (indexed or self._browser_selection is not None) and not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
             if indexed:
-                if not self.conn.in_transaction:
-                    self.conn.execute("BEGIN IMMEDIATE")
                 prepare_heads(self.conn, dfs=strategy == "dfs")
             elif domain_capacity is not None and domain_scope is not None:
                 self.conn.create_function("claim_scope", 1, domain_scope)
@@ -252,11 +291,11 @@ class QueueMixin:
             next_unavailable = False
             while len(claimed) < limit:
                 wanted = limit - len(claimed)
-                due = pagination is not None and pagination.since_next >= pagination.after and not next_unavailable
+                due = turns is not None and turns.since_next >= turns.after and not next_unavailable
                 if due:
                     wanted = 1
-                elif pagination is not None and not next_unavailable:
-                    wanted = min(wanted, pagination.after - pagination.since_next)
+                elif turns is not None and not next_unavailable:
+                    wanted = min(wanted, turns.after - turns.since_next)
                 predicate = "status='pending'" + (f" AND {_NEXT_SQL}" if due else "")
                 pick_order = "id ASC" if due else order
                 if indexed and domain_capacity is not None and domain_scope is not None:
@@ -296,17 +335,20 @@ class QueueMixin:
                             if len(recent) > 1000:
                                 oldest = min(recent, key=lambda key: recent[key])
                                 del recent[oldest]
-                            self._claim_domain_recent = recent
-                        if pagination is not None:
+                        if turns is not None:
                             meta = json.loads(row["meta_json"])
                             if meta.get("_priority_next") or meta.get("_api_pagination_generated"):
-                                pagination.since_next = 0
+                                turns.since_next = 0
                             elif row["depth"] > 0:
-                                pagination.since_next = min(pagination.after, pagination.since_next + 1)
+                                turns.since_next = min(turns.after, turns.since_next + 1)
                         claimed.append(row)
                         if len(claimed) >= limit:
                             break
-        return [self._claimed_request(row) for row in claimed]
+            # Fresh seeds may legitimately replace a binding. Validate only actual
+            # winners, including late pagination windows, before committing any of them.
+            if self._browser_selection is not None:
+                require_selection((row for row in claimed if row["render"]), self._browser_selection)
+            return [self._claimed_request(row) for row in claimed]
 
     @classmethod
     def _claimed_request(cls, row: sqlite3.Row) -> CrawlRequest:
@@ -323,7 +365,11 @@ class QueueMixin:
         全部塌成父请求的指纹）。指纹算法本身不变：既有库里的 fingerprint 全部仍然有效，
         无需任何数据迁移。
         """
-        return cls._row_to_request(row).pin_fingerprint(str(row["fingerprint"]))
+        request = cls._row_to_request(row)
+        # retry_discovery also uses _row_to_request to rewrite persisted metadata.
+        # Strip only when handing the request to callbacks and the fetcher.
+        request.meta.pop(BROWSER_SELECTION_KEY, None)
+        return request.pin_fingerprint(str(row["fingerprint"]))
 
     @staticmethod
     def _row_to_request(row: sqlite3.Row) -> CrawlRequest:

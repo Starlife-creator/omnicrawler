@@ -15,6 +15,7 @@ from ..core.safe_data import safe_json_loads
 from ..core.utils import atomic_write, utcnow
 from ..security.paths import require_workspace_path
 from ..state import StateStore
+from ..state.browser_selection import BROWSER_SELECTION_KEY
 
 if TYPE_CHECKING:
     from ..core.config import AppConfig
@@ -117,6 +118,8 @@ def _write_pdf_source_manifest(
             run_verified += 1
             run_contents.add(verified_hashes[path])
         request_meta = safe_json_loads(row.get("meta_json") or "{}", default={})
+        if isinstance(request_meta, dict):
+            request_meta.pop(BROWSER_SELECTION_KEY, None)
         item = {
             "filename": path.name,
             "file_path": str(path),

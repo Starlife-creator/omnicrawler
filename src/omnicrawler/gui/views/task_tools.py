@@ -29,7 +29,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...services.task_tools import TaskAction, execute, formal_destination, repair_binding
+from ...services.task_tools import (
+    TaskAction,
+    execute,
+    formal_destination,
+    repair_binding,
+    repair_replay_arguments,
+)
 from ..core.background_worker import BackgroundWorker
 from ..i18n import _
 
@@ -157,6 +163,16 @@ class TaskToolsDialog(QDialog):
         for operation, label in (("preview", _("预览比较")), ("apply", _("应用已预览候选")),
                                  ("observe", _("用新证据观察")), ("rollback", _("回滚本次修复"))):
             self._button(repair, label, lambda _checked=False, op=operation: self._repair(op))
+        repair.addRow(QLabel(_("只读复跑沿用上方的独立快照证据，无需本地候选规则。")))
+        self.replay_preview = self._file(repair, _("原 AI 预览文件"))
+        self.replay_candidate_id = QLineEdit()
+        self.replay_candidate_id.setAccessibleName(_("原预览中的候选编号"))
+        self.replay_candidate_id.setPlaceholderText(_("从预览复制 candidate_id"))
+        repair.addRow(_("候选编号"), self.replay_candidate_id)
+        self._button(repair, _("只读复跑所选规则"), self._replay_repair)
+        self._showing_replay = False
+        for field in (self.evidence, self.replay_preview, self.replay_candidate_id):
+            field.textChanged.connect(self._clear_replay)
         components = self._tab(_("可选组件"))
         components.addRow(QLabel(_("离线导入受信组件包；安装前检查兼容性与磁盘需求。运行时仍会校验组件内容。")))
         self.component_package = self._file(components, _("离线组件包"))
@@ -399,6 +415,7 @@ class TaskToolsDialog(QDialog):
             return
         if name == "components:inspect":
             self._component_preview.clear()
+        self._showing_replay = False
         action = TaskAction(name, self.config_path, self._config_sha, arguments)
         worker = TaskToolsWorker(action, self)
         self._worker = worker
@@ -406,7 +423,10 @@ class TaskToolsDialog(QDialog):
         self.open_report.setEnabled(False)
         self.result_view.setPlainText(_("正在处理，请稍候…"))
         worker.succeeded.connect(lambda result: self._done(name, arguments, result))
-        worker.failed.connect(self.result_view.setPlainText)
+        if name == "repair:replay":
+            worker.failed.connect(self._replay_failed)
+        else:
+            worker.failed.connect(self.result_view.setPlainText)
         worker.interrupted.connect(lambda: self.result_view.setPlainText(_("操作已结束，请核对原任务的交付或配置。")))
         worker.finished.connect(self._finished)
         worker.finished.connect(worker.deleteLater)
@@ -507,6 +527,51 @@ class TaskToolsDialog(QDialog):
         except (OSError, ValueError):
             return ""
 
+    def _clear_replay(self) -> None:
+        if self._showing_replay:
+            self._showing_replay = False
+            self.result_view.setPlainText(_("复跑输入已变化，请重新核对。"))
+
+    def _replay_arguments(self) -> dict[str, str]:
+        return repair_replay_arguments(self.evidence.text().strip(), self.replay_preview.text().strip(),
+                                       self.replay_candidate_id.text().strip())
+
+    def _replay_repair(self) -> None:
+        # A replay supplies no approval, even if a different local preview was previously reviewed.
+        self._preview_binding = ""
+        self._report_path = ""
+        self.open_report.setEnabled(False)
+        try:
+            arguments = self._replay_arguments()
+        except (OSError, RuntimeError, ValueError):
+            self.result_view.setPlainText(_("请选择本机的独立快照证据、原 AI 预览文件并填写候选编号。"))
+            return
+        self._launch("repair:replay", arguments)
+
+    def _replay_failed(self, _message: str) -> None:
+        if self.isVisible() and not self._close_pending:
+            self.result_view.setPlainText(_("无法复现原预览，请核对保存的任务、独立快照证据、预览文件和候选编号。"))
+
+    def _show_replay(self, arguments: dict[str, Any], result: dict[str, Any]) -> None:
+        try:
+            current = (hashlib.sha256(self.config_path.read_bytes()).hexdigest() == self._config_sha
+                       and self._replay_arguments() == arguments)
+        except (OSError, RuntimeError, ValueError):
+            current = False
+        if (not current or result.get("status") != "replayed" or result.get("candidate_id") != arguments["candidate_id"]
+                or result.get("model_called") is not False or result.get("applied") is not False):
+            self.result_view.setPlainText(_("任务或复跑输入已变化，请重新核对。"))
+            return
+        rule, comparison = result["rule"], result["comparison"]
+        self._showing_replay = True
+        self.result_view.setPlainText("\n".join([
+            _("已复现原预览。未调用 AI，未应用规则。"),
+            _("候选编号：{0}").format(result["candidate_id"]),
+            _("字段：{0}（{1}）\n原规则：{2}\n候选规则：{3}").format(
+                rule["field"], rule["rule_type"], rule["old_rule"], rule["new_rule"]),
+            _("改善且兼容历史：是") if comparison["improves_safely"] else _("改善且兼容历史：否"),
+        ]))
+
     def _repair(self, operation: str) -> None:
         if operation == "apply" and (not self._preview_binding or self._binding() != self._preview_binding):
             self.result_view.setPlainText(_("请先预览当前证据和候选；修改后需要重新预览。"))
@@ -520,10 +585,13 @@ class TaskToolsDialog(QDialog):
         if name == "browser:probe":
             self.result_view.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
             return
-        if self._close_pending:
+        if self._close_pending or (name == "repair:replay" and not self.isVisible()):
             return
         if not self._same_task():
             self.result_view.setPlainText(_("操作结果属于原任务；当前任务已变化，请重新打开工具核对。"))
+            return
+        if name == "repair:replay":
+            self._show_replay(arguments, result)
             return
         if name == "capture:formal":
             if not self.isVisible() or arguments["fields"] != self._capture_fields():

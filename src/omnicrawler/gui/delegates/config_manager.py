@@ -12,6 +12,7 @@ import yaml
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -299,6 +300,36 @@ class ConfigManager(_BaseDelegate):
         if version is None or version[0] != path.resolve():
             raise ValueError(_("无法核对原任务版本，请重新打开核对，或另存当前草稿。"))
         return version[1]
+
+    def copy_sample_template(self, *, sdk: bool) -> None:
+        """Copy commented syntax, not a runnable command or an authorization to run."""
+        mw = self._mw
+        try:
+            path = mw._config_path
+            config = mw._config
+            pages = mw._task_canvas.trial_pages()
+            if (
+                path is None or self._document_baseline is None
+                or mw._task_canvas.get_config() is not config
+                or type(pages) is not int or not 1 <= pages <= 10
+                or mw._yaml_editor.has_pending_edit()
+                # Snapshotting a plaintext key can seal it. Copy must never do that.
+                or (config.ai_api_key_ref and not config.ai_api_key_ref.startswith("secret://"))
+                or self._document_snapshot(copy.deepcopy(config)) != self._document_baseline
+            ):
+                raise ValueError
+            verify_yaml_version(path, self.saved_version_for(path))
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, yaml.YAMLError):
+            ToastManager.instance().warning(_("请先保存并核对当前任务，再复制试跑模板。"))
+            return
+
+        # The validated integer is the only data that can cross the clipboard boundary.
+        text = (
+            f'# from omnicrawler import sdk\n# sdk.sample("<SAVED_YAML>", pages={pages})'
+            if sdk else f'# omnicrawler sample --config "<SAVED_YAML>" --pages {pages}'
+        )
+        QApplication.clipboard().setText(text)
+        ToastManager.instance().success(_("已复制注释模板，未运行。请按终端或 Python 语法转义原任务路径，替换 <SAVED_YAML> 后再移除行首的 #。"))
 
     def persist_dependency_patch(self, patch: dict) -> bool:
         """Keep the patch in the draft if the version on disk changed."""

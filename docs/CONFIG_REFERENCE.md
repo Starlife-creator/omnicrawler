@@ -302,6 +302,7 @@ outputs:
   csv: true
   verify_records_csv: false
   xlsx: true
+  verify_records_xlsx: false
   parquet: false
   duckdb: false
   exporter: default
@@ -328,6 +329,16 @@ outputs:
 成功时 `summary.json` 的 `delivery.records_csv_readback` 记下 `status: matched` 和数据行数 `records`。
 开启后会多读一次主表并逐行对照，沿用原有安全前缀、32700 字符截断及告警规则。它不恢复类型、
 区分同样写成空白的值或找回截断内容，也不验证表格软件的显示、其他 CSV、XLSX 或插件产物。
+
+需要在覆盖旧结果前核对 `extraction_results.xlsx` 的「结构化记录」主表时，可单独开启
+`outputs.verify_records_xlsx: true`（默认关闭）。要求本机内置主导出器 `default`、`outputs.xlsx: true`
+和已安装的 `openpyxl`；不适用于 Redis、Scrapy 或替代主导出器。直接导出和受保护交付都会在发布前
+多读一遍暂存主表，按同一份脱敏记录核对列名、物理行列顺序、编号、来源、类型和写出值。不计算公式。
+若当前 Excel 写入环境将单元格的回车换行变成单个换行，读回不一致也会拒绝发布。
+复核失败、缺少 Excel 支持或主表超出行上限而丢行时，保留上一份交付。成功时 `summary.json` 的
+`delivery.records_xlsx_readback` 记下 `status: matched` 和数据行数 `records`。
+按内置写入器的长整数文本、数字有效位、安全前缀和截断规则核对；不还原被截断的内容，也不区分同样写成
+空白的值。该结果不证明表格软件的显示效果、辅助工作表、附件、市场插件产物或来源事实正确。
 
 正文自动交付默认关闭；显式设 `outputs.page_markdown: true` 后只从本次归档生成，可与结构化格式共存。已启用正文交付且没有明确的语义正文容器时，会尝试识别唯一可信的纯正文块；有多个候选或证据不足则按原有整页回退。不会为此默认开启归档、改变结构化采集规则，或关闭隐私过滤。[产物、独立回执与离线重试](DATA_DELIVERY.md#把网页正文读成-markdown而不是导出结果表)。
 
