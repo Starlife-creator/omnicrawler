@@ -255,27 +255,74 @@ def admission_from_tuning(config: Any, maximum: int) -> DomainAdmission:
     )
 
 
+def process_tree_rss(pid: int | None = None) -> tuple[int | None, bool]:
+    """Return (observed RSS bytes, complete); an unreadable tree is not a zero."""
+    try:
+        import psutil
+    except ImportError:
+        return None, False
+    try:
+        owner = psutil.Process() if pid is None else psutil.Process(pid)
+    except (OSError, psutil.Error, AttributeError, TypeError, ValueError):
+        return None, False
+    complete = True
+    try:
+        processes = [owner, *owner.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return None, False
+    except (OSError, psutil.Error, AttributeError, TypeError, ValueError):
+        processes = [owner]
+        complete = False
+
+    total: int | None = None
+    seen: set[int] = set()
+    for process in processes:
+        process_id = getattr(process, "pid", None)
+        if process_id is not None:
+            if process_id in seen:
+                continue
+            seen.add(process_id)
+        try:
+            rss = getattr(process.memory_info(), "rss", None)
+        except psutil.NoSuchProcess:
+            if process is owner:
+                return None, False
+            continue  # A departed child is no longer resident.
+        except (OSError, psutil.Error, AttributeError, TypeError, ValueError):
+            complete = False
+            continue
+        if type(rss) is not int or rss < 0:
+            complete = False
+            continue
+        total = (total or 0) + rss
+    return total, complete and total is not None
+
+
+def _percentage(value: Any) -> float | None:
+    if type(value) in (int, float) and 0 <= value <= 100:
+        return float(value)
+    return None
+
+
 def local_resource_pressure(maximum_memory_bytes: int = 0) -> bool | None:
-    """A missing or failed probe is unknown, never affirmative recovery evidence."""
+    """Only complete normal samples count toward recovery; a known high load still protects."""
     try:
         import psutil
     except ImportError:
         return None
     try:
-        memory = psutil.virtual_memory()
-        if memory.percent >= 90 or psutil.cpu_percent(interval=None) >= 95:
+        memory = _percentage(getattr(psutil.virtual_memory(), "percent", None))
+        if memory is not None and memory >= 90:
             return True
-        if maximum_memory_bytes:
-            owner = psutil.Process()
-            total = owner.memory_info().rss
-            for child in owner.children(recursive=True):
-                try:
-                    total += child.memory_info().rss
-                except psutil.NoSuchProcess:
-                    # Exited since enumeration. AccessDenied and other probe
-                    # failures instead make the whole tree sample unknown.
-                    continue
-            return total >= maximum_memory_bytes * 0.85
-    except (OSError, psutil.Error):
+        cpu = _percentage(psutil.cpu_percent(interval=None))
+        if cpu is not None and cpu >= 95:
+            return True
+    except (OSError, psutil.Error, AttributeError, TypeError, ValueError):
         return None
-    return False
+    if maximum_memory_bytes:
+        total, complete = process_tree_rss()
+        if total is not None and total >= maximum_memory_bytes * 0.85:
+            return True  # Even this lower bound exceeds the configured pressure threshold.
+        if not complete:
+            return None
+    return False if memory is not None and cpu is not None else None

@@ -65,7 +65,7 @@ def test_resource_monitor_counts_worker_process_tree_rss(monkeypatch: pytest.Mon
     root = FakeProcess(1, 70, [child, child])
     monkeypatch.setattr(resource_monitor.psutil, "Process", lambda _pid: root)
 
-    assert resource_monitor._process_tree_rss(1) == 100
+    assert resource_monitor._process_tree_rss(1) == (100, True)
 
 
 def test_resource_monitor_clears_memory_when_pid_is_removed() -> None:
@@ -81,3 +81,58 @@ def test_resource_monitor_clears_memory_when_pid_is_removed() -> None:
     assert monitor._mem_label.text() == "内存: --"
     monitor.deleteLater()
     app.processEvents()
+
+
+def test_pressure_sample_widget_distinguishes_partial_zero_unknown_and_new_worker(monkeypatch, tmp_path):
+    psutil = pytest.importorskip("psutil")
+    from PySide6.QtWidgets import QApplication
+
+    from omnicrawler.gui.widgets.resource_monitor import ResourceMonitor
+
+    def denied():
+        raise psutil.AccessDenied(pid=2)
+
+    def exited():
+        raise psutil.NoSuchProcess(pid=2)
+
+    child = SimpleNamespace(pid=2, memory_info=denied)
+    worker = SimpleNamespace(pid=1, memory_info=lambda: SimpleNamespace(rss=mb * 1024 * 1024),
+                             children=lambda recursive: [child])
+    monkeypatch.setattr(psutil, "Process", lambda pid: worker)
+    app = QApplication.instance() or QApplication([])
+    monitor = ResourceMonitor(project_root=tmp_path)
+    try:
+        monitor.set_pid(1)
+        mb = 32
+        monitor.refresh()
+        assert monitor._mem_label.text() == "内存: 32 MB（部分）"
+        mb = 3072
+        monitor.refresh()
+        assert "部分" in monitor._mem_label.text() and monitor._mem_label.styleSheet() == monitor._warn_style
+        monitor.set_pid(3)
+        assert monitor._mem_label.text() == "内存: --" and monitor._mem_label.styleSheet() == monitor._normal_style
+        mb = 0
+        child.memory_info = exited
+        monitor.refresh()
+        assert monitor._mem_label.text() == "内存: 0 MB"
+        child.memory_info = lambda: SimpleNamespace(rss=float("inf"))
+        monitor.refresh()
+        assert monitor._mem_label.text() == "内存: 0 MB（部分）"
+        worker.memory_info = denied
+        monitor.refresh()
+        assert monitor._mem_label.text() == "内存: 未知" and monitor._mem_label.styleSheet() == monitor._normal_style
+        worker.memory_info = lambda: SimpleNamespace(rss=32 * 1024 * 1024)
+        child.memory_info = lambda: SimpleNamespace(rss=128 * 1024 * 1024)
+        monitor.refresh()
+        assert monitor._mem_label.text() == "内存: 160 MB"
+        worker.children = lambda recursive: denied()
+        monitor.refresh()
+        assert monitor._mem_label.text() == "内存: 32 MB（部分）"
+        monkeypatch.setattr(psutil, "Process", lambda pid: denied())
+        monitor.refresh()
+        assert monitor._mem_label.text() == "内存: 未知"
+        monitor.set_pid(None)
+        assert monitor._mem_label.text() == "内存: --" and not monitor._refresh_timer.isActive()
+    finally:
+        monitor.deleteLater()
+        app.processEvents()

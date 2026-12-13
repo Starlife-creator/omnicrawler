@@ -87,3 +87,87 @@ def test_unreadable_child_is_unknown_but_exited_child_is_not_resident(monkeypatc
     assert local_resource_pressure(100) is None
     failure = ExitedError()
     assert local_resource_pressure(100) is False
+
+
+def test_pressure_sample_invalid_percentages_never_count_as_clearance(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from omnicrawler.runtime.live_concurrency import local_resource_pressure
+
+    source = SimpleNamespace(Error=OSError, virtual_memory=lambda: SimpleNamespace(percent=memory),
+                             cpu_percent=lambda interval: cpu)
+    monkeypatch.setitem(sys.modules, "psutil", source)
+    for bad in (float("nan"), float("inf"), float("-inf"), -1, 101, True, None, "0"):
+        memory, cpu = bad, 0
+        assert local_resource_pressure() is None, bad
+        memory, cpu = 0, bad
+        assert local_resource_pressure() is None, bad
+    memory, cpu = 0, 0
+    assert local_resource_pressure() is False
+    memory, cpu = 90, None
+    assert local_resource_pressure() is True
+    memory, cpu = None, 95
+    assert local_resource_pressure() is True
+    source.virtual_memory = lambda: SimpleNamespace()
+    cpu = 0
+    assert local_resource_pressure() is None
+
+
+def test_pressure_sample_partial_bytes_can_prove_pressure_but_cannot_prove_clearance(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from omnicrawler.runtime.live_concurrency import local_resource_pressure
+
+    class GoneError(OSError):
+        pass
+
+    def denied():
+        raise PermissionError
+
+    child = SimpleNamespace(pid=2, memory_info=denied)
+    owner = SimpleNamespace(pid=1, memory_info=lambda: SimpleNamespace(rss=resident),
+                            children=lambda recursive: [child, child])
+    source = SimpleNamespace(Error=OSError, NoSuchProcess=GoneError, Process=lambda: owner,
+                             virtual_memory=lambda: SimpleNamespace(percent=0), cpu_percent=lambda interval: 0)
+    monkeypatch.setitem(sys.modules, "psutil", source)
+    resident = 84
+    assert local_resource_pressure(100) is None
+    resident = 85
+    assert local_resource_pressure(100) is True
+    resident = 0
+    child.memory_info = lambda: SimpleNamespace(rss=other)
+    for other in (None, -1, True, "12", float("nan"), float("inf")):
+        assert local_resource_pressure(100) is None, other
+    other = 50
+    assert local_resource_pressure(100) is False  # A repeated PID is not another resident process.
+    other = 85
+    assert local_resource_pressure(100) is True
+    other = 0
+    assert local_resource_pressure(100) is False
+
+
+def test_pressure_sample_loss_resets_machine_clearance_not_per_host_limits(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from omnicrawler.runtime import live_concurrency as live
+
+    now = 1.0
+    source = SimpleNamespace(Error=OSError, virtual_memory=lambda: SimpleNamespace(percent=0),
+                             cpu_percent=lambda interval: cpu)
+    monkeypatch.setitem(sys.modules, "psutil", source)
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: now))
+    admission = live.DomainAdmission(3, per_domain=2)
+    admission.observe(0.1, domain="limited", rate_limited=True)
+    for reading, expected in [(99, 2), (0, 2), (float("nan"), 2), (0, 2), (0, 3)]:
+        now += 1
+        cpu = reading
+        admission.observe_machine_pressure(live.local_resource_pressure())
+        for _ in range(8):
+            admission.observe(0.05, domain="healthy")
+        assert admission.current == expected
+        assert admission.domain_limit("limited") == 1
+    assert admission.machine_pressure["unknown_samples"] == 1
+    assert not admission.machine_pressure["hold"]

@@ -11,48 +11,15 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
+from ...runtime.live_concurrency import process_tree_rss as _process_tree_rss
 from ..design_system import ThemeManager, scaled_font_px
 from ..i18n import _
 
 try:
     import psutil
-    _PSUTIL_AVAILABLE = True
+    _PSUTIL_AVAILABLE = psutil is not None
 except ImportError:
     _PSUTIL_AVAILABLE = False
-
-
-def _process_tree_rss(pid: int) -> int:
-    """Return RSS for a worker and its descendants.
-
-    Browser and crawler backends commonly run as child processes.  Summing the
-    process tree keeps the warning meaningful while tolerating processes that
-    exit or become inaccessible during a refresh.
-    """
-    if not _PSUTIL_AVAILABLE:
-        return 0
-
-    try:
-        root = psutil.Process(pid)
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        return 0
-
-    try:
-        processes = [root, *root.children(recursive=True)]
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        processes = [root]
-
-    total = 0
-    seen: set[int] = set()
-    for process in processes:
-        process_pid = process.pid
-        if process_pid in seen:
-            continue
-        seen.add(process_pid)
-        try:
-            total += int(process.memory_info().rss)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    return total
 
 
 class ResourceMonitor(QWidget):
@@ -113,13 +80,14 @@ class ResourceMonitor(QWidget):
 
     def set_pid(self, pid: int | None) -> None:
         """设置要监控的子进程 PID。"""
+        if pid != self._pid or pid is None:
+            self._mem_label.setText(_("内存: --"))
+            self._mem_label.setStyleSheet(self._normal_style)
         self._pid = pid
         if pid is not None and _PSUTIL_AVAILABLE:
             self._refresh_timer.start()
         else:
             self._refresh_timer.stop()
-            self._mem_label.setText(_("内存: --"))
-            self._mem_label.setStyleSheet(self._normal_style)
 
     def refresh(self) -> None:
         """刷新资源数据显示。"""
@@ -128,22 +96,22 @@ class ResourceMonitor(QWidget):
 
         # 内存
         if self._pid is not None:
-            rss = _process_tree_rss(self._pid)
-            if rss > 0:
+            rss, complete = _process_tree_rss(self._pid)
+            if rss is None:
+                text = _("内存: 未知")
+            else:
                 mem_mb = rss / (1024 * 1024)
                 if mem_mb >= 1024:
-                    self._mem_label.setText(_("内存: {:.1f} GB").format(mem_mb / 1024))
+                    text = _("内存: {:.1f} GB").format(mem_mb / 1024)
+                elif 0 < mem_mb < 1:
+                    text = _("内存: <1 MB")
                 else:
-                    self._mem_label.setText(_("内存: {:.0f} MB").format(mem_mb))
-
-                # 超阈值警告
-                if rss > self.MEMORY_WARN_THRESHOLD:
-                    self._mem_label.setStyleSheet(self._warn_style)
-                else:
-                    self._mem_label.setStyleSheet(self._normal_style)
-            else:
-                self._mem_label.setText(_("内存: --"))
-                self._mem_label.setStyleSheet(self._normal_style)
+                    text = _("内存: {:.0f} MB").format(mem_mb)
+                if not complete:
+                    text = _("{}（部分）").format(text)
+            self._mem_label.setText(text)
+            warn = rss is not None and rss > self.MEMORY_WARN_THRESHOLD
+            self._mem_label.setStyleSheet(self._warn_style if warn else self._normal_style)
 
         # 磁盘
         try:
