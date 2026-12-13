@@ -81,6 +81,9 @@ def test_ack_releases_its_future_before_siblings_refill_and_export(tmp_path, mon
         summary = pipe.run(run_pdf=False, callback=callback, should_stop=should_stop)
         assert pipe.state.pending_count() == (3 if stop else 0)
         assert not pipe.state.rows("SELECT 1 FROM frontier WHERE status='in_progress'")
+        stored = pipe.state.rows("SELECT data_json FROM records WHERE run_id=?", (summary["run_id"],))
+        if stop:
+            assert not pipe.state.rows("SELECT 1 FROM export_commits WHERE run_id=?", (summary["run_id"],))
 
     expected = names[:3] if stop else names
     assert summary["status"] == ("cancelled" if stop else "succeeded")
@@ -89,6 +92,11 @@ def test_ack_releases_its_future_before_siblings_refill_and_export(tmp_path, mon
     assert [len(group) for group in snapshots] == ([1, 2] if stop else [3, 3])
     assert acks == [url for group in snapshots for url in group]
     assert [Path(urlsplit(url).path).name for url in refs] == expected
-    lines = Path(summary["export"]["files"]["jsonl"]).read_text(encoding="utf-8-sig").splitlines()
-    assert sorted(json.loads(row)["data"]["title"] for row in lines) == expected
+    assert sorted(json.loads(row["data_json"])["title"] for row in stored) == expected
+    if stop:
+        assert summary["export"]["delivery_outcome"] == {"status": "not_published", "reason": "cancelled"}
+        assert not (tmp_path / "ws" / "output" / "records.jsonl").exists()
+    else:
+        lines = Path(summary["export"]["files"]["jsonl"]).read_text(encoding="utf-8-sig").splitlines()
+        assert sorted(json.loads(row)["data"]["title"] for row in lines) == expected
     assert not retained
