@@ -210,10 +210,14 @@ class RecoveryCenter:
                     SELECT counts.total, page.* FROM
                         (SELECT COUNT(*) AS total FROM frontier WHERE status='failed') AS counts
                     LEFT JOIN (
-                        SELECT id, fingerprint, url, kind, attempts, last_error, meta_json FROM frontier
+                        SELECT id, fingerprint, url, kind, attempts, last_error, meta_json, worker, updated_at FROM frontier
                         WHERE status='failed' ORDER BY id LIMIT ? OFFSET ?
                     ) AS page ON 1 ORDER BY page.id
                 """, (limit, min(offset, 2**63 - 1)))
+                if not fresh_only:
+                    from .pagination_position import locate_failed_pages
+
+                    locate_failed_pages(self.config, state, rows)
         total = int(rows[0]["total"]) if rows else 0
         failures = []
         for row in rows:
@@ -222,8 +226,11 @@ class RecoveryCenter:
             parts = urlsplit(str(row["url"]))
             # Diagnostics carry no query credentials, userinfo or raw exception text.
             display_url = urlunsplit((parts.scheme, parts.hostname or "", parts.path, "", ""))
-            meta = json.loads(row["meta_json"] or "{}")
-            auth = meta.get("_auth_failure", {})
+            try:
+                meta = json.loads(row["meta_json"] or "{}")
+            except (TypeError, ValueError, RecursionError):
+                meta = {}
+            auth = meta.get("_auth_failure", {}) if isinstance(meta, dict) else {}
             expired = isinstance(auth, dict) and auth.get("code") == "session_expired"
             match = re.search(r"HTTP(?: Error)?[ :]+(\d{3})", str(row["last_error"] or ""))
             reason = "session_expired" if expired else "HTTP_" + match[1] if match else "request_failed"
@@ -231,6 +238,8 @@ class RecoveryCenter:
                              "attempts": row["attempts"], "reason": reason,
                              "next_action": ("verified_login_recovery" if expired else
                                              "repair_inputs_then_run_all" if fresh_only else "review_then_select_retry")})
+            if "pagination_position" in row:
+                failures[-1]["pagination_position"] = row["pagination_position"]
         end = offset + len(failures)
         return {"failures": failures, "total": total, "offset": offset, "limit": limit,
                 "truncated": end < total, "next_offset": end if end < total else None}

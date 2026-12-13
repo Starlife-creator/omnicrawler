@@ -32,6 +32,8 @@ def pages():
             elif path.startswith("/api"):
                 hits.append(path)
                 token = changed["target"] if path == "/api" else None
+                if not token and changed["fault"] == "expired":
+                    code = 410
                 key = "first-" + str(token) if token else path
                 body = json.dumps({"items": [{"key": key}], "next": token}).encode()
                 kind = "application/json"
@@ -405,3 +407,179 @@ def test_restarting_cannot_repeat_external_record_or_hook_writes(pages, tmp_path
         assert result["status"] == "succeeded"
         assert calls == [pages[0] + "/api", pages[0] + "/api?cursor=obsolete"]
         assert not pipeline.state.checkpoint(result["run_id"], "setup", "setup")["payload"].get("page_commit")
+
+
+def _failures(cfg, capsys, *args):
+    from omnicrawler import cli
+
+    capsys.readouterr()
+    cli.main(["--json", "recovery", "failures", "-c", str(cfg.path), *args])
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("api", [False, True])
+def test_failed_continuation_locates_only_its_confirmed_parent(pages, tmp_path, capsys, api):
+    from omnicrawler.runtime.recovery import RecoveryCenter
+
+    _, hits, changed, _ = pages
+    changed.update(fault="expired", fault_at=5, target="private-cursor-321")
+    cfg = config(tmp_path, pages, api=api, concurrency=2)
+    with Pipeline(cfg) as pipeline:
+        result = pipeline.run()
+        assert result["status"] == "partial_success"
+        db = pipeline.state.conn
+        (key, meta), = db.execute("SELECT fingerprint,meta_json FROM frontier WHERE status='failed'")
+        trail = json.loads(meta)["_api_pagination_seen"]
+        assert len(trail) == (1 if api else 4)
+        before = list(hits)
+        original = (cfg.workspace / "output/records.jsonl").read_bytes()
+        queue = [tuple(row) for row in db.execute("SELECT * FROM frontier ORDER BY id")]
+        report = _failures(cfg, capsys, "--limit", "1")
+        assert "private-cursor-321" not in json.dumps(report)
+        item, = report["failures"]
+        assert item["fingerprint"] == key and item["reason"] == "HTTP_410"
+        assert item["next_action"] == "review_then_select_retry"
+        assert item["pagination_position"] == {
+            "status": "confirmed_parent", "run_id": result["run_id"], "chain_id": trail[0],
+            "parent_fingerprint": trail[-1], "confirmed_sequence": len(trail),
+            "failed_sequence": len(trail) + 1,
+        }
+        assert RecoveryCenter(cfg).failed_requests()["failures"] == [item]
+        assert not _failures(cfg, capsys, "--offset", "1")["failures"]
+        assert hits == before and [tuple(row) for row in db.execute("SELECT * FROM frontier ORDER BY id")] == queue
+        assert (cfg.workspace / "output/records.jsonl").read_bytes() == original
+
+
+def test_unproven_pagination_position_is_never_inferred_from_http_text(pages, tmp_path):
+    from omnicrawler.runtime.recovery import RecoveryCenter
+
+    _, hits, changed, _ = pages
+    changed.update(fault="expired", fault_at=5)
+    cfg = config(tmp_path, pages, api=False, concurrency=3)
+    with Pipeline(cfg) as pipeline:
+        rid = pipeline.run()["run_id"]
+        db = pipeline.state.conn
+        (key, meta), = db.execute("SELECT fingerprint,meta_json FROM frontier WHERE status='failed'")
+        parent = json.loads(meta)["_api_pagination_seen"][-1]
+        before = list(hits)
+        center = RecoveryCenter(cfg)
+
+        def read():
+            item, = center.failed_requests()["failures"]
+            return item.get("pagination_position")
+
+        def change(sql, params):
+            with db:
+                assert db.execute(sql, params).rowcount == 1
+
+        assert read()["confirmed_sequence"] == 4
+        for stage, ident, field, value in [
+            ("setup", "setup", "page_commit", True), ("setup", "setup", "config_sha256", "other"),
+            ("fetch", parent, "sequence", 3), ("fetch", parent, "status", 304), ("fetch", parent, "status", 200.0),
+            ("fetch", parent, "prerequisite", "0" * 64), ("fetch", parent, "chain_id", key),
+            ("discover", "step:" + parent, "next_request_sha256", "0" * 64),
+            ("discover", "step:" + parent, "pages_seen", 3),
+            ("discover", "step:" + parent, "stop_reason", "no_next_value"),
+            ("discovery_edge", parent + ":" + key, "decision", "duplicate"),
+            ("fetch", "step:" + key, "error_type", "ValueError"),
+            ("fetch", "step:" + key, "http_status", 410.0),
+        ]:
+            where = " WHERE run_id=? AND stage=? AND idempotency_key=?"
+            identity = (rid, stage, ident)
+            old = db.execute("SELECT payload_json FROM stage_checkpoints" + where, identity).fetchone()[0]
+            for invalid in (json.dumps({**json.loads(old), field: value}), "{", "[]"):
+                change("UPDATE stage_checkpoints SET payload_json=?" + where, (invalid, *identity))
+                assert read() == {"status": "unknown"}, (stage, field)
+            change("UPDATE stage_checkpoints SET payload_json=?" + where, (old, *identity))
+        for field, invalid, fingerprint in [
+            ("worker", "other", parent), ("worker", "other", key), ("status", "pending", parent),
+            ("render", 1, key), ("depth", 3, key), ("method", "POST", parent),
+            ("url", pages[0] + "/b/list/5", key), ("parent_url", pages[0] + "/b/list/4", key),
+        ]:
+            old = db.execute(f"SELECT {field} FROM frontier WHERE fingerprint=?", (fingerprint,)).fetchone()[0]
+            statement = f"UPDATE frontier SET {field}=? WHERE fingerprint=?"
+            change(statement, (invalid, fingerprint))
+            assert read() == {"status": "unknown"}, field
+            change(statement, (old, fingerprint))
+        original = json.loads(meta)
+        original["_api_pagination_seen"][1] = "f" * 64
+        restore = "UPDATE frontier SET meta_json=? WHERE fingerprint=?"
+        change(restore, (json.dumps(original), key))
+        assert read() == {"status": "unknown"}
+        change(restore, (meta, key))
+        assert read()["confirmed_sequence"] == 4
+        change("INSERT INTO errors(run_id, request_fingerprint, url, stage, error_type, message, retryable, created_at) "
+               "SELECT run_id,request_fingerprint,url,stage,error_type,'HTTP 410: unrelated',retryable,created_at "
+               "FROM errors WHERE run_id=? AND request_fingerprint=?", (rid, key))
+        assert read() == {"status": "unknown"}
+        change("DELETE FROM errors WHERE id=(SELECT MAX(id) FROM errors)", ())
+        assert read()["confirmed_sequence"] == 4
+        pipeline.state.start_run(cfg.project_name, str(cfg.path))
+        assert read() == {"status": "unknown"}
+        assert hits == before
+
+
+@pytest.mark.parametrize("fault", ["server", "ordinary"])
+def test_503_and_ordinary_410_are_not_proof_of_expired_pagination(pages, tmp_path, capsys, fault):
+    _, hits, changed, _ = pages
+    changed.update(fault="expired" if fault == "ordinary" else fault, fault_at=1 if fault == "ordinary" else 5)
+    cfg = config(tmp_path, pages, api=False, concurrency=2)
+    with Pipeline(cfg) as pipeline:
+        pipeline.run()
+    before = list(hits)
+    item, = _failures(cfg, capsys)["failures"]
+    assert "pagination_position" not in item and hits == before
+
+
+@pytest.mark.parametrize("case", [
+    "task_key", "wrong_code", "duplicate_setup", "duplicate_parent", "broken_meta", "old_error", "missing_edge",
+])
+def test_conflicting_history_cannot_confirm_a_410_position(case, pages, tmp_path, capsys):
+    _, hits, changed, _ = pages
+    changed.update(fault="expired", target="private-cursor-321")
+    cfg = config(tmp_path, pages)
+    with Pipeline(cfg) as pipeline:
+        rid = pipeline.run()["run_id"]
+        db = pipeline.state.conn
+        (key, meta), = db.execute("SELECT fingerprint,meta_json FROM frontier WHERE status='failed'")
+        parent = json.loads(meta)["_api_pagination_seen"][-1]
+        before = list(hits)
+        with db:
+            if case == "task_key":
+                db.execute("UPDATE run_identities SET task_key='id:other' WHERE run_id=?", (rid,))
+            elif case == "wrong_code":
+                db.execute("UPDATE stage_checkpoints SET payload_json=json_set(payload_json,'$.http_status',503) "
+                           "WHERE run_id=? AND stage='fetch' AND idempotency_key=?", (rid, "step:" + key))
+            elif case in {"duplicate_setup", "duplicate_parent"}:
+                stage, ident, pair = (("setup", "setup", ', "page_commit":0}') if case == "duplicate_setup"
+                                      else ("fetch", parent, ', "sequence":1}'))
+                db.execute("UPDATE stage_checkpoints SET payload_json=substr(payload_json,1,length(payload_json)-1)||? "
+                           "WHERE run_id=? AND stage=? AND idempotency_key=?", (pair, rid, stage, ident))
+            elif case == "broken_meta":
+                db.execute("UPDATE frontier SET meta_json='{' WHERE fingerprint=?", (key,))
+            elif case == "old_error":
+                db.executemany("INSERT INTO errors(run_id,request_fingerprint,stage,error_type,message,created_at) "
+                               "VALUES(?,?,'fetch','ValueError','bad','')", [(rid, str(i)) for i in range(1000)])
+            elif case == "missing_edge":
+                db.execute("DELETE FROM stage_checkpoints WHERE run_id=? AND stage='discovery_edge'", (rid,))
+        report = _failures(cfg, capsys)
+        item, = report["failures"]
+        assert item["reason"] == "HTTP_410" and "private-cursor-321" not in json.dumps(report)
+        assert item.get("pagination_position", {"status": "unknown"}) == {"status": "unknown"}
+        assert hits == before
+
+
+def test_pagination_checks_never_relax_existing_login_recovery(pages, tmp_path, capsys):
+    _, hits, changed, _ = pages
+    changed.update(fault="expired")
+    cfg = config(tmp_path, pages)
+    with Pipeline(cfg) as pipeline:
+        pipeline.run()
+        db = pipeline.state.conn
+        before = list(hits)
+        with db:
+            db.execute("UPDATE frontier SET meta_json=? WHERE status='failed'",
+                       ('{"x":1,"x":2,"_auth_failure":{"code":"session_expired"}}',))
+        item, = _failures(cfg, capsys)["failures"]
+        assert item["reason"] == "session_expired" and item["next_action"] == "verified_login_recovery"
+        assert "pagination_position" not in item and hits == before

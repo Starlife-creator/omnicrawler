@@ -55,3 +55,9 @@ omnicrawler run --config task.yaml --resume
 失败抓取沿用 `recovery failures`、`recovery retry-failed`；已有待处理页面沿用 `resume -c <配置>`。补采不修改已有导出文件，不自动扩大任务授权范围，不自动判断全站总量。旋转文档、跨页表格和真实业务质量校准属于后续独立工作。
 
 账本不保存敏感请求头。如果脱敏后无法还原父请求身份，补采预检明确拒绝，需用当前配置重建入口；不会报告实际未更新的请求为“已入队”。入队完成也不等于抓取完成，应在恢复运行后重新核对清单。
+
+## HTTP 410 时定位上一批
+
+`omnicrawler --json recovery failures -c task.yaml` 仍按失败请求分页。若最新已结束运行中，内置单机 GET 分页的后继请求有 HTTP 410 失败记录，返回项可附 `pagination_position`。其中 `status: confirmed_parent` 表示上一批已确认，`confirmed_sequence`、`failed_sequence` 分别是上一批和失败批的序号（从 1 开始）；`run_id`、`chain_id` 和 `parent_fingerprint` 供核对。这个对象不含网址、原始游标或异常文本。
+
+只核对相邻两批、同一任务和配置、前一批已提交的抓取回执、明确声明的后继及真实入队记录。每次最多读取当前运行最近 1,000 条错误作旁证。证据缺失、记录矛盾、超出窗口或来源不支持时，位置为 `unknown` 或不附该字段。HTTP 410 本身不能证明令牌永久失效，也不保证前一页仍可访问。查询不会补抓、入队或改变重试策略；先核查来源能否继续使用已发放的后继，不要自行拼接下一页地址。
