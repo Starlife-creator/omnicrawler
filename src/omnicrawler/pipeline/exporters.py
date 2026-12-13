@@ -30,6 +30,7 @@ from ..security.paths import require_workspace_path
 from ..security.redaction import redact_log_text
 from ..state import StateStore
 from .export_receipts import validate_default_export_directory
+from .submission_budget import submission_receipt
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -297,12 +298,26 @@ def _publish_delivery(final: Path, staged: Path, names: list[Path], *,
         raise
 
 
+class _DeliveryBounds(NamedTuple):
+    pending: int | None
+    page_cut: bool | None
+    max_pages: int | None
+    submissions: dict[str, Any] | None = None
+    invalid_submissions: bool = False
+
+    @property
+    def exhausted(self) -> bool | None:
+        if self.page_cut or (self.submissions is not None and self.submissions["truncated"]):
+            return True
+        return None if self.pending and self.invalid_submissions else self.page_cut
+
+
 def _delivery_page_bounds(
     config: AppConfig, state: StateStore, run_id: str | None, pages_visited: int,
-) -> tuple[int | None, bool | None, int | None]:
+) -> _DeliveryBounds:
     """Report collection-time evidence, not today's config or a later workspace queue."""
     if run_id is None:
-        return None, None, None  # A cumulative export spans runs and has no single budget.
+        return _DeliveryBounds(None, None, None)  # A cumulative export has no single budget.
     try:
         crawl = (state.checkpoint(run_id, "crawl", "crawl") or {}).get("payload")
     except (json.JSONDecodeError, RecursionError):
@@ -314,8 +329,10 @@ def _delivery_page_bounds(
     if isinstance(frontier, dict) and type(effective) is int and effective >= 0 and isinstance(reached, bool):
         pending = frontier.get("pending", 0)
         if type(pending) is int and pending >= 0:
-            return pending, bool(pending and reached), effective
-        return None, None, effective
+            submissions = submission_receipt(crawl.get("submission_budget"), crawl.get("processed"), pending)
+            return _DeliveryBounds(pending, bool(pending and reached), effective, submissions,
+                                   "submission_budget" in crawl and submissions is None)
+        return _DeliveryBounds(None, None, effective)
 
     # Old runs may have a queue snapshot and/or the original export receipt.
     # Missing historical evidence is not a zero; current settings cannot reconstruct it.
@@ -328,14 +345,17 @@ def _delivery_page_bounds(
         receipt = receipt if isinstance(receipt, dict) else {}
         frontier = frontier if isinstance(frontier, dict) else summary.get("frontier")
         old_pending = frontier.get("pending", 0) if isinstance(frontier, dict) else receipt.get("frontier_pending")
-        old_exhausted = receipt.get("budget_exhausted")
-        return (old_pending if type(old_pending) is int and old_pending >= 0 else None,
-                old_exhausted if isinstance(old_exhausted, bool) else None, None)
+        pending = old_pending if type(old_pending) is int and old_pending >= 0 else None
+        old_cut = receipt.get("page_budget_exhausted", receipt.get("budget_exhausted"))
+        saved = receipt.get("submission_budget")
+        submissions = submission_receipt(saved, summary.get("processed"), pending) if pending is not None else None
+        return _DeliveryBounds(pending, old_cut if isinstance(old_cut, bool) else None, None, submissions,
+                               saved is not None and submissions is None)
 
     # Live exports invoked outside a completed crawl checkpoint retain their former estimate.
     pending = int(state.stats(run_id)["frontier"].get("pending", 0))
     configured = int(config.section("crawl").get("max_pages", 100) or 0)
-    return pending, bool(pending and configured > 0 and pages_visited >= configured), None
+    return _DeliveryBounds(pending, bool(pending and configured > 0 and pages_visited >= configured), None)
 
 
 def export_all(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
@@ -937,14 +957,21 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     # pagination_gap_suspected=false、warnings=[]，用户无法从任何字段看出结果不完整。
     # 「还有多少待抓」这个数据其实早已存在（state.pending_count()，也被导成指标），
     # 只是没进交付摘要 —— 这里把它与配置预算一起写出来。
-    frontier_pending, budget_exhausted, effective = _delivery_page_bounds(config, state, run_id, pages_visited)
-    delivery["frontier_pending"] = frontier_pending
+    bounds = _delivery_page_bounds(config, state, run_id, pages_visited)
+    delivery["frontier_pending"] = bounds.pending
     delivery["cumulative_records"] = int(state.stats()["records"])
-    delivery["budget_exhausted"] = budget_exhausted
-    delivery["effective_max_pages"] = effective
-    if budget_exhausted:
-        budget_label = f"（本次生效的页数预算为 {effective}）" if effective is not None else ""
-        pending_label = f"仍有 {frontier_pending} 个 URL 待抓" if frontier_pending is not None else "待抓数未记录"
+    delivery["budget_exhausted"] = bounds.exhausted
+    delivery["page_budget_exhausted"] = bounds.page_cut
+    delivery["effective_max_pages"] = bounds.max_pages
+    delivery["submission_budget"] = bounds.submissions
+    pending_label = f"仍有 {bounds.pending} 个 URL 待抓" if bounds.pending is not None else "待抓数未记录"
+    if bounds.submissions is not None and bounds.submissions["truncated"]:
+        optional_warnings.append(
+            f"采集被主请求提交预算截断：已提交 {bounds.submissions['submitted']} 次（非实际外发数），{pending_label}。"
+            "本次结果不完整，请核对 crawl.max_requests 及失败或拦截记录。"
+        )
+    if bounds.page_cut:
+        budget_label = f"（本次生效的页数预算为 {bounds.max_pages}）" if bounds.max_pages is not None else ""
         optional_warnings.append(
             f"采集被页数预算截断{budget_label}：已访问 {pages_visited} 页，{pending_label}。本次结果不完整。"
             "如需继续，请核对本次 max_pages 参数或 crawl.max_pages 配置。"

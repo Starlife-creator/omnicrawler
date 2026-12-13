@@ -313,3 +313,62 @@ def test_configured_link_continuation_keeps_the_existing_parent_gate(tmp_path, s
         assert visits == (["/robots.txt", "/", "/wanted", "/page/2"] if from_match else ["/robots.txt", "/"])
         assert result["processed"] == len(visits) - 1
         assert result["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("pages_max,submissions_max,pending,page_cut,submit_cut", [
+    (5, 2, 1, False, True), (5, 3, 0, False, False), (2, 4, 1, True, False),
+    (2, 2, 1, True, True), (3, 3, 0, False, False),
+])
+def test_submission_budget_needs_real_unfinished_work(
+    tmp_path, site, pages_max, submissions_max, pending, page_cut, submit_cut,
+):
+    from omnicrawler.pipeline.exporters import export_all
+
+    port, pages, visits = site
+    pages["/"] = '<a href="/lot/a">A</a><a href="/lot/a">duplicate</a><a rel="next" href="/lot/b">B</a>'
+    pages["/lot/a"] = "<article><b>A</b></article>"
+    raw = _raw(tmp_path, port)
+    raw["crawl"].update(max_pages=pages_max, max_requests=submissions_max, priority_pagination={"after": 1})
+    cfg_path = tmp_path / "task.yaml"
+    cfg_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    cfg = load_config(cfg_path)
+    with Pipeline(cfg) as pipe:
+        run = pipe.run(run_pdf=False)
+        submitted = min(3, pages_max, submissions_max)
+        assert run["processed"] == submitted and run["status"] == "succeeded"
+        assert visits == ["/robots.txt", "/", "/lot/a", "/lot/b"][:submitted + 1]
+        for job in pipe.state.claim(10):
+            pipe.state.mark_done(job.fingerprint)
+        cfg.raw["crawl"].update(max_pages=99, max_requests=99)
+        repeat = export_all(cfg, pipe.state, run["run_id"])
+        for receipt in (run["export"], repeat):
+            delivery = receipt["delivery"]
+            assert delivery["frontier_pending"] == pending
+            assert delivery["budget_exhausted"] is (page_cut or submit_cut)
+            assert delivery["page_budget_exhausted"] is page_cut
+            budget = delivery["submission_budget"]
+            assert budget == {"maximum": submissions_max, "submitted": submitted, "interrupted": False,
+                              "by_role": {"seed": 1, "page": 1, **({"pagination": 1} if submitted == 3 else {})},
+                              "truncated": submit_cut}
+            warnings = " ".join(receipt["warnings"])
+            assert ("crawl.max_requests" in warnings) == submit_cut
+            assert ("页数预算截断" in warnings) == page_cut
+        assert export_all(cfg, pipe.state)["delivery"]["submission_budget"] is None
+
+
+def test_submission_is_not_a_page_or_network_request(tmp_path, site):
+    port, pages, visits = site
+    pages["/robots.txt"] = _ALLOW + "Disallow: /lot/a\n"
+    raw = _raw(tmp_path, port)
+    raw["crawl"].update(max_pages=5, max_requests=2)
+    cfg_path = tmp_path / "task.yaml"
+    cfg_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with Pipeline(load_config(cfg_path)) as pipe:
+        run = pipe.run(run_pdf=False)
+        assert run["status"] == "partial_success" and run["processed"] == 1
+        assert visits == ["/robots.txt", "/"]
+        delivery = run["export"]["delivery"]
+        assert delivery["frontier_pending"] == 1 and delivery["budget_exhausted"] is True
+        assert delivery["submission_budget"]["submitted"] == 2
+        assert delivery["submission_budget"]["by_role"] == {"seed": 1, "page": 1}
+        assert "crawl.max_requests" in " ".join(run["export"]["warnings"])

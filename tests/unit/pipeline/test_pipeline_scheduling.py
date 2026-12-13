@@ -113,6 +113,8 @@ def test_last_request_slot_is_available_while_another_is_in_flight(tmp_path: Pat
         assert pipeline.run()["processed"] == 3
         assert overlap == [True]
         assert _frontier_by_status(pipeline) == {"done": 3, "pending": 2}
+        assert pipeline.state.rows("SELECT json_extract(payload_json,'$.submission_budget.submitted') AS n "
+                                   "FROM stage_checkpoints WHERE stage='crawl'")[0]["n"] == 3
 
 
 def test_occupied_domain_then_failed_inflight_does_not_drop_pending(tmp_path: Path) -> None:
@@ -405,6 +407,14 @@ def test_max_requests_hard_caps_total_dispatch_on_failures(tmp_path: Path) -> No
         summary = pipeline.run()
 
         assert calls["n"] == 6  # 总请求被 max_requests=6 封顶，而不是 max_pages=10
+        crawl = pipeline.state.checkpoint(summary["run_id"], "crawl", "crawl")["payload"]
+        assert crawl["submission_budget"] == {"submitted": 6, "maximum": 6, "by_role": {"seed": 6}, "interrupted": False}
+        from omnicrawler.pipeline.exporters import export_all
+
+        report = export_all(config, pipeline.state, summary["run_id"])
+        assert report["delivery"]["frontier_pending"] == 14
+        assert report["delivery"]["submission_budget"]["truncated"] is True
+        assert report["delivery"]["page_budget_exhausted"] is False
         # 2026-09-11 终态语义：本例 6 次请求全部失败，一页都没交付 → failed
         # （此前会报 succeeded，属「异常伪装成功」）。
         assert summary["status"] == "failed"
@@ -450,3 +460,69 @@ def test_negative_max_requests_rejected(tmp_path: Path) -> None:
 
         with _pytest.raises(ValueError, match="max_requests"):
             pipeline.run()
+
+
+def test_cancel_at_last_submission_does_not_claim_a_budget_stop(tmp_path: Path) -> None:
+    from omnicrawler.pipeline.exporters import export_all
+
+    config = _make_config(tmp_path, concurrency=1, max_pages=5)
+    config.raw["crawl"]["max_requests"] = 1
+    started = threading.Event()
+
+    def fetch(run_id: str, request: CrawlRequest) -> FetchResult:
+        started.set()
+        return _fake_result(request)
+
+    with Pipeline(config) as pipeline:
+        _install_frontier(pipeline, total=3, fetch=fetch)
+        result = pipeline.run(should_stop=started.is_set)
+        assert result["status"] == "cancelled" and pipeline.state.pending_count() == 2
+        report = export_all(config, pipeline.state, result["run_id"])
+        budget = report["delivery"]["submission_budget"]
+        assert budget["submitted"] == budget["maximum"] == 1
+        assert budget["interrupted"] and not budget["truncated"]
+        assert not report["delivery"]["budget_exhausted"]
+        assert "crawl.max_requests" not in " ".join(report["warnings"])
+
+
+def test_submission_retry_is_counted_separately_without_phantom_truncation(tmp_path: Path) -> None:
+    from omnicrawler.pipeline.exporters import export_all
+
+    config = _make_config(tmp_path, concurrency=1, max_pages=5)
+    config.raw["crawl"]["max_requests"] = 2
+    config.raw["http"]["retries"] = 2
+    calls = []
+
+    def fetch(run_id: str, request: CrawlRequest) -> FetchResult:
+        calls.append(request.fingerprint)
+        if len(calls) == 1:
+            raise TimeoutError("first try")
+        return _fake_result(request)
+
+    with Pipeline(config) as pipeline:
+        _install_frontier(pipeline, total=1, fetch=fetch)
+        result = pipeline.run()
+        assert len(calls) == 2 and calls[0] == calls[1]
+        assert result["processed"] == 1 and result["status"] == "partial_success"
+        assert pipeline.state.rows("SELECT attempts FROM frontier")[0]["attempts"] == 1
+        delivery = export_all(config, pipeline.state, result["run_id"])["delivery"]
+        assert delivery["frontier_pending"] == 0 and not delivery["budget_exhausted"]
+        assert delivery["submission_budget"] == {"maximum": 2, "submitted": 2, "by_role": {"seed": 2},
+                                                  "interrupted": False, "truncated": False}
+
+
+def test_submission_roles_are_bounded_and_late_next_only_counts_once(tmp_path: Path) -> None:
+    config = _make_config(tmp_path, concurrency=1, max_pages=6)
+    config.raw["crawl"]["max_requests"] = 5
+    prefix = "http://127.0.0.1:1/"
+    ordinary = CrawlRequest(prefix + "page", depth=1)
+    marked = CrawlRequest(prefix + "page", depth=1, meta={"_priority_next": True})
+    asset = CrawlRequest(prefix + "asset", depth=1, kind="asset", meta={"_priority_next": True})
+    other = CrawlRequest(prefix + "opaque", depth=1, kind="no-unbounded-label")
+    with Pipeline(config) as pipeline:
+        _install_frontier(pipeline, total=0, fetch=lambda run_id, request: _fake_result(request))
+        pipeline.source.seed = lambda: iter([ordinary, marked, asset, other])  # type: ignore[method-assign]
+        result = pipeline.run()
+        saved = pipeline.state.checkpoint(result["run_id"], "crawl", "crawl")["payload"]["submission_budget"]
+        assert saved["by_role"] == {"pagination": 1, "asset": 1, "other": 1}
+        assert saved["submitted"] == result["processed"] == 3

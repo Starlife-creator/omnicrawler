@@ -83,6 +83,7 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 ## crawl
 
 - `strategy`：`bfs`、`dfs`、`priority` 或 `random`。
+- `max_requests`：普通队列每次成功提交给工作线程的任务计一次，包括随后失败、被拦截或取消的任务；调度重投另计。不是成功页数、底层 HTTP 重试数或实际外发数，不替代 `egress.maximum_requests`。交付的 `delivery.submission_budget` 记录提交上限、总数和互斥角色（附件、入口、分页、普通页、其他），只在正常收尾且用尽提交额度时仍有待抓项才判提交截断。`page_budget_exhausted` 单列页数截断；`budget_exhausted` 汇总两项。累计导出或没有可靠提交证据时不猜次数。
 - `max_pages/max_depth/concurrency`：任务硬上限。`max_pages` 默认 100，`max_depth` 默认 3。
 - `same_host/allow_domains/allow_patterns/deny_patterns`：范围控制。
 - `dedupe_tracking_params`（默认 `true`）：链接发现时剥掉**纯归因**查询参数
@@ -768,7 +769,7 @@ browser:
 ```yaml
 crawl:
   allow_write_patterns: []
-  max_requests: null（不限额）
+  # max_requests: 500  # 主请求提交上限（正整数），省略时为 max(1, 本次生效的 max_pages × 5)
   wait_timeout_seconds: null（用默认等待策略）
   per_domain_concurrency: 0      # 单域并发上限；0 = 不设上限（按全局并发）
   drain_timeout_seconds: 30      # 收尾阶段等待在途任务的上限，超时退回 pending 不记失败

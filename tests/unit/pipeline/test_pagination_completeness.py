@@ -244,3 +244,21 @@ def test_historical_export_uses_saved_counts_or_unknown_not_todays_queue(tmp_pat
             assert (delivery["frontier_pending"], delivery["budget_exhausted"], delivery["effective_max_pages"]) == expected
             cumulative = export_all(config, state)["delivery"]
             assert cumulative["frontier_pending"] is None and cumulative["budget_exhausted"] is None
+
+
+def test_untrusted_submission_receipts_never_invent_a_cutoff(tmp_path: Path) -> None:
+    path, run_id = _seed_budgeted(tmp_path, budget=4, pages=1, records=1, pending=1)
+    cfg = load_config(path)
+    valid = {"submitted": 2, "maximum": 2, "by_role": {"seed": 1, "asset": 1}, "interrupted": False}
+    with StateStore(cfg.workspace / "state.sqlite3") as state:
+        for invalid in (None, [], {**valid, "submitted": True}, {**valid, "interrupted": 0},
+                        {**valid, "maximum": 1}, {**valid, "by_role": {"seed": 1}},
+                        {**valid, "by_role": {"arbitrary-label": 2}}, {**valid, "by_role": {"page": True}}):
+            state.save_checkpoint(run_id, "crawl", "crawl", {
+                "effective_max_pages": 4, "page_limit_reached": False, "frontier": {"pending": 1},
+                "processed": 1, "submission_budget": invalid,
+            })
+            report = export_all(cfg, state, run_id)
+            assert report["delivery"]["submission_budget"] is None
+            assert report["delivery"]["budget_exhausted"] is None
+            assert "crawl.max_requests" not in " ".join(report["warnings"])

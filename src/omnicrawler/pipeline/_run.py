@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable
 from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, CancelledError, Future, wait
 from contextlib import nullcontext
@@ -36,6 +36,7 @@ from ..state.state_store_queue import PaginationTurns
 from ._mixin_base import _PipelineBase
 from ._reprocess_source import archived_content_type, latest_source_archives
 from .record_ingress import accept_main_records, accept_stream_records
+from .submission_budget import submission_role
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -300,6 +301,7 @@ class _PipelineRun(_PipelineBase):
         drain_timeout = max(1.0, float(crawl.get("drain_timeout_seconds", 30)))
         processed = 0
         attempted = 0
+        by_role: Counter[str] = Counter()
         started_monotonic = time.monotonic()
         status = "succeeded"
         pdf_summary: dict[str, Any] | None = None
@@ -574,6 +576,7 @@ class _PipelineRun(_PipelineBase):
                         scope = _resolve_scope(request.url)
                         domain_active[scope] = domain_active.get(scope, 0) + 1
                         attempted += 1
+                        by_role[submission_role(request)] += 1
 
                 if not inflight:
                     break
@@ -593,6 +596,9 @@ class _PipelineRun(_PipelineBase):
                 tracker.end_stage("extract")
             except Exception:  # noqa: BLE001
                 pass
+            # An interrupted loop is not a budget stop. An ordinary loop can
+            # still be reported as failed later when every dispatched job failed.
+            interrupted = status != "succeeded"
             # === 终态聚合：异常不得伪装成功 ===
             # 逐请求失败被隔离是**正确的健壮性**（一个坏 URL 不该毁掉整轮），
             # 但隔离之后必须把结果反映到终态，否则「全部抓取失败」也会对外报告 succeeded。
@@ -632,6 +638,8 @@ class _PipelineRun(_PipelineBase):
             }
             self.state.save_checkpoint(run_id, "adaptive", "admission", adaptive)
             crawl_status = {"processed": processed, "adaptive": adaptive, "effective_max_pages": limit,
+                            "submission_budget": {"maximum": max_requests, "submitted": attempted,
+                                                  "by_role": dict(by_role), "interrupted": interrupted},
                             "page_limit_reached": processed >= limit and status in {"succeeded", "partial_success"},
                             **self.state.stats(run_id)}
             self.state.save_checkpoint(run_id, "crawl", "crawl", crawl_status)
