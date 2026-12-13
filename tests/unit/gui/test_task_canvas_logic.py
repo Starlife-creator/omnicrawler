@@ -45,3 +45,47 @@ def test_selector_kind_classification() -> None:
     assert selector_kind(".//span") == "xpath"
     assert selector_kind("(//a)[1]") == "xpath"
     assert selector_kind("a[@href]") == "xpath"  # [@ 谓词形式
+
+
+def test_optional_question_uses_affected_rows_then_stable_field_name_not_preview():
+    from omnicrawler.gui.core.config_model import CrawlConfig
+    from omnicrawler.gui.views.task_canvas_logic import optional_field_question
+
+    cfg = CrawlConfig(fields=[_field("z"), _field("a"), _field("price")])
+    row = {"name": "price", "requested": False, "required": False, "present": 6, "missing": 1,
+           "valid": 6, "nulls": 0, "unassessed": 0}
+    other = {**row, "present": 4, "missing": 3, "valid": 4}
+    rows = [row, {**other, "name": "z"}, {**other, "name": "a"}]
+    trial = {"status": "succeeded", "decision": "matched", "accepted": True, "records": 7, "run_id": "a" * 32,
+             "preview": [{"price": "PRIVATE"}], "field_coverage": {"records": 7, "fields": rows}}
+    assert optional_field_question(cfg, trial) == ("a", 7, 3)
+    rows.reverse()
+    assert optional_field_question(cfg, trial) == ("a", 7, 3)
+    rows[0]["unassessed"] = 1
+    assert optional_field_question(cfg, trial) == ("z", 7, 3)
+    rows[-2].update(nulls=1, valid=3)
+    assert optional_field_question(cfg, trial) == ("price", 7, 1)
+
+
+def test_optional_question_requires_complete_unique_and_current_local_evidence():
+    from omnicrawler.gui.core.config_model import CrawlConfig
+    from omnicrawler.gui.views.task_canvas_logic import optional_field_question
+
+    cfg = CrawlConfig(fields=[_field("price")])
+    row = {"name": "price", "requested": True, "required": False, "present": 6, "missing": 1,
+           "valid": 6, "nulls": 0, "unassessed": 0}
+    trial = {"status": "succeeded", "decision": "matched", "accepted": True, "records": 7, "run_id": "a" * 32,
+             "field_coverage": {"records": 7, "fields": [row]}}
+    assert optional_field_question(cfg, trial) == ("price", 7, 1)
+    for change in ({"accepted": 1}, {"status": "failed"}, {"decision": "missing_required"}, {"run_id": ""},
+                   {"records": 8}, {"field_coverage": None}, {"field_coverage": {"records": 7, "fields": [row, row]}}):
+        assert optional_field_question(cfg, {**trial, **change}) is None
+    for change in ({"missing": True}, {"missing": -1}, {"valid": 7}, {"required": True}, {"unassessed": 1},
+                   {"nulls": 1}, {"present": 0, "missing": 7, "valid": 0}, {"name": "other"},
+                   {"name": "<redacted>"}, {"present": 7, "valid": 7, "missing": 0}):
+        coverage = {"records": 7, "fields": [{**row, **change}]}
+        assert optional_field_question(cfg, {**trial, "field_coverage": coverage}) is None
+    cfg.fields[0].required = True
+    assert optional_field_question(cfg, trial) is None
+    cfg.fields = [_field("price"), _field("price")]
+    assert optional_field_question(cfg, trial) is None

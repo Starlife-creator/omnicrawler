@@ -51,7 +51,12 @@ from .task_canvas_intent import IntentAreaMixin
 from .task_canvas_logic import OUTPUT_FORMATS as _OUTPUT_FORMATS
 from .task_canvas_logic import SOURCE_KIND_SHORT as _SOURCE_KIND_SHORT
 from .task_canvas_logic import TRIAL_PAGES_DEFAULT as _TRIAL_PAGES_DEFAULT
-from .task_canvas_logic import crawl_fingerprint, field_fingerprint
+from .task_canvas_logic import (
+    checked_trial_fields,
+    crawl_fingerprint,
+    field_fingerprint,
+    optional_field_question,
+)
 from .task_canvas_logic import intent_from_text as _intent_from_text
 from .task_canvas_recommendation import SceneRecommendationMixin
 
@@ -305,6 +310,13 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._trial_preview.hide()
         body.addWidget(self._trial_preview)
 
+        self._field_question: tuple[str, str, str, str, int, int] | None = None
+        self._kept_optional: tuple[str, str, str, int, int] | None = None
+        self._field_question_btn = QPushButton()
+        self._field_question_btn.clicked.connect(self._review_optional_field)
+        self._field_question_btn.hide()
+        body.addWidget(self._field_question_btn)
+
         self._trial_diagnosis_label = QLabel("")
         self._trial_diagnosis_label.setObjectName("staleWarning")
         self._trial_diagnosis_label.setWordWrap(True)
@@ -412,9 +424,56 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
             )
             self._switch_kernel_btn.setVisible(False)
 
+    def _review_optional_field(self) -> None:
+        pending = self._field_question
+        if pending is None or self._locked:
+            return
+        task_id, _run_id, fingerprint, name, total, missing = pending
+        model = self._config
+
+        def still_current() -> bool:
+            if self._field_question is not pending or self._config is not model or self._locked:
+                return False
+            if (model.task_id == task_id and self._trial_ok and self._trial_config_hash == fingerprint
+                    and crawl_fingerprint(model) == fingerprint and self._fields_model.rows() == model.fields):
+                return True
+            self._render_trial_details(None)
+            self._set_trial_state(False, _("草稿已变化，未修改字段。请重新试跑。"))
+            return False
+
+        if not still_current():
+            return
+        dialog = QMessageBox(self)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setWindowTitle(_("核对选填字段"))
+        dialog.setText(_("本次试跑留存 {0} 条，其中 {1} 条的「{2}」有效，{3} 条缺少这一列。"
+                         "如改为必填，这 {3} 条将不符合要求。这只是本次样本，不代表全部。"
+                         "仅修改当前草稿，不会启动采集。").format(total, total - missing, name, missing))
+        buttons = QMessageBox.StandardButton
+        dialog.setStandardButtons(buttons.Yes | buttons.No | buttons.Cancel)
+        dialog.setDefaultButton(buttons.Cancel)
+        for choice, text in ((buttons.Yes, _("仅将此列改为必填")), (buttons.No, _("保持选填")), (buttons.Cancel, _("暂不决定"))):
+            button = dialog.button(choice)
+            if button is not None:
+                button.setText(text)
+        answer = dialog.exec()
+        # A nested Qt event loop can receive a newer trial, an edit, or a different task.
+        if not still_current():
+            return
+        self._field_question = None
+        self._field_question_btn.hide()
+        self._field_question_btn.setText("")
+        if answer == buttons.No:
+            self._kept_optional = (model.task_id, fingerprint, name, total, missing)
+        elif answer == buttons.Yes:
+            model.fields = [replace(field, required=True) if field.name == name else field for field in model.fields]
+            self._render_fields(model)
+            self._mark_dirty(self._DOMAIN_FIELD)
+            ToastManager.instance().info(_("已在草稿中将「{0}」改为必填，请重新试跑。").format(name))
+
     @staticmethod
     def _trial_coverage(coverage: dict[str, Any]) -> tuple[list[str], bool]:
-        total, fields = coverage.get("records", 0), coverage.get("fields", [])
+        total, fields = checked_trial_fields(coverage)
         if not total or not fields:
             return [], False
         # Bring the gaps to the top, even when they are outside the three visible examples.
@@ -687,6 +746,9 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
 
     def _set_trial_state(self, ok: bool, summary: str = "") -> None:
         self._trial_ok = ok
+        self._field_question = None
+        self._field_question_btn.hide()
+        self._field_question_btn.setText("")
         if not ok and not summary:
             self._trial_preview.clear()
             self._trial_preview.hide()
@@ -750,6 +812,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         for chk in self._format_checks:
             chk.setEnabled(not locked)
         self._trial_btn.setEnabled(not locked)
+        self._field_question_btn.setEnabled(not locked)
         self._run_btn.setEnabled(self._trial_ok and self._delivery_ok and not locked)
         if locked:
             self._advanced_box.setVisible(True)  # 锁定态不隐藏高级区，避免状态漂移
@@ -819,6 +882,14 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._record_trial_history(ok, summary)
         self._render_trial_details(details)
         self._set_trial_state(ok, summary)
+        if ok and input_fingerprint and details:
+            question = optional_field_question(self._config, details)
+            if question and (self._config.task_id, input_fingerprint, *question) != self._kept_optional:
+                self._field_question = (self._config.task_id, details["run_id"], input_fingerprint, *question)
+                name, total, missing = question
+                self._field_question_btn.setText(_("本次试跑 {0} 条中有 {1} 条缺「{2}」，这列需要必填吗？").format(
+                    total, missing, name))
+                self._field_question_btn.show()
         self._collapse_section(self._trial_section, False)
         self._update_onboarding()
         if ok and not self._onboarding_card.isHidden():

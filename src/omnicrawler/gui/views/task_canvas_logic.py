@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from collections import Counter
 from collections.abc import Iterable
-from typing import Literal
+from typing import Any, Literal
 
 from ..core.config_model import CrawlConfig, FieldDef
 from ..i18n import _
@@ -118,6 +120,46 @@ def crawl_fingerprint(config: CrawlConfig) -> str:
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def checked_trial_fields(coverage: Any) -> tuple[int, list[dict[str, Any]]]:
+    """Use only the counts derived from retained rows, never the preview or pre-dedup totals."""
+    if not isinstance(coverage, dict):
+        return 0, []
+    total, rows = coverage.get("records"), coverage.get("fields")
+    if type(total) is not int or total <= 0 or not isinstance(rows, list):
+        return 0, []
+    keys = ("valid", "missing", "present", "unassessed", "nulls")
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
+                or type(row.get("required")) is not bool or type(row.get("requested")) is not bool
+                or any(type(row.get(key)) is not int or not 0 <= row[key] <= total for key in keys)
+                or row["present"] + row["missing"] != total or row["valid"] > row["present"]
+                or row["nulls"] > row["present"] or row["valid"] + row["unassessed"] > total):
+            return 0, []
+    return total, rows
+
+
+def optional_field_question(config: CrawlConfig, details: dict[str, Any]) -> tuple[str, int, int] | None:
+    """Ask about one mixed optional column. Rank by affected sample rows, then by exact name."""
+    run_id = details.get("run_id")
+    if (details.get("accepted") is not True or details.get("status") != "succeeded"
+            or details.get("decision") != "matched" or not isinstance(run_id, str)
+            or not re.fullmatch("[0-9a-f]{32}", run_id)):
+        return None
+    total, rows = checked_trial_fields(details.get("field_coverage"))
+    if type(details.get("records")) is not int or total != details["records"] or total < 2:
+        return None
+    counts = Counter(field.name for field in config.fields)
+    optional = {field.name for field in config.fields if field.required is False and counts[field.name] == 1}
+    labels = Counter(row["name"] for row in rows)
+    choices = [
+        (row["name"], total, row["missing"]) for row in rows
+        if row["name"] in optional and labels[row["name"]] == 1 and re.fullmatch(r"[\w .-]{1,80}", row["name"])
+        and not row["required"] and not row["unassessed"] and not row["nulls"]
+        and 0 < row["valid"] == row["present"] < total
+    ]
+    return min(choices, key=lambda item: (-item[2], item[0]), default=None)
 
 
 def trial_result_is_current(ok: bool, captured: str | None, current: str) -> bool:

@@ -157,3 +157,103 @@ def test_one_click_from_real_trial_gap_to_existing_field_editor(task, capsys, mo
     finally:
         canvas.close()
         app.processEvents()
+
+
+@pytest.mark.parametrize("answer", ["Yes", "No", "Cancel", "stale", "switched", "newer"])
+def test_optional_question_only_changes_one_draft_rule_after_confirmation(task, capsys, monkeypatch, answer):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QSettings, Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from omnicrawler import sdk
+    from omnicrawler.gui import i18n, settings
+    from omnicrawler.gui.core.config_model import CrawlConfig
+    from omnicrawler.gui.core.config_serializer import load_yaml, to_yaml
+    from omnicrawler.gui.views.task_canvas import TaskCanvas
+    from omnicrawler.gui.views.task_canvas_logic import crawl_fingerprint
+
+    app = QApplication.instance() or QApplication([])
+    i18n.set_language("zh_CN")
+    path, _url, requests, rows = task
+    monkeypatch.setattr(settings, "make_qsettings",
+                        lambda *args: QSettings(str(path.parent / "gui.ini"), QSettings.Format.IniFormat))
+    result = _sample(task, capsys, required=False)
+    sample = result["sample"]
+    original = path.read_bytes()
+    model = load_yaml(path)
+    canvas = TaskCanvas(CrawlConfig(), project_root=str(path.parent))
+    canvas._ai_plan_enabled = False
+    canvas.load_config(model)
+    try:
+        fingerprint = crawl_fingerprint(model)
+        before = to_yaml(model)
+        canvas.set_trial_result(True, "read-only", sample, input_fingerprint=fingerprint)
+        button = canvas._field_question_btn
+        assert not button.isHidden() and canvas._run_btn.isEnabled()
+        assert "price" in button.text() and "7" in button.text() and "1" in button.text()
+        assert "example" not in button.text()
+        assert to_yaml(model) == before
+        actions = []
+        canvas.save_requested.connect(lambda: actions.append("save"))
+        canvas.trial_run_requested.connect(lambda: actions.append("trial"))
+        canvas.run_requested.connect(lambda: actions.append("run"))
+        canvas.config_changed.connect(lambda: actions.append("edit"))
+        history = list(canvas._trial_history)
+        dialogs = []
+
+        def respond():
+            box = app.activeModalWidget()
+            if isinstance(box, QMessageBox):
+                dialogs.append((box.text(), box.defaultButton() is box.button(QMessageBox.StandardButton.Cancel)))
+                if answer == "stale":
+                    model.seed_urls = [model.seed_urls[0] + "?edited"]
+                elif answer == "switched":
+                    model.task_id = "another-task"
+                elif answer == "newer":
+                    canvas.set_trial_result(True, "new trial", {**sample, "run_id": "c" * 32},
+                                            input_fingerprint=fingerprint)
+                clicked = "Yes" if answer in {"stale", "switched", "newer"} else answer
+                box.button(getattr(QMessageBox.StandardButton, clicked)).click()
+
+        canvas.set_locked(True)
+        assert not button.isEnabled()
+        canvas.set_locked(False)
+        QTimer.singleShot(0, respond)
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        assert len(dialogs) == 1 and dialogs[0][1] and "本次" in dialogs[0][0]
+        assert "example" not in dialogs[0][0] and "not-in-the-preview" not in dialogs[0][0]
+        assert path.read_bytes() == original and requests.count("/items.json") == 1
+        assert actions == (["edit"] if answer == "Yes" else [])
+        if answer == "newer":
+            assert canvas._trial_history[:-1] == history and canvas.trial_matches_fields()
+            assert not button.isHidden() and to_yaml(model) == before
+            return
+        assert canvas._trial_history == history
+        required = {f.name for f in model.fields if f.required}
+        if answer != "Yes":
+            assert required == {"id", "nullable"}
+            if answer not in {"stale", "switched"}:
+                assert to_yaml(model) == before and canvas.trial_matches_fields()
+                assert button.isHidden()
+                canvas.set_trial_result(True, "again", {**sample, "run_id": "b" * 32}, input_fingerprint=fingerprint)
+                assert button.isHidden() is (answer == "No")
+            else:
+                assert not canvas.trial_matches_fields() and canvas._trial_preview.isHidden()
+            return
+        assert required == {"id", "nullable", "price"}
+        assert button.isHidden() and not canvas.trial_matches_fields() and not canvas._run_btn.isEnabled()
+        pending = path.with_name("user-reviewed.yaml")
+        pending.write_text(to_yaml(model), encoding="utf-8")
+        verified = sdk.sample(pending, pages=1)
+        assert not verified["ok"] and verified["sample"]["decision"] == "missing_required"
+        rows[-1]["price"] = 0
+        verified = sdk.sample(pending, pages=1)
+        assert verified["ok"] and verified["sample"]["decision"] == "matched"
+        canvas.set_trial_result(True, "validated", verified["sample"], input_fingerprint=crawl_fingerprint(model))
+        assert canvas.trial_matches_fields() and button.isHidden()
+        assert path.read_bytes() == original and requests.count("/items.json") == 3
+    finally:
+        canvas.close()
+        app.processEvents()
