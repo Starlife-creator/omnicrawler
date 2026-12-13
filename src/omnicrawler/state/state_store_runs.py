@@ -456,6 +456,18 @@ class RunsMixin:
                 result["previous_success"] = good["payload"]
         return result
 
+    def interrupted_run_owner(self, run_id: str) -> bool | None:
+        """True only for the latest live writer; never re-finish a terminal run."""
+        self._require_run_id(run_id)
+        with self._lock:
+            if self.conn.in_transaction:
+                return None
+            row = self.conn.execute(
+                "SELECT rowid=(SELECT MAX(rowid) FROM runs) FROM runs WHERE run_id=? AND status='running'",
+                (run_id,),
+            ).fetchone()
+        return bool(row[0]) if row else None
+
     def latest_run(self) -> dict[str, Any] | None:
         with self._lock:
             row = self.conn.execute("SELECT * FROM runs ORDER BY started_at DESC LIMIT 1").fetchone()

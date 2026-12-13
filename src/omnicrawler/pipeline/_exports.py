@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,7 @@ from ..runtime.resource_profiles import profile_for
 from ..runtime.run_control import DeliveryClaim, DeliveryConflictError
 from ..state import StateStore
 from ._mixin_base import _PipelineBase
-from .delivery_cutoff import DeliveryCutoff, DeliveryStoppedError
+from .delivery_cutoff import ConfirmedDelivery, DeliveryCutoff, DeliveryStoppedError
 from .export_receipts import capture_export_receipts, export_receipts_match
 from .exporters import _DeliveryReceiptUnknownError, _observed_export, export_all
 from .primary_delivery_custody import guard_configured_primary
@@ -63,6 +63,7 @@ class _DefaultReceipt:
     accepted: dict[str, Any] | None = None
     late_error: BaseException | None = None
     unresolved: bool = False
+    candidate: ConfirmedDelivery | None = field(default=None, init=False, repr=False)
 
     def _committed(self, result: dict[str, Any], receipts: dict[str, Any]) -> bool:
         # Only a matching committed result AND its input/output proof can decide
@@ -94,6 +95,7 @@ class _DefaultReceipt:
         receipts = capture_export_receipts(self.workspace, result)
         if cutoff is not None:
             cutoff.check()  # Still reversible; never reinterpret a committed success.
+            self.candidate = ConfirmedDelivery(self.digest, self.fingerprint, result, receipts, self.artifacts)
         claim = DeliveryClaim(cutoff.control.path, cutoff.generation) if cutoff else None
         finish = partial(self.state.finish_export, delivery_claim=claim) if claim else self.state.finish_export
         for attempt in range(2):
@@ -258,7 +260,15 @@ class _PipelineExports(_PipelineBase):
                         raise ValueError("此导出器未接入宿主管理的数据视图")
                 try:
                     if receipt is not None and receipt.protected:
-                        value = _observed_export(self.config, self.state, run_id, confirm=receipt.finish)
+                        try:
+                            value = _observed_export(self.config, self.state, run_id, confirm=receipt.finish)
+                        finally:
+                            # Do not add work between the SQLite commit and release
+                            # of the product rollback context.
+                            if receipt.accepted is not None and receipt.candidate is not None:
+                                active = DeliveryCutoff.for_run(self.state, run_id)
+                                if active is not None:
+                                    active.confirmed = receipt.candidate
                         if receipt.late_error is not None:
                             raise receipt.late_error
                     elif guard is not None and name == primary:

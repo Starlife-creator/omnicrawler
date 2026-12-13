@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 import time
 from collections import Counter, deque
 from collections.abc import Callable
@@ -90,6 +91,47 @@ _PIPELINE_STAGES = (
 
 class _PipelineRun(_PipelineBase):
     _drain_retired = False
+
+    def _record_interrupted_delivery(
+        self, cutoff: DeliveryCutoff, processed: int, tracker: ProgressTracker,
+    ) -> None:
+        # Success of the files does not imply completion of the remaining run.
+        # Do not send stop to a new generation, repeat hooks or finish twice.
+        receipt = cutoff.confirmed
+        owner = cutoff.current_owner()
+        if receipt is None or owner is None:
+            return
+        run_id = cutoff.run_id
+        verified = False
+        try:
+            verified = owner and receipt.matches(self.state, run_id, self.workspace, cutoff.generation)
+        finally:
+            # Re-evaluate ownership after reading the files. A second interrupt
+            # propagates, but cannot turn an unverified receipt into success.
+            stats = self.state.stats(run_id)
+            owner = cutoff.current_owner()
+            if owner is not None:
+                committed = verified and owner
+                export: dict[str, Any] = {"run_id": run_id, "delivery_outcome": {
+                    "status": "succeeded" if committed else "unknown",
+                    "primary": "default", "reason": "interrupted_after_commit" if committed else "interrupted_unverified",
+                    "publication": {"status": "committed" if committed else "unknown"},
+                }}
+                if committed:
+                    export["files"] = receipt.result["files"]
+                summary = {"run_id": run_id, "status": "cancelled", "processed": processed,
+                           **stats, "export": export}
+                try:
+                    if owner:
+                        self._write_pipeline_summary(summary)
+                except OSError:
+                    summary.pop("pipeline_summary", None)
+                    summary["pipeline_summary_status"] = "unavailable"
+                    raise
+                finally:
+                    self.state.finish_run(run_id, "cancelled", summary)
+                    tracker.cancel()
+
     def _diagnostic_config_digest(self) -> str:
         from ..templates.capture import config_digest
         return config_digest(self.config)
@@ -335,6 +377,7 @@ class _PipelineRun(_PipelineBase):
         by_role: Counter[str] = Counter()
         started_monotonic = time.monotonic()
         status = "succeeded"
+        cutoff: DeliveryCutoff | None = None
         pdf_summary: dict[str, Any] | None = None
         inflight: dict[Future[FetchResult], CrawlRequest] = {}
         # A-P3-4：域名在途占用增量表——提交 +1、完成 -1，替代旧实现每次容量查询
@@ -709,7 +752,6 @@ class _PipelineRun(_PipelineBase):
             # remaining checks to this invocation, not to a workspace-global flag.
             from .exporters import export_all
 
-            cutoff = None
             outputs = self.config.section("outputs")
             if (status in {"succeeded", "partial_success"} and not required_batch and not self.config.trial
                     and configured_exporters(outputs) == ["default"]
@@ -780,7 +822,14 @@ class _PipelineRun(_PipelineBase):
             else:
                 tracker.finish()
             return exported
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as interrupted:
+            if cutoff is not None and cutoff.confirmed is not None:
+                self.egress.disconnect_task()
+                try:
+                    self._record_interrupted_delivery(cutoff, processed, tracker)
+                except (OSError, sqlite3.Error) as error:
+                    interrupted.add_note(f"无法确认中断时的交付记录：{type(error).__name__}")
+                raise
             status = "cancelled"
             self.run_control.request_stop()
             self.egress.disconnect_task()

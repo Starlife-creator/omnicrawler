@@ -1,13 +1,51 @@
 """Cancellation checks for the live ordinary run, not a later explicit export."""
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
+from ..core.utils import json_text
+from ..quality.artifact_integrity import verify_artifacts
 from ..runtime.run_control import RunControl, generation_stopped
 from ..state import StateStore
+from .export_receipts import export_receipts_match
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmedDelivery:
+    """Bound to a live handoff; never reconstruct ownership from a file name."""
+
+    digest: str
+    fingerprint: str
+    result: dict[str, Any]
+    receipts: dict[str, Any]
+    artifacts: dict[str, Any]
+
+    def matches(self, state: StateStore, run_id: str, workspace: Path, generation: str) -> bool:
+        key = f"{run_id}:export:default"
+        try:
+            commit = state.export_commit(key)
+            proof = state.checkpoint(run_id, "export_input", key)
+            setup = state.checkpoint(run_id, "setup", "setup")
+            stored = setup.get("payload") if setup and setup.get("status") == "succeeded" else None
+            expected = {"fingerprint": self.fingerprint, "output_receipts": self.receipts}
+            return bool(
+                isinstance(stored, dict) and stored.get("control_generation") == generation
+                and commit and commit.get("run_id") == run_id and commit.get("exporter") == "default"
+                and commit.get("status") == "succeeded" and self.result.get("run_id") == run_id
+                and json_text(commit.get("result")) == json_text(self.result)
+                and proof and proof.get("status") == "succeeded" and json_text(proof.get("payload")) == json_text(expected)
+                and self.receipts and state.export_input_digest(run_id) == self.digest
+                and verify_artifacts(state, run_id, workspace=workspace) == self.artifacts
+                and export_receipts_match(workspace, self.result, self.receipts)
+            )
+        except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+            return False  # No positive proof; never publish a list of guessed paths.
 
 
 class DeliveryStoppedError(RuntimeError):
@@ -28,7 +66,18 @@ class DeliveryCutoff:
     control: RunControl
     generation: str
     should_stop: Callable[[], bool] | None
+    confirmed: ConfirmedDelivery | None = field(default=None, init=False, repr=False)
     _active: bool = field(default=False, init=False)
+
+    def current_owner(self) -> bool | None:
+        owner = self.state.interrupted_run_owner(self.run_id)
+        if not owner:
+            return owner
+        try:
+            control = self.control.read()
+        except (UnicodeError, RecursionError):
+            return False
+        return control.get("generation") == self.generation and type(control.get("stop_requested")) is bool
 
     @contextmanager
     def active(self) -> Iterator[None]:
