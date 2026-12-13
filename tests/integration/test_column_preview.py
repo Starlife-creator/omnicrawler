@@ -280,7 +280,8 @@ def test_selected_missing_groups_archive_and_never_returns_sibling_values(tmp_pa
     main(["reprocess", "-c", str(f["config"]), "--run-id", f["run"], "--selection", str(selection)])
     report = json.loads(capsys.readouterr().out)
     assert snapshot(tmp_path) == before and report["applied"] is False and report["network_requests"] == 0
-    assert report["source_rule_groups"] == len(reads) == 2
+    assert report["source_rule_groups"] == 2
+    assert len(reads) == report["verified_source_archives"] == 1
     assert [cell["record_id"] for cell in report["cells"]] == [entry["record_id"] for entry in entries]
     assert [cell["state"] for cell in report["cells"]] == [
         "ready_for_review", "ready_for_review", "already_present", "not_in_run",
@@ -315,3 +316,29 @@ def test_selected_columns_rejects_duplicate_cells_without_touching_workspace(tmp
     with pytest.raises(ValueError, match="重复"):
         preview_selected_missing(load_config(f["config"]), run_id=f["run"], selection=selection)
     assert snapshot(tmp_path) == before
+
+
+def test_changed_archive_invalidates_every_rule_from_that_source(tmp_path, monkeypatch):
+    from omnicrawler.core.config import load_config
+    from omnicrawler.services import column_preview
+
+    f = prepare(tmp_path)
+    selection = tmp_path / "two-fields.json"
+    entries = [{"record_id": f["ids"]["1"], "field": field, "json_path": "new"}
+               for field in ("extra", "second")]
+    selection.write_text(json.dumps({"format": 1, "cells": entries}), encoding="utf-8")
+    original = column_preview._checked_preview
+
+    def edit_after_first(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if args[4] == "extra":
+            path = f["archive"]
+            path.write_bytes(path.read_bytes() + b" ")
+        return result
+
+    monkeypatch.setattr(column_preview, "_checked_preview", edit_after_first)
+    report = column_preview.preview_selected_missing(load_config(f["config"]), run_id=f["run"], selection=selection)
+    assert report["verified_source_archives"] == 0
+    assert [cell["state"] for cell in report["cells"]] == ["archive_not_verified"] * 2
+    assert all("candidate" not in item for item in report["cells"])
+    assert report["network_requests"] == 0 and not report["applied"]

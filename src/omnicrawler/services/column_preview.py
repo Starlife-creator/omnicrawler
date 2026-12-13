@@ -147,9 +147,12 @@ def _checkpoint(db: sqlite3.Connection, run_id: str, stage: str, key: str) -> di
     return payload
 
 
+_VerifiedArchive = tuple[str, FetchResult, list[dict[str, Any]], Path, os.stat_result]
+
+
 def _source(
     db: sqlite3.Connection, config: AppConfig, run_id: str, record_id: str,
-) -> tuple[str, FetchResult, list[dict[str, Any]], Path, os.stat_result]:
+) -> _VerifiedArchive:
     setup = _checkpoint(db, run_id, "setup", "setup")
     if setup.get("config_sha256") != config_digest(config) or setup.get("comparison_scope") != _comparison_scope(config):
         raise _BlockedError("当前配置与原运行不符，请使用原任务文件")
@@ -311,14 +314,14 @@ def _column_snapshot(config: AppConfig) -> Iterator[sqlite3.Connection]:
 
 def _checked_preview(
     db: sqlite3.Connection, config: AppConfig, run_id: str, record_id: str, field: str, json_path: str,
-    *, readback: bool = False,
+    *, readback: bool = False, verified_archive: _VerifiedArchive | None = None,
 ) -> dict[str, Any]:
     """The same checks on the caller's read snapshot or freshly reserved writer transaction."""
     keys, projected, paths = _rules(config, field, json_path)
     run = db.execute("SELECT status FROM runs WHERE run_id=?", (run_id,)).fetchone()
     if not run or run[0] != "succeeded":
         raise _BlockedError("只接受已成功结束的原运行")
-    fingerprint, result, observed, source, original = _source(db, config, run_id, record_id)
+    fingerprint, result, observed, source, original = verified_archive or _source(db, config, run_id, record_id)
     candidates = _candidates(db, run_id, fingerprint, result, observed, keys, projected, field, paths,
                              accepted_id=record_id if readback else None)
     digest = result.content_hash
@@ -375,7 +378,8 @@ def preview_selected_missing(config: AppConfig, *, run_id: str, selection: Path)
         cells.append((record_id, field, path))
 
     result: dict[tuple[str, str, str], dict[str, Any]] = {}
-    grouped: dict[tuple[str, str, str], list[tuple[str, str, str]]] = {}
+    grouped: dict[str, dict[tuple[str, str], list[tuple[str, str, str]]]] = {}
+    verified_count = 0
     with _column_snapshot(config) as db:
         fingerprints = dict(db.execute(
             "SELECT record_id,request_fingerprint FROM records WHERE run_id=? "
@@ -387,33 +391,62 @@ def preview_selected_missing(config: AppConfig, *, run_id: str, selection: Path)
             if record_id not in fingerprints:
                 result[cell] = {"state": "not_in_run"}
             else:
-                grouped.setdefault((fingerprints[record_id], field, path), []).append(cell)
-        if len(grouped) > 16:
+                grouped.setdefault(fingerprints[record_id], {}).setdefault((field, path), []).append(cell)
+        group_count = sum(len(rules) for rules in grouped.values())
+        if group_count > 16:
             raise ValueError("单次选区最多验证 16 组原件和字段规则，请拆分")
-        for (_, field, path), requested in grouped.items():
-            try:
-                source = _checked_preview(db, config, run_id, requested[0][0], field, path)
-            except _BlockedError:
-                result.update((cell, {"state": "archive_not_verified"}) for cell in requested)
-                continue
-            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
-                result.update((cell, {"state": "archive_not_verified"}) for cell in requested)
-                continue
-            by_id = {item["record_id"]: item for item in source["candidates"]}
-            for cell in requested:
-                candidate = by_id.get(cell[0])
-                if candidate is None:
-                    result[cell] = {"state": "archive_not_verified"}
-                elif candidate["before_present"]:
-                    # A present null, zero, false or empty string is not a missing key.
-                    result[cell] = {"state": "already_present"}
+        for fingerprint, rules in grouped.items():
+            # Hold at most one verified source body. Rules still have independent
+            # privacy, identity and CAS checks; only the actual archive read is shared.
+            verified = None
+            archive_failed = False
+            for (field, path), requested in rules.items():
+                try:
+                    if not archive_failed and verified is None:
+                        _rules(config, field, path)  # Don't open a source solely for an invalid rule.
+                        try:
+                            verified = _source(db, config, run_id, requested[0][0])
+                            if verified[0] != fingerprint:
+                                raise _BlockedError("来源与选区不符")
+                        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError,
+                                RecursionError, OverflowError, _BlockedError):
+                            archive_failed = True
+                    if archive_failed:
+                        raise _BlockedError("来源无法核验")
+                    source = _checked_preview(db, config, run_id, requested[0][0], field, path,
+                                              verified_archive=verified)
+                except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError,
+                        RecursionError, OverflowError, _BlockedError):
+                    result.update((cell, {"state": "archive_not_verified"}) for cell in requested)
+                    continue
+                by_id = {item["record_id"]: item for item in source["candidates"]}
+                for cell in requested:
+                    candidate = by_id.get(cell[0])
+                    if candidate is None:
+                        result[cell] = {"state": "archive_not_verified"}
+                    elif candidate["before_present"]:
+                        # A present null, zero, false or empty string is not a missing key.
+                        result[cell] = {"state": "already_present"}
+                    else:
+                        result[cell] = {"state": "ready_for_review", "candidate": candidate}
+            if verified is not None and not archive_failed:
+                source_path, original = verified[3:]
+                try:
+                    stable = (source_path.resolve(strict=True) == source_path
+                              and _version(source_path.stat()) == _version(original))
+                except (OSError, RuntimeError):
+                    stable = False
+                if stable:
+                    verified_count += 1
                 else:
-                    result[cell] = {"state": "ready_for_review", "candidate": candidate}
+                    for requested in rules.values():
+                        result.update((cell, {"state": "archive_not_verified"}) for cell in requested)
     details = [
         {"record_id": cell[0], "field": cell[1], "json_path": cell[2], **result[cell]} for cell in cells
     ]
     return {
         "status": "selection_preview", "run_id": run_id,
         "selection_sha256": _digest(["selection-v1", run_id, cells, details]),
-        "source_rule_groups": len(grouped), "network_requests": 0, "applied": False, "cells": details,
+        "source_rule_groups": group_count, "verified_source_archives": verified_count,
+        "network_requests": 0, "applied": False, "cells": details,
     }
