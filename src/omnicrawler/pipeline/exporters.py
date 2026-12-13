@@ -240,11 +240,16 @@ class _DeliveryRecoveryError(RuntimeError):
     """The OS also refused rollback; leave the original products available."""
 
 
-def _publish_delivery(final: Path, staged: Path, names: list[Path]) -> None:
+class _DeliveryReceiptUnknownError(_DeliveryRecoveryError):
+    """The public files and rollback material must both stay until the ledger can be checked."""
+
+
+def _publish_delivery(final: Path, staged: Path, names: list[Path], *,
+                      confirm: Callable[[], None] | None = None) -> None:
     """Commit summary last; if replacing a file fails, roll back already-replaced paths."""
     backups = staged / ".rollback"
     backups.mkdir()
-    replaced: list[tuple[Path, Path | None]] = []
+    replaced: list[tuple[Path, Path | None, os.stat_result | None]] = []
     try:
         for name in dict.fromkeys(names):
             target = require_workspace_path(final / name, root=final, what="delivery destination")
@@ -257,12 +262,27 @@ def _publish_delivery(final: Path, staged: Path, names: list[Path]) -> None:
                     os.link(target, saved)
                 except OSError:
                     shutil.copy2(target, saved)
-            (staged / name).replace(target)
-            replaced.append((target, saved))
+            source = staged / name
+            identity = source.lstat() if confirm is not None else None
+            source.replace(target)
+            replaced.append((target, saved, identity))
+        # Expose no plugin interface here. Only the built-in receipt can delay
+        # the release of this invocation's rollback material.
+        if confirm is not None:
+            confirm()
+    except _DeliveryReceiptUnknownError as error:
+        raise _DeliveryReceiptUnknownError(f"交付回执状态无法确认，请保留有关文件和恢复目录：{backups.relative_to(final)}") from error
     except BaseException:
         locked = []
-        for target, saved in reversed(replaced):
+        for target, saved, identity in reversed(replaced):
             try:
+                if identity is not None:
+                    # A concurrent replacement or edit must not be overwritten on rollback.
+                    current = target.lstat()
+                    if (not os.path.samestat(identity, current) or identity.st_size != current.st_size
+                            or identity.st_mtime_ns != current.st_mtime_ns):
+                        locked.append(str(target))
+                        continue
                 if saved is None:
                     target.unlink(missing_ok=True)
                 else:
@@ -324,11 +344,12 @@ def export_all(config: AppConfig, state: StateStore, run_id: str | None = None) 
 
 
 def _observed_export(config: AppConfig, state: StateStore, run_id: str | None,
-                     *, destination: Path | None = None) -> dict[str, Any]:
+                     *, destination: Path | None = None,
+                     confirm: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     if run_id is None:
         return _export_delivery(config, state, run_id)
     with state.observed_step(run_id, "export", "delivery") as outcome:
-        summary = _export_delivery(config, state, run_id, destination=destination)
+        summary = _export_delivery(config, state, run_id, destination=destination, confirm=confirm)
         paths = {Path(name) for name in summary["files"].values() if Path(name).is_file()}
         outcome.update(records=summary["records"], files=len(paths),
                        output_bytes=sum(path.stat().st_size for path in paths))
@@ -404,7 +425,8 @@ def _remove_delivery_stage(final: Path, stage: Path, original: os.stat_result) -
 
 
 def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = None,
-                     *, destination: Path | None = None) -> dict[str, Any]:
+                     *, destination: Path | None = None,
+                     confirm: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     final = validate_default_export_directory(config.workspace)
     if destination is not None:
         parent = final / "delivery-attempts"
@@ -420,6 +442,8 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         identity = stage.lstat()
         primary: BaseException | None = None
         try:
+            if confirm is not None:
+                return _stage_delivery(config, state, run_id, final, stage, confirm=confirm)
             return _stage_delivery(config, state, run_id, final, stage)
         except BaseException as exc:
             primary = exc
@@ -477,7 +501,8 @@ def _quality_rows(labels: list[_RecordLabel], evidence_rows: list[Any]) -> Itera
 
 
 def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
-                    final: Path, output: Path) -> dict[str, Any]:
+                    final: Path, output: Path, *,
+                    confirm: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     from ..quality.delivery_privacy import delivery_privacy
     from ..services.atomic_output import atomic_output
 
@@ -950,7 +975,8 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     summary_path = output / "summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     files["summary"] = str(final / summary_path.name)
-    _publish_delivery(final, output, [*(Path(name) for name in preserved), *names, Path(summary_path.name)])
+    _publish_delivery(final, output, [*(Path(name) for name in preserved), *names, Path(summary_path.name)],
+                      confirm=(lambda: confirm(summary)) if confirm is not None else None)
     return summary
 
 

@@ -6,16 +6,21 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ..core.export_policy import optional_exporters
 from ..core.run_state import SUCCESS_RUN_STATES
-from ..core.utils import atomic_write
+from ..core.utils import atomic_write, json_text
 from ..plugins.plugin_runtime import run_exporter
+from ..quality.artifact_integrity import verify_artifacts
 from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy, delivery_privacy_session
 from ..runtime.resource_profiles import profile_for
+from ..state import StateStore
 from ._mixin_base import _PipelineBase
 from .export_receipts import capture_export_receipts, export_receipts_match
+from .exporters import _DeliveryReceiptUnknownError, _observed_export, export_all
 from .primary_delivery_custody import guard_configured_primary
 
 
@@ -38,6 +43,63 @@ def _export_error_code(exc: Exception) -> str:
                 "E_UNSUPPORTED_ENV"}:
         return code
     return "invalid_input" if isinstance(exc, ValueError) else "exporter_failed"
+
+
+@dataclass
+class _DefaultReceipt:
+    """One operation, one ledger key. Never hold a writer lock across file I/O."""
+
+    state: StateStore
+    workspace: Path
+    run_id: str
+    key: str
+    digest: str
+    fingerprint: str
+    artifacts: dict[str, Any]
+    protected: bool
+    accepted: dict[str, Any] | None = None
+    late_error: BaseException | None = None
+    unresolved: bool = False
+
+    def _committed(self, result: dict[str, Any], receipts: dict[str, Any]) -> bool:
+        # Only a matching committed result AND its input/output proof can decide
+        # a lost acknowledgment. An unreadable database is not a negative answer.
+        try:
+            if not self.state.conn.in_transaction:
+                commit = self.state.export_commit(self.key)
+                if commit and commit["run_id"] == self.run_id and commit["exporter"] == "default":
+                    # A new force refresh can reclaim this key after a lost ACK.
+                    # A matching result still in the row makes ownership ambiguous.
+                    if commit["status"] == "running" and json_text(commit["result"]) != json_text(result):
+                        return False
+                    check = self.state.checkpoint(self.run_id, "export_input", self.key)
+                    if (commit["status"] == "succeeded" and json_text(commit["result"]) == json_text(result)
+                            and check and check["status"] == "succeeded"
+                            and check["payload"] == {"fingerprint": self.fingerprint, "output_receipts": receipts}):
+                        return True
+        except BaseException as error:
+            raise _DeliveryReceiptUnknownError("无法回读交付回执") from error
+        raise _DeliveryReceiptUnknownError("无法判定交付回执是否已提交")
+
+    def finish(self, result: dict[str, Any]) -> None:
+        if verify_artifacts(self.state, self.run_id, workspace=self.workspace) != self.artifacts:
+            raise ValueError("导出过程中源文件已变化，请重新导出")
+        receipts = capture_export_receipts(self.workspace, result)
+        try:
+            self.state.finish_export(self.key, result, state_digest=self.digest,
+                                     input_fingerprint=self.fingerprint, output_receipts=receipts)
+        except BaseException as error:
+            if not self.protected:
+                raise
+            self.unresolved = True  # Even a subsequent observation error cannot turn unknown into failed.
+            if not self._committed(result, receipts):
+                self.unresolved = False
+                raise
+            # The durable success must not be rolled back or labelled failed.
+            # Propagate the original error only after leaving the rollback window.
+            self.late_error = error
+        self.accepted = result
+        self.unresolved = False
 
 
 class _PipelineExports(_PipelineBase):
@@ -110,21 +172,24 @@ class _PipelineExports(_PipelineBase):
             raise ValueError(message + "。请核对记录和 fail_on 规则。")
         guard = guard_configured_primary(self.config, self.state, self.registry, run_id, names, optional,
                                          retry=retry_exporter is not None, force=force, privacy=privacy)
+        sole_default = (names == ["default"] and guard is None and retry_exporter is None
+                        and self.registry.exporters.get("default") is export_all and not self.state.conn.in_transaction)
         results: dict[str, Any] = {}
         for name in selected:
             options = options_by_name.get(name, {})
             idempotency_key = f"{run_id}:export:{name}"
             state_digest = self.state.export_input_digest(run_id) if name == "default" else None
-            input_fingerprint = None
+            receipt: _DefaultReceipt | None = None
             refresh = force
             if state_digest is not None:
-                from ..quality.artifact_integrity import verify_artifacts
                 artifact_snapshot = verify_artifacts(self.state, run_id, workspace=self.workspace)
                 input_fingerprint = hashlib.sha256(json.dumps(
                     {"state": state_digest, "config": self.config.raw, "artifacts": artifact_snapshot,
                      "privacy": privacy.fingerprint()},
                     sort_keys=True, ensure_ascii=False, default=str,
                 ).encode("utf-8")).hexdigest()
+                receipt = _DefaultReceipt(self.state, self.workspace, run_id, idempotency_key, state_digest,
+                                          input_fingerprint, artifact_snapshot, sole_default)
                 checkpoint = self.state.checkpoint(run_id, "export_input", idempotency_key)
                 refresh = force or checkpoint is None or checkpoint["payload"].get("fingerprint") != input_fingerprint
                 if not refresh and checkpoint is not None:
@@ -155,13 +220,16 @@ class _PipelineExports(_PipelineBase):
                     raise RuntimeError("附加导出器未安装、未启用或未通过加载检查")
                 if privacy.enabled:
                     from ..plugins.plugin_subprocess_adapter import SubprocessExporterAdapter
-                    from .exporters import export_all
 
                     exporter = self.registry.exporters[name]
                     if exporter is not export_all and not isinstance(exporter, SubprocessExporterAdapter):
                         raise ValueError("此导出器未接入宿主管理的数据视图")
                 try:
-                    if guard is not None and name == primary:
+                    if receipt is not None and receipt.protected:
+                        value = _observed_export(self.config, self.state, run_id, confirm=receipt.finish)
+                        if receipt.late_error is not None:
+                            raise receipt.late_error
+                    elif guard is not None and name == primary:
                         value = guard.write_default(self.config, self.state)
                     else:
                         value = run_exporter(self.registry.exporters[name], self.config, self.state, run_id, options)
@@ -169,19 +237,31 @@ class _PipelineExports(_PipelineBase):
                     exporter_raised = True
                     raise
                 result_value = value if isinstance(value, dict) else {"value": value}
-                if state_digest is None:
+                if receipt is None:
                     self.state.finish_export(idempotency_key, result_value)
-                else:
-                    if verify_artifacts(self.state, run_id, workspace=self.workspace) != artifact_snapshot:
-                        raise ValueError("导出过程中源文件已变化，请重新导出")
-                    receipts = capture_export_receipts(self.workspace, result_value)
-                    self.state.finish_export(
-                        idempotency_key, result_value, state_digest=state_digest,
-                        input_fingerprint=input_fingerprint, output_receipts=receipts,
-                    )
+                elif not receipt.protected:
+                    receipt.finish(result_value)
+                elif receipt.accepted is None:
+                    raise RuntimeError("内置交付缺少确认回执")
                 results[name] = result_value
                 attempts[name]["status"] = "succeeded"
-            except Exception as exc:
+            except BaseException as exc:
+                if receipt is not None and receipt.protected:
+                    if receipt.accepted is not None or receipt.unresolved:
+                        committed = receipt.accepted is not None
+                        attempts[name]["status"] = "succeeded" if committed else "unknown"
+                        failure: dict[str, Any] = {"delivery_outcome": {
+                            "status": "failed", "primary": primary, "exporters": attempts,
+                            "publication": {"status": "committed" if committed else "unknown"},
+                        }}
+                        if receipt.accepted is not None:
+                            failure["files"] = receipt.accepted["files"]
+                        self._failed_delivery = (run_id, failure)
+                        raise
+                    if not isinstance(exc, Exception):
+                        self.state.fail_export(idempotency_key, "交付在确认前中断")
+                if not isinstance(exc, Exception):
+                    raise
                 # Never downgrade custody/privacy/integrity or ledger failures.
                 tolerated = (exporter_raised or unavailable) and name in optional and retry_exporter is None
                 code = _export_error_code(exc)
