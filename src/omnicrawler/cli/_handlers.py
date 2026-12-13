@@ -1157,6 +1157,12 @@ def _run_recovery(args: argparse.Namespace) -> None:
     fingerprints = getattr(args, "fingerprint", None)
     selection = getattr(args, "independent_lists", None)
     check = getattr(args, "check_all", None)
+    comparison = getattr(args, "fewer_listed", None)
+    if comparison is not None and (
+        selection is not None or check is not None or args.action != "coverage" or not args.run_id
+        or len(comparison) != 1 or sorted(comparison[0]) != [1, 2]
+    ):
+        raise ValueError("fewer-listed 仅用于带 --run-id 的 coverage；请单独指定一次名册和观察的序号 1 2 或 2 1")
     if check is not None and (
         selection is not None or args.action != "coverage" or not args.run_id
         or len(check) != 1 or sorted(check[0]) != [1, 2]
@@ -1175,7 +1181,8 @@ def _run_recovery(args: argparse.Namespace) -> None:
     _json(cmd_recovery.execute(args.config, args.action, limit=args.limit, backup=args.backup or "",
                               fingerprints=fingerprints, run_id=args.run_id, offset=args.offset,
                               independent_lists=tuple(selection[0]) if selection else None,
-                              check_all=tuple(check[0]) if check else None))
+                              check_all=tuple(check[0]) if check else None,
+                              fewer_listed=tuple(comparison[0]) if comparison else None))
 
 
 @_register("compare-runs")

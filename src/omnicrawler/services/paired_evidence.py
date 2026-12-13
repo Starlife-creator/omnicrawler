@@ -62,7 +62,14 @@ def _rows(
 def read_local_pair(
     config: AppConfig, db: sqlite3.Connection, run: str, selection: tuple[int, int],
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], str]:
-    """Read in declared role order within the caller's coverage transaction."""
+    left, right, finished, _, _ = read_local_snapshot(config, db, run, selection)
+    return left, right, finished
+
+
+def read_local_snapshot(
+    config: AppConfig, db: sqlite3.Connection, run: str, selection: tuple[int, int],
+) -> tuple[list[dict[str, str]], list[dict[str, str]], str, str, str]:
+    """Return rows and verified raw digests in role order within the caller's transaction."""
     if sorted(selection) != [1, 2] or any(type(pos) is not int for pos in selection):
         raise ValueError
     source = config.section("source")
@@ -88,4 +95,6 @@ def read_local_pair(
     if len(sources) != 2 or len(by_url) != 2 or sources[0]["content_sha256"] == sources[1]["content_sha256"]:
         raise ValueError
     lists = [_rows(config, db, run, by_url[(config.path.parent / name).as_uri()], name) for name in files]
-    return lists[selection[0] - 1], lists[selection[1] - 1], finished[0]
+    left, right = selection[0] - 1, selection[1] - 1
+    hashes = [by_url[(config.path.parent / name).as_uri()]["content_sha256"] for name in files]
+    return lists[left], lists[right], finished[0], hashes[left], hashes[right]

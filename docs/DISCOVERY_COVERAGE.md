@@ -61,6 +61,32 @@ omnicrawler recovery -c task.yaml coverage --run-id RUN_ID --check-all 1 2
 - 检查记录最多 2000 行。除时间外都是最多 96 位的小写标识（首位为英文字母或数字，另允许 `_.:-`，不可用 `unknown/none/null/na/true/false`）。`review` 为 `verified`（输入方已核）、`unverified` 或 `unavailable`（不可达，可用空字符串作值）。来源相同的转载填写同一 `lineage_key`；它们不能跨渠道举证。核对的是归档行和输入方声明，不会认证来源独立或替你判断「预售」是否等于「在售」。
 - `proposition_check.channels` 按命题顺序列出原因和两份数组的 1 起算行号。一个无争议反例即可 `refuted`，即使另一路无法访问。同一渠道中互斥的已核值为 `conflict`，不遮蔽其他渠道的明确反例。只有列出的所有渠道都逐项支持且无疑点才返回 `supported_in_list`，不证明现实渠道已列全。其他情况 `unresolved`：核查缺失、失效、同源或未确定的条目；无匹配反例不等于命题成立。
 
+## 只问名册中后一年度的参与数是否较少
+
+```powershell
+omnicrawler recovery -c task.yaml coverage --run-id RUN_ID --fewer-listed 1 2
+```
+
+这是一次已完成运行的回看，不会停止采集、补采、删除、封存或发布。问题只限于这份名册列出的稳定 ID；不能外推到真实全集，或据此报告节省了多少次访问。沿用上面两份本机 JSON 数组和逐行回执的要求；按 `source.local_files` 依次给名册和观察的序号，也可 `2 1`。请勿与 `--independent-lists`、`--check-all` 同用。
+
+两件均须为你获准使用的材料。先明确同一范围、每个 ID 至多代表一个对象的粒度、相同判定方法版本和相邻两个年度。示例名册：
+
+```json
+[
+  {"scope_key":"spring","method_key":"audit.v1","entity_grain":"org","period_key":"2023","member_key":"unit-04"},
+  {"scope_key":"spring","method_key":"audit.v1","entity_grain":"org","period_key":"2024","member_key":"unit-04"}
+]
+```
+
+取名册文件最终字节的 SHA-256 小写值（含换行和空格），例如 `(Get-FileHash .\roster.json -Algorithm SHA256).Hash.ToLowerInvariant()`。观察数组每行重复对应名册行的五个字段，另外须有：
+
+- `roster_sha256`：上述摘要。旧摘要不能用于修改过的名册。明示来源与审核只认输入声明，摘要仅绑定本次内容，不证明事实或身份真实。
+- `participation`：`included`、`excluded`、`unknown`；`review`：`verified`、`unverified`、`inflight`、`failed`。例如两行都已审核，前者确认参与、后者明确排除，就分别填写 included / verified 和 excluded / verified。
+- 年度须为四位数字，不晚于运行结束所在 UTC 年。其余四个标识为 1–96 个字符，小写英文字母开头，之后还允许数字及 `_.:-`，拒绝常见未知占位符。ID 按字面匹配，请先解决别名和歧义。跨范围、名册外 ID、错版或归档不可信时不提供数字界限。
+
+同年相同 ID 只计一次，跨年分别计算。只有一致且已核的参与给下界，一致且已核的排除不进上界。无观察、未核、在途、失败、矛盾或未知，各占该年上界中的一名可能对象。即使同一 ID 另有一条肯定或否定，若还存在未核或失败的观察，也保守记为未决，不声称区间最紧。
+`listed_comparison` 给出两份回执摘要和 `earlier` / `later` 的 `lower`、`upper`、排除及未决数；`witnesses` 按名册与观察的 1 起算原行号列出依据，不按路径页长截断。后一年度上界小于前一年下界时为 `fewer_in_list`；后一年度下界大于等于前一年上界时为 `not_fewer_in_list`；否则 `unresolved`。例如前一年恰有 100 名，后一年已确认 81 名，另有至多 18 名时可判较少，至多 19 名时仍未决。名册没有列出的对象不属于这个问题，`site_coverage` 仍为 `unknown`。
+
 ## 补采
 
 先核对原因，必要时调整任务的深度、过滤或允许范围。GUI 在配置变化后需重新打开工具并重新读取。选择清单中的父请求指纹：

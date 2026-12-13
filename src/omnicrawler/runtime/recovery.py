@@ -248,7 +248,14 @@ class RecoveryCenter:
         self, limit: int = 100, *, offset: int = 0, run_id: str | None = None,
         independent_lists: tuple[int, int] | None = None,
         check_all: tuple[int, int] | None = None,
+        fewer_listed: tuple[int, int] | None = None,
     ) -> dict[str, Any]:
+        if fewer_listed is not None and (
+            check_all is not None or independent_lists is not None or not run_id
+            or any(type(pos) is not int for pos in fewer_listed)
+            or sorted(fewer_listed) != [1, 2] or not self.database.is_file()
+        ):
+            raise ValueError("比较名册需要原运行和单独指定的名册与观察序号")
         if check_all is not None and (
             independent_lists is not None or not run_id or any(type(pos) is not int for pos in check_all)
             or sorted(check_all) != [1, 2] or not self.database.is_file()
@@ -268,13 +275,17 @@ class RecoveryCenter:
             selected = run_id or (latest["run_id"] if latest else None)
             if selected is None:
                 return {"status": "not_started", "site_coverage": "unknown", "gap_paths": []}
-            if independent_lists is None and check_all is None:
+            if independent_lists is None and check_all is None and fewer_listed is None:
                 return state.discovery_coverage(selected, limit=limit, offset=offset)
 
             with state.conn:
                 state.conn.execute("BEGIN")
                 report = state.discovery_coverage(selected, limit=limit, offset=offset)
-                if check_all is not None:
+                if fewer_listed is not None:
+                    from ..services.listed_comparison import compare_listed
+
+                    report["listed_comparison"] = compare_listed(self.config, state.conn, selected, fewer_listed)
+                elif check_all is not None:
                     from ..services.proposition_evidence import check_all as review_claims
 
                     report["proposition_check"] = review_claims(self.config, state.conn, selected, check_all)

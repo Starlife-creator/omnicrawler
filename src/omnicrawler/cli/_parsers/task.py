@@ -229,6 +229,10 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         "--check-all", action="append", type=int, nargs=2, metavar=("CLAIMS", "OBSERVATIONS"),
         help="仅 coverage + --run-id：按 local_files 序号核对已归档的有限全称命题和检查记录（1 2 或 2 1）",
     )
+    recovery.add_argument(
+        "--fewer-listed", action="append", type=int, nargs=2, metavar=("ROSTER", "OBSERVATIONS"),
+        help="仅 coverage + --run-id：比较相邻年度名册内参与数是否减少，按 local_files 序号选名册与观察；不控制采集",
+    )
     recovery.add_argument("--offset", type=int, default=0, help="failures / coverage 清单分页偏移，默认 0")
     recovery.add_argument("--limit", type=int, help="单次返回条目上限（分页用）")
     recovery.add_argument("--fingerprint", action="append", help="retry-failed 选择失败请求；retry-discovery 选择发现清单中的父请求；可重复")

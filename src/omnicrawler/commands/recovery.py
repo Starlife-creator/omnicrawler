@@ -19,11 +19,14 @@ from ..core.config import load_config
 def execute(config: str, action: str, *, limit: int | None = None, backup: str = "",
             fingerprints: list[str] | None = None, run_id: str | None = None, offset: int = 0,
             independent_lists: tuple[int, int] | None = None,
-            check_all: tuple[int, int] | None = None) -> dict[str, Any]:
+            check_all: tuple[int, int] | None = None,
+            fewer_listed: tuple[int, int] | None = None) -> dict[str, Any]:
     from ..runtime.recovery import RecoveryCenter  # 惰性：见文件头说明
 
     loaded = load_config(config)
     center = RecoveryCenter(loaded)
+    if fewer_listed is not None and action != "coverage":
+        raise ValueError("fewer-listed 仅用于 coverage")
     if check_all is not None and action != "coverage":
         raise ValueError("check-all 仅用于 coverage")
     if independent_lists is not None and action != "coverage":
@@ -34,7 +37,7 @@ def execute(config: str, action: str, *, limit: int | None = None, backup: str =
         return center.failed_requests(limit if limit is not None else 100, offset=offset)
     if action == "coverage":
         return center.coverage(limit if limit is not None else 100, offset=offset, run_id=run_id,
-                               independent_lists=independent_lists, check_all=check_all)
+                               independent_lists=independent_lists, check_all=check_all, fewer_listed=fewer_listed)
     if action == "retry-discovery":
         return center.retry_discovery(fingerprints or [], run_id=run_id)
     if action == "continue":
