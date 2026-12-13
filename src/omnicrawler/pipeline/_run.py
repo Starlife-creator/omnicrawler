@@ -428,8 +428,10 @@ class _PipelineRun(_PipelineBase):
                        if self.robots.cached_explicitly_allows(parent) and self.robots.cached_explicitly_allows(url)]
             return turns.offer(allowed) if turns is not None else allowed
 
-        def consume(future: Future[FetchResult]) -> None:
-            nonlocal processed, frontier_exhausted, extract_processed, status
+        completion_error: Exception | None = None
+
+        def consume(future: Future[FetchResult], *, draining: bool) -> None:
+            nonlocal processed, frontier_exhausted, extract_processed, status, callback, completion_error
             request = inflight.pop(future, None)
             if request is None:
                 return
@@ -469,10 +471,25 @@ class _PipelineRun(_PipelineBase):
                         raise RuntimeError("page acknowledgement failed") from exc
                 else:
                     self.state.mark_redirect_target_done(request, result.final_url)
-                    self.state.mark_done(request.fingerprint)
-                    self.state.save_checkpoint(
-                        run_id, "fetch", request.fingerprint, {"url": result.final_url, "status": result.status},
-                    )
+                    changed = self.state.mark_done(request.fingerprint)
+                    # The frontier write has returned. A missing acknowledgement
+                    # or a later observer failure is not a new network attempt.
+                    publishing = True
+                    try:
+                        if changed != 1:
+                            raise RuntimeError("missing frontier completion")
+                        self.state.save_checkpoint(
+                            run_id, "fetch", request.fingerprint, {"url": result.final_url, "status": result.status},
+                        )
+                    except Exception as problem:
+                        if draining:
+                            LOGGER.warning("收尾时无法确认抓取检查点；不重新认领该请求")
+                            return
+                        completion_error = problem
+                    if not draining and completion_error is not None:
+                        # Outside the except block: a sibling's diagnostic must
+                        # never inherit these details through exception context.
+                        raise RuntimeError("抓取完成确认失败，未发布本轮交付")
                 if candidates:
                     for key, url in candidates.items():
                         if len(hints) >= 32:
@@ -488,16 +505,27 @@ class _PipelineRun(_PipelineBase):
                 if callback:
                     elapsed = max(0.001, time.monotonic() - started_monotonic)
                     rate = processed / elapsed
-                    callback(
-                        "crawl_progress",
-                        {
-                            "processed": processed,
-                            "limit": limit,
-                            "url": result.final_url,
-                            "pages_per_second": round(rate, 3),
-                            "eta_seconds": round((limit - processed) / rate, 1) if rate else None,
-                        },
-                    )
+                    try:
+                        callback(
+                            "crawl_progress",
+                            {
+                                "processed": processed,
+                                "limit": limit,
+                                "url": result.final_url,
+                                "pages_per_second": round(rate, 3),
+                                "eta_seconds": round((limit - processed) / rate, 1) if rate else None,
+                            },
+                        )
+                    except Exception as problem:
+                        # Do not call a broken progress observer again while
+                        # draining already-admitted siblings. Keep the first error.
+                        callback = None
+                        if draining:
+                            LOGGER.warning("收尾时进度回调失败；继续回收本批请求")
+                            return
+                        completion_error = problem
+                    if not draining and completion_error is not None:
+                        raise RuntimeError("抓取确认后进度回调失败，未发布本轮交付")
             except CancelledError:
                 if publishing:
                     raise
@@ -553,7 +581,7 @@ class _PipelineRun(_PipelineBase):
             ready = deque(done)
             del done
             while ready:
-                consume(ready.popleft())
+                consume(ready.popleft(), draining=draining)
             return pending
 
         def drain(timeout: float) -> None:
@@ -863,16 +891,18 @@ class _PipelineRun(_PipelineBase):
             raise
         except Exception as exc:
             status = "failed"
+            # Persist only a host-owned message; re-raise the original object below.
+            reported = RuntimeError(str(exc)) if completion_error is not None else exc
             self.egress.disconnect_task()
             try:
                 safe_drain()
             finally:
                 # 同上：错误收尾期间若再收到中断，终态仍须落库。
-                tracker.fail(f"pipeline failed: {exc}")
-                self.state.add_error(run_id, None, "pipeline", exc, retryable=False)
-                self.diagnostics.failure(run_id, "pipeline", exc)
-                self._emit("on_error", run_id=run_id, stage="pipeline", error=exc, request=None)
-                summary = {"run_id": run_id, "status": status, "processed": processed, "error": str(exc), **self.state.stats(run_id)}
+                tracker.fail(f"pipeline failed: {reported}")
+                self.state.add_error(run_id, None, "pipeline", reported, retryable=False)
+                self.diagnostics.failure(run_id, "pipeline", reported)
+                self._emit("on_error", run_id=run_id, stage="pipeline", error=reported, request=None)
+                summary = {"run_id": run_id, "status": status, "processed": processed, "error": str(reported), **self.state.stats(run_id)}
                 if pdf_summary is not None and "main_records" in pdf_summary:
                     # Persist just the host-generated counts/reason codes, not plugin output or file paths.
                     summary["pdf"] = {"main_records": pdf_summary["main_records"]}
@@ -880,9 +910,12 @@ class _PipelineRun(_PipelineBase):
                     summary["export"] = self._failed_delivery[1]
                 self._write_pipeline_summary(summary)
                 self.state.finish_run(run_id, status, summary)
-            raise
+            if completion_error is None:
+                raise
         finally:
             safe_drain()
+        # Only the initiating caller receives the original object and cause.
+        raise completion_error
 
     def reprocess_records(
         self,
