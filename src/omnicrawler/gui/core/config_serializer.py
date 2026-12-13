@@ -246,6 +246,7 @@ def to_yaml(config: CrawlConfig, *, include_generated_header: bool = True) -> st
 
     if config.passthrough:
         root = CommentedMap(_deep_overlay(copy.deepcopy(config.passthrough), root))
+        _sync_seed_overrides(config, root["source"])
 
     # 序列化
     stream = StringIO()
@@ -556,6 +557,32 @@ def format_yaml(yaml_str: str) -> str:
     stream = StringIO()
     yaml_handler.dump(data, stream)
     return stream.getvalue()
+
+
+def _sync_seed_overrides(config: CrawlConfig, source: dict) -> None:
+    """Keep explicit clears out of the overlay without editing unrelated keys."""
+    original = _passthrough_section(config, "source")
+    bindings = original.get("seed_template_overrides")
+    seeds = original.get("seeds")
+    if not isinstance(bindings, dict):
+        return
+    # A newly added seed can activate a previously dormant binding. Entries
+    # outside both sets were never edited by the form and must survive.
+    managed = set(config.seed_urls)
+    if isinstance(seeds, list):
+        managed.update(url for url in seeds if isinstance(url, str))
+    # Other source keys can alias this same YAML map. Detach before editing.
+    saved = copy.copy(source["seed_template_overrides"])
+    for url in managed.intersection(bindings):
+        previous = bindings[url]
+        current = config.per_url_template_overrides.get(url)
+        if current is None and isinstance(previous, str):
+            saved.pop(url, None)
+        elif not isinstance(previous, str) and current == str(previous):
+            # An opaque value projected as display text is not a template edit.
+            saved[url] = copy.deepcopy(previous)
+    if saved != source["seed_template_overrides"]:
+        source["seed_template_overrides"] = saved
 
 
 def _saved_description(config: CrawlConfig) -> str:

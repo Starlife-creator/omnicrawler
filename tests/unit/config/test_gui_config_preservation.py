@@ -156,6 +156,82 @@ def test_to_yaml_prunes_orphan_overrides_before_serialize() -> None:
     assert config.per_url_template_overrides == {"https://a.example/list": "generic/html-table"}
 
 
+@pytest.mark.parametrize("edit", ["one", "all", "remove_seed"])
+def test_saving_an_edited_template_map_never_restores_removed_bindings(edit: str) -> None:
+    import json
+
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+
+    first, second = "https://example.invalid/z", "https://example.invalid/a"
+    original = {first: "tpl-z", second: "tpl-a"}
+    source = {"seeds": [first, second], "seed_template_overrides": original, "future": {"flags": [0, False]}}
+    cfg = from_yaml(json.dumps({"source": source}))
+    if edit == "remove_seed":
+        cfg.seed_urls.remove(first)
+    elif edit == "all":
+        cfg.per_url_template_overrides.clear()
+    else:
+        del cfg.per_url_template_overrides[first]
+    saved = from_yaml(to_yaml(cfg))
+    expected = {} if edit == "all" else {second: "tpl-a"}
+    assert saved.per_url_template_overrides == expected
+    assert saved.passthrough["source"]["seed_template_overrides"] == expected
+    assert saved.passthrough["source"]["future"] == source["future"]
+    assert cfg.passthrough["source"] == source
+
+
+@pytest.mark.parametrize("prior", [["https://example.invalid/old"], [], None])
+def test_clearing_a_new_seed_does_not_restore_its_dormant_template(prior: list[str] | None) -> None:
+    import json
+
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+
+    added = "https://example.invalid/new"
+    retained = {"https://example.invalid/other": "keep", "future": {"flag": False}}
+    source: dict = {"seed_template_overrides": {added: "old-template", **retained}}
+    if prior is not None:
+        source["seeds"] = prior
+    cfg = from_yaml(json.dumps({"source": source}))
+    cfg.seed_urls.append(added)
+    del cfg.per_url_template_overrides[added]
+    saved = from_yaml(to_yaml(cfg)).passthrough["source"]
+    assert saved["seeds"] == [*(prior or []), added]
+    assert saved["seed_template_overrides"] == retained
+    assert cfg.passthrough["source"] == source
+
+
+def test_clearing_templates_leaves_an_unrelated_yaml_alias_intact() -> None:
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+
+    cfg = from_yaml("""
+source:
+  seeds: [https://example.invalid/list]
+  seed_template_overrides: &bindings
+    https://example.invalid/list: keep-elsewhere
+  future: *bindings
+""")
+    cfg.per_url_template_overrides.clear()
+    saved = from_yaml(to_yaml(cfg)).passthrough["source"]
+    assert saved["seed_template_overrides"] == {}
+    assert saved["future"] == {"https://example.invalid/list": "keep-elsewhere"}
+
+
+def test_template_save_preserves_absence_and_unmodelled_entries() -> None:
+    import json
+
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+
+    assert "seed_template_overrides" not in from_yaml(to_yaml(from_yaml("source: {}"))).passthrough["source"]
+    first, second = "https://example.invalid/z", "https://example.invalid/a"
+    original = {first: {"future": [False, 0, "001"]}, second: "tpl-a", "other": "retained"}
+    source = {"seeds": [first, second], "seed_template_overrides": original}
+    cfg = from_yaml(json.dumps({"source": source}))
+    cfg.per_url_template_overrides[second] = "replacement"
+    saved = from_yaml(to_yaml(cfg)).passthrough["source"]["seed_template_overrides"]
+    assert json.dumps(saved) == json.dumps({**original, second: "replacement"})
+    assert cfg.passthrough["source"] == source
+
+
 def test_gui_round_trip_keeps_unmodelled_extract_and_http_keys() -> None:
     """往返不得用硬编码默认值覆盖 B 类透传键。
 

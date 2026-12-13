@@ -76,6 +76,12 @@ def crawl_fingerprint(config: CrawlConfig) -> str:
                  if isinstance(goal, dict) and key in goal},
         "seed_urls": config.seed_urls,
         "source_kind": config.source_kind,
+        # Live form values can differ from the saved passthrough during a trial.
+        "same_host": config.same_host,
+        "seed_template_overrides": {
+            url: config.per_url_template_overrides[url]
+            for url in config.seed_urls if url in config.per_url_template_overrides
+        },
         "max_pages": config.max_pages,
         "delay": config.delay,
         "concurrency": config.concurrency,

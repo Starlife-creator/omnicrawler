@@ -49,6 +49,26 @@ def _make_canvas(monkeypatch):
     return canvas
 
 
+@pytest.mark.parametrize("edit", ["same_host", "template"])
+def test_late_trial_is_not_applied_to_an_edited_scope(monkeypatch, edit):
+    from omnicrawler.gui.views.task_canvas_logic import crawl_fingerprint
+
+    canvas = _make_canvas(monkeypatch)
+    cfg = canvas._config
+    cfg.seed_urls = ["https://example.invalid/list"]
+    canvas.load_config(cfg)
+    canvas._sync_form_to_config()
+    original = crawl_fingerprint(cfg)
+    if edit == "same_host":
+        canvas._same_host_chk.click()
+    else:
+        cfg.per_url_template_overrides[cfg.seed_urls[0]] = "generic/html-table"
+    details = {"accepted": True, "records": 1, "preview": [{"name": "old"}]}
+    canvas.set_trial_result(True, "late success", details, input_fingerprint=original)
+    assert not canvas._trial_ok and not canvas._run_btn.isEnabled()
+    assert not canvas.trial_matches_fields() and canvas._trial_preview.isHidden()
+
+
 def _set_first_field(canvas, name="标题", selector="", kind="css"):
     """模拟用户添加并编辑首行字段（触发 model.dataChanged → 标 field 脏）。"""
     from omnicrawler.gui.core.config_model import FieldDef

@@ -17,6 +17,31 @@ def _field(name: str = "title", selector: str = "h1", kind: str = "css") -> Fiel
     return FieldDef(name=name, selector=selector, selector_type=kind)
 
 
+def test_trial_fingerprint_tracks_live_scope_without_changing_the_document() -> None:
+    from omnicrawler.gui.core.config_model import CrawlConfig
+    from omnicrawler.gui.views.task_canvas_logic import crawl_fingerprint
+
+    seed = "https://example.invalid/list"
+    cfg = CrawlConfig(seed_urls=[seed], same_host=True, passthrough={"crawl": {"same_host": True}})
+    original = crawl_fingerprint(cfg)
+    cfg.project_name = "Renamed"
+    cfg.output_formats = ["csv"]
+    cfg.per_url_template_overrides["https://example.invalid/removed"] = "orphan"
+    assert crawl_fingerprint(cfg) == original
+    assert len(cfg.per_url_template_overrides) == 1  # No pruning during a read.
+    cfg.same_host = False
+    assert crawl_fingerprint(cfg) != original
+    cfg.same_host = True
+    assert crawl_fingerprint(cfg) == original
+    cfg.per_url_template_overrides[seed] = "first"
+    first = crawl_fingerprint(cfg)
+    assert first != original
+    cfg.per_url_template_overrides[seed] = "second"
+    assert crawl_fingerprint(cfg) not in (original, first)
+    del cfg.per_url_template_overrides[seed]
+    assert crawl_fingerprint(cfg) == original
+
+
 def test_fingerprint_stable_and_order_sensitive() -> None:
     a = field_fingerprint([_field("t"), _field("p")])
     a2 = field_fingerprint([_field("t"), _field("p")])
