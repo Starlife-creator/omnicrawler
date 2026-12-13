@@ -1111,6 +1111,14 @@ def _run_workspace(args: argparse.Namespace) -> None:
 
 @_register("plan")
 def _run_plan(args: argparse.Namespace) -> None:
+    share = getattr(args, "share_preview", None)
+    if share:
+        if args.compare or args.output or getattr(args, "revision_run", None):
+            raise ValueError("共享预估只输出到 stdout，不能与计划比较或运行修订合用")
+        from ..services.shared_seed_preview import preview_shared_seeds
+
+        _json(preview_shared_seeds([Path(args.config), *(Path(path) for path in share)]))
+        return
     revision_run = getattr(args, "revision_run", None)
     if revision_run is not None:
         if not args.compare or args.output:

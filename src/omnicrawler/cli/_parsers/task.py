@@ -211,6 +211,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     plan = sub.add_parser("plan", help="把任务编译为可解释、可校验哈希的执行计划")
     plan.add_argument("--config", "-c", required=True, help="任务配置文件路径")
     plan.add_argument("--compare", help="与另一配置的计划进行字段级差异比较")
+    plan.add_argument("--share-preview", action="append", metavar="CONFIG", help="与明确选中的其他任务预估匿名种子重合，不执行请求，可重复")
     plan.add_argument("--revision-run", metavar="RUN_ID", help="核对当前暂停世代，只读预览目标变更；需要 --compare")
     plan.add_argument("--output", "-o", help="把执行计划写到该路径（缺省打印到 stdout）")
     worker = sub.add_parser("worker", help="启动或重新连接认证的独立本地Worker")
