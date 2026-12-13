@@ -49,6 +49,25 @@ from .monitor_store import BaselineConflictError, default_monitor_dir
 LOGGER = logging.getLogger(__name__)
 
 
+class UnverifiedMonitorResponseError(RuntimeError):
+    """This check did not return a representation usable for comparison."""
+
+
+def _require_monitor_body(status: int) -> None:
+    # A monitor has no validated request-to-baseline binding for a 304.
+    # A complete 200 can legitimately be empty; do not test body truthiness.
+    if status >= 400:
+        raise RuntimeError("监控页面返回 HTTP 错误")
+    if not 200 <= status < 300 or status in (204, 205, 206):
+        raise UnverifiedMonitorResponseError("本次响应不能确认完整内容，保留既有监测基线")
+
+
+def incomplete_poll_deferred(attempt_iso: str | None, now: datetime, interval: int) -> bool:
+    """Keep the original poll interval without renewing verified content."""
+    attempt = parse_iso_utc(attempt_iso)
+    return attempt is not None and 0 <= (now - attempt).total_seconds() < interval
+
+
 def compare_monitor_lines(previous: str, current: str) -> tuple[list[tuple[str, str]], bool]:
     """Return bounded, ordered additions and removals for an existing event."""
     max_chars = 32_768
@@ -121,6 +140,8 @@ class MonitorRule:
     observed_hash: str | None = None
     last_notified: datetime | None = None
     last_notified_content: str | None = None
+    # Scheduling only: saved in rule settings, never in the observation store.
+    incomplete_attempt_iso: str | None = None
 
     def __post_init__(self) -> None:
         import uuid
@@ -443,8 +464,7 @@ class ChangeDetector:
                 result = await loop.run_in_executor(
                     None, self._fetcher.fetch, CrawlRequest(url, kind="page")
                 )
-                if getattr(result, "status", 200) >= 400:
-                    raise RuntimeError("监控页面返回 HTTP 错误")
+                _require_monitor_body(result.status)
                 content_type = result.headers.get("content-type", "")
                 charset = "utf-8"
                 if "charset=" in content_type:
@@ -460,6 +480,7 @@ class ChangeDetector:
             from ..fetching.page_probe import fetch_static_page
 
             result = await asyncio.to_thread(fetch_static_page, url, egress=self.network_broker(url))
+            _require_monitor_body(result.status)
             return decode_body(result)
         except Exception as exc:
             self._fetch_errors[url] = type(exc).__name__
@@ -558,6 +579,9 @@ class ChangeDetector:
         now = datetime.now(tz=UTC)
 
         # 检查间隔
+        if incomplete_poll_deferred(rule.incomplete_attempt_iso, now, rule.check_interval):
+            self._check_results[rule_id]["status"] = "not_due"
+            return None
         if rule.last_checked is not None:
             elapsed = (now - rule.last_checked).total_seconds()
             if elapsed < rule.check_interval:
@@ -567,11 +591,15 @@ class ChangeDetector:
         # 获取页面内容
         html = await self._fetch_content(rule.url)
         if html is None:
+            error_type = self._fetch_errors.pop(rule.url, "fetch_failed")
+            if not self._cancelled and rule.check_interval > 0 and error_type == UnverifiedMonitorResponseError.__name__:
+                rule.incomplete_attempt_iso = now.isoformat()
             self._check_results[rule_id] = {"status": "cancelled" if self._cancelled else "failed",
-                                            "error_type": self._fetch_errors.pop(rule.url, "fetch_failed")}
+                                            "error_type": error_type}
             self._bound_dict(self._check_results, _CHECK_RESULTS_MAX)
             return None
 
+        rule.incomplete_attempt_iso = None
         # 提取目标区域
         if rule.ignored_selectors:
             from ..extraction.html_tools import MiniNode, node_markup, parse_html, select_nodes

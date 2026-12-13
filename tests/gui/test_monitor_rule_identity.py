@@ -127,3 +127,73 @@ def test_existing_idless_rows_repaired_once_and_context_action_targets_only_sele
         writes.assert_not_called()
     finally:
         reopened.close()
+
+
+def test_incomplete_poll_does_not_retry_early_on_timer_or_after_restart(qapp, settings_ini, tmp_path, monkeypatch):
+    directory = tmp_path / "monitor"
+    monkeypatch.setattr(change_detector, "default_monitor_dir", lambda: directory)
+    monkeypatch.setattr(_view, "default_monitor_dir", lambda: directory)
+    now = datetime.now(UTC)
+    elapsed = 0
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now + timedelta(seconds=elapsed)
+
+    monkeypatch.setattr(change_detector, "datetime", Clock)
+    monkeypatch.setattr(_view, "datetime", Clock)
+    source = "https://fixture.invalid/monitor"
+    peer = "https://fixture.invalid/peer"
+    fetcher = Mock(egress=object())
+    fetcher.fetch.side_effect = [
+        SimpleNamespace(status=304, headers={}, body=b""),
+        SimpleNamespace(status=200, headers={}, body=b"peer"),
+        SimpleNamespace(status=200, headers={}, body=b"confirmed"),
+    ]
+
+    def finish(view):
+        worker = view._worker
+        assert worker is not None and worker.wait(5000)
+        qapp.processEvents()
+        assert view._worker is None
+
+    settings_ini.set_value("monitor/rules", [
+        change_detector.MonitorRule(rule_id="r", url=source, check_interval=3600).to_dict(),
+    ])
+    first = ChangeMonitorView(settings_ini, fetcher=fetcher)
+    try:
+        first._periodic_check()
+        finish(first)
+        assert first._last_check_report["r"]["status"] == "failed"
+        assert first._rules_data[0]["last_checked"] is None
+        assert not MonitorStore(directory).baselines()
+        settings_ini._settings.sync()
+    finally:
+        first.close()
+
+    elapsed = 30
+    reopened = ChangeMonitorView(settings_module.AppSettings(), fetcher=fetcher)
+    try:
+        assert reopened._rules_data[0]["last_checked"] is None
+        reopened._delivery_action("retry")  # Empty outbox: no new observation or delivery.
+        finish(reopened)
+        reopened._periodic_check()
+        assert reopened._worker is None
+        reopened._rules_data.append(change_detector.MonitorRule(rule_id="peer", url=peer).to_dict())
+        reopened._periodic_check()
+        finish(reopened)
+        assert reopened._last_check_report["r"]["status"] == "not_due"
+        assert set(MonitorStore(directory).baselines()) == {"peer"}
+        elapsed = 3599
+        reopened._periodic_check()
+        assert reopened._worker is None
+        elapsed = 3600
+        reopened._periodic_check()
+        finish(reopened)
+        assert reopened._last_check_report["r"]["status"] == "baseline"
+        assert reopened._rules_data[0]["last_checked"] == (now + timedelta(hours=1)).isoformat()
+        assert [call.args[0].url for call in fetcher.fetch.call_args_list] == [source, peer, source]
+    finally:
+        reopened.shutdown()
+        reopened.close()

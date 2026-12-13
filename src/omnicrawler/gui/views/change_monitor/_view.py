@@ -29,6 +29,7 @@ from omnicrawler.gui.i18n import _
 from omnicrawler.gui.widgets.charts import BarChart
 from omnicrawler.gui.widgets.empty_state import EmptyState
 from omnicrawler.gui.widgets.toast import ToastManager
+from omnicrawler.scheduling.change_detector import incomplete_poll_deferred
 from omnicrawler.scheduling.monitor_store import MonitorStore, default_monitor_dir
 
 from ._dialogs import ChangeEventDialog, NewRuleDialog
@@ -326,6 +327,8 @@ class ChangeMonitorView(QWidget):
                 if dialog.exec() == QDialog.DialogCode.Accepted:
                     updated = dialog.get_rule_data()
                     updated["rule_id"] = rule_id
+                    if r.get("url") == updated.get("url") and r.get("incomplete_attempt_iso"):
+                        updated["incomplete_attempt_iso"] = r["incomplete_attempt_iso"]
                     self._rules_data[i] = updated
                     self._save_rules()
                     self._refresh_list()
@@ -507,10 +510,13 @@ class ChangeMonitorView(QWidget):
             if not rule.get("enabled", True):
                 continue
             last_str = rule.get("last_checked", "")
-            if not last_str:
-                due = True
-                break
             try:
+                interval = rule.get("check_interval", 3600)
+                if incomplete_poll_deferred(rule.get("incomplete_attempt_iso"), now, interval):
+                    continue
+                if not last_str:
+                    due = True
+                    break
                 # ★ 2026-12-02 修：与 `_refresh_list` 同一形态。 QSettings 里的时间戳可能不带时区，
                 #   直接 `fromisoformat` 得 naive，与 `now(tz=UTC)` 相减抛 TypeError。这里读不懂就跳到
                 #   `due=True`（原有兜底，保留）—— 但那意味着一条**本来完全可读**的规则，
@@ -519,7 +525,6 @@ class ChangeMonitorView(QWidget):
                 last = parse_iso_utc(last_str)
                 if last is None:
                     raise ValueError(last_str)
-                interval = rule.get("check_interval", 3600)
                 if (now - last).total_seconds() >= interval:
                     due = True
                     break
@@ -539,12 +544,19 @@ class ChangeMonitorView(QWidget):
         report = getattr(worker, "report", {})
         self._last_check_report = report
         for observed in getattr(worker, "rules_after", []):
-            if report.get(observed["rule_id"], {}).get("status") in {"failed", "disabled", "not_due", "cancelled"}:
+            status = report.get(observed["rule_id"], {}).get("status")
+            if status in {"disabled", "not_due", "cancelled"}:
                 continue
             for current in self._rules_data:
                 if current.get("rule_id") == observed["rule_id"] and all(
                     current.get(key, "") == observed.get(key, "") for key in ("url", "selector", "condition")
                 ):
+                    if observed.get("incomplete_attempt_iso"):
+                        current["incomplete_attempt_iso"] = observed["incomplete_attempt_iso"]
+                        continue
+                    if status == "failed":
+                        continue
+                    current.pop("incomplete_attempt_iso", None)
                     current["last_checked"] = observed.get("last_checked")
                     current["last_hash"] = observed.get("last_hash")
         original_rules = getattr(worker, "rules_after", [])
@@ -667,6 +679,7 @@ class ChangeMonitorView(QWidget):
             for rule in self._rules_data:
                 rule["last_hash"] = None
                 rule["last_checked"] = None
+                rule.pop("incomplete_attempt_iso", None)
             self._save_rules()
             self._refresh_list()
             ToastManager.instance().info(_("已清空检测历史"))
