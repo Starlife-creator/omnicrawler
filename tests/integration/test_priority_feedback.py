@@ -106,6 +106,57 @@ def _run(root, site, *, crawl=None, expire=False, source=None, selection=None, e
         return list(visits), [json.loads(row)["data"]["sku"] for row in rows]
 
 
+@pytest.mark.parametrize("cap", [None, 1])
+def test_only_current_invalid_template_withholds_a_tie_not_the_record(tmp_path, site, cap):
+    port, pages, _ = site
+    source = {"seeds": [f"http://127.0.0.1:{port}/lot/a"]}
+    options = {"priority_feedback_max_batches": cap} if cap else {}
+    # Fresh links on every visit to the same seed. All three pages still fit.
+    orders = []
+    for step, classes in enumerate(("", "old previous", "new one two three four", "new one two three four")):
+        other, peer = f"/docs/other{step}", f"/lot/b{step}"
+        pages["/lot/a"] = (f'<article class="{classes}"><b>A{step}</b></article>'
+                           f'<a href="{other}">Other</a><a href="{peer}">Peer</a>')
+        pages[other] = pages[peer] = "<p>notes</p>"
+        visits, rows = _run(tmp_path, site, source=source, crawl=options)
+        assert visits[:2] == ["/robots.txt", "/lot/a"] and sorted(visits[2:]) == [other, peer]
+        assert rows == [f"A{step}"]
+        orders.append(visits[2])
+    history = tmp_path / "workspace/template_health/observations.jsonl"
+    seen = [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines()]
+    statuses = [item["status"] for item in seen if item["source_url"] == source["seeds"][0]]
+    assert statuses == ["healthy", "warning", "invalid", "healthy"]
+    assert orders == ["/lot/b0", "/lot/b1", "/docs/other2", "/lot/b3"]
+
+
+def test_invalid_template_cannot_nominate_a_peer_on_field_loss(tmp_path, site):
+    fields = {"sku": {"selector": "b", "required": True}, "price": {"selector": "em"},
+              "name": {"selector": "strong"}}
+    extract = {"fields": fields, "review_policy": "contract", "review_low_confidence": False}
+    visits, rows = _run(tmp_path, site, extract=extract)
+    history = tmp_path / "workspace/template_health/observations.jsonl"
+    seen = [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines()]
+    detail, = (item for item in seen if item["source_url"].endswith("/lot/a"))
+    assert detail["invalidated"] and detail["field_success"] == 0.3333
+    assert visits == ["/robots.txt", "/", "/lot/a", "/docs/other"]
+    assert rows == ["A"]
+
+
+def test_invalid_template_still_counts_seen_business_keys(tmp_path, site):
+    port, pages, _ = site
+    source = {"seeds": [f"http://127.0.0.1:{port}/lot/a"]}
+    fields = {"sku": {"selector": "b", "required": True}, "price": {"selector": "em"}}
+    pages["/lot/a"] = '<article class="old two three four five six"><b>old</b><em>0</em></article>'
+    _run(tmp_path, site, source=source, extract={"fields": fields}, crawl={"max_pages": 1})
+    pages["/lot/a"] = '<article><b>A</b><em>1</em></article><a href="/lot/b">Visit</a>'
+    # The second page is healthy and has a new payload, but the key is not new.
+    pages["/lot/b"] = ('<article><b>A</b><em>2</em></article>'
+                       '<a href="/docs/other">Other</a><a href="/lot/c">Peer</a>')
+    pages["/lot/c"] = "<article><b>C</b><em>3</em></article>"
+    visits, _ = _run(tmp_path, site, source=source, extract={"fields": fields})
+    assert visits == ["/robots.txt", "/lot/a", "/lot/b", "/docs/other"]
+
+
 def test_one_verified_detail_wins_only_a_tie_with_no_extra_requests(tmp_path, site):
     baseline = _run(tmp_path / "off", site, crawl={"priority_feedback": False})
     on = _run(tmp_path / "on", site)

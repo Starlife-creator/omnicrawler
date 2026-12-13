@@ -503,7 +503,9 @@ class _PipelineExtract(_PipelineBase):
                         eligible = (type(self.source) is GenericSource and type(processor) is extractors.HTMLProcessor
                                     and not parser_name and not extractor_name and per_url_extract is None
                                     and not self._transformers and not scene_name
+                                    # Remember the key even if current template drift vetoes this nomination.
                                     and _accepted_detail(result, outcome.records, fields, deduplicate_by, seen_keys)
+                                    and (observation is None or not observation.invalidated)
                                     and inserted == 1
                                     and self.robots.cached_explicitly_allows(result.final_url))
                 else:
