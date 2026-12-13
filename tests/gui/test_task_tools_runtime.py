@@ -73,3 +73,31 @@ def test_discovery_view_separates_saved_and_current_counts_without_guessing_zero
         dialog.close()
         parent.close()
         app.processEvents()
+
+
+def test_delivery_correction_and_missing_file_offer_review_only_for_current_task(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "task.yaml"
+    path.write_text("project: {name: example}\n", encoding="utf-8")
+    parent = QWidget()
+    current = [path]
+    dialog = TaskToolsDialog(path, lambda: current[0], lambda: "task", lambda: None, parent)
+    try:
+        step = {"step": "delivery", "state": "repair_delivery", "action": "JSONL 交付可能受更正影响，请先核对。"}
+        report = {"steps": [step], "next_step": step, "output_directory": "old-output"}
+        dialog._done("onboarding", {}, report)
+        text = dialog.result_view.toPlainText()
+        assert "JSONL" in text and "更正" in text and "待核对交付" in text and dialog._worker is None
+        assert not dialog.open_report.isEnabled()
+        current[0] = tmp_path / "another.yaml"
+        dialog._done("onboarding", {}, report)
+        text = dialog.result_view.toPlainText()
+        assert "当前任务已变化" in text and "old-output" not in text
+        current[0] = path
+        dialog._close_pending = True
+        dialog._done("onboarding", {}, report)
+        assert dialog.result_view.toPlainText() == text
+    finally:
+        dialog.close()
+        parent.close()
+        app.processEvents()

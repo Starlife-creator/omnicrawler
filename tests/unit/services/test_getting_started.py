@@ -118,3 +118,81 @@ def test_guidance_reads_its_own_sealed_data_without_calling_it_correct(tmp_path)
     assert observed["next_step"]["state"] == "repair_delivery"
     output.unlink()
     assert progress(config)["delivery_readback"]["state"] == "missing_or_changed"
+
+
+def test_delivery_correction_links_distinct_rows_and_clears_only_after_reexport(tmp_path):
+    config = load_config(create_starter(tmp_path))
+    run_sample(config, pages=1)
+    with Pipeline(config) as pipeline:
+        run = pipeline.run()["run_id"]
+        output = config.workspace / "output/records.jsonl"
+        original = output.read_bytes()
+        ids = [json.loads(line)["record_id"] for line in original.splitlines()]
+        assert progress(config)["delivery_readback"]["state"] == "verified"
+        pipeline.state.edit_record(ids[0], "private-field-name", "private-replacement", reason="private-note")
+        pipeline.state.edit_record(ids[0], "price", 0)
+        pipeline.state.edit_record(ids[1], "in_stock", False)
+        after = progress(config)
+        check = after["delivery_readback"]
+        assert check["state"] == "edited_after_export" and check["file_receipt"] == "verified"
+        assert check["possibly_affected_records"] == 2 and check["semantic_review"] == "not_performed"
+        assert after["next_step"]["state"] == "repair_delivery" and "更正" in after["next_step"]["action"]
+        assert progress(config)["delivery_readback"] == check and output.read_bytes() == original
+        assert not any(value in json.dumps(after) for value in (*ids, "private-field-name", "private-replacement", "private-note"))
+        pipeline._run_exports(run, force=True)
+        assert output.read_bytes() != original
+        current = progress(config)
+        assert current["delivery_readback"]["state"] == "verified"
+        assert current["next_step"]["state"] == "awaiting_user_review"
+
+
+def test_delivery_correction_does_not_cross_runs_or_mask_changed_files(tmp_path):
+    from omnicrawler.core.models import ExtractedRecord
+    from omnicrawler.services.getting_started import _readback
+
+    config = load_config(create_starter(tmp_path))
+    with Pipeline(config) as pipeline:
+        run = pipeline.run()["run_id"]
+        output = config.workspace / "output/records.jsonl"
+        original = output.read_bytes()
+        first = json.loads(original.splitlines()[0])["record_id"]
+        other = pipeline.state.start_run("other", str(config.path))
+        url = (config.path.parent / "items.json").as_uri()
+        pipeline.state.save_records(other, CrawlRequest(url), [ExtractedRecord(url, "item", {"price": 0})])
+        record = pipeline.state.rows("SELECT record_id FROM records WHERE run_id=?", (other,))[0]["record_id"]
+        pipeline.state.edit_record(record, "price", 10)
+        pipeline.state.finish_run(other, "succeeded", {})
+        assert _readback(config, run)["state"] == "verified"
+        pipeline.state.edit_record(first, "price", 22)
+        assert _readback(config, run)["possibly_affected_records"] == 1
+        output.write_bytes(original + b"\n")
+        assert _readback(config, run)["state"] == "missing_or_changed"
+
+
+@pytest.mark.parametrize("kind", ["tie", "unknown", "too_many"])
+def test_delivery_correction_without_clear_order_is_not_a_claim(tmp_path, monkeypatch, kind):
+    from omnicrawler.services import getting_started
+
+    config = load_config(create_starter(tmp_path))
+    with Pipeline(config) as pipeline:
+        run = pipeline.run()["run_id"]
+        output = config.workspace / "output/records.jsonl"
+        original = output.read_bytes()
+        first = json.loads(original.splitlines()[0])["record_id"]
+        pipeline.state.edit_record(first, "price", 13)
+        if kind == "too_many":
+            monkeypatch.setattr(getting_started, "_MAX_CORRECTIONS", 1)
+            pipeline.state.edit_record(first, "price", 14)
+        else:
+            conn = pipeline.state.conn
+            stamp = conn.execute("SELECT updated_at FROM stage_checkpoints WHERE run_id=? AND stage='export_input'",
+                                 (run,)).fetchone()[0]
+            with conn:
+                conn.execute("UPDATE record_edits SET created_at=? WHERE record_id=?",
+                             (stamp if kind == "tie" else "unknown", first))
+        report = progress(config)
+        check = report["delivery_readback"]
+        assert check["state"] == "correction_impact_unknown" and check["file_receipt"] == "verified"
+        assert "possibly_affected_records" not in check
+        assert report["steps"][-1]["state"] == "repair_delivery"
+        assert output.read_bytes() == original

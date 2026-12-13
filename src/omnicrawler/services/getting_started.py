@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import uuid
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,48 @@ def create_starter(parent: Path) -> Path:
 
 
 _READBACK_LIMIT = 4 * 1024 * 1024
+_MAX_CORRECTIONS = 4096
+
+
+def _correction_impact(
+    edits: list[tuple[Any, Any]], committed_at: object, sealed_at: object, delivered: set[str],
+) -> dict[str, Any]:
+    """Identify rows to review, not fields to overwrite. No edit values are needed."""
+    if not edits:
+        return {}
+    unknown = {"state": "correction_impact_unknown", "file_receipt": "verified"}
+    if len(edits) > _MAX_CORRECTIONS:
+        return unknown
+
+    def instant(value: object) -> datetime:
+        if not isinstance(value, str) or len(value) > 48:
+            raise ValueError
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            raise ValueError
+        return stamp
+
+    try:
+        committed, sealed = instant(committed_at), instant(sealed_at)
+        if sealed < committed:
+            return unknown
+        affected: set[str] = set()
+        for record_id, created_at in edits:
+            if record_id not in delivered:
+                return unknown
+            when = instant(created_at)
+            # Both stamps belong to one commit. A tie or an edit inside that
+            # interval cannot prove which version of the input reached the file.
+            if committed <= when <= sealed:
+                return unknown
+            if when > sealed:
+                affected.add(record_id)
+    except (OverflowError, ValueError):
+        return unknown
+    if not affected:
+        return {}
+    return {"state": "edited_after_export", "file_receipt": "verified",
+            "possibly_affected_records": len(affected)}
 
 
 def _readback(config: AppConfig, run_id: str) -> dict[str, Any]:
@@ -54,18 +97,29 @@ def _readback(config: AppConfig, run_id: str) -> dict[str, Any]:
             return {**states, "state": "receipt_unavailable"}
         uri = db.as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as connection:
+            connection.execute("BEGIN")
             row = connection.execute(
                 """
-                SELECT e.result_json, s.payload_json FROM export_commits e
+                SELECT e.result_json, s.payload_json, e.updated_at, s.updated_at FROM export_commits e
                 JOIN stage_checkpoints s ON s.run_id=e.run_id AND s.idempotency_key=e.idempotency_key
                 WHERE e.run_id=? AND e.idempotency_key=? AND e.exporter='default' AND e.status='succeeded'
                   AND s.status='succeeded' AND s.stage='export_input'
                   AND length(e.result_json)<=? AND length(s.payload_json)<=?
                 """, (run_id, f"{run_id}:export:default", _READBACK_LIMIT, _READBACK_LIMIT),
             ).fetchone()
-        if row is None:
-            return {**states, "state": "receipt_unavailable"}
-        result, receipt = map(json.loads, row)
+            if row is None:
+                return {**states, "state": "receipt_unavailable"}
+            # Read the edit ledger and the output receipt from ONE snapshot.
+            # Never retrieve old/new values, field names, users or reasons.
+            edits = connection.execute(
+                """
+                SELECT CASE WHEN length(e.record_id) <= 256 THEN e.record_id END,
+                       CASE WHEN length(e.created_at) <= 48 THEN e.created_at END
+                FROM records r JOIN record_edits e ON e.record_id=r.record_id
+                WHERE r.run_id=? LIMIT ?
+                """, (run_id, _MAX_CORRECTIONS + 1),
+            ).fetchall()
+        result, receipt = map(json.loads, row[:2])
         path = workspace / "output" / "records.jsonl"
         if result.get("run_id") != run_id or result.get("files", {}).get("jsonl") != str(path):
             return {**states, "state": "not_canonical"}
@@ -85,15 +139,20 @@ def _readback(config: AppConfig, run_id: str) -> dict[str, Any]:
         if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
             return {**states, "state": "missing_or_changed"}
         count = 0
+        delivered: set[str] = set()
         for line in raw.splitlines():
             record = json.loads(line)
             if (not isinstance(record, dict) or record.get("run_id") != run_id
                     or not isinstance(record.get("data"), dict)):
                 return {**states, "state": "receipt_unavailable"}
+            identity = record.get("record_id")
+            if edits and isinstance(identity, str) and identity:
+                delivered.add(identity)
             count += 1
         if type(result.get("records")) is not int or result["records"] != count:
             return {**states, "state": "receipt_unavailable"}
-        return {**states, "state": "verified", "records": count}
+        impact = _correction_impact(edits, row[2], row[3], delivered)
+        return {**states, "state": "verified", "records": count, **impact}
     except (AttributeError, OSError, RecursionError, RuntimeError, sqlite3.Error, TypeError, ValueError):
         return {**states, "state": "receipt_unavailable"}
 
@@ -117,6 +176,15 @@ def progress(config: AppConfig) -> dict[str, Any]:
     if readback["state"] == "missing_or_changed":
         delivery_state = "repair_delivery"
         delivery_action = "本次 JSONL 交付文件已缺失或变化；请核对或按本次运行重新导出，不要用旧文件代替。"
+    elif readback["state"] == "edited_after_export":
+        delivery_state = "repair_delivery"
+        delivery_action = (
+            f"本次 JSONL 导出后有 {readback['possibly_affected_records']} 条记录被更正。原文件与回执一致，但内容可能已过时。"
+            "请先核对结果，再决定是否重新导出；此处不会改写文件。"
+        )
+    elif readback["state"] == "correction_impact_unknown":
+        delivery_state = "repair_delivery"
+        delivery_action = "本次 JSONL 与回执一致，但无法确认更正影响范围。请核对本次记录和交付版本；此处不会改写文件。"
     steps = [
         {"step": "fields", "state": "passed" if extract.get("fields") or whole_objects else "pending", "action": "在工作台检查来源、范围、字段与交付设置，并保存配置。"},
         {"step": "trial", "state": trial_state, "action": "点击小样本试跑，核对字段样例；修改规则后重新试跑。"},

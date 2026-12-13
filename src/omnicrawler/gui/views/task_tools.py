@@ -480,15 +480,16 @@ class TaskToolsDialog(QDialog):
         if name == "browser:probe":
             self.result_view.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
             return
-        if name == "onboarding":
-            labels = {"passed": _("已验证"), "pending": _("待执行"), "stale": _("证据已过期"), "awaiting_user_review": _("待人工核对")}
-            self.result_view.setPlainText("\n\n".join(labels[row["state"]] + " — " + row["action"] for row in result["steps"]) +
-                "\n\n" + _("下一步：{0}\n交付目录：{1}").format(result["next_step"]["action"], result["output_directory"]))
-            return
         if self._close_pending:
             return
         if not self._same_task():
             self.result_view.setPlainText(_("操作结果属于原任务；当前任务已变化，请重新打开工具核对。"))
+            return
+        if name == "onboarding":
+            labels = {"passed": _("已验证"), "pending": _("待执行"), "stale": _("证据已过期"),
+                      "awaiting_user_review": _("待人工核对"), "repair_delivery": _("待核对交付")}
+            self.result_view.setPlainText("\n\n".join(labels[row["state"]] + " — " + row["action"] for row in result["steps"]) +
+                "\n\n" + _("下一步：{0}\n交付目录：{1}").format(result["next_step"]["action"], result["output_directory"]))
             return
         if name == "coverage":
             self.discovery_gaps.clear()
