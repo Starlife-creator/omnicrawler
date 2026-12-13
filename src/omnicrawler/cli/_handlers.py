@@ -1101,7 +1101,7 @@ def _run_workspace(args: argparse.Namespace) -> None:
 
     if args.action == "rollback":
         require_explicit_apply("workspace rollback")
-    if args.action != "import":
+    if args.action not in {"preview", "import"}:
         if not args.config:
             raise ValueError("当前工作区操作必须提供--config")
         load_config(args.config)

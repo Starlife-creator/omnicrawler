@@ -180,11 +180,13 @@ class _ArgumentParser(argparse.ArgumentParser):
             # 子命令里可能没有 `json` 属性（父级加的在 namespace 上应该有）
             parsed.json = True
         if getattr(parsed, "command", None) == "workspace":
-            if parsed.action == "import":
+            if parsed.action in {"preview", "import"}:
                 if not parsed.target or not parsed.destination:
-                    self.error("workspace import requires --target and --destination")
+                    self.error(f"workspace {parsed.action} requires --target and --destination")
+                if parsed.action == "preview" and (parsed.apply or parsed.config):
+                    self.error("workspace preview is read-only and takes no --apply or --config")
             elif not parsed.config:
-                self.error("workspace requires --config except for import")
+                self.error("workspace requires --config except for preview or import")
         return parsed
 
     def _propagate_seen_argv(self, argv: list[str]) -> None:
@@ -498,8 +500,12 @@ def main(argv: list[str] | None = None) -> None:
         if not any(a in argv for a in ("-h", "--help")):
             print("\n💡 提示: 运行 omnicrawler wizard 开始交互创建配置，或 omnicrawler --help 查看全部命令", file=sys.stderr)
         raise
-    configure_logging(args.log_level, args.log_format)
-    _log_startup_paths(getattr(args, "config", None))
+    if args.command == "workspace" and args.action == "preview":
+        # A package preview must not initialize a data directory or a log file.
+        configure_logging(args.log_level, args.log_format, file_logging=False)
+    else:
+        configure_logging(args.log_level, args.log_format)
+        _log_startup_paths(getattr(args, "config", None))
     try:
         _dispatch(args)
     except KeyboardInterrupt:

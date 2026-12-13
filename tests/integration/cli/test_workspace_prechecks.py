@@ -117,3 +117,55 @@ def test_preflight_cli_uses_resolved_provider_without_launching_either_engine(tm
     assert report["ok"] and checks[f"dependency_{selected}"]["status"] == "ok"
     assert f"dependency_{other}" not in checks and "browser_chromium_asset" not in checks
     assert not (tmp_path / "work").exists()
+
+
+def test_workspace_preview_cli_after_source_moves_is_read_only_and_path_free(tmp_path):
+    from omnicrawler.services.workspace import WorkspaceManager
+
+    source = tmp_path / "源机 资料"
+    included = source / "work" / "raw" / "站点 清单.txt"
+    included.parent.mkdir(parents=True)
+    included.write_text("local sample", encoding="utf-8")
+    external = source / "私有输入.txt"
+    external.write_text("outside workspace", encoding="utf-8")
+    task = source / "任务.yaml"
+    task.write_text(yaml.safe_dump({
+        "project": {"name": "private-project-name", "task_id": "old-task-reference", "workspace": "work"},
+        "source": {"kind": "file", "local_root": "work/raw", "local_files": [included.name],
+                   "seeds": [included.as_uri()]},
+        "private_pointer": {"input": str(external), "missing": "work/output/not-in-full.csv"},
+        "plugins": {"workspace_paths": [{"pointer": "/private_pointer/input", "kind": "file"},
+                                        {"pointer": "/private_pointer/missing", "kind": "file"}]},
+    }, allow_unicode=True), encoding="utf-8")
+    package = tmp_path / "个人迁移 包.zip"
+    created = WorkspaceManager(load_config(task)).package(package)
+    source.rename(tmp_path / "原路径已不可用")
+    destination = tmp_path / "未创建父目录" / "新项目"
+    env = utf8_env({
+        "PYTHONPATH": str(Path(__file__).resolve().parents[3] / "src"),
+        "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "LOCALAPPDATA": str(tmp_path / "app"),
+        "OMNICRAWL_INSTALL_ROOT": str(tmp_path), "OMNICRAWL_AI_PROVIDER": "disabled",
+    })
+
+    def snapshot():
+        return {p.relative_to(tmp_path): p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    before = snapshot()
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "omnicrawler", "--json", "workspace", "preview",
+         "--target", str(package), "--destination", str(destination)],
+        cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=45,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    assert report["package_sha256"] == created["sha256"] and report["preview_only"]
+    assert report["purpose"] == "personal_restore_only" and report["identity"] == "persisted"
+    assert report["credentials"] == "original_references_preserved"
+    assert report["config_reference_issues"] == {"external_or_unknown_origin": 1, "referenced_file_not_in_package": 1}
+    assert report["destination"] == "new" and report["review_required"]
+    assert report["rerun"] == "not_verified" and report["signature"] == "not_verified"
+    assert report["database_references"] == "not_checked" and "imported" not in report
+    for part in (str(tmp_path), "源机", "private_pointer", "私有输入", "站点 清单", "old-task-reference",
+                 "private-project-name", "not-in-full.csv"):
+        assert part not in json.dumps(report, ensure_ascii=False) + result.stderr
+    assert snapshot() == before

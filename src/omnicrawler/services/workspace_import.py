@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
 import tempfile
 import zipfile
-from collections.abc import Collection
+import zlib
+from collections import Counter
+from collections.abc import Callable, Collection
 from contextlib import closing
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -21,6 +24,7 @@ from ..core.archive_security import (
     read_zip_member,
     validate_zip_archive,
 )
+from ..core.config_loader import parse_yaml_mapping
 from ..core.models import CrawlRequest
 from ..core.utils import atomic_write_text, json_text, utcnow
 from ..core.workspace_paths import declared_paths
@@ -193,6 +197,164 @@ def _rebind_database(
     return unresolved
 
 
+def _package_index(
+    archive: zipfile.ZipFile,
+) -> tuple[dict[str, zipfile.ZipInfo], dict[str, Any], dict[str, str]]:
+    """Apply the same archive and manifest bounds before restore or preview."""
+    members = validate_zip_archive(
+        archive, limits=DEFAULT_ZIP_READ_LIMITS,
+        required=("omnicrawler-package.json", "project/config.yaml", "project/workspace.json"),
+    )
+    if any(members[name].file_size > DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes for name in ("project/config.yaml", "project/workspace.json")):
+        raise ValueError("工作区配置或元数据超过大小限制")
+    manifest = json.loads(read_zip_member(archive, members["omnicrawler-package.json"], maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes))
+    if not isinstance(manifest, dict) or manifest.get("format") != 1 or manifest.get("kind") != "full-workspace":
+        raise ValueError("仅支持完整工作区包导入")
+    hashes = manifest.get("files")
+    payloads = {name for name, info in members.items() if not info.is_dir() and name != "omnicrawler-package.json"}
+    if not isinstance(hashes, dict) or set(hashes) != payloads:
+        raise ValueError("工作区包文件集合与清单不一致")
+    if any(not name.startswith("project/workspace/") and name not in {"project/config.yaml", "project/workspace.json"} for name in hashes):
+        raise ValueError("工作区包包含未支持的文件位置")
+    return members, manifest, hashes
+
+
+def _relocation_config(
+    original: str, manifest: dict[str, Any], hashes: dict[str, str],
+    final_workspace: Path, has_member: Callable[[tuple[str, ...]], bool],
+) -> tuple[dict[str, Any], str, list[dict[str, str]], dict[str, str]]:
+    """Resolve declared paths against the verified payload, never the source machine."""
+    if not scan_config_text(original)["ok"]:
+        raise ValueError("工作区包配置包含明文凭据，请先改用安全引用")
+    raw = yaml.safe_load(original)
+    if not isinstance(raw, dict) or not isinstance(raw.get("project", {}), dict):
+        raise ValueError("工作区包配置结构无效")
+    raw.setdefault("project", {})
+    origin = str(manifest.get("workspace_origin") or "")
+    if origin and not (PureWindowsPath(origin).is_absolute() or PurePosixPath(origin).is_absolute()):
+        raise ValueError("工作区原位置必须是绝对路径")
+    unresolved: list[dict[str, str]] = []
+    references = declared_paths(raw)
+    local_issues, local_uris = _rebind_local_files(
+        raw, final_workspace, origin=origin, config_origin=str(manifest.get("config_origin") or ""), package_files=hashes,
+    )
+    unresolved.extend(local_issues)
+    for section_name, field in (("source", "query_file"), ("source", "spider_file"), ("download", "output_dir")):
+        section = raw.get(section_name, {})
+        value = section.get(field) if isinstance(section, dict) else None
+        if isinstance(value, str) and value:
+            label = section_name + "." + field
+            if not any(node is section and key == field for node, key, _, _ in references):
+                references.append((section, field, label, "directory" if field == "output_dir" else "file"))
+    for section, reference_key, label, kind in references:
+        value = section[reference_key]
+        candidate = value
+        original_root = str(manifest.get("project_root_origin") or "")
+        if original_root and not PureWindowsPath(value).is_absolute() and not PurePosixPath(value).is_absolute():
+            path_type = PureWindowsPath if re.match(r"^[A-Za-z]:[\\/]", original_root) else PurePosixPath
+            candidate = str(path_type(original_root) / value)
+        relative = _relative(candidate, origin) if origin else None
+        if relative is not None:
+            section[reference_key] = str(Path("workspace").joinpath(*relative))
+            if kind == "file" and not has_member(relative):
+                unresolved.append({"config_field": label, "reason": "referenced_file_not_in_package"})
+        else:
+            unresolved.append({"config_field": label, "reason": "external_or_unknown_origin"})
+    return raw, origin, unresolved, local_uris
+
+
+def _preview_destination(destination: Path, minimum: int) -> tuple[str, str]:
+    if destination.is_symlink() or destination.exists():
+        return "occupied", "not_checked"
+    for parent in destination.parents:
+        if parent.is_dir():
+            try:
+                free = shutil.disk_usage(parent).free
+            except OSError:
+                return "new", "unknown"
+            return "new", "minimum_available" if free >= minimum else "insufficient"
+        if parent.is_symlink() or parent.exists():
+            break
+    return "invalid_parent", "not_checked"
+
+
+def _verified_preview(archive: zipfile.ZipFile, destination: Path) -> dict[str, Any]:
+    members, manifest, hashes = _package_index(archive)
+    if (type(manifest["format"]) is not int or not isinstance(manifest.get("exports_included", False), bool)
+            or any(not isinstance(manifest.get(key, ""), str)
+                   for key in ("workspace_origin", "project_root_origin", "config_origin"))):
+        raise ValueError("工作区包元数据无效")
+    metadata: dict[str, bytes] = {}
+    for name, expected in hashes.items():
+        if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+            raise ValueError("工作区包哈希格式无效")
+        if name in {"project/config.yaml", "project/workspace.json"}:
+            payload = read_zip_member(archive, members[name], maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes)
+            metadata[name] = payload
+            digest = hashlib.sha256(payload).hexdigest()
+        else:
+            remaining = members[name].file_size
+            checksum = hashlib.sha256()
+            with archive.open(members[name]) as stream:
+                while chunk := stream.read(1024 * 1024):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise ValueError("工作区包文件超过声明大小")
+                    checksum.update(chunk)
+            if remaining:
+                raise ValueError("工作区包文件大小不一致")
+            digest = checksum.hexdigest()
+        if digest != expected:
+            raise ValueError("工作区包文件哈希校验失败")
+    if not isinstance(json.loads(metadata["project/workspace.json"].decode("utf8")), dict):
+        raise ValueError("工作区包元数据无效")
+    included = {Path(name) for name in hashes}
+    original = metadata["project/config.yaml"].decode("utf8")
+    raw, origin, issues, _ = _relocation_config(
+        original, manifest, hashes, destination / "workspace",
+        lambda relative: Path("project", "workspace", *relative) in included,
+    )
+    # Only after the non-logging YAML parse: reject duplicate task keys without
+    # loading the original path, expanding variables or resolving credentials.
+    parse_yaml_mapping(Path("config.yaml"), yaml_text=original)
+    return {
+        "preview_only": True, "purpose": "personal_restore_only",
+        "payload_bytes": sum(members[name].file_size for name in hashes),
+        "files": len(hashes), "exports_included": manifest.get("exports_included", False),
+        "origin_paths": ("windows" if PureWindowsPath(origin).drive else "posix") if origin else "unknown",
+        "identity": "persisted" if raw["project"].get("task_id") else "legacy_unverified",
+        "credentials": "original_references_preserved",
+        "config_reference_issues": dict(Counter(row["reason"] for row in issues)),
+        "database_references": "not_checked", "dependencies": "not_checked", "platform": "not_checked",
+        "signature": "not_verified", "rerun": "not_verified", "review_required": True,
+    }
+
+
+def preview_package(package: Path, destination: Path) -> dict[str, Any]:
+    """Read a personal restore package in place. No extraction or project initialization."""
+    destination = destination.absolute()
+    try:
+        with package.open("rb") as stream:
+            before = os.fstat(stream.fileno())
+            if before.st_size > DEFAULT_ZIP_READ_LIMITS.max_total_bytes:
+                raise ValueError("工作区包超过预检大小限制")
+            package_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+            stream.seek(0)
+            with zipfile.ZipFile(stream) as archive:
+                report = _verified_preview(archive, destination)
+            stream.seek(0)
+            if (hashlib.file_digest(stream, "sha256").hexdigest() != package_sha
+                    or not os.path.samestat(before, package.stat())):
+                raise ValueError("工作区包已变化")
+        minimum = before.st_size + report["payload_bytes"]
+        target, space = _preview_destination(destination, minimum)
+    except (OSError, ValueError, TypeError, RuntimeError, EOFError, yaml.YAMLError, zipfile.BadZipFile, zlib.error):
+        # Parsing errors may contain member paths or raw YAML. Never echo those in the preview.
+        raise ValueError("工作区包预检失败，请核对完整迁移包、配置、大小和文件摘要") from None
+    return {**report, "package_sha256": package_sha, "minimum_stage_bytes": minimum,
+            "destination": target, "space": space}
+
+
 def import_package(package: Path, destination: Path, *, expected_sha256: str = "") -> dict[str, Any]:
     """Publish only a completely verified copy, without modifying the source."""
     package, destination = package.resolve(), destination.absolute()
@@ -215,18 +377,7 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
         workspace = project / "workspace"
         workspace.mkdir()
         with zipfile.ZipFile(snapshot) as archive:
-            members = validate_zip_archive(archive, required=("omnicrawler-package.json", "project/config.yaml", "project/workspace.json"))
-            if any(members[name].file_size > DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes for name in ("project/config.yaml", "project/workspace.json")):
-                raise ValueError("工作区配置或元数据超过大小限制")
-            manifest = json.loads(read_zip_member(archive, members["omnicrawler-package.json"], maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes))
-            if not isinstance(manifest, dict) or manifest.get("format") != 1 or manifest.get("kind") != "full-workspace":
-                raise ValueError("仅支持完整工作区包导入")
-            hashes = manifest.get("files")
-            payloads = {name for name, info in members.items() if not info.is_dir() and name != "omnicrawler-package.json"}
-            if not isinstance(hashes, dict) or set(hashes) != payloads:
-                raise ValueError("工作区包文件集合与清单不一致")
-            if any(not name.startswith("project/workspace/") and name not in {"project/config.yaml", "project/workspace.json"} for name in hashes):
-                raise ValueError("工作区包包含未支持的文件位置")
+            members, manifest, hashes = _package_index(archive)
             workspace_entries = {name.split("/", 3)[2].casefold() for name in hashes
                                  if name.startswith("project/workspace/")}
             needed = sum(members[name].file_size for name in hashes)
@@ -241,43 +392,10 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
                     raise ValueError("工作区包文件哈希校验失败")
         config_path = project / "config.yaml"
         original = config_path.read_text(encoding="utf8")
-        if not scan_config_text(original)["ok"]:
-            raise ValueError("工作区包配置包含明文凭据，请先改用安全引用")
-        raw = yaml.safe_load(original)
-        if not isinstance(raw, dict) or not isinstance(raw.get("project", {}), dict):
-            raise ValueError("工作区包配置结构无效")
-        raw.setdefault("project", {})
-        origin = str(manifest.get("workspace_origin") or "")
-        if origin and not (PureWindowsPath(origin).is_absolute() or PurePosixPath(origin).is_absolute()):
-            raise ValueError("工作区原位置必须是绝对路径")
-        unresolved: list[dict[str, str]] = []
         final_workspace = destination / "workspace"
-        references = declared_paths(raw)
-        local_issues, local_uris = _rebind_local_files(
-            raw, final_workspace, origin=origin, config_origin=str(manifest.get("config_origin") or ""), package_files=hashes,
+        raw, origin, unresolved, local_uris = _relocation_config(
+            original, manifest, hashes, final_workspace, lambda relative: workspace.joinpath(*relative).is_file(),
         )
-        unresolved.extend(local_issues)
-        for section_name, field in (("source", "query_file"), ("source", "spider_file"), ("download", "output_dir")):
-            section = raw.get(section_name, {})
-            value = section.get(field) if isinstance(section, dict) else None
-            if isinstance(value, str) and value:
-                label = section_name + "." + field
-                if not any(node is section and key == field for node, key, _, _ in references):
-                    references.append((section, field, label, "directory" if field == "output_dir" else "file"))
-        for section, reference_key, label, kind in references:
-            value = section[reference_key]
-            candidate = value
-            original_root = str(manifest.get("project_root_origin") or "")
-            if original_root and not PureWindowsPath(value).is_absolute() and not PurePosixPath(value).is_absolute():
-                path_type = PureWindowsPath if re.match(r"^[A-Za-z]:[\\/]", original_root) else PurePosixPath
-                candidate = str(path_type(original_root) / value)
-            relative = _relative(candidate, origin) if origin else None
-            if relative is not None:
-                section[reference_key] = str(Path("workspace").joinpath(*relative))
-                if kind == "file" and not workspace.joinpath(*relative).is_file():
-                    unresolved.append({"config_field": label, "reason": "referenced_file_not_in_package"})
-            else:
-                unresolved.append({"config_field": label, "reason": "external_or_unknown_origin"})
         if "state.sqlite3" in workspace_entries:
             database = workspace / "state.sqlite3"
             if database.is_file() and is_owned_state_database(database):

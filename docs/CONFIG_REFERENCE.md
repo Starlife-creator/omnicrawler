@@ -594,6 +594,12 @@ mirrors:
 - 2.x/3.x 配置会在内存中迁移并产生迁移说明；用 `omnicrawler migrate -c old.yaml -o migrated.yaml` 输出新文件，原配置保持不变。`--force` 只允许替换已有的独立输出文件；输出与原配置是同一文件（含指向它的链接）时会拒绝迁移。
 
 
+### 本人迁移前的只读预检
+
+先运行 `omnicrawler workspace preview --target "个人迁移.zip" --destination "新目录" --json`。只接受 `full` 或 `complete` 的完整工作区包；不需要原任务配置，不解压、不创建目标或日志目录、不调用插件。预检在本机流式核对清单、成员摘要和包摘要，报告 `config_reference_issues` 中的外部或缺失引用数量，不显示旧路径、字段指针及配置值。`destination` 表示目标是否已占用，`minimum_stage_bytes` 是暂存包加展开内容的空间下限；`minimum_available` 不保证有写权限或有足够的额外空间。`unknown` 表示无法核实空间。
+
+预检成功只表示已生成报告。完整迁移会保留原任务身份及凭据引用，**只适合本人恢复，不适合转发**。报告不验证来源签名、平台、依赖、库内引用或复跑资格，不授予权限。确认来源、可用空间和外部输入后，如需实际恢复，再单独运行 `omnicrawler workspace import --target "个人迁移.zip" --destination "新目录"`。导入会重新校验当前包；包变动后应先重新预检。
+
 ### 自动分析的下一页范围与实体去重
 
 `source.follow_xpath` 可指定下一页链接的 XPath，如 `//li[@class='next']/a` 或 `//li[@class='next']/a/@href`。只采纳节点或链接自身的 href 属性；不把任意文本当链接。配置后网页链接发现只跟进匹配链接，附件下载沿用原有设置，页面预算、robots 与允许范围仍生效。

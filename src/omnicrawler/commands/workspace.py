@@ -8,6 +8,12 @@ from ..services.workspace import WorkspaceManager
 
 
 def execute(config: str, action: str, *, target: str = "", kind: str = "full", destination: str = "") -> dict[str, Any]:
+    if action == "preview":
+        from ..services.workspace_import import preview_package
+
+        if not target or not destination:
+            raise ValueError("workspace preview必须提供--target工作区包和--destination新目录")
+        return preview_package(Path(target), Path(destination))
     if action == "import":
         if not target or not destination:
             raise ValueError("workspace import必须提供--target工作区包和--destination新目录")

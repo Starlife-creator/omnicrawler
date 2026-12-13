@@ -180,3 +180,95 @@ def test_pointer_escaping_and_duplicate_bounds():
     raw["plugins"]["workspace_paths"] = [item] * 129
     with pytest.raises(ValueError, match="128"):
         declared_paths(raw)
+
+
+def test_workspace_preview_checks_stage_space_without_copying_or_opening_state(tmp_path, monkeypatch):
+    manager, package, _ = _package(tmp_path)
+    destination = tmp_path / "missing" / "new"
+    with zipfile.ZipFile(package) as archive:
+        size = sum(i.file_size for i in archive.infolist() if i.filename != "omnicrawler-package.json")
+    minimum = size + package.stat().st_size
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("preview must not import, copy, open SQLite or stage files")
+
+    monkeypatch.setattr(workspace_import, "import_package", unexpected)
+    monkeypatch.setattr(workspace_import, "copy_zip_member", unexpected)
+    monkeypatch.setattr(workspace_import.shutil, "copyfile", unexpected)
+    monkeypatch.setattr(workspace_import.sqlite3, "connect", unexpected)
+    monkeypatch.setattr(workspace_import.tempfile, "TemporaryDirectory", unexpected)
+    monkeypatch.setattr(workspace_import.shutil, "disk_usage", lambda path: SimpleNamespace(free=minimum - 1))
+    report = execute("", "preview", target=str(package), destination=str(destination))
+    assert report["minimum_stage_bytes"] == minimum and report["space"] == "insufficient"
+    assert report["config_reference_issues"] == {} and report["exports_included"]
+    assert report["database_references"] == "not_checked"
+    assert report["review_required"] and not destination.parent.exists()
+    assert execute("", "preview", target=str(package), destination=str(manager.root))["destination"] == "occupied"
+    assert execute("", "preview", target=str(package), destination=str(package / "new"))["destination"] == "invalid_parent"
+    monkeypatch.setattr(workspace_import.shutil, "disk_usage", lambda path: SimpleNamespace(free=minimum))
+    assert execute("", "preview", target=str(package), destination=str(destination))["space"] == "minimum_available"
+
+    def unavailable(path):
+        raise OSError("disk usage unavailable")
+
+    monkeypatch.setattr(workspace_import.shutil, "disk_usage", unavailable)
+    report = execute("", "preview", target=str(package), destination=str(destination))
+    assert report["space"] == "unknown" and report["review_required"] and not destination.parent.exists()
+
+
+@pytest.mark.parametrize("problem", ["config_only", "different_bytes", "metadata_budget", "invalid_zip"])
+def test_workspace_preview_rejects_incomplete_unverified_or_over_budget_package(tmp_path, monkeypatch, problem):
+    from dataclasses import replace
+
+    manager, package, _ = _package(tmp_path)
+    if problem == "config_only":
+        manager.package(package, kind="config")
+    elif problem == "different_bytes":
+        updated = tmp_path / "changed.zip"
+        with zipfile.ZipFile(package) as source, zipfile.ZipFile(updated, "w") as archive:
+            for name in source.namelist():
+                archive.writestr(name, b"updated" if name.endswith("historic.csv") else source.read(name))
+        package = updated
+    elif problem == "metadata_budget":
+        limits = replace(workspace_import.DEFAULT_ZIP_READ_LIMITS, max_manifest_bytes=40)
+        monkeypatch.setattr(workspace_import, "DEFAULT_ZIP_READ_LIMITS", limits)
+    else:
+        package.write_bytes(b"not a workspace")
+    destination = tmp_path / "never" / "created"
+    with pytest.raises(ValueError, match="工作区包") as exc:
+        execute("", "preview", target=str(package), destination=str(destination))
+    assert "historic.csv" not in str(exc.value) and "工作区 包.zip" not in str(exc.value)
+    assert not destination.parent.exists()
+
+
+@pytest.mark.parametrize("source", ["bad_yaml", "duplicate", "changed_during_preview", "bad_metadata"])
+def test_workspace_preview_not_a_success_for_unreadable_or_changing_input(tmp_path, monkeypatch, source):
+    manager, package, _ = _package(tmp_path)
+    if source in {"duplicate", "bad_yaml"}:
+        suffix = "private-input-name: first\nprivate-input-name: second\n" if source == "duplicate" else "private-input-name: [\n"
+        with manager.config.path.open("a", encoding="utf8") as stream:
+            stream.write(suffix)
+        manager.package(package)
+    elif source == "bad_metadata":
+        updated = tmp_path / "bad-metadata.zip"
+        with zipfile.ZipFile(package) as original, zipfile.ZipFile(updated, "w") as archive:
+            for name in original.namelist():
+                data = original.read(name)
+                if name == "omnicrawler-package.json":
+                    data = json.dumps({**json.loads(data), "exports_included": "false"}).encode()
+                archive.writestr(name, data)
+        package = updated
+    else:
+        original_preview = workspace_import._verified_preview
+
+        def during_read(*args):
+            result = original_preview(*args)
+            with package.open("ab") as writer:
+                writer.write(b"new bytes")
+            return result
+
+        monkeypatch.setattr(workspace_import, "_verified_preview", during_read)
+    destination = tmp_path / "empty" / "new"
+    with pytest.raises(ValueError, match="工作区包") as exc:
+        execute("", "preview", target=str(package), destination=str(destination))
+    assert "private-input-name" not in str(exc.value) and not destination.parent.exists()

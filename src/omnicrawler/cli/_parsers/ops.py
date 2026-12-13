@@ -155,12 +155,12 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     )
     scene_maintenance.add_argument("--apply", "--yes", action="store_true", help="执行淘汰；省略时只预览")
     workspace = sub.add_parser("workspace", help="管理项目工作区、体检、打包、快照和回滚")
-    workspace.add_argument("--config", "-c", help="任务配置；import 操作无需提供")
+    workspace.add_argument("--config", "-c", help="任务配置；preview 和 import 操作无需提供")
     workspace.add_argument(
-        "action", choices=["init", "health", "package", "snapshot", "rollback", "import"],
-        help="工作区动作：init=初始化；health=体检；package=打包；snapshot=快照；rollback=回滚；import=导入",
+        "action", choices=["init", "health", "package", "snapshot", "rollback", "preview", "import"],
+        help="工作区动作：init=初始化；health=体检；package=打包；snapshot=快照；rollback=回滚；preview=只读预检本人完整迁移包，不验证可复跑；import=导入",
     )
-    workspace.add_argument("--target", help="目标路径（snapshot/restore/import 用）")
+    workspace.add_argument("--target", help="目标路径（preview/import 指本人完整迁移包）")
     workspace.add_argument("--destination", help="工作区导入的新目录；不得覆盖已有目录")
     workspace.add_argument("--kind", choices=["full", "complete", "config", "support"], default="full", help="complete 保留历史导出，适用于搬迁")
     workspace.add_argument("--apply", "--yes", action="store_true", help="执行破坏性操作（rollback 需要）")
