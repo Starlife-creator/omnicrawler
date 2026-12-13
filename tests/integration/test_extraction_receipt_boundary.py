@@ -29,3 +29,18 @@ def test_actual_json_extraction_receipt_distinguishes_archive_and_parsed_rows(tm
     assert any(step["stage"] == "export" for step in report["steps"])
     assert (config.workspace / "output" / "records.jsonl").is_file()
     assert "items.json" not in str(observed) and "苹果" not in str(observed)
+
+
+def test_actual_empty_json_contract_reaches_workflow_diagnostics(tmp_path: Path):
+    task = create_starter(tmp_path)
+    raw = yaml.safe_load(task.read_text(encoding="utf-8"))
+    raw["extract"]["processor_options"] = {"collection_contract": {"object_array": True}}
+    task.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    (task.parent / "items.json").write_text('{"items":[]}', encoding="utf-8")
+    run = ApplicationService(task).run()
+    report = read_runtime(load_config(task), run_id=run["run_id"])
+    extract = next(step for step in report["steps"] if step["stage"] == "extract")
+    assert extract["records"] == 0 and extract["collection_state"] == "confirmed_empty"
+    summary = next(s for s in report["stages"] if s["stage"] == "extract")["extraction_summary"]
+    assert summary["observed_steps"] == summary["confirmed_empty"] == 1
+    assert summary["no_match"] == summary["with_records"] == 0

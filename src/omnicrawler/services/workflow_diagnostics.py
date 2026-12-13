@@ -6,6 +6,7 @@ import sqlite3
 from typing import Any
 
 from ..core.config import AppConfig
+from ..core.extraction_diagnostic import empty_extraction_diagnostic
 from ..core.utils import parse_iso_utc
 from ..pipeline_ops.plan_compiler import read_execution_plan
 from ..templates.capture import config_digest
@@ -54,8 +55,69 @@ def describe(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
         item = observed.get(step["id"])
         step["runtime_status"] = item["status"] if item else "not_observed"
         step["runtime_detail"] = item or {}
+        if item and (counts := item.get("extraction_summary")):
+            step["check"] = (
+                f"本次已观察 {counts['observed_steps']} 个提取步骤：有记录 {counts['with_records']}，"
+                f"确认空列表 {counts['confirmed_empty']}，未匹配 {counts['no_match']}，失败 {counts['failed']}，"
+                f"进行中 {counts['running']}，证据不足 {counts['unknown']}。"
+                "未匹配不等于列表为空，步骤数不代表交付条数。" + step["check"]
+            )
     return {"status": "workflow_described", "stages": stages, "trial": trial, "runtime": runtime,
             "note": "阶段说明表示配置，不代表每一步已通过；历史试跑不批准新任务。"}
+
+
+# Extraction checkpoints are small scalar receipts. Oversized or damaged ones
+# still count as observations but must not turn into a claim about the source.
+_STEP_PAYLOAD = (
+    "CASE WHEN stage <> 'extract' OR length(CAST(payload_json AS BLOB)) <= 65536 "
+    "THEN CAST(payload_json AS BLOB) END AS payload_json"
+)
+
+
+def _step_payload(raw: bytes | None) -> dict[str, Any]:
+    try:
+        value = json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _extraction_evidence(status: str, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Classify one step, sharing the same validation for counts and preview."""
+    if status in {"failed", "running"}:
+        return status, {}
+    records = payload.get("records")
+    if status not in {"succeeded", "completed"} or type(records) is not int or records < 0:
+        return "unknown", {}
+    if records > 0 and "collection_state" not in payload and "extraction_diagnostic" not in payload:
+        return "with_records", {}
+    if records == 0:
+        state = payload.get("collection_state")
+        if state == "confirmed_empty" and "extraction_diagnostic" not in payload:
+            return state, {"collection_state": state}
+        if state == "no_match":
+            try:
+                diagnostic = empty_extraction_diagnostic(payload.get("extraction_diagnostic"))
+            except ValueError:
+                return "unknown", {}
+            return state, {"collection_state": state, "extraction_diagnostic": diagnostic}
+    return "unknown", {}
+
+
+def _extraction_summary(connection: sqlite3.Connection, run_id: str) -> dict[str, Any]:
+    """Stream only this run's observed extract steps, not the truncated UI sample."""
+    counts = dict.fromkeys(("with_records", "confirmed_empty", "no_match", "failed", "running", "unknown"), 0)
+    reasons: dict[str, int] = {}
+    rows = connection.execute(
+        f"SELECT status,{_STEP_PAYLOAD} FROM stage_checkpoints "
+        "WHERE run_id=? AND stage='extract' AND idempotency_key LIKE 'step:%'", (run_id,))
+    for row in rows:
+        outcome, evidence = _extraction_evidence(row["status"], _step_payload(row["payload_json"]))
+        counts[outcome] += 1
+        if outcome == "no_match":
+            reason = evidence["extraction_diagnostic"]["reason"]
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return {"observed_steps": sum(counts.values()), **counts, "no_match_reasons": dict(sorted(reasons.items()))}
 
 
 def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
@@ -90,12 +152,12 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
             "FROM stage_checkpoints WHERE run_id=? GROUP BY stage,status ORDER BY first_observed_at", (identity,)).fetchall()
         errors = connection.execute("SELECT stage,error_type,COUNT(*) AS total FROM errors WHERE run_id=? GROUP BY stage,error_type", (identity,)).fetchall()
         step_rows = connection.execute(
-            "SELECT stage,status,payload_json FROM stage_checkpoints WHERE run_id=? AND idempotency_key LIKE 'step:%' "
+            f"SELECT stage,status,{_STEP_PAYLOAD} FROM stage_checkpoints WHERE run_id=? AND idempotency_key LIKE 'step:%' "
             "ORDER BY updated_at,idempotency_key LIMIT 501", (identity,)).fetchall()
         steps = []
         for observed in step_rows[:500]:
-            payload = json.loads(observed["payload_json"])
-            allowed = {key: payload[key] for key in (
+            payload = _step_payload(observed["payload_json"])
+            allowed: dict[str, Any] = {key: payload[key] for key in (
                 "step_id", "parent_id", "started_at", "finished_at", "duration_seconds",
                 "error_type", "records", "files", "output_bytes", "response_bytes", "http_status", "discovered", "rejected",
                 "input_content_sha256", "input_material",
@@ -103,6 +165,11 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
                 "pagination_kind", "pages_seen", "cursor_sha256", "next_cursor_sha256",
                 "stop_reason", "enqueued", "duplicates",
             ) if key in payload}
+            if observed["stage"] == "extract":
+                if type(allowed.get("records")) is not int or allowed["records"] < 0:
+                    allowed.pop("records", None)
+                _, evidence = _extraction_evidence(observed["status"], payload)
+                allowed.update(evidence)
             steps.append({"stage": observed["stage"], "status": observed["status"], **allowed})
         grouped: dict[str, dict[str, Any]] = {}
         for checkpoint in checkpoints:
@@ -119,6 +186,10 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
                                                        "error_types": {}, "duration_seconds": None})
             item["status"] = "failed"
             item["error_types"][error["error_type"]] = error["total"]
+        if "extract" in grouped:
+            summary = _extraction_summary(connection, identity)
+            if summary["observed_steps"]:
+                grouped["extract"]["extraction_summary"] = summary
         for item in grouped.values():
             item["steps"] = [step for step in steps if step["stage"] == item["stage"]]
             item["steps_truncated"] = len(step_rows) > 500
