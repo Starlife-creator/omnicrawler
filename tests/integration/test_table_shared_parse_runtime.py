@@ -65,3 +65,66 @@ def test_table_and_links_use_one_tree_per_real_response(tmp_path: Path, monkeypa
     rows = [json.loads(line) for line in (config.workspace / "output" / "records.jsonl").read_bytes().splitlines()]
     assert [row["data"]["name"] for row in rows] == ["one", "two"]
     assert calls[_PAGES["/one"]] == calls[_PAGES["/two"]] == 1
+
+
+def test_response_scope_embedded_pipeline_projects_ten_views_once(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from threading import Barrier
+
+    from omnicrawler.core.config import AppConfig
+    from omnicrawler.core.models import ProcessResult
+    from omnicrawler.extraction.extractors import HTMLProcessor
+
+    # Local embedding fixture, not an external plugin. The default run is sequential.
+    page = tmp_path / "items.html"
+    html = "".join(f'<article id="group{i}"><b>item-{i}</b></article>' for i in range(10))
+    html += "<section><span>plain text</span></section>" * 1200
+    page.write_text(html, encoding="utf8")
+    path = tmp_path / "task.yaml"
+    path.write_text(json.dumps({
+        "project": {"name": "local-views", "workspace": "work"},
+        "source": {"kind": "file", "local_files": [page.name]},
+        "extract": {"mode": "local-projections"},
+        "outputs": {"jsonl": True, "xlsx": False, "csv": False, "verify_jsonl": True},
+    }), encoding="utf8")
+    config = load_config(path)
+    views = []
+    for i in range(10):
+        raw = dict(config.raw, extract={"mode": "html", "item_selector": f"article#group{i}",
+                                       "fields": {"name": {"selector": "b"}}})
+        views.append(HTMLProcessor(AppConfig(path, tmp_path, raw, config.workspace)))
+
+    class LocalViews:
+        def process(self, result):
+            gate = Barrier(len(views))
+
+            def read(view):
+                gate.wait(timeout=10)
+                return view.process(result).records
+
+            with ThreadPoolExecutor(max_workers=len(views)) as pool:
+                work = [pool.submit(copy_context().run, read, view) for view in views]
+                return ProcessResult(records=[row for future in work for row in future.result(timeout=15)])
+
+    parse = html_tools.parse_html
+    calls = []
+
+    def counted(text):
+        import time
+
+        calls.append(None)
+        time.sleep(0.025)  # Let the other projections subscribe; no timing assertions.
+        return parse(text)
+
+    monkeypatch.setattr(html_tools, "parse_html", counted)
+    with Pipeline(config) as pipeline:
+        pipeline.registry.register_processor("local-projections", lambda *_: LocalViews())
+        report = pipeline.run()
+    assert report["status"] == "succeeded" and report["responses"] == 1
+    saved = json.loads((config.workspace / "output/summary.json").read_text(encoding="utf8"))
+    assert saved["delivery"]["jsonl_readback"] == {"status": "matched", "records": 10}
+    rows = [json.loads(line) for line in (config.workspace / "output/records.jsonl").read_bytes().splitlines()]
+    assert [row["data"]["name"] for row in rows] == [f"item-{i}" for i in range(10)]
+    assert all(row["evidence"]["name"]["source_url"] == page.as_uri() for row in rows)
+    assert len(calls) == 1

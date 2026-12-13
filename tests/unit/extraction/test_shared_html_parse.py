@@ -141,3 +141,171 @@ def test_response_scopes_do_not_share_identical_documents_across_tasks():
     assert a is not b
     with html_tools.shared_document_scope():
         assert html_tools.parse_html_shared(html) is not a
+
+
+def test_response_scope_interleaving_and_parser_identity(monkeypatch):
+    snippet = "<div><h3>Title</h3></div>"
+    with html_tools.shared_document_scope():
+        original = html_tools.parse_html_shared(snippet)
+        other = html_tools.parse_html_shared("<p>other</p>")
+        assert other is not original
+        assert html_tools.parse_html_shared(snippet) is original
+        with monkeypatch.context() as override:
+            override.setattr(html_tools, "BeautifulSoup", None)
+            assert isinstance(html_tools.parse_html_shared(snippet), html_tools.MiniNode)
+        assert html_tools.parse_html_shared(snippet) is original
+        # The independent mutating path must never receive the shared projection.
+        assert html_tools.parse_html(snippet) is not original
+
+
+def test_response_scope_clear_and_late_context_do_not_retain_old_tree(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from threading import Event
+
+    snippet = "<div>one</div>"
+    started, release = Event(), Event()
+    original = html_tools.parse_html
+
+    def paused(text):
+        if not started.is_set():
+            started.set()
+            assert release.wait(5)
+        return original(text)
+
+    monkeypatch.setattr(html_tools, "parse_html", paused)
+    with html_tools.shared_document_scope(), ThreadPoolExecutor(max_workers=1) as pool:
+        context = copy_context()
+        work = pool.submit(context.run, html_tools.parse_html_shared, snippet)
+        try:
+            assert started.wait(5)
+            html_tools.clear_shared_document()
+            new = html_tools.parse_html_shared(snippet)
+        finally:
+            release.set()
+        assert work.result(timeout=5) is not new
+        assert html_tools.parse_html_shared(snippet) is new
+    late = context.run(html_tools.parse_html_shared, snippet)
+    assert late is not new
+    assert context.run(html_tools.parse_html_shared, snippet) is not late
+
+
+def test_response_scope_failed_parse_can_be_retried(monkeypatch):
+    import pytest
+
+    def broken(text):
+        raise ValueError("incomplete document")
+
+    with html_tools.shared_document_scope():
+        with monkeypatch.context() as override:
+            override.setattr(html_tools, "parse_html", broken)
+            with pytest.raises(ValueError, match="incomplete"):
+                html_tools.parse_html_shared("<p>x</p>")
+        fresh = html_tools.parse_html_shared("<p>x</p>")
+        assert html_tools.parse_html_shared("<p>x</p>") is fresh
+
+
+def test_response_scope_cancelled_subscriber_leaves_shared_work_for_peers(monkeypatch):
+    import asyncio
+    import gc
+    import weakref
+    from threading import Event
+
+    started, release = Event(), Event()
+    original = html_tools.parse_html
+    calls = []
+
+    def paused(text):
+        calls.append(None)
+        started.set()
+        assert release.wait(5)
+        return original(text)
+
+    async def observe():
+        with html_tools.shared_document_scope():
+            def subscribe():
+                return asyncio.create_task(asyncio.to_thread(html_tools.parse_html_shared, "<p>same</p>"))
+
+            first = subscribe()
+            try:
+                assert await asyncio.to_thread(started.wait, 5)
+                survivors = [subscribe() for _ in range(3)]
+                await asyncio.sleep(0)
+                first.cancel()
+            finally:
+                release.set()
+            results = await asyncio.gather(first, *survivors, return_exceptions=True)
+            assert isinstance(results[0], asyncio.CancelledError)
+            assert all(item is results[1] for item in results[1:])
+            assert html_tools.node_text(results[1]) == "same"
+            return weakref.ref(results[1])
+
+    monkeypatch.setattr(html_tools, "parse_html", paused)
+    released = asyncio.run(observe())
+    gc.collect()
+    assert released() is None
+    assert len(calls) == 1
+
+
+def test_response_scope_oversized_tree_and_text_are_not_retained(monkeypatch):
+    import gc
+    import weakref
+
+    class Sample(str):
+        pass
+
+    monkeypatch.setattr(html_tools, "_MAX_RETAINED_HTML_BYTES", 16)
+    with html_tools.shared_document_scope():
+        small = Sample("<p>small</p>")
+        text_ref = weakref.ref(small)
+        cached = html_tools.parse_html_shared(small)
+        del small
+        gc.collect()
+        assert text_ref() is None
+        assert html_tools.parse_html_shared("<p>small</p>") is cached
+        cached_ref = weakref.ref(cached)
+        del cached
+        html_tools.clear_shared_document()
+        gc.collect()
+        assert cached_ref() is None
+        # 11 characters but 19 UTF-8 bytes. Retention is not based on len(str).
+        big = Sample("<p>中文样本</p>")
+        document = html_tools.parse_html_shared(big)
+        assert html_tools.parse_html_shared(big) is not document
+        tree_ref = weakref.ref(document)
+        del document
+        gc.collect()
+        assert tree_ref() is None
+
+
+def test_response_scope_builder_failure_unblocks_waiter_and_allows_retry(monkeypatch):
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from contextvars import copy_context
+    from threading import Event
+
+    import pytest
+
+    started, waiting = Event(), Event()
+
+    class ObservableFlight(Future):
+        def result(self, timeout=None):
+            waiting.set()
+            return super().result(timeout=5)
+
+    def broken(text):
+        started.set()
+        assert waiting.wait(5)
+        raise ValueError("test parse failed")
+
+    with html_tools.shared_document_scope(), ThreadPoolExecutor(max_workers=2) as pool:
+        with monkeypatch.context() as replace:
+            replace.setattr(html_tools, "Future", ObservableFlight)
+            replace.setattr(html_tools, "parse_html", broken)
+            owner = pool.submit(copy_context().run, html_tools.parse_html_shared, "<p>x</p>")
+            assert started.wait(5)
+            reader = pool.submit(copy_context().run, html_tools.parse_html_shared, "<p>x</p>")
+            for submitted in (owner, reader):
+                with pytest.raises(ValueError, match="test parse failed"):
+                    submitted.result(timeout=7)
+        document = html_tools.parse_html_shared("<p>x</p>")
+        assert html_tools.node_text(document) == "x"

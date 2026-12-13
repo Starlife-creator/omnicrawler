@@ -4,10 +4,12 @@ import hashlib
 import html
 import re
 from collections.abc import Iterable, Iterator
+from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from threading import Lock
 from typing import Any
 
 from ..core.utils import canonicalize_url
@@ -140,9 +142,58 @@ def parse_html(text: str) -> Any:
 _SHARED_DOCUMENT: tuple[bytes, Any] | None = None
 
 
+# Bound retention, not parsing or network admission. This matches the default
+# HTTP response byte budget; larger decoded inputs can join a build in progress.
+_MAX_RETAINED_HTML_BYTES = 50_000_000
+
+
 @dataclass(slots=True)
 class _DocumentSlot:
-    document: tuple[bytes, Any] | None = None
+    """One read-only projection per response; never retain the input string."""
+
+    lock: Lock = field(default_factory=Lock)
+    entry: tuple[bytes, Any, Future[Any]] | None = None
+    closed: bool = False
+
+    def clear(self, *, close: bool = False, expected: Future[Any] | None = None) -> None:
+        with self.lock:
+            if expected is None or (self.entry is not None and self.entry[2] is expected):
+                self.entry = None
+            if close:
+                self.closed = True
+
+    def read(self, text: str, digest: bytes, *, retain: bool) -> Any:
+        parser = BeautifulSoup if BeautifulSoup is not None else _MiniParser
+        build = False
+        # A copied context shares only this response's authorization and decoding
+        # lifetime. Different content or parser semantics must not evict its tree.
+        with self.lock:
+            entry = self.entry
+            pending: Future[Any] | None
+            if self.closed or (entry is not None and (entry[0] != digest or entry[1] is not parser)):
+                pending = None
+            elif entry is not None:
+                pending = entry[2]
+            else:
+                pending = Future()
+                self.entry = (digest, parser, pending)
+                build = True
+
+        # No parsing, subscriber waits or completion callbacks under the lock.
+        if pending is None:
+            return parse_html(text)
+        if not build:
+            return pending.result()
+        try:
+            document = parse_html(text)
+        except BaseException as exc:
+            self.clear(expected=pending)
+            pending.set_exception(exc)
+            raise
+        pending.set_result(document)
+        if not retain:
+            self.clear(expected=pending)
+        return document
 
 
 _ACTIVE_DOCUMENT: ContextVar[_DocumentSlot | None] = ContextVar("active_html_document", default=None)
@@ -156,7 +207,7 @@ def shared_document_scope() -> Iterator[None]:
     try:
         yield
     finally:
-        slot.document = None
+        slot.clear(close=True)
         _ACTIVE_DOCUMENT.reset(token)
 
 
@@ -168,26 +219,26 @@ def parse_html_shared(text: str) -> Any:
       而 HTML 解析占单页 CPU 的 **43%–60%**。同一份字节、同一棵只读树，解析多次
       是纯粹的重复劳动。
 
-    ★ 判据是**内容摘要相等**而不是对象身份：流水线拿到的是 `FetchResult`，用户侧
-      拿到的是字符串，两者身份无关但内容相同，理应命中。摘要用 sha1（200 KB 约 0.1 ms，
-      对比 59 ms 的解析成本可以忽略），取前 16 字节足够区分。
+    ★ 流水线的一次响应内，同一解码正文和解析器的只读消费者共建一棵树。
+      只保留摘要和解析结果，不持有正文副本；其他任务和改树的消费者不参与共建。
 
     ★ 消费者**不得修改**返回的树。要改就调 :func:`parse_html`。
     """
     global _SHARED_DOCUMENT
-    # usedforsecurity=False：这是**内容缓存键**，不是安全摘要。不标就会在拒绝
-    # 非安全摘要的 FIPS 类环境里直接 raise，而这里本来只想把 200 KB HTML 归一个短键。
-    # 同一形态在 ``core/utils.safe_filename`` 已标过（它也是命名用的摘要）。
-    digest = hashlib.sha1(text.encode("utf-8", errors="replace"), usedforsecurity=False).digest()[:16]
     slot = _ACTIVE_DOCUMENT.get()
-    cached = _SHARED_DOCUMENT if slot is None else slot.document
+    if slot is not None:
+        encoded = text.encode("utf-8", errors="surrogatepass")
+        retain = len(encoded) <= _MAX_RETAINED_HTML_BYTES
+        digest = hashlib.sha256(encoded).digest()
+        del encoded
+        return slot.read(text, digest, retain=retain)
+    # Historical single-entry path for callers outside a response scope.
+    digest = hashlib.sha1(text.encode("utf-8", errors="replace"), usedforsecurity=False).digest()[:16]
+    cached = _SHARED_DOCUMENT
     if cached is not None and cached[0] == digest:
         return cached[1]
     document = parse_html(text)
-    if slot is None:
-        _SHARED_DOCUMENT = (digest, document)
-    else:
-        slot.document = (digest, document)
+    _SHARED_DOCUMENT = (digest, document)
     return document
 
 
@@ -198,7 +249,7 @@ def clear_shared_document() -> None:
     if slot is None:
         _SHARED_DOCUMENT = None
     else:
-        slot.document = None
+        slot.clear()
 
 
 #: 编译后的 CSS 选择器缓存。
