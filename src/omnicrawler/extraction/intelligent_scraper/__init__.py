@@ -1450,8 +1450,120 @@ def _analysis_browser_reason(result: Any) -> str:
 #    （见 fetching/page_probe.py 的模块说明）。
 
 
-def _fetch_rendered(url: str) -> str:
-    """只用浏览器栈渲染抓取一页，返回 HTML；失败返回空串。
+def _plain_sample_text(node: Any) -> bool:
+    """DOM evidence only: reject child markup and explicit or inherited visibility ambiguity."""
+    from omnicrawler.extraction.html_tools import node_attr
+
+    if len(node.contents) != 1 or not isinstance(node.contents[0], str):
+        return False
+    for _ in range(32):
+        if node is None:
+            return True
+        tag = getattr(node, "name", None) or getattr(node, "tag", None)
+        if tag in {"template", "script", "noscript", "head", "details", "dialog", "svg", "canvas", "select", "object"}:
+            return False
+        if any(node_attr(node, flag) is not None for flag in ("hidden", "style", "inert", "aria-hidden")):
+            return False
+        node = node.parent
+    return False
+
+
+def _sample_columns(
+    config: dict[str, Any], html: str, requested: list[str],
+) -> tuple[list[str], dict[str, list[str]]] | None:
+    """Only comparable list rows with exact, single-valued business fields. Never join rows."""
+    from omnicrawler.extraction.extractors import _apply_rule
+    from omnicrawler.extraction.html_tools import node_attr, parse_html_shared, select_nodes
+
+    extract = config["extract"]
+    if extract.get("mode") != "html" or extract.get("record_grain") or extract.get("embedded_json"):
+        return None
+    document = parse_html_shared(html)
+    if select_nodes(document, "style") or any(
+        "stylesheet" in (node_attr(link, "rel") or "").casefold().split()
+        for link in select_nodes(document, "link")
+    ):
+        return None
+    items = select_nodes(document, extract["item_selector"])
+    if not 3 <= len(items) <= 64:
+        return None
+    ids = [node_attr(item, "id") or "" for item in items]
+    if len(set(ids)) != len(items) or not all(key.strip() for key in ids):
+        return None
+    fields = extract["fields"]
+    columns: dict[str, list[str]] = {}
+    for name in requested:
+        try:
+            rule = align_requested_fields(fields, [name], [])[name]
+        except ValueError:  # No rule at all; never substitute an unrelated column.
+            continue
+        # Don't upgrade aliases, similarity guesses, defaults, or compound/transform rules.
+        if (name not in fields or rule != {**fields[name], "required": True}
+                or set(rule) - {"selector", "examples", "required"}
+                or not re.fullmatch(r"[a-zA-Z][\w-]*(?:\.[\w-]+)*", rule.get("selector") or "")):
+            return None
+        values: list[str] = []
+        for item in items:
+            nodes = select_nodes(item, rule["selector"])
+            if len(nodes) != 1 or nodes[0].parent is not item or not _plain_sample_text(nodes[0]):
+                return None
+            value, trace = _apply_rule(item, rule)
+            if (trace.get("matches") != 1 or not isinstance(value, str) or not value.strip()
+                    or value.casefold() in {"-", "—", "--", "...", "…", "n/a", "null", "tbd", "暂无", "加载中"}
+                    or "{{" in value or "${" in value):
+                return None
+            values.append(value)
+        if len(set(values)) <= 1:
+            return None
+        columns[name] = values
+    return ids, columns
+
+
+def _requested_route_reason(
+    winner: dict[str, Any], winner_html: str, other: dict[str, Any], other_html: str,
+    settings: dict[str, Any], url: str,
+) -> str:
+    """Rescue an otherwise rejected one-page request, not a general routing policy."""
+    names = settings.get("fields")
+    if (not names or len(names) > 8 or settings.get("url") != url or settings.get("max_pages") != 1
+            or settings.get("multi_value_fields") or settings.get("unsupported")
+            or any(settings.get(flag) for flag in (
+                "post_processing", "download_files", "process_pdf", "monitor_changes", "requires_wizard",
+            ))
+            or not all(_is_business_field_name(name) for name in names)):
+        return ""
+    selector = winner["extract"].get("item_selector")
+    if not selector or selector != other["extract"].get("item_selector"):
+        return ""
+    if not all(name in other["extract"]["fields"] for name in names):
+        return ""
+    if all(name in winner["extract"]["fields"] for name in names):
+        return ""
+    for config, page in ((winner, winner_html), (other, other_html)):
+        if (config["source"].get("seeds") != [url] or len(page) > 1_000_000
+                or set(_interaction_signals(page)) - {"js_pagination"}):
+            return ""
+    before = _sample_columns(winner, winner_html, names)
+    after = _sample_columns(other, other_html, names)
+    if not before or not after or before[0] != after[0]:
+        return ""
+    ids, existing = before
+    measured = after[1]
+    if (not existing or set(existing) == set(names) or set(measured) != set(names)
+            or not any(len(set(values)) == len(ids) for values in existing.values())
+            or any(measured[key] != values for key, values in existing.items())):
+        return ""
+    return (f"按需求字段逐行复核：同页 {len(ids)} 行，已匹配列保留原值，"
+            f"通用首选缺列，改选 {len(measured)}/{len(names)} 列均有值的样本。"
+            "未增加探测，仅验证本页，不代表后续页覆盖。")
+
+
+def _same_page_sample(result: Any, url: str) -> bool:
+    return bool(result.status == 200 and getattr(getattr(result, "request", None), "url", None) == result.final_url == url)
+
+
+def _fetch_rendered(url: str) -> tuple[str, bool]:
+    """只用浏览器栈渲染抓取一页，返回 HTML 和是否有同页凭据。
 
     静态 HTML 里没有可用列表时（SPA / JS 渲染站点：scrapeme.live 首页、
     quotes.toscrape.com/js 等）用它拿到渲染后的 DOM 再分析。生成的配置本就是
@@ -1463,7 +1575,8 @@ def _fetch_rendered(url: str) -> str:
     result, rendered, error = fetch_analysis_page(url, force_browser=True, browser_reason=_analysis_browser_reason)
     if error:
         raise RuntimeError(error)
-    return decode_body(result) if rendered else ""
+    comparable = rendered and _same_page_sample(result, url)
+    return (decode_body(result) if rendered else ""), comparable
 
 
 def main(task_settings: dict[str, Any] | None = None) -> None:
@@ -1489,6 +1602,7 @@ def main(task_settings: dict[str, Any] | None = None) -> None:
 
     # 获取 HTML：URL 走共享安全分析栈；文件直接读
     initial_rendered = False
+    comparable_input = bool(args.url)
     html: str
     url = args.url or ""
     item_path_override = str(getattr(args, "item_path", "") or "")
@@ -1504,6 +1618,7 @@ def main(task_settings: dict[str, Any] | None = None) -> None:
             if result.status >= 400:
                 raise RuntimeError(f"页面获取失败：HTTP {result.status}")
             html = decode_body(result)
+            comparable_input = _same_page_sample(result, url)
             url = result.final_url or url
         except Exception as exc:  # noqa: BLE001 —— 抓取失败必须以非零退出码暴露
             print(f"错误: 无法获取页面内容（{type(exc).__name__}: {exc}）", file=sys.stderr)
@@ -1550,7 +1665,10 @@ def main(task_settings: dict[str, Any] | None = None) -> None:
         signals = _interaction_signals(html)
         scroll_rounds = max((_SCROLL_ROUNDS.get(name, 0) for name in signals), default=0)
 
-        def _consider(candidate_html: str, *, from_render: bool) -> None:
+        route_reason = ""
+
+        def _consider(candidate_html: str, *, from_render: bool, same_page: bool = False) -> None:
+            nonlocal route_reason
             nonlocal best_config, best_html, best_records, best_rank, chosen_from_render, chosen_advisories
             local_advisories: list[str] = []
             try:
@@ -1574,7 +1692,14 @@ def main(task_settings: dict[str, Any] | None = None) -> None:
             #   实测 randomuser.me：静态 42 条（字段全是 内容_span）vs 渲染后少量但字段有意义。
             #   按记录数比，渲染结果永远赢不了 —— 而静态那份是纯噪声。
             rank = _result_quality_rank(candidate, report_candidate)
-            if rank > best_rank:
+            prefer = rank > best_rank
+            if comparable_input and same_page and best_config is not None and task_settings and not force_browser:
+                current, alternate = (best_config, best_html), (candidate, candidate_html)
+                first, second = (alternate, current) if prefer else (current, alternate)
+                route_reason = _requested_route_reason(*first, *second, task_settings, url)
+                if route_reason:
+                    prefer = not prefer
+            if prefer:
                 best_config, best_html, best_records = candidate, candidate_html, records
                 best_rank = rank
                 chosen_from_render = from_render
@@ -1607,12 +1732,11 @@ def main(task_settings: dict[str, Any] | None = None) -> None:
             weak = False
         rendered_html = ""
         if weak and url and not initial_rendered:
-            rendered = _fetch_rendered(url)
+            rendered, same_page = _fetch_rendered(url)
             if rendered.strip():
                 rendered_html = rendered
-                before_rank = best_rank
-                _consider(rendered, from_render=True)
-                if best_rank > before_rank:
+                _consider(rendered, from_render=True, same_page=same_page)
+                if chosen_from_render and not route_reason:
                     print(
                         "提示: 静态 HTML 的结构不足以生成可用配置，已改用浏览器渲染结果",
                         file=sys.stderr,
@@ -1634,6 +1758,9 @@ def main(task_settings: dict[str, Any] | None = None) -> None:
             signals=signals,
             used_render=chosen_from_render,
         )
+        if route_reason:
+            _verdict = "选用渲染样本" if chosen_from_render else "选用静态样本"
+            _why = route_reason
         _verdict_line = f"结论: {_verdict}" + (f" —— {_why}" if _why else "")
         # ★ 2026-11-27：把结论**写进配置文件本身**，不只是打到 stderr。
         #   实测 docs.python.org：stdout 里那份 YAML 看起来完全正常（有 source / crawl /
@@ -1670,7 +1797,7 @@ def main(task_settings: dict[str, Any] | None = None) -> None:
             print(f"提示: 以下字段名页面上没有完全对应的，已按最接近的取：{pairs}", file=sys.stderr)
         # 走查 R3.2：交互信号必须**说出来** —— 要么已自动配好（滚动），要么告知要手工补录。
         for line in _interaction_advice(
-            signals,
+            () if route_reason else signals,
             scroll_rounds=scroll_rounds,
             iframe_locators=_iframe_locators(html),
             embedded_ok=_has_embedded_records(config),
