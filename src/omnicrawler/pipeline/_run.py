@@ -183,7 +183,7 @@ class _PipelineRun(_PipelineBase):
 
         # === Stage: Dispatch ===
         self.resource_guard.check(force=True)
-        self.run_control.reset()
+        control = self.run_control.reset()
         self.egress.reconnect_task()
         with self.state.record_stage_transaction() if required_batch else nullcontext():
             run_id = self.state.start_run(self.config.project_name, str(self.config.path),
@@ -251,6 +251,7 @@ class _PipelineRun(_PipelineBase):
                     "revisit_completed": reset_all or reset_api_pagination,
                     "comparison_scope": _comparison_scope(self.config),
                     "config_sha256": self._diagnostic_config_digest(),
+                    "control_generation": control["generation"],
                     **self._cursor_method_binding(),
                     "semantic_settings": self.config.section("updates"),
                 },

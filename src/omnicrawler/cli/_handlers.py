@@ -1111,6 +1111,14 @@ def _run_workspace(args: argparse.Namespace) -> None:
 
 @_register("plan")
 def _run_plan(args: argparse.Namespace) -> None:
+    revision_run = getattr(args, "revision_run", None)
+    if revision_run is not None:
+        if not args.compare or args.output:
+            raise ValueError("运行改目标预览需要 --compare，且只能输出到 stdout")
+        from ..services.run_revision_preview import preview_run_revision
+
+        _json(preview_run_revision(load_config(args.config), load_config(args.compare), revision_run))
+        return
     load_config(args.config)
     _json(cmd_plan.execute(args.config, compare=args.compare or "", output=args.output or ""))
 
