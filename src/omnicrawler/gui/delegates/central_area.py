@@ -185,7 +185,7 @@ class CentralAreaBuilder(_BaseDelegate):
         workspace_layout.setContentsMargins(0, 0, 0, 0)
         mw._advanced_summary = QLabel("")
         mw._advanced_summary.setWordWrap(True)
-        mw._advanced_summary.setAccessibleName(_("已启用高级规则摘要"))
+        mw._advanced_summary.setAccessibleName(_("任务规则与保留配置的位置"))
         mw._advanced_summary.setObjectName("advancedSummary")
         mw._advanced_summary.setProperty("status", "warning")
         workspace_layout.addWidget(mw._advanced_summary)
@@ -209,6 +209,7 @@ class CentralAreaBuilder(_BaseDelegate):
 
         mw._yaml_editor = YamlEditor()
         mw._yaml_editor.sync_to_form.connect(mw._on_editor_sync_to_form)
+        mw._theme_manager.bind_rule_summary()
         mw._yaml_editor.sync_status.connect(mw._set_status)
         stack_index_by_key[NavKey.YAML_EDITOR] = mw._stack.addWidget(mw._yaml_editor)
 

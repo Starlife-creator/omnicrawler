@@ -9897,3 +9897,79 @@ msgstr ""
 #: src/omnicrawler/gui/delegates/run_controller.py:295
 msgid "组件检查已失效，请重新核对任务。"
 msgstr ""
+
+#: src/omnicrawler/gui/delegates/central_area.py:188
+msgid "任务规则与保留配置的位置"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:40
+msgid "同站限制开启（crawl.same_host）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:40
+msgid "同站限制关闭（crawl.same_host）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:43
+msgid "域名范围（crawl.allow_domains）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:45
+msgid "链接筛选（crawl.allow_patterns / deny_patterns）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:47
+msgid "分页（source.pagination）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:49
+msgid "原分页待核对（source.pagination / crawl.pagination）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:53
+msgid "必填列（extract.fields）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:55
+msgid "原必填列待核对（extract.fields）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:57
+msgid "主题筛选（selection.topic）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:62
+msgid "出站域名（egress.allowed_domains）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:65
+msgid "请求上限（egress.maximum_requests）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:69
+msgid "指定导出器（outputs.exporter）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:71
+msgid "追加导出（outputs.plugin_exporters）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:73
+msgid "转换声明（transformers）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:75
+msgid "插件设置（plugins）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:77
+msgid "身份或会话设置（auth / session）"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:84
+msgid "已保留 {0} 个高级配置段，不代表已启用"
+msgstr ""
+
+#: src/omnicrawler/gui/delegates/theme.py:103
+msgid "专业模式 → YAML 查看：{0}"
+msgstr ""

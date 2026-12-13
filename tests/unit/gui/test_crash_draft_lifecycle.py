@@ -528,3 +528,101 @@ def test_opening_a_seedless_local_task_clears_previous_intent(window, tmp_path) 
     assert not saved["project"].get("description")
     assert canvas._url_edit.text() == canvas._desc_edit.text() == ""
     assert not canvas._start_btn.isEnabled() and canvas._more_seeds_btn.isHidden()
+
+
+def test_simple_mode_shows_yaml_rule_locations_without_project_values(window, monkeypatch):
+    from PySide6.QtWidgets import QListWidget, QPushButton
+
+    from omnicrawler.gui.delegates.theme import ThemeManager
+
+    monkeypatch.setattr(ToastManager, "instance", lambda: SimpleNamespace(info=lambda *_: None))
+    window._nav = QListWidget(window)
+    window._toggle_btn = QPushButton(window)
+    window._advanced_summary = QLabel(window)
+    manager = window._theme_manager = ThemeManager(window)
+    cfg = config_serializer.from_yaml("""
+project: {name: local}
+source:
+  kind: static_html
+  seeds: [https://example.invalid/a, https://other.invalid/b]
+  pagination: {type: page, parameter: index, start: 1, end: 3}
+crawl: {same_host: true, allow_domains: [example.invalid]}
+extract:
+  fields:
+    private_column: {selector: span.private_rule, required: true}
+""")
+    window._config_delegate.activate_document(cfg, None)
+    window._refresh_canvas()
+    before = deepcopy(cfg)
+    summary = window._advanced_summary
+    assert not summary.isHidden()
+    assert all(path in summary.text() for path in ("crawl.allow_domains", "source.pagination", "extract.fields"))
+    for mode in ("professional", "developer", "simple"):
+        manager.apply_ui_mode(mode)
+        assert summary.isHidden() == (mode != "simple")
+        assert window._config is cfg and cfg == before and not window._config_delegate.has_unsaved_changes()
+    assert "private" not in summary.text() and ".invalid" not in summary.text()
+
+    from omnicrawler.gui import i18n
+
+    lang = i18n.get_current_language()
+    try:
+        i18n.set_language("en_US")
+        manager.apply_ui_mode("simple")
+        assert "Professional mode" in summary.text() and "Allowed domains (crawl.allow_domains)" in summary.text()
+        assert "private" not in summary.text() and ".invalid" not in summary.text()
+    finally:
+        i18n.set_language(lang)
+    assert window._config is cfg and cfg == before and not window._config_delegate.has_unsaved_changes()
+
+    manager.bind_rule_summary()
+    from_editor = deepcopy(cfg)
+    from_editor.passthrough["crawl"].pop("allow_domains")
+    window._yaml_editor.sync_to_form.emit(from_editor)
+    assert "crawl.allow_domains" not in summary.text()
+    assert "crawl.same_host" in summary.text()
+    active = summary.text()
+    window._task_canvas._same_host_chk.setChecked(False)
+    assert "crawl.same_host" in summary.text() and summary.text() != active
+    window._task_canvas._same_host_chk.setChecked(True)
+    assert summary.text() == active
+
+
+def test_simple_summary_marks_declarations_without_disclosing_opaque_names(window, monkeypatch):
+    from PySide6.QtWidgets import QListWidget, QPushButton
+
+    from omnicrawler.gui.delegates.theme import ThemeManager
+
+    monkeypatch.setattr(ToastManager, "instance", lambda: SimpleNamespace(info=lambda *_: None))
+    window._nav = QListWidget(window)
+    window._toggle_btn = QPushButton(window)
+    window._advanced_summary = QLabel(window)
+    window._theme_manager = ThemeManager(window)
+    cfg = config_serializer.from_yaml("""
+project: {name: local}
+source: {kind: static_html, seeds: [https://example.invalid/]}
+egress: {enabled: false, maximum_requests: 7}
+plugins: {enabled_market_plugins: [opaque_provider]}
+transformers: [{name: opaque_provider, options: {path: opaque_path}}]
+outputs: {exporter: opaque_provider}
+opaque_section: {key: opaque_value}
+""")
+    window._config_delegate.activate_document(cfg, None)
+    original = deepcopy(cfg)
+    window._refresh_canvas()
+    text = window._advanced_summary.text()
+    assert "outputs.exporter" in text and "transformers" in text
+    assert "opaque" not in text and "maximum_requests" not in text and ".invalid" not in text
+    assert cfg == original and not window._config_delegate.has_unsaved_changes()
+
+    ordinary = config_serializer.from_yaml("""
+project: {name: simple}
+source: {kind: static_html, seeds: [https://example.invalid/]}
+egress: {enabled: true, maximum_requests: 0}
+outputs: {exporter: default, plugin_exporters: []}
+""")
+    window._config_delegate.activate_document(ordinary, None)
+    window._refresh_canvas()
+    current = window._advanced_summary.text()
+    assert "outputs.exporter" not in current and "maximum_requests" not in current and "plugins" not in current
+    assert "transformers" not in current and "opaque" not in current
