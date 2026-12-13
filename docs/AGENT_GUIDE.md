@@ -238,3 +238,17 @@ http:
 判断顺序是**先 DOM 后内嵌数据**：有可用列表 DOM 的站点行为完全不变。
 
 发现遗漏用 `recovery coverage --limit 100 --offset 0`，可用 `--run-id` 核对历史。明确选择父请求后 `recovery retry-discovery --fingerprint ...`，再 `resume -c <配置>`；范围、robots 与预算仍生效。参见 [发现清单与补采](DISCOVERY_COVERAGE.md)。
+
+### 只读试算选中的缺失字段
+
+`omnicrawler reprocess -c task.yaml --run-id RUN_ID --selection cells.json` 接受格式 1
+的选区，例如：
+
+```json
+{"format":1,"cells":[{"record_id":"RECORD_ID","field":"price","json_path":"price"}]}
+```
+
+只查已核对的 JSON 归档；不请求网站、不启动重提取、不写记录、复核状态或交付。
+同一次最多 64 个格、16 组来源和规则。同源同规则合并验证，输出仅含明确选中的格，
+已有值（包括 null、0、false 和空文本）不当成缺项。
+标为 `ready_for_review` 的格可单独复核；过期或缺原件不补写，其他格不受影响。

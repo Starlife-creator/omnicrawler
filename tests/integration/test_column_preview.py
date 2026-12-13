@@ -252,3 +252,66 @@ def test_missing_ambiguous_or_sensitive_target_does_not_publish(tmp_path, capsys
     f = prepare(tmp_path)
     report, _ = attempt(tmp_path, f, monkeypatch, capsys, field=field, path=path)
     assert report["status"] == "blocked" and report["candidates"] == []
+
+
+def test_selected_missing_groups_archive_and_never_returns_sibling_values(tmp_path, capsys, monkeypatch):
+    from omnicrawler.services import column_preview
+
+    f = prepare(tmp_path)
+    selected_ids = (f["ids"]["1"], f["ids"]["true"])
+    entries = [
+        {"record_id": selected_ids[0], "field": "extra", "json_path": "new"},
+        {"record_id": selected_ids[1], "field": "extra", "json_path": "new"},
+        {"record_id": selected_ids[1], "field": "price", "json_path": "new"},
+        {"record_id": "not-from-this-run", "field": "extra", "json_path": "new"},
+    ]
+    selection = tmp_path / "cells.json"
+    selection.write_text(json.dumps({"format": 1, "cells": entries}), encoding="utf-8")
+    reads = []
+    original = column_preview._source
+
+    def trace(*args, **kwargs):
+        reads.append(args[-1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(column_preview, "_source", trace)
+    before = snapshot(tmp_path)
+    capsys.readouterr()
+    main(["reprocess", "-c", str(f["config"]), "--run-id", f["run"], "--selection", str(selection)])
+    report = json.loads(capsys.readouterr().out)
+    assert snapshot(tmp_path) == before and report["applied"] is False and report["network_requests"] == 0
+    assert report["source_rule_groups"] == len(reads) == 2
+    assert [cell["record_id"] for cell in report["cells"]] == [entry["record_id"] for entry in entries]
+    assert [cell["state"] for cell in report["cells"]] == [
+        "ready_for_review", "ready_for_review", "already_present", "not_in_run",
+    ]
+    assert json.dumps([cell["candidate"]["after"] for cell in report["cells"][:2]]) == "[false, 0]"
+    assert f["ids"]['"001"'] not in json.dumps(report)
+    from omnicrawler.core.config import load_config
+    from omnicrawler.services.column_revisions import accept_column
+
+    only = report["cells"][0]
+    accepted = accept_column(
+        load_config(f["config"]), run_id=f["run"], record_id=only["record_id"], field=only["field"],
+        json_path=only["json_path"], confirm=only["candidate"]["confirm_token"], reason="verified from archive",
+    )
+    assert accepted["status"] == "accepted"
+    assert all(digest(tmp_path / name) == sha for name, sha in before.items()
+               if not name.startswith("work/state.sqlite3"))
+    with closing(sqlite3.connect(f["db"])) as conn:
+        rows = conn.execute("SELECT record_id,field_name FROM column_revisions").fetchall()
+    assert rows == [(selected_ids[0], "extra")]
+
+
+def test_selected_columns_rejects_duplicate_cells_without_touching_workspace(tmp_path):
+    from omnicrawler.core.config import load_config
+    from omnicrawler.services.column_preview import preview_selected_missing
+
+    f = prepare(tmp_path)
+    selection = tmp_path / "duplicates.json"
+    cell = {"record_id": f["ids"]["1"], "field": "extra", "json_path": "new"}
+    selection.write_text(json.dumps({"format": 1, "cells": [cell, {**cell, "json_path": "old"}]}), encoding="utf-8")
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError, match="重复"):
+        preview_selected_missing(load_config(f["config"]), run_id=f["run"], selection=selection)
+    assert snapshot(tmp_path) == before

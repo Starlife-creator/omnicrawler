@@ -1417,6 +1417,14 @@ def _run_search(args: argparse.Namespace) -> None:
 
 @_register("reprocess")
 def _run_reprocess(args: argparse.Namespace) -> None:
+    selection = getattr(args, "selection", None)
+    if selection is not None:
+        if not args.run_id or any(value is not None for value in (args.record_id, args.preview_field, args.json_path)):
+            raise ValueError("选区试算必须指定 --run-id，不能混用单记录参数")
+        from ..services.column_preview import preview_selected_missing
+
+        _json(preview_selected_missing(load_config(args.config), run_id=args.run_id, selection=Path(selection)))
+        return
     if args.preview_field is not None or args.json_path is not None:
         if not all(value and value.strip() for value in (args.run_id, args.record_id, args.preview_field, args.json_path)):
             raise ValueError("单列只读预演必须同时指定 --run-id、--record-id、--preview-field 和 --json-path")

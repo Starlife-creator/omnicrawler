@@ -345,3 +345,75 @@ def preview_column(config: AppConfig, *, run_id: str, record_id: str, field: str
         # Decoder/SQLite exceptions may include raw paths, JSON keys or credential-bearing URLs.
         reason = "无法核对原运行、归档路径、摘要或 JSON 字段，请检查原始材料"
     return {"status": "blocked", "reason": reason, "candidates": []}
+
+
+def preview_selected_missing(config: AppConfig, *, run_id: str, selection: Path) -> dict[str, Any]:
+    """Freeze explicit cells; group by archived source and rule, and return only requested cells."""
+    with selection.open("rb") as input_file:
+        raw = input_file.read(64 * 1024 + 1)
+    if len(raw) > 64 * 1024:
+        raise ValueError("选区文件过大")
+    manifest = load_unique_json(raw.decode("utf-8-sig"))
+    if (not isinstance(manifest, dict) or type(manifest.get("format")) is not int or manifest["format"] != 1
+            or set(manifest) != {"format", "cells"} or not isinstance(manifest["cells"], list)
+            or not 1 <= len(manifest["cells"]) <= 64):
+        raise ValueError("格式 1 选区必须包含 1–64 个明确指定的单元格")
+    cells: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in manifest["cells"]:
+        if not isinstance(item, dict) or set(item) != {"record_id", "field", "json_path"}:
+            raise ValueError("每个单元格都必须指定 record_id、field 和 json_path")
+        record_id, field, path = item["record_id"], item["field"], item["json_path"]
+        if (not isinstance(record_id, str) or not 1 <= len(record_id) <= 80
+                or not isinstance(field, str) or not 1 <= len(field) <= 120
+                or not isinstance(path, str) or not 1 <= len(path) <= 512):
+            raise ValueError("无效的单元格标识或字段路径")
+        if (record_id, field) in seen:
+            raise ValueError("同一记录字段不能在选区中重复")
+        _validate_path(path)
+        seen.add((record_id, field))
+        cells.append((record_id, field, path))
+
+    result: dict[tuple[str, str, str], dict[str, Any]] = {}
+    grouped: dict[tuple[str, str, str], list[tuple[str, str, str]]] = {}
+    with _column_snapshot(config) as db:
+        fingerprints = dict(db.execute(
+            "SELECT record_id,request_fingerprint FROM records WHERE run_id=? "
+            "AND record_id IN (SELECT value FROM json_each(?))",
+            (run_id, json.dumps([record_id for record_id, _, _ in cells])),
+        ))
+        for cell in cells:
+            record_id, field, path = cell
+            if record_id not in fingerprints:
+                result[cell] = {"state": "not_in_run"}
+            else:
+                grouped.setdefault((fingerprints[record_id], field, path), []).append(cell)
+        if len(grouped) > 16:
+            raise ValueError("单次选区最多验证 16 组原件和字段规则，请拆分")
+        for (_, field, path), requested in grouped.items():
+            try:
+                source = _checked_preview(db, config, run_id, requested[0][0], field, path)
+            except _BlockedError:
+                result.update((cell, {"state": "archive_not_verified"}) for cell in requested)
+                continue
+            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+                result.update((cell, {"state": "archive_not_verified"}) for cell in requested)
+                continue
+            by_id = {item["record_id"]: item for item in source["candidates"]}
+            for cell in requested:
+                candidate = by_id.get(cell[0])
+                if candidate is None:
+                    result[cell] = {"state": "archive_not_verified"}
+                elif candidate["before_present"]:
+                    # A present null, zero, false or empty string is not a missing key.
+                    result[cell] = {"state": "already_present"}
+                else:
+                    result[cell] = {"state": "ready_for_review", "candidate": candidate}
+    details = [
+        {"record_id": cell[0], "field": cell[1], "json_path": cell[2], **result[cell]} for cell in cells
+    ]
+    return {
+        "status": "selection_preview", "run_id": run_id,
+        "selection_sha256": _digest(["selection-v1", run_id, cells, details]),
+        "source_rule_groups": len(grouped), "network_requests": 0, "applied": False, "cells": details,
+    }
