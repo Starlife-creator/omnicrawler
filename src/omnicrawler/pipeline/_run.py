@@ -6,8 +6,9 @@ import hashlib
 import json
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, wait
+from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, CancelledError, Future, wait
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -392,13 +393,22 @@ class _PipelineRun(_PipelineBase):
                 self.metrics.increment("omnicrawler_failures_total", stage="fetch", error=type(exc).__name__)
                 self._emit("on_error", run_id=run_id, stage="fetch", error=exc, request=request)
 
+        def consume_ready(timeout: float, *, draining: bool = False) -> set[Future[FetchResult]]:
+            done, pending = wait(inflight, timeout=timeout,
+                                 return_when=ALL_COMPLETED if draining else FIRST_COMPLETED)
+            # Keep exactly this wait snapshot's iteration order, not seed order.
+            # Drop each consumed future before its sibling and before the next claim.
+            ready = deque(done)
+            del done
+            while ready:
+                consume(ready.popleft())
+            return pending
+
         def drain(timeout: float) -> None:
             """Consume results within the grace period; never join a running fetch here."""
             if not inflight:
                 return
-            done, remaining = wait(inflight, timeout=timeout)
-            for future in done:
-                consume(future)
+            remaining = consume_ready(timeout, draining=True)
             if not remaining:
                 return
             still_running = 0
@@ -497,8 +507,7 @@ class _PipelineRun(_PipelineBase):
                         frontier_exhausted = self.state.pending_count() == 0
                         break
                     for request in batch:
-                        future = executor.submit(self._fetch_checked, run_id, request)
-                        inflight[future] = request
+                        inflight[executor.submit(self._fetch_checked, run_id, request)] = request
                         scope = _resolve_scope(request.url)
                         domain_active[scope] = domain_active.get(scope, 0) + 1
                         attempted += 1
@@ -508,9 +517,7 @@ class _PipelineRun(_PipelineBase):
 
                 wait_timeout = float(crawl.get("wait_timeout_seconds", 60))
                 # A long fetch timeout is not the poll interval for a user's stop.
-                done, _pending = wait(inflight, return_when=FIRST_COMPLETED, timeout=min(wait_timeout, 0.25))
-                for future in done:
-                    consume(future)
+                consume_ready(min(wait_timeout, 0.25))
 
                 self.metrics.gauge(
                     "omnicrawler_frontier_pending", float(self.state.pending_count())
