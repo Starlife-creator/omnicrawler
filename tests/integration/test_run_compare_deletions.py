@@ -253,3 +253,40 @@ def test_pages_not_revisited_and_partial_resume_cannot_confirm_deletion(tmp_path
         report = compare_runs(state, first, second)
         assert report["removed"] == 0
         assert "partial_resume" in report["deletion_confirmation_reasons"]
+
+
+@pytest.mark.parametrize(("source", "visited", "incomplete"), [
+    ("explicit", "none", True), ("explicit", "same", False), ("explicit", "different", True),
+    ("explicit", "other-run", True), ("explicit", "unverified", True),
+    ("legacy-single", "none", True), ("legacy-single", "same", False), ("ordinary", "none", False),
+])
+def test_declared_pagination_uses_same_run_observations_not_queue_or_unrelated_links(
+    tmp_path, source, visited, incomplete,
+):
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        before = _observed_run(state, [_record(1, "A"), _record(2, "B")], b"before")
+        after = _observed_run(state, [_record(1, "A")], b"after")
+        child = CrawlRequest("https://example.invalid/more")
+        other = CrawlRequest("https://example.invalid/ordinary")
+        parent = _REQUEST.fingerprint
+        children = [child, other] if source == "explicit" else [child]
+        state.save_discovery_edges(after, parent, [
+            {"fingerprint": req.fingerprint, "decision": "depth_limit", "parent_fingerprint": parent}
+            for req in children
+        ])
+        step = {"stop_reason": "depth_limit" if source == "ordinary" else "next_request_generated",
+                "discovered": len(children), "rejected": len(children)}
+        if source == "explicit":
+            step["next_request_sha256"] = child.fingerprint
+        state.save_checkpoint(after, "discover", "step:" + parent, step)
+        if visited != "none":
+            req = other if visited == "different" else child
+            run = state.start_run("other", "other.yaml") if visited == "other-run" else after
+            state.save_checkpoint(run, "record_observation", req.fingerprint, {"records": []},
+                                  status="unverified" if visited == "unverified" else "succeeded")
+        assert state.enqueue(child)
+        assert state.claim(1)[0].fingerprint == child.fingerprint
+        state.mark_done(child.fingerprint)
+        report = compare_runs(state, before, after)
+        assert ("pagination_target_unobserved" in report["deletion_confirmation_reasons"]) is incomplete
+        assert (report["removed"], report["possibly_removed"]) == ((0, 1) if incomplete else (1, 0))

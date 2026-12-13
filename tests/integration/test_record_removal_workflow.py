@@ -227,3 +227,98 @@ def test_removal_after_partial_cycle_uses_last_positive_evidence(tmp_path, monke
         finally:
             server.shutdown()
             thread.join(timeout=3)
+
+
+@pytest.mark.parametrize("mode", ["cursor", "link"])
+def test_declared_next_page_is_not_a_confirmed_deletion_until_end(tmp_path, monkeypatch, mode):
+    """Same scope, same number of rows, but the second pass explicitly declares another page."""
+    from omnicrawler.review.run_compare import compare_runs
+    from omnicrawler.services import record_notifications
+
+    monkeypatch.setattr(record_notifications, "dispatch", lambda *_args, **_kwargs: {})
+    page = {"items": [{"id": i, "price": i + 10} for i in range(100)]}
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path == "/robots.txt":
+                body = b"User-agent: *\nAllow: /\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            hits.append(self.path)
+            body = json.dumps(page).encode()
+            self.send_response(200)
+            if mode == "link" and len(hits) == 2:
+                self.send_header("Link", '</items?page=2>; rel="next"')
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            pagination = {"parameter": "cursor", "next_path": "$.next"} if mode == "cursor" else {"type": "link-header"}
+            raw = {
+                "project": {"name": "Feed", "task_id": "coverage", "workspace": str(tmp_path / "work")},
+                "source": {"kind": "rest", "seeds": [base + "/items"], "pagination": pagination},
+                "http": {"allow_private_network": True, "delay_seconds": 0, "retries": 0},
+                "crawl": {"max_depth": 0, "max_pages": 4, "allow_domains": ["127.0.0.1"], "concurrency": 1},
+                "extract": {"mode": "json", "item_path": "$.items[*]",
+                            "fields": {"id": {"path": "id"}, "price": {"path": "price"}}},
+                "updates": {"enabled": True, "use_conditional_requests": False, "identity_fields": ["id"],
+                            "notifications": {"enabled": True, "include_removed": True, "webhook_url": base + "/events"}},
+                "outputs": {"jsonl": True, "csv": False, "xlsx": False},
+            }
+            path = tmp_path / "task.yaml"
+            path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            config = load_config(path)
+            with Pipeline(config) as pipe:
+                first = pipe.run()
+                assert first["records"] == 100
+            del page["items"][60:]
+            if mode == "cursor":
+                page["next"] = "more"
+            with Pipeline(config) as pipe:
+                stalled = pipe.run()
+                assert stalled["status"] == "succeeded" and stalled["records"] == 60
+                assert stalled["coverage"]["known_discovery_gaps"] == 1
+                assert stalled["coverage"]["workspace_unfinished_requests"] == 0
+                notice = stalled["notifications"]["removals"]
+                assert notice["removed"] == 0 and "pagination_target_unobserved" in notice["reasons"]
+                step, = pipe.state.rows(
+                    "SELECT payload_json FROM stage_checkpoints WHERE run_id=? AND stage='discover'",
+                    (stalled["run_id"],),
+                )
+                target = stalled["coverage"]["gap_paths"][0]["fingerprint"]
+                assert json.loads(step["payload_json"])["next_request_sha256"] == target
+                assert base not in step["payload_json"]
+                assert not pipe.state.rows("SELECT 1 FROM semantic_changes WHERE change_type='removed'")
+                assert not pipe.state.rows("SELECT 1 FROM stage_checkpoints WHERE stage='record_deletion'")
+                assert not pipe.state.rows("SELECT 1 FROM target_deliveries")
+            page.pop("next", None)
+            with Pipeline(config) as pipe:
+                last = pipe.run()
+                assert last["notifications"]["removals"]["removed"] == 40
+                assert len(pipe.state.rows("SELECT 1 FROM target_deliveries")) == 40
+                delayed = compare_runs(pipe.state, first["run_id"], stalled["run_id"])
+                assert (delayed["removed"], delayed["possibly_removed"]) == (0, 40)
+                assert "pagination_target_unobserved" in delayed["deletion_confirmation_reasons"]
+                terminal = compare_runs(pipe.state, first["run_id"], last["run_id"])
+                assert (terminal["removed"], terminal["possibly_removed"]) == (40, 0)
+            with Pipeline(config) as pipe:
+                assert pipe.run()["notifications"]["removals"]["removed"] == 0
+                assert len(pipe.state.rows("SELECT 1 FROM target_deliveries")) == 40
+            assert hits == ["/items"] * 4
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)

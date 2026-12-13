@@ -606,6 +606,7 @@ class GenericSource:
             raise ValueError("分页跟踪达到上限；不能确认已完整遍历")
         child.meta["_api_pagination_seen"] = seen
         diagnostic["stop_reason"] = "next_request_generated"
+        diagnostic["next_request_sha256"] = child.fingerprint
         return [child]
 
     def _discover_api_next(self, result: FetchResult) -> list[CrawlRequest]:
@@ -656,6 +657,7 @@ class GenericSource:
             raise ValueError("分页跟踪达到上限；不能确认已完整遍历")
         child.meta["_api_pagination_seen"] = seen
         diagnostic["stop_reason"] = "next_request_generated"
+        diagnostic["next_request_sha256"] = child.fingerprint
         return [child]
 
 

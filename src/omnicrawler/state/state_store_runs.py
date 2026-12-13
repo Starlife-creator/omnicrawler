@@ -253,7 +253,7 @@ class RunsMixin:
             for name in ("records", "files", "output_bytes", "response_bytes", "http_status", "discovered", "rejected", "enqueued", "duplicates", "pages_seen"):
                 if type(outcome.get(name)) is int and outcome[name] >= 0:
                     payload[name] = outcome[name]
-            for name in ("cursor_sha256", "next_cursor_sha256"):
+            for name in ("cursor_sha256", "next_cursor_sha256", "next_request_sha256"):
                 value = outcome.get(name)
                 if isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value):
                     payload[name] = value
