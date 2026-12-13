@@ -259,6 +259,13 @@ class RunsMixin:
                     payload[name] = value
             if stage == "fetch" and outcome.get("builtin_http_get") is True:
                 payload["builtin_http_get"] = True
+            if stage == "extract":
+                digest, retention = outcome.get("input_content_sha256"), outcome.get("input_material")
+                if (isinstance(digest, str) and len(digest) == 64
+                        and all(char in "0123456789abcdef" for char in digest)
+                        and retention in ("local_archive_written", "no_local_archive")):
+                    payload["input_content_sha256"] = digest
+                    payload["input_material"] = retention
             if stage == "extract" and outcome.get("builtin_json") is True:
                 payload["builtin_json"] = True
             if outcome.get("pagination_kind") == "cursor":

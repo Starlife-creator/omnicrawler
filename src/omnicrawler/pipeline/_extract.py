@@ -261,6 +261,12 @@ class _PipelineExtract(_PipelineBase):
                                               parent_id="fetch:" + result.request.fingerprint) as summary:
                     batch = None
                     if selection is None:
+                        if persist_response and type(processor) is extractors.JSONProcessor and not (parser_name or extractor_name):
+                            summary["input_content_sha256"] = result.content_hash
+                            # An input observation and an archived input are independent;
+                            # even a local archive that was written may be unavailable later.
+                            summary["input_material"] = ("local_archive_written" if raw_path is not None
+                                                         else "no_local_archive")
                         outcome = processor.process(result)
                         if (mode == "json" and self.config.source_kind == "rest" and not self.config.trial
                                 and type(processor) is extractors.JSONProcessor and per_url_extract is None
