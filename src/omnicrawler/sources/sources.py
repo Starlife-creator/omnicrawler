@@ -384,11 +384,13 @@ class GenericSource:
         if not paths:
             return set()
         # discover_links merges repeated hrefs and includes iframes. Only a plain
-        # anchor qualifies, and any explicitly marked page turn wins across aliases.
+        # anchor qualifies; page turns and frames win across normalized aliases.
         candidates: set[str] = set()
         excluded: set[str] = set()
-        for node in select_nodes(document, "a[href]") + select_nodes(document, "link[rel]"):
-            href = node_attr(node, "href")
+        for node in (select_nodes(document, "a[href]") + select_nodes(document, "link[rel]")
+                     + select_nodes(document, "iframe[src]")):
+            tag = getattr(node, "name", None) or getattr(node, "tag", None)
+            href = node_attr(node, "src" if tag == "iframe" else "href")
             url = canonicalize_url(base_url, href) if href else None
             if not href or not url:
                 continue
@@ -397,8 +399,7 @@ class GenericSource:
             rel = (node_attr(node, "rel") or "").casefold().split()
             if {"next", "prev", "previous", "first", "last"}.intersection(rel):
                 excluded.add(url)
-            elif ((getattr(node, "name", None) or getattr(node, "tag", None)) == "a"
-                  and node_attr(node, "onclick") is None and node_attr(node, "download") is None
+            elif (tag == "a" and node_attr(node, "onclick") is None and node_attr(node, "download") is None
                   and matches_detail(paths, result.final_url, url, href)):
                 candidates.add(url)
             else:

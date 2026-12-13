@@ -26,6 +26,20 @@ def detail_paths(source: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(paths)
 
 
+def _uses_required_selector(rule: Mapping[str, Any]) -> bool:
+    """A shadowed selector is not evidence of the row contract."""
+    selector = rule.get("selector")
+    if (rule.get("required") is not True or "default" in rule or rule.get("xpath")
+            or not isinstance(selector, str) or not selector.strip()):
+        return False
+    # HTMLProcessor executes XPath first, then a selectors list (even an empty
+    # one), before falling back to selector. Accept only literal repetitions.
+    choices = rule.get("selectors")
+    if isinstance(choices, list):
+        return bool(choices) and all(choice in (selector, {"selector": selector}) for choice in choices)
+    return True
+
+
 def terminal_detail_paths(raw: Mapping[str, Any], page: FetchResult) -> frozenset[str]:
     """Use the resolved task as data; importing the loader here would create a cycle."""
     source, crawl = raw.get("source", {}), raw.get("crawl", {})
@@ -54,7 +68,10 @@ def terminal_detail_paths(raw: Mapping[str, Any], page: FetchResult) -> frozense
         return frozenset()
     extract, plugins = raw.get("extract", {}), raw.get("plugins", {})
     fields = extract.get("fields")
-    if (extract.get("mode") != "html" or not extract.get("item_selector")
+    item = extract.get("item_selector")
+    if (extract.get("mode") != "html" or not isinstance(item, str) or not item.strip()
+            # Even {} switches HTMLProcessor from DOM rows to an embedded payload.
+            or isinstance(extract.get("embedded_json"), dict)
             or any(extract.get(k) for k in ("parser", "extractor", "embedded_json", "plugin_batch"))
             or raw.get("transformers") or plugins.get("enabled_market_plugins") or plugins.get("hook_options")
             or not isinstance(fields, dict)):
@@ -63,8 +80,7 @@ def terminal_detail_paths(raw: Mapping[str, Any], page: FetchResult) -> frozense
     rules = [rule for rule in fields.values() if isinstance(rule, dict)]
     if any(rule.get("source") or "jsonld_path" in rule for rule in rules):
         return frozenset()
-    if not any(rule.get("required") is True and "default" not in rule
-               and isinstance(rule.get("selector"), str) and rule["selector"].strip() for rule in rules):
+    if not any(_uses_required_selector(rule) for rule in rules):
         return frozenset()
     return detail_paths(source)
 

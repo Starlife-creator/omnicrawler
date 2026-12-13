@@ -152,3 +152,69 @@ def test_priority_control_and_assets_are_independent(tmp_path):
     assert pdf.kind == "asset" and pdf.render and frame.render
     del config.raw["source"]["http_first_detail_paths"]
     assert all(child.render for child in GenericSource(config).discover(page))
+
+
+@pytest.mark.parametrize("alias", [
+    "/item/001", "https://catalog.test/item/001", "/item/001#fragment", "/item/001?utm_source=ref",
+])
+def test_frame_alias_blocks_only_its_own_detail_route(tmp_path, alias):
+    config = _config(tmp_path)
+    page = _parent(f'<iframe src="{alias}"></iframe>' + LINK + '<a href="/item/002">Second</a>')
+    ambiguous, plain = GenericSource(config).discover(page)
+    assert ambiguous.render and not plain.render
+    del config.raw["source"]["http_first_detail_paths"]
+    original, peer = GenericSource(config).discover(page)
+    assert original.render and peer.render
+    assert ambiguous.fingerprint == original.fingerprint and plain.fingerprint == peer.fingerprint
+    assert ambiguous.meta == original.meta and ambiguous.parent_url == original.parent_url
+
+
+def test_distinct_frame_query_does_not_veto_a_plain_detail(tmp_path):
+    config = _config(tmp_path)
+    page = _parent(LINK + '<iframe src="/item/001?view=other"></iframe>')
+    plain, frame = GenericSource(config).discover(page)
+    assert not plain.render and frame.render and plain.fingerprint != frame.fingerprint
+
+
+@pytest.mark.parametrize("options,expected", [
+    ({"selectors": []}, []),
+    ({"selectors": [".alternate"]}, [{"id": "alt"}]),
+    ({"selectors": [{"selector": ".missing", "default": "fallback"}]}, [{"id": "fallback"}]),
+    ({"xpath": ".//span[@class='alternate']"}, [{"id": "alt"}]),
+])
+def test_shadowed_required_css_is_not_a_detail_contract(tmp_path, options, expected):
+    from omnicrawler.extraction.extractors import HTMLProcessor
+
+    if "xpath" in options:
+        pytest.importorskip("lxml.html")
+    config = _config(tmp_path)
+    config.raw["extract"]["fields"]["id"].update(options)
+    assert not validate_config(config, strict=True)[0]
+    child, = GenericSource(config).discover(_parent())
+    body = b'<article><span class="id">001</span><span class="alternate">alt</span></article>'
+    response = FetchResult(child, child.url, 200, {"content-type": "text/html"}, body, 0.01)
+    rows = HTMLProcessor(config).process(response).records
+    assert [r.data for r in rows] == expected
+    assert child.render
+
+
+@pytest.mark.parametrize("overrides", [{"embedded_json": {}}, {"item_selector": "  "}])
+def test_inactive_html_row_selector_does_not_authorize_http(tmp_path, overrides):
+    config = _config(tmp_path)
+    config.raw["extract"].update(overrides)
+    assert not validate_config(config, strict=True)[0]
+    child, = GenericSource(config).discover(_parent())
+    assert child.render
+
+
+@pytest.mark.parametrize("fields", [
+    {"a": {"selector": ".id", "selectors": [".id"], "required": True}},
+    {"a": {"selector": ".id", "selectors": [{"selector": ".id"}], "required": True}},
+    {"a": {"selector": ".id", "selectors": [".alternate"], "required": True},
+     "b": {"selector": ".title", "required": True}},
+])
+def test_an_effective_plain_required_selector_still_qualifies(tmp_path, fields):
+    config = _config(tmp_path)
+    config.raw["extract"]["fields"] = fields
+    child, = GenericSource(config).discover(_parent())
+    assert not child.render
