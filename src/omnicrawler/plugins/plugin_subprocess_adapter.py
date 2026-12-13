@@ -622,11 +622,20 @@ class _SubprocessSessionHost:
 
 def request_to_dict(request: CrawlRequest) -> dict[str, Any]:
     """CrawlRequest → JSON 可传 dict（body 经 base64）。"""
-    return {
+    return _request_payload(request, summary=False)
+
+
+def _request_payload(request: CrawlRequest, *, summary: bool) -> dict[str, Any]:
+    """Keep the fetcher's full wire format; never encode a body just to discard it."""
+    body = request.body
+    if summary and isinstance(body, bytes):
+        # Other inputs retain the encoder's existing buffer validation.
+        body = None
+    payload: dict[str, Any] = {
         "url": request.url,
         "method": request.method,
         "headers": dict(request.headers),
-        "body_b64": base64.b64encode(request.body).decode("ascii") if request.body else None,
+        "body_b64": base64.b64encode(body).decode("ascii") if body else None,
         "kind": request.kind,
         "render": request.render,
         "priority": request.priority,
@@ -634,6 +643,10 @@ def request_to_dict(request: CrawlRequest) -> dict[str, Any]:
         "parent_url": request.parent_url,
         "meta": dict(request.meta),
     }
+    if summary:
+        del payload["body_b64"]
+        payload["headers"] = _redact_headers(payload["headers"])
+    return payload
 
 
 def dict_to_request(payload: dict[str, Any]) -> CrawlRequest:
@@ -669,12 +682,8 @@ def dict_to_result(payload: dict[str, Any], request: CrawlRequest) -> FetchResul
 
 def result_to_dict(result: FetchResult, *, include_body: bool = True) -> dict[str, Any]:
     """FetchResult → JSON 可传 dict；hook 场景可只传摘要而不复制正文。"""
-    request_payload = request_to_dict(result.request)
-    request_payload["headers"] = _redact_headers(request_payload["headers"])
-    # processor 需要响应正文，但不需要可能包含表单或密钥的原始请求体。
-    request_payload.pop("body_b64", None)
     payload: dict[str, Any] = {
-        "request": request_payload,
+        "request": _request_payload(result.request, summary=True),
         "final_url": result.final_url,
         "status": result.status,
         "headers": _redact_headers(result.headers),
@@ -725,10 +734,7 @@ def _hook_json_value(value: Any) -> Any:
     if isinstance(value, BaseException):
         return {"type": type(value).__name__, "message": str(value)}
     if isinstance(value, CrawlRequest):
-        payload = request_to_dict(value)
-        payload["headers"] = _redact_headers(payload["headers"])
-        payload.pop("body_b64", None)
-        return payload
+        return _request_payload(value, summary=True)
     if isinstance(value, FetchResult):
         payload = result_to_dict(value, include_body=False)
         payload["headers"] = _redact_headers(payload["headers"])
@@ -936,9 +942,7 @@ class SubprocessAuthProviderAdapter:
             self._host._config = config
 
     def prepare(self, request: CrawlRequest) -> CrawlRequest | None:
-        request_payload = request_to_dict(request)
-        request_payload["headers"] = _redact_headers(request_payload["headers"])
-        request_payload.pop("body_b64", None)
+        request_payload = _request_payload(request, summary=True)
         request_payload["body_bytes"] = len(request.body or b"")
         request_payload["body_sha256"] = hashlib.sha256(request.body or b"").hexdigest()
         response = _require_handled(
