@@ -86,6 +86,20 @@ class _PipelineRun(_PipelineBase):
         from ..templates.capture import config_digest
         return config_digest(self.config)
 
+    def _execution_plan(self, *, max_pages: int, max_requests: int) -> dict[str, Any]:
+        from ..pipeline_ops.plan_compiler import compile_task_plan
+        from ..pipeline_ops.task_ir import TaskIR
+
+        try:
+            plan = compile_task_plan(TaskIR.from_config(self.config.raw))
+        except (ValueError, TypeError, KeyError, OverflowError):
+            return {}  # Diagnostics must not change an ordinary Pipeline outcome.
+        if plan.conflicts:
+            return {}
+        return {"plan_hash": plan.plan_hash, "plan_version": plan.plan_version,
+                "max_pages": max_pages, "max_requests": max_requests,
+                "mode": "read_only_trial" if self.config.trial else "standard"}
+
     def _cursor_method_binding(self) -> dict[str, Any]:
         """Only the actual built-in route can create a formal capture reference."""
         if self.config.trial or self.config.source_kind != "rest" or self.config.section("extract").get("mode") != "json":
@@ -253,6 +267,7 @@ class _PipelineRun(_PipelineBase):
                     "config_sha256": self._diagnostic_config_digest(),
                     "control_generation": control["generation"],
                     **self._cursor_method_binding(),
+                    "execution_plan": self._execution_plan(max_pages=limit, max_requests=max_requests),
                     "semantic_settings": self.config.section("updates"),
                 },
             )

@@ -7,6 +7,7 @@ from typing import Any
 
 from ..core.config import AppConfig
 from ..core.utils import parse_iso_utc
+from ..pipeline_ops.plan_compiler import read_execution_plan
 from ..templates.capture import config_digest
 
 
@@ -121,7 +122,9 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
             item["steps"] = [step for step in steps if step["stage"] == item["stage"]]
             item["steps_truncated"] = len(step_rows) > 500
         setup = connection.execute("SELECT payload_json FROM stage_checkpoints WHERE run_id=? AND stage='setup' AND idempotency_key='setup'", (identity,)).fetchone()
-        digest = json.loads(setup[0]).get("config_sha256") if setup else None
+        setup_payload = json.loads(setup[0]) if setup else {}
+        digest = setup_payload.get("config_sha256")
+        execution = read_execution_plan(setup_payload.get("execution_plan"))
         duration = None
         if row["finished_at"]:
             # ★ 2026-12-04 修：这里原来直接 `fromisoformat` 两个列再相减。
@@ -140,6 +143,7 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
                 "config_match": "unknown" if not digest else "matching" if digest == config_digest(config) else "stale",
                 "identity_confidence": ("legacy_config_path" if config.section("project").get("identity_origin") == "legacy_config_path"
                                         else "stable" if task_id and has_identity else "legacy_path"),
+                **({"execution_plan": execution} if execution else {}),
                 "stages": list(grouped.values()),
                 "steps": steps, "steps_truncated": len(step_rows) > 500,
                 "note": "步骤起止为实际执行证据；并发步骤耗时不能相加作为总耗时。缺少起止证据的阶段耗时为未知。"}

@@ -141,6 +141,22 @@ def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | Non
     return TaskPlan(1, ir.to_mapping(), config, required, permissions, estimates, tuple(conflicts), tuple(warnings), tuple(explanation), plan_hash)
 
 
+def read_execution_plan(value: Any) -> dict[str, Any]:
+    """Keep only the public plan identifier and actually applied run limits."""
+    if not isinstance(value, dict):
+        return {}
+    digest = value.get("plan_hash")
+    if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return {}
+    fields = ("plan_version", "max_pages", "max_requests")
+    if any(type(value.get(key)) is not int or value[key] < 1 for key in fields):
+        return {}
+    mode = value.get("mode")
+    if mode not in ("standard", "read_only_trial"):
+        return {}
+    return {key: value[key] for key in (*fields, "plan_hash", "mode")}
+
+
 def diff_plans(before: TaskPlan, after: TaskPlan) -> list[dict[str, Any]]:
     changes: list[dict[str, Any]] = []
     _diff("", before.to_mapping(), after.to_mapping(), changes)

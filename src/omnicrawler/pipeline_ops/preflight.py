@@ -229,7 +229,7 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
     from ..services.component_manager import ComponentManager
     from ..templates.capture import trial_reference
     from ..templates.evidence import requires_formal_trial
-    from .plan_compiler import compile_task_plan
+    from .plan_compiler import compile_task_plan, read_execution_plan
     from .task_ir import TaskIR
     from .trial import assess_trial, trial_config, trial_feedback
 
@@ -252,6 +252,9 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
             with Pipeline(isolated) as pipeline:
                 result = pipeline.run(max_pages=limit)
                 run_id = result.get("run_id", "")
+                checkpoint = getattr(pipeline.state, "checkpoint", None)
+                setup = checkpoint(run_id, "setup", "setup") if callable(checkpoint) and run_id else None
+                observed = read_execution_plan(setup["payload"].get("execution_plan")) if isinstance(setup, dict) else {}
                 samples = [dict(row) for row in pipeline.state.conn.execute(
                     "SELECT request_fingerprint, content_sha256, fetched_at FROM responses WHERE run_id=? ORDER BY id",
                     (run_id,))]
@@ -266,6 +269,8 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
                       excluded=["login", "external_storage", "notifications", "plugins", "ai", "attachments", "pdf", "exports"])
         reference = trial_reference(config, result, samples, components, components_consistent=consistent)
         reference.update(decision=decision, plan_hash=plan.plan_hash, limit=limit)
+        if observed and observed["mode"] == "read_only_trial":
+            result["sample_execution"] = reference["sample_execution"] = observed
         atomic_write(output, json.dumps(result, ensure_ascii=False, indent=2, default=str).encode())
         atomic_write(reference_path, json.dumps(reference, ensure_ascii=False, indent=2).encode())
     return {"ok": ok, "sample": {**result, **feedback}, "plan_hash": plan.plan_hash,
