@@ -7,6 +7,7 @@ from ..core.plugin_record_batch import IDENTITY_FIELD
 from ..core.run_state import COMPLETE_RUN_STATES, STATUS_ALIASES
 from ..quality.semantic_changes import (
     ObservedFieldChange,
+    _ignored_names,
     classify_observed_fields,
     compare_record_data,
     record_identity,
@@ -18,7 +19,7 @@ from ..state.field_observations import FieldHistory, observation_scope, stable_p
 
 def compare_runs(
     state: StateStore, before_run: str, after_run: str, *,
-    provisional_collection_status: str | None = None,
+    provisional_collection_status: str | None = None, field_times: bool = False,
 ) -> dict[str, Any]:
     """Compare durable runs, or verify live collection while delivery is still pending."""
     identity_rows = state.rows(
@@ -68,6 +69,8 @@ def compare_runs(
     if (scope and not context_changed and before_setup.get("status") == after_setup.get("status") == "succeeded"
             and observation_scope(task, before_setup.get("payload", {}), identity_fields) == scope):
         history = FieldHistory(state.conn, task, scope, identity_fields, after_run, state.path.parent)
+    clocks: list[dict[str, Any]] = []
+    clock_sources: dict[str, list[tuple[str, str, dict[str, Any], dict[str, Any], dict[str, Any]]]] = {}
     possible_removed = 0
     for key in keys:
         old = before.get(key)
@@ -95,6 +98,12 @@ def compare_runs(
                 columns.append({"identity": change.identity, "unobserved_fields": change.unobserved_fields,
                                 "observed_again_after_gap": change.observed_again_after_gap,
                                 "unknown_fields": change.unknown_fields})
+        if field_times and history is not None and old and new and not projected and not legacy_projected:
+            entry: dict[str, Any] = {"identity": change.identity, "status": "unknown", "fields": {}}
+            clocks.append(entry)
+            if (old[1] == new[1] and len(old[1]) == 1 and next(iter(old[1])).strip()
+                    and stable_pair(old[0], new[0], identity_fields)):
+                clock_sources.setdefault(next(iter(old[1])), []).append((record_type, identity, old[0], new[0], entry))
         if change.change_type != "unchanged":
             item = change.to_dict()
             before_urls = sorted(old[1]) if old else []
@@ -115,6 +124,16 @@ def compare_runs(
                 if change.change_type == "modified" and observation_change_unverified:
                     item["confirmation_reason"] = "observation_comparison_unverified"
             changes.append(item)
+    if field_times and history is not None:
+        hidden = _ignored_names(ignored)
+        # One bounded page walk per source, including when there are no semantic changes.
+        for url, pairs in clock_sources.items():
+            with state._lock:
+                pages = history.clock_pages(before_run, url)
+                for kind, entity, prior, latest, entry in pairs:
+                    times = history.field_times(pages, before_run, url, kind, entity, prior, latest, hidden)
+                    if times:
+                        entry.update(status="verified", fields=times)
     counts = {
         "added": sum(item["change_type"] == "added" for item in changes),
         "removed": sum(item["change_type"] == "removed" for item in changes),
@@ -132,6 +151,7 @@ def compare_runs(
         **counts,
         "changes": changes,
         **({"field_observations": columns} if columns else {}),
+        **({"field_times": clocks} if field_times else {}),
         "notification_summary": {"total": len(changes), **counts,
                                  "requires_review": (any(not item["confirmed"] for item in changes) or context_changed
                                                      or any(row["unknown_fields"] for row in columns)),

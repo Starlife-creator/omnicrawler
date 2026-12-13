@@ -4,8 +4,11 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+from functools import cached_property
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from ..core.utils import json_text
 from ..quality.semantic_changes import stored_record_identity
@@ -33,11 +36,21 @@ def stable_pair(before: dict[str, Any], after: dict[str, Any], keys: tuple[str, 
     )
 
 
-class _Page(NamedTuple):
+@dataclass(frozen=True)
+class _Page:
     status: int
     digest: str
     cycle: int
     records: dict[tuple[str, str], dict[str, Any]]
+    run_id: str
+    response_id: int
+    fetched_at: str
+    fingerprint: str
+    conditional: bool
+
+    @cached_property
+    def positions(self) -> dict[tuple[str, str], int]:
+        return {key: index for index, key in enumerate(self.records, 1)}
 
 
 class FieldHistory:
@@ -92,14 +105,15 @@ class FieldHistory:
         ).fetchall()
         if len(rows) != 1 or not self._archive_matches(rows[0]):
             return None
-        row = rows[0]
-        status, digest = row["status_code"], row["content_sha256"]
-        raw, setup, cycle = row["observation"], row["setup"], row["cycle"]
+        receipt = rows[0]
+        status, digest = receipt["status_code"], receipt["content_sha256"]
+        raw, setup, cycle = receipt["observation"], receipt["setup"], receipt["cycle"]
         if status not in (200, 304) or not isinstance(digest, str) or not _SHA.fullmatch(digest):
             return None
         try:
             data = json.loads(raw)
-            if (observation_scope(self.task, json.loads(setup), self.keys) != self.scope
+            config = json.loads(setup)
+            if (observation_scope(self.task, config, self.keys) != self.scope
                     or data.get("content_sha256") != digest or data.get("final_url") != url):
                 return None
             page = {}
@@ -109,9 +123,146 @@ class FieldHistory:
                 if row["source_url"] != url or key in page:
                     return None
                 page[key] = fields
-            return _Page(status, digest, cycle, page)
+            conditional = config["semantic_settings"].get("use_conditional_requests") is True
+            return _Page(status, digest, cycle, page, run, receipt["id"], receipt["fetched_at"], fingerprint, conditional)
         except (AttributeError, TypeError, KeyError, ValueError):
             return None
+
+    def clock_pages(self, before_run: str, url: str) -> list[_Page]:
+        """Recent receipts for one representation, newest first. Never cross the requested end run."""
+        from ..services.delivery_views import load_unique_json
+
+        endpoint = self.db.execute(
+            "SELECT id,request_fingerprint,url FROM responses WHERE run_id=?1 AND final_url=?2 "
+            "AND id BETWEEN (SELECT min(id) FROM responses WHERE run_id=?1) "
+            "AND (SELECT max(id) FROM responses WHERE run_id=?1) LIMIT 2", (self.run, url),
+        ).fetchall()
+        if len(endpoint) != 1:
+            return []
+        last_id, fingerprint, requested_url = endpoint[0]
+        if not isinstance(fingerprint, str) or not _SHA.fullmatch(fingerprint):
+            return []
+        rows = self.db.execute(
+            "SELECT r.id,r.run_id,r.request_fingerprint,r.etag,r.last_modified,u.started_at,u.finished_at,"
+            "r.url,f.payload_json FROM responses r LEFT JOIN runs u ON u.run_id=r.run_id "
+            "LEFT JOIN stage_checkpoints f ON f.run_id=r.run_id AND f.stage='fetch' "
+            "AND f.idempotency_key=r.request_fingerprint AND f.status='succeeded' "
+            "WHERE r.final_url=? AND r.id<=? ORDER BY r.id DESC LIMIT ?", (url, last_id, _HISTORY_LIMIT),
+        )
+        pages: list[_Page] = []
+        later_time = None
+        later_validator = None
+        for response_id, run, fp, etag, modified, start, finish, original, payload in rows:
+            if fp != fingerprint or original != requested_url:
+                break
+            page = self._page(run, url, fingerprint)
+            if page is None or page.response_id != response_id or pages and page.cycle >= pages[-1].cycle:
+                break
+            try:
+                fetched = load_unique_json(payload)
+                if (not isinstance(fetched, dict) or fetched.get("status") != page.status
+                        or fetched.get("url") != url or page.status == 304 and not page.conditional):
+                    break
+                values = (start, page.fetched_at, finish)
+                if any(not isinstance(value, str) or value.endswith("-00:00") for value in values):
+                    break
+                begin, at, end = (datetime.fromisoformat(value) for value in values)
+                if (at.utcoffset() is None or not begin <= at <= end
+                        or later_time is not None and at > later_time):
+                    break
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                break
+            validator = (etag, modified)
+            if pages and pages[-1].status == 304 and (
+                not any(validator) or validator != later_validator or page.digest != pages[-1].digest
+            ):
+                break
+            pages.append(page)
+            later_time, later_validator = at, validator
+        while pages and pages[-1].status == 304:
+            pages.pop()  # A conditional receipt with no verified 200 is not evidence of any field.
+        if not any(page.run_id == before_run for page in pages):
+            return []
+        return pages
+
+    def _field_traces(self, page: _Page, url: str, kind: str, identity: str, row: dict[str, Any]) -> set[str]:
+        """Read the original extraction trace by primary key; never attribute derived columns to the source."""
+        from ..core.models import CrawlRequest, ExtractedRecord
+        from ..core.record_storage_identity import storage_identity
+        from ..services.delivery_views import load_unique_json
+
+        request = CrawlRequest(url, _fingerprint_pin=page.fingerprint)
+        record = ExtractedRecord(url, kind, row)
+        position = page.positions[kind, identity]
+        # Ordinary positional writes and writes deduplicated by the same business
+        # key are reproducible from the receipt. Other storage identities stay unknown.
+        ids = [storage_identity(page.run_id, request, record, position, keys)[0] for keys in ((), self.keys)]
+        traces = self.db.execute(
+            "SELECT run_id,request_fingerprint,source_url,record_type,data_json,evidence_json FROM records "
+            "WHERE record_id IN (?,?) AND length(CAST(evidence_json AS BLOB))<=?", (*ids, _MAX_PAGE_BYTES),
+        ).fetchall()
+        if len(traces) != 1 or traces[0][:5] != (page.run_id, page.fingerprint, url, kind, json_text(row)):
+            return set()
+        try:
+            proof = load_unique_json(traces[0][5])
+        except (TypeError, ValueError, RecursionError):
+            return set()
+        if not isinstance(proof, dict):
+            return set()
+        supported = set()
+        for name, value in row.items():
+            item = proof.get(name)
+            if (isinstance(item, dict) and item.get("source_url") == url and not item.get("conflicts")
+                    and type(item.get("matches")) is int and item["matches"] == 1
+                    and "clean_value" in item and json_text(item["clean_value"]) == json_text(value)):
+                supported.add(name)
+        return supported
+
+    def field_times(
+        self, pages: list[_Page], before_run: str, url: str, kind: str, identity: str,
+        before: dict[str, Any], after: dict[str, Any], ignored: set[str],
+    ) -> dict[str, dict[str, Any]]:
+        """Bind a check to the exact row observed in its 200. No values or source URLs leave this view."""
+        fields: dict[str, dict[str, Any]] = {}
+        observed = None
+        supported: set[str] = set()
+        for page in reversed(pages):
+            row = page.records.get((kind, identity))
+            if row is None:
+                return {}
+            actual = json_text(row)
+            if (page.run_id == before_run and actual != json_text(before)
+                    or page.run_id == self.run and actual != json_text(after)):
+                return {}
+            if page.status == 200:
+                entity = self.db.execute(
+                    "SELECT data_json FROM entity_observations WHERE run_id=? AND source_url=? AND record_type=? "
+                    "AND identity=? AND task_key=? AND comparison_scope=?",
+                    (page.run_id, url, kind, identity, self.task, self.scope),
+                ).fetchone()
+                if entity is None or entity[0] != actual:
+                    return {}
+                supported = self._field_traces(page, url, kind, identity, row)
+                if not supported.issuperset(self.keys):
+                    return {}
+                observed = actual
+            elif observed != actual:
+                return {}
+            for name in row:
+                if name.casefold() in ignored:
+                    continue
+                if name not in supported:
+                    fields.pop(name, None)
+                    continue
+                if page.status == 200:
+                    fields[name] = {
+                        "presence": "absent" if name not in after else "null" if after[name] is None else "value",
+                        "last_observed_200_at": page.fetched_at, "observed_run_id": page.run_id,
+                        "last_checked_304_at": None, "checked_run_id": None,
+                    }
+                else:
+                    fields[name].update(last_checked_304_at=page.fetched_at, checked_run_id=page.run_id)
+        return fields
 
     def earlier(
         self, before_run: str, url: str, kind: str, identity: str, before: dict[str, Any], wanted: tuple[str, ...],

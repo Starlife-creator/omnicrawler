@@ -1138,7 +1138,7 @@ def _run_compare_runs(args: argparse.Namespace) -> None:
 
     config = load_config(args.config)
     with StateStore(config.workspace / "state.sqlite3") as state:
-        report = compare_runs(state, args.before_run, args.after_run)
+        report = compare_runs(state, args.before_run, args.after_run, field_times=getattr(args, "field_times", False))
     if args.output:
         target = Path(args.output).expanduser().resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
