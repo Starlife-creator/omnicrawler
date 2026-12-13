@@ -234,7 +234,7 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
     from ..templates.evidence import requires_formal_trial
     from .plan_compiler import compile_task_plan, read_execution_plan
     from .task_ir import TaskIR
-    from .trial import assess_trial, trial_config, trial_feedback
+    from .trial import assess_trial, record_candidate, trial_config, trial_feedback
 
     requires_formal_trial(config.raw)  # Check original endpoint before any sample I/O.
     plan = compile_task_plan(TaskIR.from_config(config.raw))
@@ -274,9 +274,12 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
         reference.update(decision=decision, plan_hash=plan.plan_hash, limit=limit)
         if observed and observed["mode"] == "read_only_trial":
             result["sample_execution"] = reference["sample_execution"] = observed
-        atomic_write(output, json.dumps(result, ensure_ascii=False, indent=2, default=str).encode())
-        atomic_write(reference_path, json.dumps(reference, ensure_ascii=False, indent=2).encode())
-    return {"ok": ok, "sample": {**result, **feedback}, "plan_hash": plan.plan_hash,
+        report = json.dumps(result, ensure_ascii=False, indent=2, default=str).encode()
+        proof = json.dumps(reference, ensure_ascii=False, indent=2).encode()
+        atomic_write(output, report)
+        atomic_write(reference_path, proof)
+        comparison = record_candidate(config, reference, report, proof)
+    return {"ok": ok, "sample": {**result, **feedback}, "plan_hash": plan.plan_hash, **comparison,
             "report": str(output), "acceptance_reference": str(reference_path)}
 
 

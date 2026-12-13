@@ -5,10 +5,12 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig
+from ..core.utils import atomic_write
 from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy
 from ..templates.capture import config_digest
 from .plan_compiler import redact_plan_output
@@ -163,6 +165,65 @@ def trial_feedback(config: AppConfig, state: Any, run_id: str) -> dict[str, Any]
     for counts in fields.values():
         counts["missing"] = retained - counts["present"]
     return {"preview": preview, "field_coverage": {"records": retained, "fields": list(fields.values())}}
+
+
+_CANDIDATE_LIMIT = 16
+_CANDIDATE_FORMAT = "trial-comparisons-v1"
+
+
+def _valid_receipt(row: Any) -> bool:
+    counts = ("limit", "responses", "processed", "records")
+    digests = ("plan_hash", "report_sha256", "acceptance_sha256")
+    return (
+        isinstance(row, dict)
+        and row.keys() == {*counts, *digests, "source_kind", "run_id", "decision", "historical_reference_only"}
+        and row["historical_reference_only"] is True
+        and isinstance(row["source_kind"], str) and row["source_kind"] in _READ_SOURCES
+        and row["decision"] in ("matched", "confirmed_empty", "incomplete", "no_observation", "no_match",
+                                "missing_required", "failed", "partial_success", "cancelled", "paused")
+        and isinstance(row["run_id"], str) and re.fullmatch("[0-9a-f]{32}", row["run_id"]) is not None
+        and all(isinstance(row[key], str) and re.fullmatch("[0-9a-f]{64}", row[key]) for key in digests)
+        and all(type(row[key]) is int and 0 <= row[key] < 2**63 for key in counts)
+        and 1 <= row["limit"] <= 10
+    )
+
+
+def record_candidate(config: AppConfig, reference: dict[str, Any], report: bytes, proof: bytes) -> dict[str, Any]:
+    """Under the trial lock, remember observations, never reusable proofs or field values."""
+    receipt = {
+        "historical_reference_only": True, "source_kind": config.source_kind,
+        "run_id": reference["run_id"], "decision": reference["decision"], "limit": reference["limit"],
+        "plan_hash": reference["plan_hash"], "responses": len(reference["samples"]),
+        "processed": reference["summary"]["processed"], "records": reference["summary"]["records"],
+        "report_sha256": hashlib.sha256(report).hexdigest(), "acceptance_sha256": hashlib.sha256(proof).hexdigest(),
+    }
+    if not _valid_receipt(receipt):
+        return {"candidate_receipt": None, "candidate_history": None}
+    result: dict[str, Any] = {"candidate_receipt": receipt, "candidate_history": None}
+    path = config.workspace / "preflight_candidates.json"
+    rows = []
+    try:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            return result
+        if path.exists():
+            with path.open("rb") as stream:
+                data = stream.read(65537)
+            if len(data) > 65536:
+                return result
+            saved = json.loads(data)
+            if (not isinstance(saved, dict) or saved.keys() != {"format", "receipts"}
+                    or saved["format"] != _CANDIDATE_FORMAT):
+                return result
+            rows = saved["receipts"]
+            if not isinstance(rows, list) or len(rows) > _CANDIDATE_LIMIT or not all(map(_valid_receipt, rows)):
+                return result
+        history = {"format": _CANDIDATE_FORMAT, "receipts": [*rows, receipt][-_CANDIDATE_LIMIT:]}
+        atomic_write(path, json.dumps(history, indent=2).encode())
+        result["candidate_history"] = str(path)
+    except (OSError, ValueError, RecursionError):
+        # A damaged or unavailable comparison log must not change the trial decision.
+        return result
+    return result
 
 
 def require_matching_trial(config: AppConfig, plan_hash: str) -> None:

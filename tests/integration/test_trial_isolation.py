@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -124,3 +125,85 @@ def test_plan_diff_includes_explicit_null_bool_and_goal_not_explanation(tmp_path
     assert changes["config.extract.fields.price.default"]["after_present"]
     assert before.plan_hash != after.plan_hash
     assert after.plan_hash == compile_task_plan(ir, available_capabilities=[]).plan_hash
+
+
+def test_candidate_receipts_compare_local_sources_without_reusing_the_previous_trial(tmp_path):
+    first = create_starter(tmp_path)
+    matched = sdk.sample(first, pages=1)
+    old_report = Path(matched["report"]).read_bytes()
+    old_acceptance = Path(matched["acceptance_reference"]).read_bytes()
+    second = first.with_name("other.yaml")
+    other = first.with_name("private-input.json")
+    other.write_text('{"items":[],"note":"PRIVATE-CANDIDATE"}', encoding="utf-8")
+    raw = yaml.safe_load(first.read_text(encoding="utf-8"))
+    raw["source"].update(local_files=[other.name], seeds=[other.as_uri()])
+    _write(second, raw)
+    empty = sdk.sample(second, pages=1)
+    assert matched["ok"] and not empty["ok"]
+    assert matched["report"] == empty["report"] and matched["acceptance_reference"] == empty["acceptance_reference"]
+    assert matched["plan_hash"] != empty["plan_hash"]
+    assert json.loads(Path(empty["acceptance_reference"]).read_bytes())["decision"] == "no_match"
+    with pytest.raises(ValueError, match="试跑计划不一致"):
+        sdk.run(first, require_sample_match=True)
+
+    history = Path(matched["candidate_history"])
+    assert history == Path(empty["candidate_history"]) == load_config(first).workspace / "preflight_candidates.json"
+    saved = history.read_bytes()
+    receipts = json.loads(saved)["receipts"]
+    assert receipts == [matched["candidate_receipt"], empty["candidate_receipt"]]
+    assert [row["decision"] for row in receipts] == ["matched", "no_match"]
+    assert [row["records"] for row in receipts] == [3, 0]
+    assert [row["plan_hash"] for row in receipts] == [matched["plan_hash"], empty["plan_hash"]]
+    for row, trial, report, proof in (
+        (receipts[0], matched, old_report, old_acceptance),
+        (receipts[1], empty, Path(empty["report"]).read_bytes(), Path(empty["acceptance_reference"]).read_bytes()),
+    ):
+        assert row["historical_reference_only"] is True and row["source_kind"] == "file"
+        assert row["run_id"] == trial["sample"]["run_id"]
+        assert row["limit"] == row["responses"] == row["processed"] == 1
+        assert row["report_sha256"] == hashlib.sha256(report).hexdigest()
+        assert row["acceptance_sha256"] == hashlib.sha256(proof).hexdigest()
+        assert not {"samples", "versions", "url", "config_sha256", "preview", "quality", "summary"} & row.keys()
+    assert all(text not in saved.decode("utf-8") for text in ("PRIVATE-CANDIDATE", "private-input", "苹果", "price", "file:"))
+
+    # Even putting a historical green receipt in the fixed slot cannot validate the original plan.
+    Path(matched["acceptance_reference"]).write_text(json.dumps(receipts[0]), encoding="utf-8")
+    with pytest.raises(ValueError, match="试跑计划不一致"):
+        sdk.run(first, require_sample_match=True)
+    with pytest.raises(ValueError):
+        sdk.sample(first, pages=0)
+    assert json.loads(Path(matched["acceptance_reference"]).read_bytes()) == {"decision": "pending"}
+    assert history.read_bytes() == saved
+    with pytest.raises(ValueError, match="试跑计划不一致"):
+        sdk.run(first, require_sample_match=True)
+
+
+def test_candidate_receipts_keep_repeated_observations_separate_and_bounded(tmp_path):
+    task = create_starter(tmp_path)
+    trials = [sdk.sample(task, pages=1) for _ in range(17)]
+    assert all(trial["ok"] for trial in trials)
+    receipts = [trial["candidate_receipt"] for trial in trials]
+    assert len({row["run_id"] for row in receipts}) == 17
+    assert len({row["plan_hash"] for row in receipts}) == 1
+    history = Path(trials[-1]["candidate_history"])
+    assert json.loads(history.read_bytes())["receipts"] == receipts[-16:]
+    assert not (history.parent / "state.sqlite3").exists()
+
+
+def test_candidate_receipts_leave_damaged_or_unavailable_history_alone(tmp_path):
+    task = create_starter(tmp_path)
+    first = sdk.sample(task, pages=1)
+    history = Path(first["candidate_history"])
+    bad = json.loads(history.read_bytes())
+    row = bad["receipts"][0]
+    damaged = [json.dumps({**bad, "receipts": [{**row, **change}]}).encode() for change in (
+        {"records": True}, {"responses": -1}, {"preview": "PRIVATE"}, {"decision": "PRIVATE"},
+        {"historical_reference_only": False}, {"run_id": "PRIVATE"}, {"report_sha256": "PRIVATE"},
+    )]
+    for content in (b"{", b" " * 65537, *damaged):
+        history.write_bytes(content)
+        result = sdk.sample(task, pages=1)
+        assert result["ok"] and result["candidate_history"] is None
+        assert result["candidate_receipt"]["decision"] == "matched"
+        assert history.read_bytes() == content and "PRIVATE" not in json.dumps(result["candidate_receipt"])
+    assert sdk.run(task, require_sample_match=True)["status"] == "succeeded"

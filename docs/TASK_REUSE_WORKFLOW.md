@@ -20,6 +20,10 @@ omnicrawler run -c new-task.yaml
 
 sample 生成绑定加载配置摘要、当前运行响应哈希/请求指纹、时间、结果与版本的 preflight_acceptance.json；旧摘要、失败或空样本不能 capture。capture 是维护者审阅后的显式保存操作，试跑成功不等于字段语义已人工验收。所有摘要只作历史参考，导入、换参数及跨工作区不会恢复“试跑通过”。版本或内容修改仍需重新试跑。
 
+同一工作区连续试跑多个候选时，`sample` 的 CLI / SDK 结果另带 `candidate_receipt`。用原计划的 `plan_hash` 对照不同候选，用 `run_id` 区分同一计划的多次观测。收据只记录来源类型、实际页数上限、处理数、响应存档条数、记录数、试跑结论和两个文件的 SHA256 等摘要，不保留字段值或网址。响应条数不等于全部网络请求，试跑结论也不代表最佳路线。
+
+`candidate_history` 指向工作区的 `preflight_candidates.json`，按完成顺序保留最近 16 份收据。文件损坏或不可写时返回 `null`，不影响试跑判断。固定的 `preflight_sample.json` 和 `preflight_acceptance.json` 仍只用于当前试跑；可用收据中的 `report_sha256` 和 `acceptance_sha256` 检查手头文件是否对应当次结果。历史收据不能作为 capture 或正式运行的验收文件，也不能恢复已失效的试跑。
+
 每个 seeds 网址转换为无默认值的必填参数，避免 URL 查询签名泄露。只保留支持的工作流字段；API正文、动作值和认证请求头转为无默认值的必填输入，会话只保留待选引用。移除AI配置、代理、登录快照、数据库和未知扩展设置，保留出口域范围与预算。PDF内置模板保留，外部PDF配置路径必须重新填写。原配置不改。
 
 可用 --parameters 指定额外 JSON 参数声明，例如：
