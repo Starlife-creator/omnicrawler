@@ -716,9 +716,12 @@ class MainWindow(QMainWindow):
             cadence.get(draft.schedule, draft.schedule)
         ))
 
-    def _on_record_selected_for_review(self, record: dict) -> None:
+    def _on_record_selected_for_review(self, record: dict, field: str | None = None) -> None:
         """从结果表格跳转到证据查看器。"""
-        self._evidence_view.show_record(record)
+        if field is None:
+            self._evidence_view.show_record(record)
+        else:
+            self._evidence_view.show_record(record, focus_field=field)
         navigation_host.goto_nav(self, NavKey.EVIDENCE)  # 导航到证据查看器
 
     def _apply_task_draft(self, draft: QuickTaskDraft) -> None:

@@ -664,6 +664,7 @@ class ResultTable(QWidget):
 
     # 用户请求在证据查看器中打开某条记录
     record_selected_for_review = Signal(object)
+    cell_selected_for_review = Signal(object, str)
     working_records_requested = Signal()
     verified_delivery_requested = Signal()
 
@@ -691,6 +692,7 @@ class ResultTable(QWidget):
         self._queued_evidence: tuple[Path, str] | None = None
         # None means a stand-alone import. A workspace without JSONL still has a binding.
         self._delivery_evidence: tuple[str, Path | None] | None = None
+        self._selected_evidence_field: str | None = None
         self._current_evidence_record: dict | None = None  # 当前选中的 JSONL 记录
         #: 全文检索 worker（每次检索一个；旧任务未结束时先中断它）。
         self._search_worker: RecordSearchWorker | None = None
@@ -1099,6 +1101,7 @@ class ResultTable(QWidget):
             self._evidence_worker.requestInterruption()
             self._evidence_worker = None
         self._selected_row_dict = self._current_evidence_record = None
+        self._selected_evidence_field = None
         self._open_evidence_btn.setEnabled(False)
         self._copy_row_json_btn.setEnabled(False)
         self._copy_cell_btn.setEnabled(False)
@@ -1199,6 +1202,9 @@ class ResultTable(QWidget):
             return
         source_index = self._proxy.mapToSource(proxy_index)
         self._selected_row_dict = self._row_dict_for_source_row(source_index.row())
+        column = source_index.column()
+        if self._delivery_evidence is not None and 0 <= column < len(self._model.headers):
+            self._selected_evidence_field = self._model.headers[column]
         self._copy_row_json_btn.setEnabled(self._selected_row_dict is not None)
         self._copy_cell_btn.setEnabled(True)
         if not self._filepath:
@@ -1319,8 +1325,18 @@ class ResultTable(QWidget):
 
     def _open_in_evidence_view(self) -> None:
         """触发信号：在证据查看器中打开当前记录。"""
-        if self._current_evidence_record is not None:
-            self.record_selected_for_review.emit(self._current_evidence_record)
+        record = self._current_evidence_record
+        if record is None:
+            return
+        field = self._selected_evidence_field
+        owner = self._delivery_evidence[0] if self._delivery_evidence is not None else None
+        if owner and record.get("run_id") == owner and field:
+            data, evidence = record.get("data"), record.get("evidence")
+            if ((isinstance(data, dict) and field in data)
+                    or (isinstance(evidence, dict) and field in evidence and not field.startswith("_"))):
+                self.cell_selected_for_review.emit(record, field)
+                return
+        self.record_selected_for_review.emit(record)
 
     def _export_filtered_csv(self) -> None:
         if self._proxy.rowCount() == 0:

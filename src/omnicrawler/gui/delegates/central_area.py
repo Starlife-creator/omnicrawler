@@ -270,6 +270,7 @@ class CentralAreaBuilder(_BaseDelegate):
         mw._result_table.working_records_requested.connect(mw._result_delivery.open_current_working)
         mw._result_table.verified_delivery_requested.connect(mw._result_delivery.open_verified_delivery)
         mw._result_table.record_selected_for_review.connect(mw._on_record_selected_for_review)
+        mw._result_table.cell_selected_for_review.connect(mw._on_record_selected_for_review)
         results_layout.addWidget(mw._result_table)
         mw._file_list = FileList()
         results_layout.addWidget(mw._file_list)

@@ -425,7 +425,7 @@ class EvidenceView(QWidget):
 
     # ── 公开接口 ───────────────────────────────────────────────
     @Slot(object)
-    def show_record(self, record: dict[str, Any]) -> None:
+    def show_record(self, record: dict[str, Any], *, focus_field: str | None = None) -> None:
         """从 JSONL 记录字典加载并展示完整证据链。"""
         self._raw_record = record
         self._current_item = _build_review_item(record)
@@ -434,6 +434,14 @@ class EvidenceView(QWidget):
         self._cap_run_combo.setCurrentIndex(self._cap_run_combo.findData(self._requested_capsule_run))
         self._reprocess_btn.setEnabled(bool(record.get("record_id")) and self._capsule_workspace is not None)
         self._render()
+        if focus_field is not None:
+            for row, field in enumerate(self._current_item.fields):
+                if field.name == focus_field:
+                    self._field_table.setCurrentCell(row, 0)
+                    return
+            trace = inspect_field(record, focus_field, None)
+            if trace.level == "missing":
+                self._evidence_text.setPlainText(_("字段 {0} 在该记录中未提取，不等于显式 null。").format(focus_field))
 
     def set_workspace(self, workspace: Path | None) -> None:
         """Start a fresh selection, even on a reused workspace. A dropped CSV has none."""
