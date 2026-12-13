@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -90,3 +91,99 @@ def test_generator_uses_measured_evidence_and_ignores_claimed_scores(evidence):
     assert results
     assert results[0].comparison.new_quality == 1
     assert results[0].comparison.improves_safely
+
+
+@pytest.mark.parametrize(("actual", "expected"), [
+    (1, True), (False, 0), ({"flags": [1]}, {"flags": [True]}),
+])
+@pytest.mark.parametrize("section", ["current", "history"])
+def test_comparison_does_not_coerce_boolean_and_number(evidence, actual, expected, section):
+    config, candidate, current, history = evidence
+    config.raw["extract"]["fields"]["side"] = {"selector": ".absent", "default": actual}
+    current.expected[0]["side"] = expected if section == "current" else actual
+    history.expected[0]["side"] = expected if section == "history" else actual
+    result = compare_snapshots(config, candidate, [current], [history])
+    assert not result.improves_safely
+    assert result.historical_compatible is (section == "current")
+    assert result.false_matches == int(section == "current")
+
+
+@pytest.mark.parametrize("variant", ["absent", "null", "default", "no_attribute"])
+def test_no_positive_support_for_absence_null_or_a_correct_default(evidence, variant):
+    config, candidate, current, history = evidence
+    candidate = replace(candidate, origin="llm")
+    config.raw["extract"]["fields"]["side"] = {"selector": ".missing-side", "default": "retained"}
+    current.expected[0]["side"] = history.expected[0]["side"] = "retained"
+    child = b'<b class="new">no href</b>' if variant == "no_attribute" else b""
+    current.response.body = b'<div class="card">' + child + b'</div>'
+    if variant == "absent":
+        current.expected[0].pop("title")
+    elif variant == "null":
+        current.expected[0]["title"] = None
+    else:
+        config.raw["extract"]["fields"]["title"]["default"] = current.expected[0]["title"]
+    result = compare_snapshots(config, candidate, [current], [history])
+    assert result.supporting_samples == ()
+    assert result.false_matches == int(variant == "null")
+    assert result.unsupported_records == int(variant != "null")
+    assert not result.improves_safely
+
+
+def test_explicit_multi_value_selector_counts_one_verified_row(evidence):
+    config, candidate, current, history = evidence
+    candidate = replace(candidate, origin="llm")
+    config.raw["extract"]["fields"]["title"]["all"] = True
+    current.response.body = current.response.body.replace(b'</div>', b'<a class="new" href="/other">noise</a></div>')
+    current.expected[0]["title"] = ["https://example.test/one", "https://example.test/other"]
+    history.expected[0]["title"] = ["https://example.test/two"]
+    result = compare_snapshots(config, candidate, [current], [history])
+    assert result.supporting_samples == ("current:0",)
+    assert result.improves_safely
+
+
+def test_zero_on_distinct_rows_is_not_a_duplicate_or_an_absent_value(evidence):
+    config, candidate, current, history = evidence
+    candidate = replace(candidate, origin="llm")
+    fields = config.raw["extract"]["fields"]
+    fields["id"] = {"selector": "a", "attr": "href"}
+    fields["title"] = {"selector": ".old", "value_map": {"noise": 0}}
+    current.response.body += b'<div class="card"><a class="new" href="/other">noise</a></div>'
+    current = replace(current, expected=({"id": "https://example.test/one", "title": 0},
+                                         {"id": "https://example.test/other", "title": 0}))
+    history = replace(history, expected=({"id": "https://example.test/two", "title": 0},))
+    result = compare_snapshots(config, candidate, [current], [history])
+    assert result.supporting_samples == ("current:0", "current:1")
+    assert result.improves_safely
+
+
+def test_declared_identity_clashes_even_when_other_values_differ(evidence):
+    config, candidate, current, history = evidence
+    candidate = replace(candidate, origin="llm")
+    config.raw["updates"] = {"identity_fields": ["id"]}
+    config.raw["extract"]["fields"]["id"] = {"selector": "a"}
+    current.response.body += b'<div class="card"><a class="new" href="/other">noise</a></div>'
+    current = replace(current, expected=({"id": "noise", "title": "https://example.test/one"},
+                                         {"id": "noise", "title": "https://example.test/other"}))
+    history.expected[0]["id"] = "noise"
+    result = compare_snapshots(config, candidate, [current], [history])
+    assert result.new_quality == 1 and result.unsupported_records == 2
+    assert result.supporting_samples == () and not result.improves_safely
+
+
+def test_unrelated_fallback_does_not_prove_the_repaired_selector(evidence):
+    config, candidate, current, history = evidence
+    candidate = replace(candidate, origin="llm")
+    config.raw["extract"]["fields"]["title"]["selectors"] = [".new", ".fallback"]
+    current.response.body = current.response.body.replace(b'class="new"', b'class="fallback"')
+    result = compare_snapshots(config, candidate, [current], [history])
+    assert result.new_quality == 1 and not result.supporting_samples
+    assert result.unsupported_records == 1
+
+
+def test_xpath_with_one_source_is_eligible(evidence):
+    config, _, current, history = evidence
+    candidate = replace(candidate_rule("title", "xpath", ".//b", ".//a", ("one",)), origin="llm")
+    config.raw["extract"]["fields"]["title"] = {"xpath": ".//b", "attr": "href"}
+    history.response.body = history.response.body.replace(b"</div>", b'<b href="/two">same</b></div>')
+    result = compare_snapshots(config, candidate, [current], [history])
+    assert result.supporting_samples == ("current:0",) and result.improves_safely

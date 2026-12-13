@@ -306,8 +306,8 @@ def execute(
             # holdout set, not LLM self-assessment or repeated training values.
             evaluated = [(
                 replace(candidate_rule(candidate.field, candidate.rule_type, candidate.old_rule, candidate.new_rule,
-                                       tuple(f"{sample.sample_id}:{index}" for sample in current for index, _record in enumerate(sample.expected))), origin=candidate.origin)
-                if candidate.origin == "llm" and comparison.improves_safely else candidate,
+                                       comparison.supporting_samples, candidate.counterexamples), origin=candidate.origin)
+                if candidate.origin == "llm" else candidate,
                 comparison,
             ) for candidate, comparison in evaluated]
             report = {"status": "preview", "historical_reference_only": True,

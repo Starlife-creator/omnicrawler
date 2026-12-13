@@ -201,3 +201,122 @@ def test_training_selector_hint_uses_only_labeled_values_and_small_dom_clues():
         "html": '<h3>Wrong heading</h3><time class="deadline" data-private="not-a-clue">2030-01-12 14:00</time>',
         "expected": [{"deadline": "2030-01-12 14:00", "absent": "not-a-clue"}]})
     assert workflow._training_selector_hints(sample) == {"deadline": ["time.deadline"]}
+
+
+def _fixture_provider(monkeypatch):
+    provider = SimpleNamespace(
+        check_content_allowed=lambda *_: None,
+        generate=lambda _: SimpleNamespace(text='{"rule_type":"css","selector":".new"}'),
+    )
+    monkeypatch.setattr(workflow, "build_provider", lambda *args, **kwargs: provider)
+
+
+@pytest.mark.parametrize("defect", ["missing", "ambiguous", "extra", "identity", "dedup"])
+def test_generated_holdout_needs_every_labeled_record_and_independent_support(tmp_path, monkeypatch, defect):
+    config, _, evidence, bundle = _fixture(tmp_path, count=14)
+    _fixture_provider(monkeypatch)
+    if defect in {"identity", "dedup"}:
+        raw = yaml.safe_load(config.read_text(encoding="utf-8"))
+        if defect == "identity":
+            raw["updates"] = {"identity_fields": ["title"]}
+        else:
+            raw["extract"]["deduplicate_by"] = ["title"]
+        config.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    before = config.read_bytes()
+    current = bundle["current"][0]
+    last = '<b class="new">Title 13</b>'
+    if defect == "missing":
+        # Thirteen matches already exceed L2's confidence threshold. The lost
+        # fourteenth row must still veto publication and subsequent promotion.
+        current["html"] = current["html"].replace(last, "<i>Title 13</i>")
+    elif defect == "ambiguous":
+        # Identical first match; the scalar field actually matched two nodes.
+        current["html"] = current["html"].replace(last, last + "<b class='new'>Different</b>")
+    elif defect == "extra":
+        current["html"] += f'<div class="card">{last}</div>'
+    else:
+        current["html"] = current["html"].replace("Title 13", "Title 12")
+        current["expected"][-1] = {"title": "Title 12"}
+    evidence.write_text(json.dumps(bundle), encoding="utf-8")
+    result = workflow.execute("apply", config_path=config, evidence=evidence, generate=True)
+    assert result["status"] == "evidence_rejected"
+    proposal = result["candidates"][0]
+    count = 12 if defect in {"identity", "dedup"} else 13
+    assert proposal["candidate"]["supporting_samples"] == tuple(f"held-out:{index}" for index in range(count))
+    assert proposal["candidate"]["confidence"] == round(count / (count + 2), 3)
+    assert proposal["candidate"]["origin"] == "llm"
+    assert not proposal["comparison"]["improves_safely"]
+    assert proposal["comparison"]["missing_records"] == int(defect == "missing")
+    assert proposal["comparison"]["false_matches"] == int(defect == "extra")
+    assert proposal["comparison"]["unsupported_records"] == 14 - count - int(defect == "missing")
+    assert config.read_bytes() == before
+    assert not (tmp_path / "work/.repair-active.json").exists()
+
+
+def test_missing_row_breaks_generated_rule_observation_streak(tmp_path, monkeypatch):
+    config, _, evidence, bundle = _fixture(tmp_path, count=14)
+    _fixture_provider(monkeypatch)
+    current = bundle["current"][0]
+    first = workflow.execute("preview", config_path=config, evidence=evidence, generate=True)["candidates"][0]
+    assert first["candidate"]["supporting_samples"] == tuple(f"held-out:{index}" for index in range(14))
+    assert first["candidate"]["confidence"] == .875
+    assert workflow.execute("apply", config_path=config, evidence=evidence, generate=True)["tier"] == 2
+    current["html"] += "<!--new evidence-->"
+    evidence.write_text(json.dumps(bundle), encoding="utf-8")
+    assert workflow.execute("observe", config_path=config, evidence=evidence)["observations"][0]["verified_streak"] == 1
+    current["html"] = current["html"].replace('<b class="new">Title 13</b>', "")
+    evidence.write_text(json.dumps(bundle), encoding="utf-8")
+    result = workflow.execute("observe", config_path=config, evidence=evidence)
+    assert result["observations"][0]["verified_streak"] == 0
+    assert result["observations"][0]["regression_count"] == 1
+
+
+def test_single_generated_match_still_requires_approval(tmp_path, monkeypatch):
+    config, _, evidence, _ = _fixture(tmp_path)
+    _fixture_provider(monkeypatch)
+    before = config.read_bytes()
+    result = workflow.execute("apply", config_path=config, evidence=evidence, generate=True)
+    assert result["status"] == "approval_required"
+    assert result["candidates"][0]["candidate"]["confidence"] == .333
+    assert config.read_bytes() == before
+
+
+def test_missing_independent_holdout_page_is_not_a_vote(tmp_path, monkeypatch):
+    config, _, evidence, bundle = _fixture(tmp_path)
+    _fixture_provider(monkeypatch)
+    bundle["current"] = [
+        {"sample_id": f"page-{i}", "url": f"https://example.test/{i}",
+         "html": f'<div class="card"><b class="{css}">Title {i}</b></div>',
+         "expected": [{"title": f"Title {i}"}]}
+        for i, css in enumerate(["new"] * 13 + ["unseen"])
+    ]
+    evidence.write_text(json.dumps(bundle), encoding="utf-8")
+    result = workflow.execute("preview", config_path=config, evidence=evidence, generate=True)["candidates"][0]
+    assert result["candidate"]["supporting_samples"] == tuple(f"page-{i}:0" for i in range(13))
+    assert result["comparison"]["new_quality"] == 13 / 14
+    assert result["comparison"]["false_matches"] == 0
+    assert not result["comparison"]["improves_safely"]
+
+
+def test_disabled_model_keeps_local_approval_and_rollback(tmp_path, monkeypatch):
+    config, candidate, evidence, _ = _fixture(tmp_path)
+    config.write_bytes(config.read_bytes().replace(b"mode: local", b"mode: disabled"))
+    before = config.read_bytes()
+    monkeypatch.setattr(workflow, "build_provider", lambda *a, **kw: pytest.fail("unexpected model access"))
+    result = workflow.execute("apply", config_path=config, evidence=evidence, candidate_path=candidate)
+    assert result["status"] == "applied" and result["tier"] == 1
+    assert workflow.execute("rollback", config_path=config)["status"] == "rolled_back"
+    assert config.read_bytes() == before
+
+
+def test_ordered_repetitions_without_declared_identity_are_valid(tmp_path, monkeypatch):
+    config, _, evidence, bundle = _fixture(tmp_path, count=14)
+    _fixture_provider(monkeypatch)
+    current = bundle["current"][0]
+    current["html"] = current["html"].replace("Title 13", "Title 12")
+    current["expected"][-1] = {"title": "Title 12"}
+    evidence.write_text(json.dumps(bundle), encoding="utf-8")
+    preview = workflow.execute("preview", config_path=config, evidence=evidence, generate=True)["candidates"][0]
+    assert preview["candidate"]["supporting_samples"] == tuple(f"held-out:{i}" for i in range(14))
+    assert preview["comparison"]["improves_safely"]
+    assert workflow.execute("apply", config_path=config, evidence=evidence, generate=True)["tier"] == 2

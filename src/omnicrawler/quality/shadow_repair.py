@@ -44,10 +44,16 @@ class ShadowComparison:
     baseline_sha256: str = ""
     candidate_sha256: str = ""
     evidence_sha256: str = ""
+    # Per-page shortfalls are distinct from extra/wrong rows. An exact row
+    # can still be unusable as support for a generated selector.
+    missing_records: int = 0
+    unsupported_records: int = 0
+    supporting_samples: tuple[str, ...] = ()
 
     @property
     def improves_safely(self) -> bool:
-        return self.new_quality > self.old_quality and self.false_matches == 0 and self.historical_compatible
+        return (self.new_quality > self.old_quality and self.false_matches == 0 and self.historical_compatible
+                and self.missing_records == 0 and self.unsupported_records == 0)
 
 
 def candidate_rule(field: str, rule_type: str, old_rule: str, new_rule: str, supporting: tuple[str, ...], counterexamples: tuple[str, ...] = ()) -> RepairCandidate:
