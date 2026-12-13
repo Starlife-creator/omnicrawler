@@ -63,9 +63,11 @@ def _manifest(workspace: Path) -> tuple[str, dict[str, Path]] | None:
             summary = json.loads(raw)
             export = summary["export"] if name == "pipeline_summary.json" else summary
             outcome = export.get("delivery_outcome")
-            if (name == "pipeline_summary.json" and summary.get("status") == "cancelled"
+            if (name == "pipeline_summary.json" and "files" not in export
                     and isinstance(outcome, dict) and outcome.get("status") == "not_published"
-                    and outcome.get("reason") == "cancelled" and "files" not in export):
+                    and (summary.get("status"), outcome.get("reason")) in (
+                        ("cancelled", "cancelled"), ("failed", "resource_limit"),
+                    )):
                 unpublished = True
                 continue  # The latest run is not the owner of the last verified delivery.
             files = export["files"]

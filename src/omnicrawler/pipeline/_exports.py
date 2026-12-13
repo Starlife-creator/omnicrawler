@@ -372,6 +372,8 @@ class _PipelineExports(_PipelineBase):
         processed: int,
         pdf_summary: dict[str, Any] | None,
         callback: Callable[[str, dict[str, Any]], None] | None,
+        *,
+        resource_limited: bool = False,
     ) -> dict[str, Any]:
         """Run exporters, assemble summary, emit lifecycle hooks and persist."""
         export_started = time.monotonic()
@@ -403,7 +405,8 @@ class _PipelineExports(_PipelineBase):
                     callback("completed", cancelled_summary)
                 return cancelled_summary
         delivery = None
-        if status != "cancelled" and self.config.section("download").get("verified_pdf_manifest", False):
+        if (not resource_limited and status != "cancelled"
+                and self.config.section("download").get("verified_pdf_manifest", False)):
             from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
             delivery = write_configured_pdf_source_manifest(self.config, self.state, run_id=run_id)
         removals = None
@@ -414,11 +417,13 @@ class _PipelineExports(_PipelineBase):
             # successful delivery. Exporters must see the confirmed changes in
             # their initial input so the files and their receipts agree.
             removals = finalize_removed(self.config, self.state, run_id, provisional_collection_status=status)
-        held = (status != "succeeded" and bool(self.config.section("http").get("render_missing_fields"))
+        held = (not resource_limited and status != "succeeded" and bool(self.config.section("http").get("render_missing_fields"))
                 and self.config.section("http").get("auto_browser_fallback") is True)
         exported: dict[str, Any]
         if status != "cancelled":
-            if held:
+            if resource_limited:
+                exported = {"delivery_outcome": {"status": "not_published", "reason": "resource_limit"}}
+            elif held:
                 exported = {"delivery_outcome": {"status": "not_published", "reason": "incomplete_field_run"}}
             else:
                 try:
@@ -473,7 +478,7 @@ class _PipelineExports(_PipelineBase):
         summary["adaptive"] = adaptive_checkpoint.get("payload", {})
         summary["template_health"] = self.template_monitor.summary()
         summary["resource_profile"] = profile_for(self.config).to_dict()
-        if status != "cancelled" and not held:
+        if status != "cancelled" and not held and not resource_limited:
             summary["metrics"] = self.metrics.write(self.workspace / "output", self.workspace)
         summary["plugins"] = self.registry.describe()
         summary["storage"] = self.record_sinks.status()

@@ -581,6 +581,18 @@ class _PipelineRun(_PipelineBase):
             LOGGER.warning("收尾达到 %.1fs：退回 %d 个请求；%d 个未退出的读取保留原工作区租约",
                            timeout, len(remaining), still_running)
 
+        resource_limited = False
+
+        def record_limit(exc: ResourceLimitError) -> None:
+            nonlocal status, resource_limited
+            status = "failed"
+            resource_limited = True
+            tracker.fail(f"resource exceeded: {exc}")
+            self.state.add_error(run_id, None, "resources", exc, retryable=True)
+            self.diagnostics.failure(run_id, "resources", exc)
+            self.metrics.increment("omnicrawler_failures_total", stage="resources", error=type(exc).__name__)
+            self._emit("on_error", run_id=run_id, stage="resources", error=exc, request=None)
+
         def safe_drain() -> None:
             """三路退出路径复用的安全收尾：带超时 drain，异常隔离不阻断终态落库。"""
             try:
@@ -625,14 +637,7 @@ class _PipelineRun(_PipelineBase):
                 try:
                     resource_snapshot = self.resource_guard.check()
                 except ResourceLimitError as exc:
-                    status = "failed"
-                    tracker.fail(f"resource exceeded: {exc}")
-                    self.state.add_error(run_id, None, "resources", exc, retryable=True)
-                    self.diagnostics.failure(run_id, "resources", exc)
-                    self.metrics.increment(
-                        "omnicrawler_failures_total", stage="resources", error=type(exc).__name__
-                    )
-                    self._emit("on_error", run_id=run_id, stage="resources", error=exc, request=None)
+                    record_limit(exc)
                     safe_drain()
                     break
                 if resource_snapshot.get("disk_free_bytes") is not None:
@@ -762,6 +767,17 @@ class _PipelineRun(_PipelineBase):
                 if cutoff.stopped():
                     status = "cancelled"
                     self.egress.disconnect_task()
+
+            # A final page can fill the workspace without another admission
+            # poll. Check an enabled quota before starting any new output.
+            if not required_batch and not self.config.trial:
+                if status in {"succeeded", "partial_success"} and self.resource_guard.maximum_workspace_bytes:
+                    try:
+                        self.resource_guard.check(force=True)
+                    except ResourceLimitError as exc:
+                        record_limit(exc)
+                if resource_limited:
+                    return self._stage_exports(run_id, status, processed, None, callback, resource_limited=True)
 
             # === Stage: PDF ===
             # 阶段定义（启用判据、指标、检查点）在 pipeline_ops.pdf_stage；这里只调用。

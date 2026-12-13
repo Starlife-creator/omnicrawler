@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import shutil
+import stat
 import time
+from os import scandir
 from pathlib import Path
 
 from ..core.config import AppConfig
@@ -40,10 +42,12 @@ class ResourceGuard:
                 f"Free disk space {human_bytes(usage.free)} is below safety reserve "
                 f"{human_bytes(self.minimum_free_disk_bytes)}"
             )
-        workspace_bytes = _directory_size(self.workspace) if self.maximum_workspace_bytes else 0
+        workspace_bytes = 0
+        if self.maximum_workspace_bytes:
+            workspace_bytes = _directory_size(self.workspace, stop_at=self.maximum_workspace_bytes)
         if self.maximum_workspace_bytes and workspace_bytes >= self.maximum_workspace_bytes:
             raise ResourceLimitError(
-                f"Workspace size {workspace_bytes} bytes reached limit {self.maximum_workspace_bytes} bytes"
+                f"Workspace size at least {workspace_bytes} bytes reached limit {self.maximum_workspace_bytes} bytes"
             )
         return {
             "elapsed_seconds": elapsed,
@@ -52,45 +56,33 @@ class ResourceGuard:
         }
 
 
-# S2.5.27：工作区大小缓存——目录 mtime 摘要不变时跳过全量 stat
-# A-P3-1：缓存条目封顶（FIFO 淘汰最旧根目录），避免多任务 / 多目录场景下无界增长。
-_SIZE_CACHE_MAX_ROOTS = 256
-_SIZE_CACHE: dict[Path, tuple[int, int]] = {}
+def _directory_size(root: Path, *, stop_at: int = 0) -> int:
+    """Sample logical bytes in one walk, or a lower bound once the limit is met.
 
-
-def _directory_size(root: Path) -> int:
-    key = _tree_mtime_digest(root)
-    cached = _SIZE_CACHE.get(root)
-    if cached is not None and cached[1] == key:
-        # A-P3-4：mtime 指纹命中时直接复用已算大小，不重复全量 stat。
-        return cached[0]
-    total = 0
-    for path in root.rglob("*"):
-        try:
-            if path.is_file() and not path.is_symlink():
-                total += path.stat().st_size
-        except OSError:
-            continue
-    _SIZE_CACHE[root] = (total, key)
-    while len(_SIZE_CACHE) > _SIZE_CACHE_MAX_ROOTS:
-        _SIZE_CACHE.pop(next(iter(_SIZE_CACHE)), None)
-    return total
-
-
-def _tree_mtime_digest(root: Path) -> int:
-    """目录树变化指纹：目录 mtime 摘要 + 文件数量。
-
-    文件写入通常更新父目录 mtime，但 Windows 上并不总是可靠，
-    因此把文件计数一并纳入（新增/删除文件必然改变指纹）。
+    A directory timestamp and entry count both miss growth of open files such
+    as the SQLite WAL. Do not keep file or root snapshots across samples.
     """
-    digest = 0
-    file_count = 0
-    for entry in root.rglob("*"):
-        if entry.is_dir():
-            try:
-                digest = (digest * 31 + entry.stat().st_mtime_ns) % (2**64)
-            except OSError:
-                continue
-        elif entry.is_file() and not entry.is_symlink():
-            file_count += 1
-    return (digest * 31 + file_count) % (2**64)
+    total = 0
+
+    def visit(directory: str) -> None:
+        nonlocal total
+        with scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode):
+                        total += info.st_size
+                    elif stat.S_ISDIR(info.st_mode) and not entry.is_junction():
+                        visit(entry.path)
+                except FileNotFoundError:
+                    continue  # e.g. a temporary file removed since enumeration
+                if stop_at and total >= stop_at:
+                    return
+
+    try:
+        if root.is_symlink() or root.is_junction():
+            raise ResourceLimitError("Workspace size cannot be measured through a link")
+        visit(str(root))
+    except (OSError, RecursionError):
+        raise ResourceLimitError("Unable to measure workspace size safely") from None
+    return total

@@ -1,4 +1,4 @@
-"""S2.5.27：resources rglob 缓存 + AutoPilot/Controller audit 有界。"""
+"""S2.5.27：resources 同目录复测 + AutoPilot/Controller audit 有界。"""
 
 from __future__ import annotations
 
@@ -6,17 +6,16 @@ from pathlib import Path
 
 from omnicrawler.runtime.adaptive_execution import AdaptiveController, RuntimeSignals
 from omnicrawler.runtime.auto_pilot import AutoPilot
-from omnicrawler.runtime.resources import _SIZE_CACHE, _directory_size
+from omnicrawler.runtime.resources import _directory_size
 
 
-def test_directory_size_cache_avoids_rescan(tmp_path: Path) -> None:
+def test_directory_size_tracks_present_files_across_checks(tmp_path: Path) -> None:
     (tmp_path / "a.txt").write_bytes(b"x" * 100)
     first = _directory_size(tmp_path)
     assert first == 100
-    _SIZE_CACHE.pop(tmp_path, None)
     second = _directory_size(tmp_path)
     assert second == 100
-    # 修改文件后指纹变化，重新计算
+    # 新增文件后统计当前总量
     (tmp_path / "b.txt").write_bytes(b"y" * 50)
     third = _directory_size(tmp_path)
     assert third == 150
