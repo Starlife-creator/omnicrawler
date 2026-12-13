@@ -21,7 +21,7 @@ from ..core.json_path_syntax import (
     reject_unsupported_json_path as _reject_unsupported_json_path,  # noqa: F401 - re-export（配置校验读同一份）
 )
 from ..core.json_path_syntax import split_path as _split_path
-from ..core.models import ExtractedRecord, FetchResult, ProcessResult
+from ..core.models import HTML_FALLBACK_TEXT_LIMIT, ExtractedRecord, FetchResult, ProcessResult
 from ..core.safe_data import safe_json_loads, safe_regex_search
 from ..core.utils import absolutize_resource_url
 from .html_tools import (
@@ -675,6 +675,7 @@ class HTMLProcessor:
             heading_nodes = select_nodes(document, "h1")
             page_title = node_text(title_nodes[0]) if title_nodes else ""
             page_heading = node_text(heading_nodes[0]) if heading_nodes else ""
+        truncations = 0
         records: list[ExtractedRecord] = []
         for index, item in enumerate(items, 1):
             data: dict[str, Any] = {}
@@ -708,11 +709,15 @@ class HTMLProcessor:
                         data[str(name)] = value
                     evidence[str(name)] = {"source_url": result.final_url, **trace}
             else:
+                body_text = node_text(item)
+                if len(body_text) > HTML_FALLBACK_TEXT_LIMIT:
+                    truncations += 1
+                    body_text = body_text[:HTML_FALLBACK_TEXT_LIMIT]
                 data = {
                     "url": result.final_url,
                     "title": page_title,
                     "heading": page_heading,
-                    "text": node_text(item)[:5000],
+                    "text": body_text,
                 }
                 if structured["jsonld"]:
                     data["structured_data"] = structured["jsonld"]
@@ -749,7 +754,7 @@ class HTMLProcessor:
                     ExtractedRecord(result.final_url, "document", doc_data,
                                     {"item": 0, "grain": "document", **doc_evidence})
                 )
-        return ProcessResult(records=records)
+        return ProcessResult(records=records, html_fallback_text_truncations=truncations)
 
 
 #: 引号键 / 切片的分词逻辑在 `core/json_path_syntax.py`（与校验器共用一份，

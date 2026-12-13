@@ -401,6 +401,8 @@ class _PipelineExports(_PipelineBase):
             **self.state.stats(run_id), "export": exported, "pdf": pdf_summary,
         }
         summary["coverage"] = self.state.discovery_coverage(run_id, limit=20)
+        if self._html_text_cuts is not None and self._html_text_cuts[0] == run_id:
+            summary["html_fallback_text_truncations"] = self._html_text_cuts[1]
         if batch_retry is not None:
             summary["batch_retry"] = batch_retry["payload"]
         if delivery is not None:

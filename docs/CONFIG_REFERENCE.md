@@ -187,6 +187,10 @@ auth:
 
 ## extract
 
+内置 HTML 没有逐条字段规则时，基础正文 `text` 每条最多保留前 5000 个字符。实际超出时，普通任务的
+`run` / `resume` 摘要一次提示本轮截断次数（`html_fallback_text_truncations`）。这是提取次数，
+不是最终交付行数。需要更长正文时，在 `extract.fields` 为正文指定选择器并核对结果，不用安装扩展。
+
 `extract.json_columnar: true` 可在 JSON 模式中将平行数组转成记录。让 `item_path` 指向数组列所在的对象，
 字段路径相对于一行，例如 `accessionNumber`。空数组得到零条记录，各列长度不一致时报告结构错误。
 
@@ -285,6 +289,11 @@ transformers:
 PDF 子项目的 parser、OCR、retrieval、extraction、normalization、validation 和 fields 详见生成配置中的注释及用户指南。
 
 ## outputs
+
+只重导某次运行，请用 `omnicrawler export -c task.yaml --run-id RUN`（从目标那一轮运行回执取 `run_id`，`status` 默认显示最近一次运行）。
+`resume` 会启动新的一轮，默认交付是本轮结果。单独执行普通内置 `export` 时若省略 `--run-id`，
+可能累计整个工作区中的历史记录，包括中断前保存的记录，不只包含这次续跑。记录批次与扩展路径另有
+封存和运行选择限制。重导前请保留所需的旧文件，分享前核对记录范围。
 
 ```yaml
 outputs:

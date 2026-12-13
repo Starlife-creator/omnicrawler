@@ -46,7 +46,11 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     status.add_argument("--working-limit", type=int, metavar="COUNT", help="每次最多读取的变更数（1–256）")
     export = sub.add_parser("export", help="重新导出数据库结果")
     export.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
-    export.add_argument("--run-id", help="要导出的运行 id（见 status；缺省导出最近一次）")
+    export.add_argument(
+        "--run-id",
+        help="只导出某次运行时，请使用该次运行回执中的 run_id。省略时，普通内置导出可能累计整个工作区的历史记录，"
+             "包括中断前已保存的记录，不限于最近一次续跑；批次和扩展导出另有限制。",
+    )
     export.add_argument("--retry-exporter", metavar="ID", help="只补导指定运行中先前失败的一项附加交付，不重新采集")
     delivery = sub.add_parser("delivery", help="生成并离线校验数据交付包")
     commands = delivery.add_subparsers(dest="delivery_action", required=True)

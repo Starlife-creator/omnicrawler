@@ -334,6 +334,12 @@ class _PipelineExtract(_PipelineBase):
                             summary["input_material"] = ("local_archive_written" if raw_path is not None
                                                          else "no_local_archive")
                         outcome = processor.process(result)
+                        if (persist_response and type(processor) is extractors.HTMLProcessor
+                                and isinstance(outcome, ProcessResult) and outcome.html_fallback_text_truncations):
+                            # Count extraction events, not post-filter records. Keep only this run's total.
+                            previous = self._html_text_cuts
+                            total = previous[1] if previous is not None and previous[0] == run_id else 0
+                            self._html_text_cuts = (run_id, total + outcome.html_fallback_text_truncations)
                         if (mode == "json" and self.config.source_kind == "rest" and not self.config.trial
                                 and type(processor) is extractors.JSONProcessor and per_url_extract is None
                                 and not parser_name and not extractor_name):

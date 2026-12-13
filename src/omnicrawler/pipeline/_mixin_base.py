@@ -74,6 +74,7 @@ class _PipelineBase:
     _api_discoveries: list[dict[str, Any]]
     run_control: RunControl
     _failed_delivery: tuple[str, dict[str, Any]] | None = None
+    _html_text_cuts: tuple[str, int] | None = None
     regression_library: RegressionLibrary
 
     # --- Method signatures (Callable attributes) ----------------------------

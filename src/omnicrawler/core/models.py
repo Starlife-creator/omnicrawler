@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+HTML_FALLBACK_TEXT_LIMIT = 5000
+
 
 @dataclass(slots=True)
 class CrawlRequest:
@@ -166,3 +168,5 @@ class ProcessResult:
     confirmed_empty: bool = False
     # Optional, bounded machine-readable explanation, never an extra user record.
     extraction_diagnostic: dict[str, str | int] | None = None
+    # Built-in fallback only; never include the discarded text or its source.
+    html_fallback_text_truncations: int = 0

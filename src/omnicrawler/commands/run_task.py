@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from ..core.config import load_config
+from ..core.models import HTML_FALLBACK_TEXT_LIMIT
 from ..services.application_service import ApplicationService
 
 
@@ -168,7 +169,9 @@ def _zero_record_hint(result: dict[str, Any]) -> str:
         body = (
             f"\n   判断：已成功处理 {processed} 个页面，但一条记录都没产出。"
             "\n     · 若是**第二次及以后**的运行：内容未变化时会被增量去重跳过，"
-            "本次 0 条**不代表失败** —— 用 omnicrawler export --config <配置> 从断点库重新导出。"
+            "本次 0 条**不代表失败**。若只想重导之前的结果，请从目标那一轮运行回执中取 run_id，"
+            "先保留旧文件，再用 omnicrawler export --config <配置> --run-id <目标运行 ID>。"
+            "省略 ID 可能累计整个工作区的历史记录。"
             "\n     · 若是**首次**运行：多为选择器与页面结构不匹配 —— "
             "omnicrawler field-suggest 推荐字段，或 omnicrawler sample 小样本试跑。"
             "\n   仍未解决：omnicrawler doctor 检查环境与出网。"
@@ -231,6 +234,10 @@ def _print_summary(result: dict[str, Any]) -> None:
         lines.append(f"   采集页面: {processed}")
     if records:
         lines.append(f"   提取记录: {records}")
+    cuts = result.get("html_fallback_text_truncations")
+    if type(cuts) is int and 0 < cuts <= 2**63 - 1:
+        lines.append(f"   ⚠ 基础正文截断 {cuts} 次：每条只保留前 {HTML_FALLBACK_TEXT_LIMIT} 个字符。"
+                     "需要更长正文时，请在 extract.fields 中指定正文选择器。")
     if artifacts:
         lines.append(f"   下载附件: {artifacts}")
     if elapsed:
@@ -264,6 +271,7 @@ def _print_summary(result: dict[str, Any]) -> None:
     workspace = result.get("workspace", "")
     if workspace:
         lines.append(f"\n   输出目录: {workspace}/output/")
-        lines.append("   下一步: omnicrawler export -c <配置>")
+        if records:
+            lines.append("   重导本次: omnicrawler export -c <配置> --run-id <本次运行 ID>")
 
     print("\n".join(lines))
