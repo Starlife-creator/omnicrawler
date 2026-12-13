@@ -94,3 +94,27 @@ def test_network_policy_still_rejects_file_urls(tmp_path):
     config = load_config(create_starter(tmp_path))
     with pytest.raises(PolicyBlockedError):
         NetworkTargetPolicy(config).require(config.section("source")["seeds"][0])
+
+
+def test_guidance_reads_its_own_sealed_data_without_calling_it_correct(tmp_path):
+    config = load_config(create_starter(tmp_path))
+    run_sample(config, pages=1)
+    with Pipeline(config) as pipeline:
+        assert pipeline.run()["status"] == "succeeded"
+    output = config.workspace / "output/records.jsonl"
+    original = output.read_bytes()
+
+    observed = progress(config)
+    assert observed["delivery_readback"] == {
+        "state": "verified", "format": "jsonl", "records": 3, "semantic_review": "not_performed",
+    }
+    assert observed["next_step"]["state"] == "awaiting_user_review"
+    assert output.read_bytes() == original
+
+    output.write_bytes(original.replace(b'"price": 0', b'"price": 9', 1))
+    assert output.read_bytes() != original
+    observed = progress(config)
+    assert observed["delivery_readback"]["state"] == "missing_or_changed"
+    assert observed["next_step"]["state"] == "repair_delivery"
+    output.unlink()
+    assert progress(config)["delivery_readback"]["state"] == "missing_or_changed"
