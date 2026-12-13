@@ -50,6 +50,9 @@ def _comparison_scope(config: Any) -> str:
     scope = {key: config.section(key) for key in (
         "source", "extract", "selection", "browser", "http", "session", "updates", "quality",
     )}
+    if scope["http"].get("render_missing_fields"):
+        # Older versions could ignore the new setting and save incomplete rows.
+        scope["field_evidence"] = "inline-v1"
     # Ordinary HTTP tasks may also upgrade to a browser. An older unrestricted
     # capture cannot prove that data absent under the new policy was deleted.
     origins = api_capture_origins(scope["browser"].get("api_capture_origins", []))

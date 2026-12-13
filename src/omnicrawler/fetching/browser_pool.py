@@ -36,7 +36,7 @@ from .browser_launch import (
     launch_playwright_browser,
     resolve_browser_runtime,
 )
-from .browser_trial import TrialResources
+from .browser_trial import FieldRenderRequest, TrialResources
 
 LOGGER = logging.getLogger(__name__)
 
@@ -176,12 +176,15 @@ class PlaywrightPool:
             task.error = TimeoutError("任务已被丢弃（调用方等待超时）")
             task.done.set()
             return
+        isolated = isinstance(task.request, FieldRenderRequest)
+        if isolated:
+            contexts = {}  # Never share a task's live sessions or return this context to the pool.
         try:
             task.result = self._render(browser, contexts, task.request, should_stop=task.discarded.is_set)
         except BaseException as exc:
             task.error = exc
         finally:
-            if task.discarded.is_set() or self.config.trial:
+            if task.discarded.is_set() or self.config.trial or isolated:
                 # A timed-out page can still mutate a context even when rendering raised.
                 context_key = self._context_key(task.request)
                 context = contexts.pop(context_key, None)
@@ -204,9 +207,10 @@ class PlaywrightPool:
             api_candidates: list[dict[str, Any]] = []
             readiness_signal: list[dict[str, Any]] = []
             try:
-                page.route(
-                    "**/*", lambda route, req=request: self._guard_route(route, target_url=req.url)
-                )
+                if isinstance(request, FieldRenderRequest):
+                    page.route("**/*", lambda route: request.guard(route))
+                else:
+                    page.route("**/*", lambda route, req=request: self._guard_route(route, target_url=req.url))
                 # A navigation response may arrive before Playwright commits the first URL.
                 # Use the requested page (never the response itself) until that commit.
                 def capture(
@@ -282,7 +286,7 @@ class PlaywrightPool:
                     raise ResponseTooLargeError(f"浏览器页面超过大小限制: {human_bytes(len(body))} > {human_bytes(maximum)}")
                 if should_stop and should_stop():
                     raise InterruptedError("browser render cancelled")
-                if not self.config.trial:
+                if not self.config.trial and not isinstance(request, FieldRenderRequest):
                     self.egress.record_response(len(body), url=final_url)
                     self._save_context(context, context_key)
                 # An action or redirect may have replaced the document. Freeze only evidence
@@ -318,7 +322,8 @@ class PlaywrightPool:
                     },
                 )
             except Exception as exc:
-                if attempt == 0 and not self.config.trial and not (should_stop and should_stop()):
+                if (attempt == 0 and not self.config.trial and not isinstance(request, FieldRenderRequest)
+                        and not (should_stop and should_stop())):
                     LOGGER.warning("浏览器渲染第 1 次尝试失败: %s", exc)
                     try:
                         context.close()
@@ -373,9 +378,10 @@ class PlaywrightPool:
         return False
 
     def _new_context(self, browser: Any, context_key: str, request: CrawlRequest) -> Any:
-        state_path = self._state_path(context_key)
+        offline = self.config.trial or isinstance(request, FieldRenderRequest)
+        state_path = None if offline else self._state_path(context_key)
         options: dict[str, Any] = {"user_agent": self.config.section("http").get("user_agent"), "service_workers": "block"}
-        if self.config.trial:
+        if offline:
             options.update(offline=True, accept_downloads=False)
         viewport = self.config.section("browser").get("viewport")
         if viewport is not None:
@@ -399,7 +405,7 @@ class PlaywrightPool:
             self.target_policy.require(endpoint.server)
             options["proxy"] = endpoint.browser_options()
         context = browser.new_context(**options)
-        if self.config.trial:
+        if offline:
             # The page route below handles permitted reads. Anything else (e.g.
             # a popup's very first request) has only a deny-all context route.
             try:

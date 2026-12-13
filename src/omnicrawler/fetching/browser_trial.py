@@ -1,6 +1,7 @@
 """Read-only transport for an offline, ephemeral Playwright trial context."""
 from __future__ import annotations
 
+import hashlib
 import threading
 import urllib.error
 import urllib.request
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit
 
 from ..core.config import AppConfig
 from ..core.errors import ResponseTooLargeError
+from ..core.models import CrawlRequest
 from ..core.utils import canonicalize_url
 from ..security.egress import EgressBroker
 from ..security.policy import HostRateLimiter, RobotsPolicy, ScopePolicy
@@ -31,7 +33,7 @@ class TrialResources:
     egress: EgressBroker
     _local: threading.local = field(default_factory=threading.local)
 
-    def fulfill(self, route: Any, target_url: str) -> None:
+    def fulfill(self, route: Any, target_url: str, *, expected_document: str = "") -> None:
         req = route.request
         url = req.url
         parts, target = urlsplit(url), urlsplit(target_url)
@@ -66,6 +68,13 @@ class TrialResources:
             if len(body) > maximum:
                 raise ResponseTooLargeError("试跑资源超过响应大小限制")
             body = HTTPFetcher._decode_content(body, response.headers.get("Content-Encoding", ""), maximum)
+            if expected_document and (
+                response.status != 200 or response.headers.get_content_type() != "text/html"
+                or response.headers.get_content_charset() not in {"utf-8", "utf8"}
+                or any(k in response.headers for k in ("Set-Cookie", "Refresh", "Content-Range", "Location"))
+                or hashlib.sha256(body).hexdigest() != expected_document
+            ):
+                raise PermissionError("补证文档与已获准的完整 HTML 不一致")
             # Never replay cookies, alternate services, refresh redirects, hop-by-hop
             # transport headers or a compressed Content-Length into the context.
             safe = {k: v for k, v in response.headers.items() if k.lower() in {
@@ -74,3 +83,26 @@ class TrialResources:
                 "permissions-policy", "referrer-policy",
             }}
             route.fulfill(status=response.status, headers=safe, body=body)
+
+
+@dataclass(slots=True, kw_only=True)
+class FieldRenderRequest(CrawlRequest):
+    """Host-only, one anonymous document through the existing pinned reader."""
+
+    resources: TrialResources
+    expected_document: str
+    attempted: bool = False
+    failure: Exception | None = None
+
+    def guard(self, route: Any) -> None:
+        req = route.request
+        if (self.attempted or req.method != "GET" or req.url != self.url or not req.is_navigation_request()
+                or req.resource_type != "document"):
+            route.abort("blockedbyclient")
+            return
+        self.attempted = True
+        try:
+            self.resources.fulfill(route, self.url, expected_document=self.expected_document)
+        except Exception as exc:
+            self.failure = exc
+            route.abort("blockedbyclient")

@@ -123,6 +123,9 @@ class _PipelineFetch(_PipelineBase):
                         effective=str(clamped[1]),
                     )
         updates = self.config.section("updates")
+        field_proof = (bool(self.config.section("http").get("render_missing_fields"))
+                       and self.config.section("http").get("auto_browser_fallback") is True
+                       and not self.config.trial and not request.headers and not request.render)
         discovery_body = getattr(getattr(self, "source", None), "requires_discovery_body", None)
         requires_body = (request.meta.get("rediscover") is True or request.meta.get("_require_extraction_body") is True
                          or callable(discovery_body) and discovery_body(request))
@@ -170,15 +173,20 @@ class _PipelineFetch(_PipelineBase):
         public_get = False
         static_list = (self.config.source_kind == "static_html"
                        and bool(self.config.section("extract").get("processor_options")))
-        if (self.config.source_kind == "rest" or static_list) and not self.config.trial:
+        if (self.config.source_kind == "rest" or static_list or field_proof) and not self.config.trial:
             from ..fetching.http_client import HTTPFetcher
 
             public_get = (type(fetcher) is HTTPFetcher and name == "http" and not fetcher.cookie_jar
-                          and request.method == "GET" and not request.headers and request.body is None
+                          and request.method == "GET" and (not request.headers or field_proof) and request.body is None
                           and self._auth_provider is None)
         result = fetcher.fetch(request)
         check_authentication(self.config, result)
         if result.status == 304:
+            if field_proof and public_get and (
+                not request.headers or result.final_url != request.url
+                or result.headers.get("etag") and result.headers["etag"] != request.headers.get("If-None-Match")
+            ):
+                raise PermanentFetchError("304 缺少匹配的条件请求，不能复用字段证据")
             self.metrics.record_fetch(result, engine=name, escalated=False)
             self._emit("after_fetch", run_id=run_id, request=request, result=result, engine=name)
             return result
@@ -191,6 +199,14 @@ class _PipelineFetch(_PipelineBase):
 
             if confirmed_inert_empty(self.config, result, self.source, self.registry):
                 decision = BrowserDecision(False, "confirmed_inert_empty")
+        gap = None
+        if (field_proof and public_get and decision.code == "static_content" and not fetcher.cookie_jar
+                and self.config.section("http").get("auto_browser_fallback") is True):
+            from ._field_render import probe
+
+            gap = probe(self, result)
+            if gap:
+                decision = BrowserDecision(True, "required_field_gap", "已声明动态必填字段缺失")
         if name != "browser":
             self.metrics.increment(
                 "omnicrawler_browser_decisions_total", reason=decision.code,
@@ -214,7 +230,15 @@ class _PipelineFetch(_PipelineBase):
                 kind=request.kind, render=True, priority=request.priority, depth=request.depth,
                 parent_url=request.parent_url, meta={**request.meta, **escalation_meta},
             )
-            result = self._thread_fetcher("browser").fetch(browser_request)
+            if gap:
+                from ._field_render import render
+
+                with self.state.observed_step(run_id, "field_render", request.fingerprint,
+                                              parent_id="fetch:" + request.fingerprint) as proof:
+                    result = render(self, browser_request, result, gap)
+                    proof.update(response_bytes=len(result.body), http_status=result.status, records=len(gap))
+            else:
+                result = self._thread_fetcher("browser").fetch(browser_request)
             result = result.with_meta_update(escalation_meta)
             check_authentication(self.config, result)
             name = "browser"
@@ -234,7 +258,8 @@ class _PipelineFetch(_PipelineBase):
             error = PermanentFetchError(f"Browser main document: HTTP {result.status}")
             error.http_status = result.status  # type: ignore[attr-defined]
             raise error
-        if public_get and not static_list and not escalated and result.final_url == request.url and not fetcher.cookie_jar:
+        if (public_get and self.config.source_kind == "rest" and not escalated
+                and result.final_url == request.url and not fetcher.cookie_jar):
             observation["builtin_http_get"] = True
         self._emit("after_fetch", run_id=run_id, request=request, result=result, engine=name, escalated=escalated)
         return result

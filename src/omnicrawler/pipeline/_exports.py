@@ -365,6 +365,8 @@ class _PipelineExports(_PipelineBase):
             # successful delivery. Exporters must see the confirmed changes in
             # their initial input so the files and their receipts agree.
             removals = finalize_removed(self.config, self.state, run_id, provisional_collection_status=status)
+        held = (status != "succeeded" and bool(self.config.section("http").get("render_missing_fields"))
+                and self.config.section("http").get("auto_browser_fallback") is True)
         if status == "cancelled":
             # A stopped run may leave valid working rows, not a new delivery.
             # Keep its diagnostics available without touching the verified output.
@@ -382,6 +384,8 @@ class _PipelineExports(_PipelineBase):
                 )
             except (OSError, ValueError):
                 exported["diagnostics_status"] = "unavailable"
+        elif held:
+            exported = {"delivery_outcome": {"status": "not_published", "reason": "incomplete_field_run"}}
         else:
             exported = self._run_exports(run_id)
         if status == "succeeded" and exported.get("delivery_outcome", {}).get("status") == "partial_success":
@@ -410,7 +414,7 @@ class _PipelineExports(_PipelineBase):
         summary["adaptive"] = adaptive_checkpoint.get("payload", {})
         summary["template_health"] = self.template_monitor.summary()
         summary["resource_profile"] = profile_for(self.config).to_dict()
-        if status != "cancelled":
+        if status != "cancelled" and not held:
             summary["metrics"] = self.metrics.write(self.workspace / "output", self.workspace)
         summary["plugins"] = self.registry.describe()
         summary["storage"] = self.record_sinks.status()
@@ -425,10 +429,11 @@ class _PipelineExports(_PipelineBase):
             summary["notifications"]["removals"] = removals
         summary["egress_audit"] = self.egress.audit_status()
         self._emit("after_run", run_id=run_id, summary=summary)
-        requested = self.config.section("outputs").get("page_markdown") is True and status in SUCCESS_RUN_STATES
+        requested = not held and self.config.section("outputs").get("page_markdown") is True and status in SUCCESS_RUN_STATES
         if requested:
             summary["page_markdown"] = {"status": "pending"}
-        self._write_pipeline_summary(summary)
+        if not held:
+            self._write_pipeline_summary(summary)
         self.state.finish_run(run_id, status, summary)
         if requested:
             # Archive delivery requires a committed terminal snapshot. Never let an

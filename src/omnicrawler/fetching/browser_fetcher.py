@@ -42,7 +42,7 @@ from .browser_pool import PlaywrightPool
 from .browser_pool import (
     _PoolTask as _PoolTask,
 )
-from .browser_trial import TrialResources
+from .browser_trial import FieldRenderRequest, TrialResources
 from .selenium_bidi import SeleniumBiDiAdapter
 
 LOGGER = logging.getLogger(__name__)
@@ -112,6 +112,8 @@ class BrowserFetcher:
             ):
                 self.limiter.wait(request.url)
                 engine = resolve_browser_runtime(self.config).driver_kind
+                if isinstance(request, FieldRenderRequest) and engine != "playwright":
+                    raise PermissionError("只读字段补证需要 Playwright")
                 if self.config.trial and (engine != "playwright" or self.trial_resources is None
                                           or request.method != "GET" or request.body):
                     raise PermissionError("浏览器试跑仅允许由任务管线授权的 Playwright GET 页面")

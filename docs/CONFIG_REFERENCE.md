@@ -151,6 +151,11 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   才可设为 `false`，其他后端初始化异常不会被该开关吞掉。
 - `auto_browser_fallback`：检测到空壳动态页面时升级到浏览器。
   - 例外：匿名只读 `static_html` 使用内置 HTTP 和 HTML 列表规则、显式配置 `collection_contract.empty_selector` 且关闭浏览器 API 响应捕获时，若小型 UTF-8 页面上唯一明确的空标记有文字、没有记录，且脚本都只是 JSON-LD 数据块，系统可保留原 HTTP 结果（指标 `confirmed_inert_empty`）。只识别受限的简单标记和选择器，仍由正式提取确定空集合。可执行脚本、事件处理器、框架、刷新、样式、交互或不能确定的情形仍走原路径。
+- `render_missing_fields: [price, stock]`（可选，默认不设）：仅当你知道**同一页内联脚本**会补全这些列时使用。保留 `auto_browser_fallback: true`，指定 1–16 个不重复的明细字段；只在字段当前必填且确实缺失时追加一次只读核验。关闭自动回退时不补证。
+  - 适用于匿名 `static_html` 或已达到 `crawl.max_depth` 的 `crawl` 页；内置 urllib GET，严格 robots，200、未跳转、明确 UTF-8 的 HTML（不超过 200,000 字节）。使用内置 `extract.mode: html`、`item_selector`、`processor_options.collection_contract.empty_selector` 和简单文本 `selector`。用 `updates.identity_fields: [sku]` 指定始终可从初始页面提取、非空、同页唯一的必填静态身份。例：`sku: {selector: h2, required: true}`、`price: {selector: b.price, required: true}`。条件必填仅依据另一静态必填字段。合法空集、条件不适用、已有值（含 0）不会额外访问。
+  - 只用 Playwright，设 `browser.capture_api_responses: false`，不配置动作、持久会话、代理、登录、额外请求头或插件。此项不改变原有显式浏览器和 JS 空壳路径，不为试跑、身份验证、访问拒绝、限流、定制处理器或未获支持的响应增加路由。未命中上述范围时仍执行原质量检查，不保证缺列都能补回。
+  - 每个实际补证尝试关联本次主请求（`field_render` 步骤）。一次额外的同 URL GET 走原有授权、robots、限速和网络额度；正文摘要须一致。浏览器使用独立的离线页面，子资源不外发，不支持依赖外部脚本或 API 的补证。只交付完整且原有实体集和非空值都一致的渲染结果，不拼接字段。304 沿用同任务、同提取范围的有效记录观察；提取范围变化时重取正文。不能仅凭静态 HTML 未变推断过去的动态值仍然新鲜。
+  - 开启时预检会增加解析开销。未补齐、实体冲突、正文变化或预算用尽会报告失败或部分成功。未成功的运行保留工作记录和诊断，不自动替换上次主交付。去掉该项可恢复原路径。
 - `engine`：`urllib` 或 `httpx_async`。
 - `headers/proxy`：全局请求头和单个授权代理。未填写 `proxy` 时不会继承环境代理变量；显式代理
   被视为可信网络边界，OmniCrawler 验证并固定代理地址，但目标域名的最终解析由代理负责。仅接受明确的 HTTP(S) 主机和端口，不接受路径、查询或片段。若需要认证，用户名、口令须同时提供，保留字符须按 URL 编码。验证错误不显示输入值；Playwright 的服务器地址与认证字段分开传递。
