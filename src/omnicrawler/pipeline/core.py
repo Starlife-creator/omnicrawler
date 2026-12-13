@@ -163,6 +163,7 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
             )
             sinks_injected = dependencies.record_sinks is not None
             self._manage_record_sinks = not sinks_injected or dependencies.close_injected
+            self._local_page_resources = not (state_injected or object_store_injected or sinks_injected)
             sinks = (
                 dependencies.record_sinks
                 if dependencies.record_sinks is not None

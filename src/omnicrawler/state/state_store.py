@@ -35,8 +35,8 @@ class _StateConnection(sqlite3.Connection):
     reprocessing = False
 
     @contextmanager
-    def _audit_savepoint(self) -> Iterator[None]:
-        """Keep the whole audit, including its nested connection writes, inside the caller's transaction."""
+    def _write_savepoint(self) -> Iterator[None]:
+        """Group nested state writes without taking ownership of the caller's transaction."""
         previous = self.reprocessing
         self.reprocessing = True
         try:
@@ -112,6 +112,14 @@ class StateStore(
                 connection.close()
             self._lease.__exit__(None, None, None)
             raise
+
+    @contextmanager
+    def page_transaction(self) -> Iterator[None]:
+        """Atomically release discovery with its parent, including inside a caller's transaction."""
+        with self._lock:
+            conn = cast(_StateConnection, self.conn)
+            with conn._write_savepoint() if conn.in_transaction else self.record_stage_transaction():
+                yield
 
     @contextmanager
     def record_stage_transaction(self) -> Iterator[None]:
@@ -227,7 +235,7 @@ class StateStore(
             try:
                 # A standalone read keeps its durable audit. An outer rollback
                 # covers SQLite only, not an already appended JSONL attempt.
-                with connection._audit_savepoint() if nested else nullcontext():
+                with connection._write_savepoint() if nested else nullcontext():
                     self.add_audit_event(
                         "raw_rows_query", actor="state_store.rows", details={"prefix": prefix.split()[0]},
                     )

@@ -190,6 +190,12 @@ class RecordsMixin:
         if row is None or row["status"] != "succeeded":
             return False
         previous_setup = (self.checkpoint(row["run_id"], "setup", "setup") or {}).get("payload", {})
+        if setup.get("page_commit") == 1 and previous_setup.get("page_commit") == 1:
+            # An interrupted parent may have saved row observations but not
+            # released its processor-derived children. Rebuild from the body.
+            marker = self.checkpoint(row["run_id"], "fetch", result.request.fingerprint)
+            if marker is None or marker["status"] != "succeeded":
+                return False
         payload = json.loads(row["payload_json"])
         if (previous_setup.get("comparison_scope") != scope
                 or payload.get("content_sha256") != (response["content_sha256"] if response else result.content_hash)

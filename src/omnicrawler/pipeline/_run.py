@@ -32,6 +32,7 @@ from ..runtime.resources import ResourceLimitError
 from ..security.paths import require_workspace_path
 from ..security.policy import is_private_target
 from ..services.progress import ProgressTracker, StageSpec, TaskProgressEvent
+from ..state.page_commit import PageCommit
 from ..state.state_store_queue import PaginationTurns
 from ._mixin_base import _PipelineBase
 from ._reprocess_source import archived_content_type, latest_source_archives
@@ -104,6 +105,31 @@ class _PipelineRun(_PipelineBase):
         return {"plan_hash": plan.plan_hash, "plan_version": plan.plan_version,
                 "max_pages": max_pages, "max_requests": max_requests,
                 "mode": "read_only_trial" if self.config.trial else "standard"}
+
+    def _local_page_commit(self) -> bool:
+        """Only a local built-in pipeline can safely redo unacknowledged extraction."""
+        from ..services.record_sinks import RecordSinkManager
+        from ..services.storage_backends import LocalObjectStore
+        from ..sources.sources import GenericSource
+
+        source, extract = self.config.section("source"), self.config.section("extract")
+        mode = extract.get("mode")
+        if not isinstance(mode, str):
+            return False
+        processor = {"html": extractors.HTMLProcessor, "json": extractors.JSONProcessor}.get(mode)
+        return (self._local_page_resources and type(self.source) is GenericSource
+                and self.config.source_kind in {"rest", "crawl", "focused", "static_html"}
+                and str(source.get("method") or "GET").upper() == "GET" and not source.get("payload")
+                and all(isinstance(seed, str) for seed in source.get("seeds", []))
+                and not source.get("seed_template_overrides") and self._auth_provider is None
+                and type(self.object_store) is LocalObjectStore
+                and type(self.record_sinks) is RecordSinkManager and not self.record_sinks.sinks
+                and not self.config.section("storage").get("records", {}).get("backends")
+                and not self.config.section("updates").get("notifications", {}).get("enabled")
+                and not self._transformers and not self.registry.task_plugins
+                and not self.registry.hooks.get("after_extract") and not extract.get("scene")
+                and not extract.get("parser") and not extract.get("extractor")
+                and processor is not None and self.registry.processors.get(mode) is processor)
 
     def _cursor_method_binding(self) -> dict[str, Any]:
         """Only the actual built-in route can create a formal capture reference."""
@@ -227,14 +253,12 @@ class _PipelineRun(_PipelineBase):
             # ★ 2026-12-04：`link-header` 与游标一样是「派生请求」——下一页由上一页
             #   的响应决定，不是预先生成的种子。若不在这里重置，**第二轮起上一轮的
             #   第 2..N 页会被当成"已抓过"**，新一轮只更新第一页，而运行照样"成功"。
-            reset_api_pagination = not resume and (
-                self.config.source_kind == "site_oai_pmh"
-                or (isinstance(source_pagination, dict) and (
-                    bool(source_pagination.get("next_path"))
-                    or str(source_pagination.get("type") or "").strip().lower()
-                    in {"link-header", "link", "link_header"}
-                ))
+            dependent_pages = isinstance(source_pagination, dict) and (
+                bool(source_pagination.get("next_path"))
+                or str(source_pagination.get("type") or "").strip().lower() in {"link-header", "link", "link_header"}
             )
+            reset_api_pagination = not resume and (self.config.source_kind == "site_oai_pmh" or dependent_pages)
+            commit_pages = dependent_pages and self._local_page_commit()
             self.state.prepare_cycle(
                 reset_all=reset_all,
                 reset_api_pagination=reset_api_pagination,
@@ -267,6 +291,7 @@ class _PipelineRun(_PipelineBase):
                 "setup",
                 {
                     "resume": resume, "retry_failed": retry_failed,
+                    **({"page_commit": 1} if commit_pages else {}),
                     "revisit_completed": reset_all or reset_api_pagination,
                     "comparison_scope": _comparison_scope(self.config),
                     "config_sha256": self._diagnostic_config_digest(),
@@ -370,13 +395,17 @@ class _PipelineRun(_PipelineBase):
                 domain_active.pop(scope, None)
             else:
                 domain_active[scope] = remaining
+            publishing = False
             try:
                 result = future.result()
                 admission.observe(result.elapsed_seconds, domain=_resolve_scope(request.url),
                                   failed=result.status >= 400, rate_limited=result.status == 429)
                 consume_started = time.monotonic()
                 candidates: dict[str, str] = {}
-                if feedback_enabled:
+                page = PageCommit(self.state, run_id, request) if commit_pages else None
+                if page is not None:
+                    self._handle_result(run_id, result, maximum_depth, page=page)
+                elif feedback_enabled:
                     self._handle_result(run_id, result, maximum_depth, feedback=candidates, seen_keys=seen_keys)
                 else:
                     self._handle_result(run_id, result, maximum_depth)
@@ -385,14 +414,20 @@ class _PipelineRun(_PipelineBase):
                 # 已成功处理重定向响应后，把精确最终 URL 记为同一请求的已完成别名。
                 # _handle_result 可能已从页面发现该 URL 并入队，因此这里同时收敛
                 # 新插入的 pending 项；不做 apex/www 全局折叠，不改变安全范围语义。
-                self.state.mark_redirect_target_done(request, result.final_url)
-                self.state.mark_done(request.fingerprint)
-                self.state.save_checkpoint(
-                    run_id,
-                    "fetch",
-                    request.fingerprint,
-                    {"url": result.final_url, "status": result.status},
-                )
+                if page is not None:
+                    # A failed acknowledgement must not export working rows. A
+                    # later client callback must not reopen a committed parent.
+                    publishing = True
+                    try:
+                        page.confirm(result.final_url, result.status)
+                    except Exception as exc:
+                        raise RuntimeError("page acknowledgement failed") from exc
+                else:
+                    self.state.mark_redirect_target_done(request, result.final_url)
+                    self.state.mark_done(request.fingerprint)
+                    self.state.save_checkpoint(
+                        run_id, "fetch", request.fingerprint, {"url": result.final_url, "status": result.status},
+                    )
                 if candidates:
                     for key, url in candidates.items():
                         if len(hints) >= 32:
@@ -419,11 +454,15 @@ class _PipelineRun(_PipelineBase):
                         },
                     )
             except CancelledError:
+                if publishing:
+                    raise
                 # A-P2-1：drain 总超时取消的在途任务退回 pending，不记失败、不污染终态聚合。
                 self.state.mark_done(request.fingerprint, status="pending")
                 LOGGER.info("在途任务被收尾超时取消，退回待处理: %s", request.url)
                 return
             except (PermissionError, PolicyBlockedError) as exc:
+                if publishing:
+                    raise
                 if isinstance(exc, TaskStoppedError) and self.run_control.read().get("stop_requested"):
                     # 出网是被我们自己关的，不是这个 URL 被策略拒绝。
                     # 退回 pending（可重试），而不是 blocked（终态、resume 不会重试）——
@@ -439,6 +478,8 @@ class _PipelineRun(_PipelineBase):
                 self.metrics.increment("omnicrawler_failures_total", stage="policy", error=type(exc).__name__)
                 self._emit("on_error", run_id=run_id, stage="policy", error=exc, request=request)
             except ExtractionError as exc:
+                if publishing:
+                    raise
                 self.state.add_error(run_id, request, "extract", exc, retryable=False)
                 self.state.mark_done(request.fingerprint, status="failed", error=str(exc))
                 self.diagnostics.failure(run_id, "extract", exc, request=request)
@@ -446,6 +487,8 @@ class _PipelineRun(_PipelineBase):
                 self.metrics.increment("omnicrawler_failures_total", stage="extract", error=type(exc).__name__)
                 self._emit("on_error", run_id=run_id, stage="extract", error=exc, request=request)
             except Exception as exc:  # Per-URL isolation and retry boundary.
+                if publishing:
+                    raise
                 response = getattr(exc, "response", None)
                 admission.observe(0, domain=_resolve_scope(request.url), failed=True,
                                   rate_limited=getattr(exc, "http_status", getattr(response, "status_code", None)) == 429)
@@ -570,6 +613,7 @@ class _PipelineRun(_PipelineBase):
                         max_requests - attempted,
                     )
                     batch = self.state.claim(want, strategy, domain_scope=_resolve_scope,
+                                             worker=run_id if commit_pages else None,
                                              domain_capacity=domain_capacity, pagination=pagination,
                                              host_stable=True, feedback=eligible_hints if hints else None)
                     if turns is not None:

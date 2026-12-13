@@ -52,6 +52,7 @@ class _PipelineBase:
     state: StateStore
     object_store: ObjectStore
     record_sinks: RecordSinkManager
+    _local_page_resources: bool = False
     metrics: RunMetrics
     source: Any
     scope: ScopePolicy

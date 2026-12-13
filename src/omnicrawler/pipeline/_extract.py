@@ -23,6 +23,7 @@ from ..extraction.topic_filter import evaluate_topic, filter_records, matches_fo
 from ..plugins.plugin_runtime import transform_record
 from ..quality.data_intelligence import enrich_records
 from ..quality.quality import assess_records
+from ..state.page_commit import PageCommit
 from ._mixin_base import _PipelineBase
 from .record_ingress import accept_main_records
 
@@ -103,7 +104,8 @@ def _detail_peer(parent: str, child: CrawlRequest, paths: list[str]) -> bool:
 
 
 def _enqueue_processor_requests(
-    stage: Any, run_id: str, result: FetchResult, requests: Any, summary: dict[str, Any]
+    stage: Any, run_id: str, result: FetchResult, requests: Any, summary: dict[str, Any], *,
+    page: PageCommit | None = None,
 ) -> None:
     """把 **processor / parser / extractor 返回的派生请求**入队。
 
@@ -140,6 +142,7 @@ def _enqueue_processor_requests(
             raise ExtractionError(
                 f"processor 返回的 requests 含非 CrawlRequest 项: {type(child).__name__}"
             )
+    queue = page or stage.state
     root = result.request.meta.get("root_url") or result.final_url
     summary.setdefault("discovered", 0)
     summary.setdefault("enqueued", 0)
@@ -154,7 +157,7 @@ def _enqueue_processor_requests(
             decision = "scope_rejected"
         elif depth_limited:
             decision, reason = "depth_limit", "crawl.max_depth"
-        elif stage.state.enqueue(child):
+        elif queue.enqueue(child):
             decision, reason = "enqueued", ""
         else:
             decision, reason = "duplicate", "already in frontier"
@@ -166,7 +169,7 @@ def _enqueue_processor_requests(
             "parent_fingerprint": result.request.fingerprint, "parent_url": result.final_url,
         })
     if run_id and edges:
-        stage.state.save_discovery_edges(run_id, result.request.fingerprint, edges)
+        queue.save_discovery_edges(run_id, result.request.fingerprint, edges)
 
 class _PipelineExtract(_PipelineBase):
     @shared_document_scope()
@@ -178,6 +181,7 @@ class _PipelineExtract(_PipelineBase):
         *,
         feedback: dict[str, str] | None = None,
         seen_keys: set[bytes] | None = None,
+        page: PageCommit | None = None,
         persist_response: bool = True,
         discover: bool = True,
         write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
@@ -245,7 +249,7 @@ class _PipelineExtract(_PipelineBase):
                 raise ExtractionError("提取依赖已变化，但重新请求仍未返回正文，不能复用旧字段")
             self._handle_result(
                 run_id, refreshed, maximum_depth, persist_response=persist_response,
-                discover=discover, write_records=write_records,
+                discover=discover, write_records=write_records, page=page,
             )
             return
 
@@ -278,7 +282,7 @@ class _PipelineExtract(_PipelineBase):
             # 请求会在新周期清理；若在这里提前返回，种子未变化时后续页永远不再
             # 访问。普通 HTML 发现到的既有 URL 仍由 frontier 指纹去重。
             if self._reuse_notification_observation(run_id, result):
-                self._discover_checked(run_id, result, maximum_depth, discover=discover)
+                self._discover_checked(run_id, result, maximum_depth, page=page, discover=discover)
                 return
             # Older databases or changed extraction scopes need one fresh extraction.
 
@@ -356,9 +360,11 @@ class _PipelineExtract(_PipelineBase):
                     #   于是「插件从这一页里发现更多要抓的地址」这条唯一的能力
                     #   **写进了契约、却没有任何代码消费**。
                     #   受影响的是解析器类插件（分页 JSON → 详情页、目录页 → 条目页）。
-                    _enqueue_processor_requests(
-                        self, run_id, result, outcome.requests, summary
-                    )
+                    try:
+                        _enqueue_processor_requests(self, run_id, result, outcome.requests, summary, page=page)
+                    finally:
+                        if page is not None:
+                            page.hold_counts("extract", summary)
                 if diagnostic is not None:
                     # No-match does not prove deletion, nor can it replace a good drift baseline.
                     self.state.save_checkpoint(
@@ -370,7 +376,7 @@ class _PipelineExtract(_PipelineBase):
                                    extractor_name or parser_name or processor_name, diagnostic["reason"])
                     self._emit("after_extract", run_id=run_id, result=result, records=[], count=0,
                                processor=parser_name or extractor_name or processor_name)
-                    self._discover_checked(run_id, result, maximum_depth, discover=discover)
+                    self._discover_checked(run_id, result, maximum_depth, page=page, discover=discover)
                     return
                 if persist_response and batch is None:
                     self.regression_library.capture(
@@ -455,7 +461,7 @@ class _PipelineExtract(_PipelineBase):
                     force=result.request.meta.get("review_candidates_only") is True,
                 ):
                     if discover:
-                        self._discover_checked(run_id, result, maximum_depth, discover=True)
+                        self._discover_checked(run_id, result, maximum_depth, page=page, discover=True)
                     return
                 # S4.5 P3#137：enrich 增加开关（extract.enrich 默认开，兼容现状）
                 # 显式标注：enrich 关闭时的兜底字典与 enrich_records 的返回都是
@@ -545,7 +551,7 @@ class _PipelineExtract(_PipelineBase):
                 raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
 
         # === Stage: Discover ===
-        self._discover_checked(run_id, result, maximum_depth, discover=discover,
+        self._discover_checked(run_id, result, maximum_depth, page=page, discover=discover,
                                feedback=feedback if eligible else None)
 
     def _reuse_notification_observation(self, run_id: str, result: FetchResult) -> bool:
@@ -563,14 +569,14 @@ class _PipelineExtract(_PipelineBase):
 
     def _discover_checked(
         self, run_id: str, result: FetchResult, maximum_depth: int, *, discover: bool,
-        feedback: dict[str, str] | None = None,
+        feedback: dict[str, str] | None = None, page: PageCommit | None = None,
     ) -> None:
         try:
             with self.state.observed_step(run_id, "discover", result.request.fingerprint,
                                           parent_id="fetch:" + result.request.fingerprint) as summary:
                 try:
                     self._enqueue_discovered(result, maximum_depth, discover=discover, summary=summary,
-                                             run_id=run_id, feedback=feedback)
+                                             run_id=run_id, feedback=feedback, page=page)
                     collection = result.meta.get("collection", {})
                     if collection:
                         summary["browser_collection"] = collection
@@ -580,8 +586,10 @@ class _PipelineExtract(_PipelineBase):
                         raise ValueError("分页响应无法解析；不能确认已完整遍历")
                 finally:
                     summary.update(result.meta.get("pagination_diagnostic", {}))
+                    if page is not None:
+                        page.hold_counts("discover", summary)
             if result.request.meta.get("rediscover") is True:
-                self.state.clear_discovery_retry(result.request.fingerprint)
+                (page or self.state).clear_discovery_retry(result.request.fingerprint)
         except Exception as exc:
             raise ExtractionError(f"{type(exc).__name__}: discovery failed") from exc
 
@@ -591,7 +599,7 @@ class _PipelineExtract(_PipelineBase):
         maximum_depth: int,
         *,
         discover: bool, summary: dict[str, Any] | None = None, run_id: str | None = None,
-        feedback: dict[str, str] | None = None,
+        feedback: dict[str, str] | None = None, page: PageCommit | None = None,
     ) -> None:
         """按统一的主题与作用域规则发现并入队子请求。"""
         summary = summary if summary is not None else {}
@@ -619,7 +627,9 @@ class _PipelineExtract(_PipelineBase):
                 elif (self.config.source_kind == "focused" and strict_prefilter and child.kind == "page"
                       and not _strict_focus_link(result, child, self.config.section("crawl").get("focus_keywords"))):
                     decision, reason = "topic_prefilter", "selection.topic.strict_link_prefilter"
-                elif self.state.enqueue(child):
+                elif (page.enqueue_source(child, result.final_url,
+                                          result.meta.get("pagination_diagnostic", {}).get("next_request_sha256"))
+                      if page is not None else self.state.enqueue(child)):
                     decision, reason = "enqueued", ""
                     if (feedback is not None and len(feedback) < 32
                             and _detail_peer(result.final_url, child, self.config.section("crawl")["priority_detail_paths"])
@@ -640,7 +650,7 @@ class _PipelineExtract(_PipelineBase):
                 edges.append({**filtered, "parent_fingerprint": result.request.fingerprint, "parent_url": result.final_url})
         finally:
             if run_id is not None:
-                self.state.save_discovery_edges(run_id, result.request.fingerprint, edges)
+                (page or self.state).save_discovery_edges(run_id, result.request.fingerprint, edges)
 
     def _per_url_extract_override(
         self, result: FetchResult
