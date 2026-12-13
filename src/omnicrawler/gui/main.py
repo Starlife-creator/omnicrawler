@@ -943,17 +943,8 @@ class MainWindow(QMainWindow):
             return {}
 
     def _persist_dependency_config_patch(self, patch: dict) -> None:
-        """把依赖安装相关补丁（如"启用镜像"）合入配置并落盘。
-
-        未打开过配置路径时静默跳过（补丁仍会在本轮内用于镜像重试）。
-        """
-        for key, value in (patch or {}).items():
-            self._config.passthrough[key] = value
-        if not self._config_path:
-            return
-        from .core.config_serializer import save_yaml
-
-        save_yaml(self._config, self._config_path)
+        """按桌面常规保存规则持久化已授权的依赖补丁。"""
+        self._config_delegate.persist_dependency_patch(patch)
 
     def _on_preflight_failed(self, error: str) -> None:
         QMessageBox.warning(self, _("运行前检查失败"), error)

@@ -27,7 +27,7 @@ from ..._version import __version__ as APP_VERSION  # noqa: N812
 from ...templates.evidence import formal_reference
 from ...templates.recipe_engine import compose_recipe, diff_config
 from ...templates.template_catalog import bundled_template_catalog
-from ..core.config_serializer import from_yaml, to_yaml
+from ..core.config_serializer import from_yaml, load_yaml_versioned, to_yaml, verify_yaml_version
 from ..core.validator import check_task_destination
 from ..core.workers import SiteInspectionWorker
 from ..i18n import _
@@ -63,6 +63,7 @@ class ConfigManager(_BaseDelegate):
     """Configuration new/open/save/import/export and history management."""
 
     _document_baseline: tuple[str, str] | None = None
+    _disk_baseline: tuple[Path, str] | None = None
 
     @staticmethod
     def _document_snapshot(config: CrawlConfig) -> tuple[str, str]:
@@ -154,7 +155,7 @@ class ConfigManager(_BaseDelegate):
 
     def activate_document(
         self, config: CrawlConfig, path: Path | None, *, clean: bool = True,
-        recovered_path: Path | None = None,
+        recovered_path: Path | None = None, disk_sha256: str | None = None,
     ) -> None:
         mw = self._mw
         autosave = getattr(mw, "_autosave", None)
@@ -167,6 +168,14 @@ class ConfigManager(_BaseDelegate):
             editor.set_config(config)
             editor.bind_document_path(path)
         self._document_baseline = self._document_snapshot(config) if clean else None
+        self._disk_baseline = None
+        if clean and path is not None and path.is_file():
+            if disk_sha256 is None:
+                decoded, disk_sha256 = load_yaml_versioned(path)
+                if self._document_snapshot(decoded) != self._document_baseline:
+                    disk_sha256 = None  # The model does not describe the currently available bytes.
+            if disk_sha256 is not None:
+                self._disk_baseline = path.resolve(), disk_sha256
         if autosave is not None and not clean:
             autosave.set_config(config, recovered_path=recovered_path)
 
@@ -191,10 +200,9 @@ class ConfigManager(_BaseDelegate):
 
     def _open_recent(self, filepath: str) -> bool:
         mw = self._mw
-        from ..core.config_serializer import load_yaml
         try:
             path = Path(filepath)
-            config = load_yaml(path)
+            config, disk_sha256 = load_yaml_versioned(path)
             if formal_reference(config.passthrough):
                 QMessageBox.information(mw, _("请另存为新任务"), _(
                     "这是正式方法，不是可编辑任务。请用 omnicrawler templates render 重新绑定原接口、授权域名和参数。"
@@ -210,10 +218,10 @@ class ConfigManager(_BaseDelegate):
                 except OSError:
                     reopening = path == current_path
                 if reopening:
-                    config = load_yaml(path)
+                    config, disk_sha256 = load_yaml_versioned(path)
                     if formal_reference(config.passthrough):
                         raise ValueError(_("所选文件已变为正式方法，未打开"))
-            self.activate_document(config, path)
+            self.activate_document(config, path, disk_sha256=disk_sha256)
             mw._bind_application_controllers()
             mw._config_label.setText(path.name)
             mw._settings.add_recent_file(filepath)
@@ -252,6 +260,14 @@ class ConfigManager(_BaseDelegate):
         self.schedule_draft()
         ToastManager.instance().info(_("浏览器已在当前项目中切换，保存项目后持久化"))
 
+    def persist_dependency_patch(self, patch: dict) -> bool:
+        """Keep the patch in the draft if the version on disk changed."""
+        if not patch:
+            return True
+        self._mw._config.passthrough.update(patch)
+        self.schedule_draft()
+        return self.save_config() if self._mw._config_path else True
+
     def save_config(self) -> bool:
         mw = self._mw
         from ..core.config_serializer import save_yaml
@@ -262,8 +278,13 @@ class ConfigManager(_BaseDelegate):
             return False
         try:
             check_task_destination(mw._config, path)
+            version = self._disk_baseline
+            if version is None or version[0] != path.resolve():
+                raise ValueError(_("无法核对原任务版本，请重新打开核对，或另存当前草稿。"))
+            verify_yaml_version(path, version[1])
             mw._config_history.snapshot(path, reason="before_save")
-            save_yaml(mw._config, path)
+            saved_sha256 = save_yaml(mw._config, path, expected_sha256=version[1])
+            self._disk_baseline = path.resolve(), saved_sha256
             if editor := getattr(mw, "_yaml_editor", None):
                 editor.set_config(mw._config)
                 editor.bind_document_path(path)
@@ -291,6 +312,8 @@ class ConfigManager(_BaseDelegate):
         if not filepath:
             return False
         destination = Path(filepath)
+        if mw._config_path is not None and destination.resolve() == mw._config_path.resolve():
+            return self.save_config()
         candidate = copy.deepcopy(mw._config)
         if mw._config_path and destination.resolve() != mw._config_path.resolve():
             revision = _("同一任务修订（保留身份）")
@@ -311,9 +334,9 @@ class ConfigManager(_BaseDelegate):
         try:
             check_task_destination(candidate, destination)
             mw._config_history.snapshot(destination, reason="before_save_as")
-            save_yaml(candidate, destination)
+            saved_sha256 = save_yaml(candidate, destination)
             self._clear_draft()
-            self.activate_document(candidate, destination)
+            self.activate_document(candidate, destination, disk_sha256=saved_sha256)
             mw._bind_application_controllers()
             mw._config_label.setText(destination.name)
             mw._settings.add_recent_file(filepath)

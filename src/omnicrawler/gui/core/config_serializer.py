@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import os
 import re
 from datetime import datetime
@@ -473,7 +474,12 @@ def from_yaml(yaml_str: str) -> CrawlConfig:
     return config
 
 
-def save_yaml(config: CrawlConfig, filepath: Path) -> None:
+def verify_yaml_version(filepath: Path, expected_sha256: str) -> None:
+    if not filepath.is_file() or hashlib.sha256(filepath.read_bytes()).hexdigest() != expected_sha256:
+        raise ValueError(_("任务文件已在外部更改，请重新打开核对，或另存当前草稿。"))
+
+
+def save_yaml(config: CrawlConfig, filepath: Path, *, expected_sha256: str | None = None) -> str:
     """将配置保存为 YAML 文件。
 
     Args:
@@ -482,10 +488,17 @@ def save_yaml(config: CrawlConfig, filepath: Path) -> None:
     """
     filepath.parent.mkdir(parents=True, exist_ok=True)
     yaml_str = to_yaml(config)
+    if expected_sha256 is not None:
+        verify_yaml_version(filepath, expected_sha256)
     atomic_write_text(filepath, yaml_str)
+    return hashlib.sha256(yaml_str.encode("utf-8")).hexdigest()
 
 
 def load_yaml(filepath: Path) -> CrawlConfig:
+    return load_yaml_versioned(filepath)[0]
+
+
+def load_yaml_versioned(filepath: Path) -> tuple[CrawlConfig, str]:
     """从 YAML 文件加载配置。
 
     Args:
@@ -501,7 +514,8 @@ def load_yaml(filepath: Path) -> CrawlConfig:
     if not filepath.is_file():
         raise FileNotFoundError(_(f"配置文件不存在: {filepath}"))
     try:
-        yaml_str = filepath.read_text(encoding="utf-8")
+        original = filepath.read_bytes()
+        yaml_str = original.decode("utf-8")
     except UnicodeDecodeError as e:
         raise ValueError(_(f"文件编码错误，请使用 UTF-8 编码: {e}")) from e
     config = from_yaml(yaml_str)
@@ -517,7 +531,7 @@ def load_yaml(filepath: Path) -> CrawlConfig:
             project = {}
         project["identity_origin"] = "legacy_config_path"
         config.passthrough["project"] = project
-    return config
+    return config, hashlib.sha256(original).hexdigest()
 
 
 def format_yaml(yaml_str: str) -> str:

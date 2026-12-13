@@ -261,19 +261,10 @@ class RunController(_BaseDelegate):
             return {}
 
     def _persist_config_patch(self, patch: dict[str, Any]) -> None:
-        """把一段配置补丁合入 ``passthrough`` 并落盘（如"启用镜像"补丁）。
-
-        只做顶层段的浅合并（补丁本身已是整段内容）——沿用 GUI 既有的
-        ``save_yaml`` 路径，保证注释与 B 类透传字段不丢。
-        """
+        """按桌面常规保存规则持久化已授权的依赖补丁。"""
         mw = self._mw
-        if not mw._config_path:
-            return
-        for key, value in (patch or {}).items():
-            mw._config.passthrough[key] = value
-        from ..core.config_serializer import save_yaml
-
-        save_yaml(mw._config, mw._config_path)
+        if mw._config_path:
+            mw._config_delegate.persist_dependency_patch(patch)
 
     def _mirror_registry(self) -> object | None:
         """构造 MirrorRegistry（未启用时返回 None ⇒ 安装器直连官方源）。"""
