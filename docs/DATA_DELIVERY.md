@@ -139,6 +139,20 @@ omnicrawler delivery revision-preview revisions.json --json
 
 报告保留每个有效值的来源、摘要、定位符和生效修订 ID。原始日期不自动换时区，显式 null 区别于遗漏；没有写入的字段与未出现的实体不会自动删除。重复内容幂等，乱序输入按明确前驱重新排序；断链、同版冲突和分叉只保留无争议的前缀，其余必须人工核对。可传 --materials 显式选择一份本地 JSON（修订 ID 到相对文件名），按清单所在目录限制读取并复验摘要。摘要一致不等于发布机构身份可信。该命令只输出本地预览，不下载原件、不发通知、不改主数据或发布。
 
+### 将所选更正另存为完整的本地快照
+
+先运行 `omnicrawler delivery revision-preview revisions.json --materials files.json`，核对前件、每项更正及材料。确认后把报告的 `input_sha256` 原样填入以下命令。
+
+```bash
+omnicrawler delivery revision-export revisions.json --materials files.json --input-sha256 "<预览的64位摘要>" --with-baseline --output reviewed.json
+```
+
+**输出包含全部基线记录和字段。** `selection` 只控制采纳哪些更正。未选中的值和本次没有出现的标段保留基线值及原证据。未指定筛选时采纳所有更正。不要将全量快照当成仅含所选字段的分享文件。
+
+输入摘要、材料摘要、前驱链须全部通过复验。没有选中变化，或选中的写入引入新实体或新字段时停止。显式 null 表示将原值改为空。快照保留选中变化的前后证据，`reviewed_chain` 表示审阅范围，未选中的更正不会生效。材料核验只比对字节摘要，字段抄录、定位符、发布方及时间语义仍需人工核对。
+
+目标须为已有本机目录下的新 JSON 文件，最大 32 MiB。写完后一次性生成，不覆盖已有文件，不修改任务、数据库或原交付。中断后检查目标是否已生成，再用原摘要重试。回执中的 `sha256` 可用于核对成品。
+
 ### 仅预览跨来源前件候选
 
     omnicrawler delivery revision-preview revisions.json --materials files.json --review-links

@@ -18,6 +18,17 @@ def _require_local(path: Path) -> None:
         raise ValueError("请指定本机直连文件")
 
 
+def read_local_input(path: Path, limit: int) -> bytes:
+    _require_local(path)
+    if not path.is_file():
+        raise ValueError("需要本地文件")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("文件过大")
+    return raw
+
+
 def verify_revision_materials(bundle: dict[str, Any], materials: Any, root: Path) -> dict[str, Any]:
     """Require paths in an explicit manifest; never fetch evidence.source."""
     receipt, _ = _verify_materials(bundle, materials, root, capture_limit=0)
@@ -25,7 +36,7 @@ def verify_revision_materials(bundle: dict[str, Any], materials: Any, root: Path
 
 
 def _verify_materials(
-    bundle: dict[str, Any], materials: Any, root: Path, *, capture_limit: int,
+    bundle: dict[str, Any], materials: Any, root: Path, *, capture_limit: int, local_only: bool = False,
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
     """Optionally retain the exact hashed bytes for a bounded, two-source link review."""
     snapshots: dict[str, bytes] = {}
@@ -54,7 +65,7 @@ def _verify_materials(
         relative = Path(hint)
         if relative.is_absolute() or relative.drive or relative.root or ".." in relative.parts or hint.startswith("~"):
             raise ValueError("本地材料须位于明确选中清单的目录内")
-        if capture_limit:
+        if capture_limit or local_only:
             _require_local(root / relative)
         path = require_workspace_path(relative, root=root, what="修订材料")
         if path not in cache:

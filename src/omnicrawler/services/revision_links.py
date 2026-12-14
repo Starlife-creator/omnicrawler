@@ -8,7 +8,7 @@ from typing import Any
 
 from .delivery_views import load_unique_json
 from .document_facade import preview_revisions
-from .revision_materials import _require_local, _verify_materials
+from .revision_materials import _verify_materials, read_local_input
 
 _SMALL = 2 * 1024 * 1024
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -25,17 +25,6 @@ def _key(parts: list[str]) -> bool:
         return False
     authority = parts[0].split(":")
     return len(authority) == 2 and all(_token(p) for p in (*authority, parts[2], parts[3]))
-
-
-def _read(path: Path, limit: int) -> bytes:
-    _require_local(path)
-    if not path.is_file():
-        raise ValueError("需要本地文件")
-    with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    if len(raw) > limit:
-        raise ValueError("文件过大")
-    return raw
 
 
 def _matches(material: Any, revision: dict[str, Any], kind: str) -> bool:
@@ -115,7 +104,7 @@ def review_revision_links(fixture: Path, manifest: Path | None) -> dict[str, Any
     if manifest is None:
         return _reason(report, "one_manifest_required")
     try:
-        raw = _read(fixture, _SMALL)
+        raw = read_local_input(fixture, _SMALL)
         report["input_sha256"] = hashlib.sha256(raw).hexdigest()
         bundle = load_unique_json(raw)
         projection = preview_revisions(bundle)
@@ -127,7 +116,7 @@ def review_revision_links(fixture: Path, manifest: Path | None) -> dict[str, Any
             # The projection compares fields by key; link pointers also require exact row order.
             if revisions.setdefault(item["revision"], item) != item:
                 return _reason(report, "ambiguous_row_order")
-        files = load_unique_json(_read(manifest, 128 * 1024))
+        files = load_unique_json(read_local_input(manifest, 128 * 1024))
         receipt, snapshots = _verify_materials(bundle, files, manifest.parent.resolve(), capture_limit=_SMALL)
         if receipt["issues"]:
             return _reason(report, "materials_unverified")

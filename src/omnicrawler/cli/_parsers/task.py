@@ -121,6 +121,13 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     revision.add_argument("--review-links", action="store_true",
                           help="仅复核两份来源材料的明示前件与行键，须配合 --materials；不合并、不发布")
     revision.add_argument("--materials", action=_FixtureArgument, help="可选：修订 ID 到本地相对材料路径的清单 JSON")
+    snapshot = commands.add_parser("revision-export", help="核验材料并将基线及所选更正写入新 JSON 文件")
+    snapshot.add_argument("fixture", help="已预览的修订输入 JSON")
+    snapshot.add_argument("--materials", action=_FixtureArgument, required=True, help="本地材料清单")
+    snapshot.add_argument("--input-sha256", action=_FixtureArgument, required=True, help="已核对的预览输入摘要")
+    snapshot.add_argument("--with-baseline", action="store_true", required=True,
+                          help="确认输出全部基线，含未选中的记录和字段")
+    snapshot.add_argument("--output", action=_FixtureArgument, required=True, help="新 JSON 文件，禁止覆盖")
     verify = commands.add_parser("verify", help="离线核对交付包，不解压到磁盘")
     verify.add_argument("bundle", help="需验证的 OmniCrawler 数据交付 ZIP")
     notification_preview = sub.add_parser("preview-notifications", help="离线对照两份通知规则；不会发通知")

@@ -1343,6 +1343,13 @@ def _run_delivery(args: argparse.Namespace) -> None:
     from ..services.delivery_bundle import create_bundle, preview_bundle, verify_bundle
     from ..services.delivery_views import load_unique_json, load_view, save_view
 
+    if args.delivery_action == "revision-export":
+        from ..services.revision_export import export_revision_snapshot
+
+        if getattr(args, "_ambiguous_fixture", False):
+            raise ValueError("材料清单、摘要与输出路径各限一次")
+        _json(export_revision_snapshot(Path(args.fixture), Path(args.materials), args.input_sha256, Path(args.output)))
+        return
     if args.delivery_action == "revision-preview":
         if getattr(args, "review_links", False):
             from ..services.revision_links import review_revision_links
