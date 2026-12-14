@@ -291,3 +291,44 @@ def test_unselected_unsupported_pointer_is_still_reported(tmp_path, capsys):
     report = cli(tmp_path, capsys, bundle, manifest)
     assert len(report["links"]) == 1 and not report["excluded"]
     assert report["unresolved"] == [{"child_row": 2, "reason": "scope_mismatch"}]
+
+
+@pytest.mark.parametrize("value", ["N/A", "\u3000n/A\t", " - "])
+@pytest.mark.parametrize("position", ["original", "correction", "outside_selection", "empty_selection"])
+def test_link_review_rejects_placeholder_text_before_selection(tmp_path, capsys, position, value):
+    before, after = documents()
+    row = before["rows"][1] if position == "original" else after["rows"][0]
+    if position == "outside_selection":
+        row = deepcopy(row)
+        row["key"][-1], row["parent_row"] = "03", 3
+        after["rows"].append(row)
+    row["values"]["deadline"] = value
+    bundle, manifest = encode(tmp_path, (before, after))
+    if position == "outside_selection":
+        bundle["selection"] = {"keys": [after["rows"][0]["key"]]}
+    elif position == "empty_selection":
+        bundle["selection"] = {"keys": []}
+    review = cli(tmp_path, capsys, bundle, manifest)
+    assert_unresolved(review)
+    assert review["unresolved"] == [{"reason": "unsupported_or_mismatched_receipt"}]
+    assert not review["excluded"] and not review["published"]
+
+
+@pytest.mark.parametrize("value", ["N/A-1", "north/south", "phase-2", "-1"])
+def test_link_review_preserves_real_text_with_punctuation(tmp_path, capsys, value):
+    pair = documents()
+    pair[1]["rows"][0]["values"]["deadline"] = value
+    report = cli(tmp_path, capsys, *encode(tmp_path, pair))
+    assert report["status"] == "candidates_for_review"
+    assert report["links"] == [{"child_row": 1, "parent_row": 2, "changed_fields": 1}]
+    assert not report["applied"] and not report["published"]
+
+
+def test_ordinary_revision_preview_still_preserves_placeholder_text(tmp_path, capsys):
+    pair = documents()
+    pair[1]["rows"][0]["values"]["deadline"] = "N/A"
+    bundle, manifest = encode(tmp_path, pair)
+    plain = cli(tmp_path, capsys, bundle, manifest, review=False)
+    assert plain["status"] == "ready_for_review" and plain["source_bytes_verified"]
+    assert plain["changes"][0]["after"]["value"] == "N/A"
+    assert not plain["published"] and "links" not in plain

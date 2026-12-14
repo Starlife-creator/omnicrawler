@@ -283,6 +283,11 @@ http:
 观察到的跌幅不是原因，也不是源站删除证明。扫描截断时不报告跌幅或缺席总数；命令不联网、不改交付。
 
 
+已结束运行的只读预估：`omnicrawler plan -c task.yaml --impact-run RUN_ID --compare proposal.yaml`。
+仅变更本地文件任务的非主键 JSON 字段时，`local_request_links: consistent_receipts` 表示同次运行的请求、200 响应、成功抓取与观察回执和已保存记录能直接对应。下一步仍须核验原件（`verify_source_before_projection`）。
+仅在原任务与提案指向同一组相邻的 1–8 个 JSON 文件、至多 10,000 条记录且各核对回执或记录不超过 1 MiB 时，才可能缩小范围。使用额外去重或关联规则、缺件、重复、主键不清或超限时，`review_required` 要求扩大核对范围（`review_full_scope`）。
+预估读取配置和历史状态库，不读取当前输入或归档内容，不联网，不改业务记录或交付，不发起重算；不证明依赖图完整、原件可用或旧结果可复用。SQLite 只读连接仍可能创建或更新 WAL/SHM 协调文件。
+
 多任务匿名种子共享预估：omnicrawler plan -c task-a.yaml --share-preview task-b.yaml（可重复指定，最多 10 个任务）。
 只比较选中的独立工作区、明确允许域上的无查询 HTTPS REST GET 种子，以及相同的配置路由。
 输出中的逻辑种子槽、暂定组数是纸面预估，不是互联网可达性、已共享响应或已经节省的请求数。

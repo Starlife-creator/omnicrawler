@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,26 @@ from ..quality.semantic_changes import stored_record_identity
 _HISTORY_LIMIT = 8
 _MAX_PAGE_BYTES = 2 * 1024 * 1024
 _SHA = re.compile(r"[0-9a-f]{64}")
+
+# Keep short/compact clocks and exact offsets (including seconds). Only seconds
+# take a fraction: fromisoformat("...T00:02.5Z") otherwise adds half a second,
+# not half a minute. Do not normalize +00:60 or truncate a nonzero digit.
+_CLOCK_PART = r"[0-9]{2}(?::?[0-5][0-9](?::?[0-5][0-9](?:[.,][0-9]{1,6}0*)?)?)?"
+_FIELD_CLOCK = re.compile(r"[0-9W-]{7,10}[Tt ]" + _CLOCK_PART + rf"(?P<zone>Z|[+-]{_CLOCK_PART})")
+
+
+def field_instant(value: object) -> datetime:
+    """Parse a field clock without inferring local time or losing precision."""
+    if not isinstance(value, str) or len(value) > 48:
+        raise ValueError
+    match = _FIELD_CLOCK.fullmatch(value)
+    if not match:
+        raise ValueError
+    stamp = datetime.fromisoformat(value)  # Validate the calendar/week date and component layout.
+    offset = stamp.utcoffset()
+    if offset is None or (not offset and match["zone"].startswith("-")):
+        raise ValueError  # Negative zero is an unknown offset, not proof of UTC.
+    return stamp.astimezone(UTC)
 
 
 def observation_scope(task_key: str, setup: dict[str, Any], keys: tuple[str, ...]) -> str:
@@ -164,11 +184,8 @@ class FieldHistory:
                         or fetched.get("url") != url or page.status == 304 and not page.conditional):
                     break
                 values = (start, page.fetched_at, finish)
-                if any(not isinstance(value, str) or value.endswith("-00:00") for value in values):
-                    break
-                begin, at, end = (datetime.fromisoformat(value) for value in values)
-                if (at.utcoffset() is None or not begin <= at <= end
-                        or later_time is not None and at > later_time):
+                begin, at, end = (field_instant(value) for value in values)
+                if not begin <= at <= end or later_time is not None and at > later_time:
                     break
             except (ValueError, TypeError, OverflowError, RecursionError):
                 break

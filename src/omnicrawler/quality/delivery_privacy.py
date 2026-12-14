@@ -187,8 +187,18 @@ class DeliveryPrivacy:
         leaf = re.sub(r"[-_\s]+", "", path[-1].casefold())
         return next((kind for kind, names in _NAMES.items() if leaf in names), "")
 
-    def _remember_removed(self, value: Any, originals: dict[str, str]) -> None:
-        if isinstance(value, (dict, list)):
+    def _remember_removed(
+        self, value: Any, originals: dict[str, str], *, comparable: _Comparable | None = None,
+        path: tuple[str, ...] = (),
+    ) -> None:
+        # Mark only paths actually present in the removed subtree. A selected
+        # sibling can be absent, and delivery views never index into arrays.
+        if comparable is not None:
+            comparable.discard(path)
+        if isinstance(value, dict) and comparable:
+            for name, child in value.items():
+                self._remember_removed(child, originals, comparable=comparable, path=(*path, str(name)))
+        elif isinstance(value, (dict, list)):
             for child in value.values() if isinstance(value, dict) else value:
                 self._remember_removed(child, originals)
         elif isinstance(value, (str, int, float)) and not isinstance(value, bool) and value != "":
@@ -208,10 +218,11 @@ class DeliveryPrivacy:
         current = (rule, named or "field") if rule and (rule != "keep" or not is_evidence) else inherited
         if current is None and named in (self.kinds | {"secret_token"}):
             current = (self.action, named) if named != "secret_token" else ("label", named)
+        selected_path = (alias_root, *path[1:]) if comparable is not None and alias_root is not None else path
         if current and current[0] == "remove" and path:
             counts[current[1]] += 1
             if not is_evidence:
-                self._remember_removed(value, originals)
+                self._remember_removed(value, originals, comparable=comparable, path=selected_path)
             return _DROP
         if isinstance(value, dict):
             result: dict[str, Any] = {}
@@ -236,7 +247,6 @@ class DeliveryPrivacy:
             return value
         if is_evidence and isinstance(value, (str, int, float)) and str(value) in originals:
             return originals[str(value)]
-        selected_path = (alias_root, *path[1:]) if comparable is not None and alias_root is not None else path
         if current and current[0] == "keep":
             kept = redact_log_text(value) if isinstance(value, str) else value
             if comparable is not None and kept != value:

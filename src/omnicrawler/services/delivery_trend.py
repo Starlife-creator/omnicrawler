@@ -67,10 +67,13 @@ def preview_delivery_trend(
     evidence = hashlib.sha256()
     scanned = 0
     truncated = False
+    comparable: set[tuple[str, ...]] = set()
+    transformed_entity = False
     with _delivery_run(database, run_id) as (conn, receipt):
         if receipt["status"] != "succeeded":
             raise ValueError("趋势必须引用已成功的运行")
-        with closing(_projected_rows(conn, run_id, view.selection, view.quality, privacy=privacy, preview=True)) as rows:
+        with closing(_projected_rows(conn, run_id, view.selection, view.quality, privacy=privacy, preview=True,
+                                     comparable=comparable)) as rows:
             try:
                 for row, line in rows:
                     scanned += 1
@@ -83,6 +86,12 @@ def preview_delivery_trend(
                     if index is None:
                         continue
                     contributing[index] += 1
+                    # A replacement can look like an ordinary ID, or collide with
+                    # one. Only this row's selected in-window key affects the trend.
+                    if keys not in comparable:
+                        unknown_entity[index] += 1
+                        transformed_entity = True
+                        continue
                     entity = field_value(row, keys)
                     if (type(entity) not in (str, int) or isinstance(entity, str)
                             and (not entity.strip() or "[REDACTED:" in entity or entity == "<redacted>" or len(entity) > 512)):
@@ -92,8 +101,9 @@ def preview_delivery_trend(
             except _PreviewScanLimitError:
                 truncated = True
     prior, latest = members
-    unseen = sorted(prior.keys() - latest.keys()) if not truncated else []
-    pct = round(100 * (len(latest) - len(prior)) / len(prior), 4) if prior and not truncated else None
+    can_compare = not (truncated or transformed_entity)
+    unseen = sorted(prior.keys() - latest.keys()) if can_compare else []
+    pct = round(100 * (len(latest) - len(prior)) / len(prior), 4) if prior and can_compare else None
     return {
         "status": "trend_preview", "run": receipt, "view": view.name,
         "date_semantics": "calendar_dates_end_exclusive",
@@ -108,7 +118,7 @@ def preview_delivery_trend(
         },
         "unknown_date_rows": unknown_date, "observed_change_pct": pct,
         "previous_entities_not_observed_in_current": {
-            "count": len(unseen) if not truncated else None, "sample": [prior[key] for key in unseen[:100]],
+            "count": len(unseen) if can_compare else None, "sample": [prior[key] for key in unseen[:100]],
         },
         "cause": "not_determined", "network_requests": 0, "applied": False,
     }

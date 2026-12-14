@@ -242,3 +242,76 @@ def test_a_late_failed_repeat_weakens_but_never_inverts_the_bound(tmp_path, revi
     witness, = proof["earlier"]["witnesses"]
     assert witness["state"] == "uncertain" and witness["observation_rows"][-1] == 503
     assert witness["roster_rows"][-1] == 501 and proof["later"]["witnesses"][0]["roster_rows"] == [502]
+
+
+def _set_annual_clock(tmp, run, start, roster, observation, end):
+    with closing(sqlite3.connect(tmp / "work" / "state.sqlite3")) as db, db:
+        assert db.execute("UPDATE runs SET started_at=?, finished_at=? WHERE run_id=?", (start, end, run)).rowcount == 1
+        for filename, stamp in (("roster.json", roster), ("obs.json", observation)):
+            assert db.execute("UPDATE responses SET fetched_at=? WHERE run_id=? AND url=?",
+                              (stamp, run, (tmp / filename).as_uri())).rowcount == 1
+
+
+@pytest.mark.parametrize(("previous", "current", "status"), [
+    ("included", "excluded", "fewer_in_list"),
+    ("excluded", "included", "not_fewer_in_list"),
+    ("unknown", "unknown", "unresolved"),
+])
+def test_late_annual_receipt_withdraws_bounds_not_just_the_verdict(tmp_path, previous, current, status):
+    a, b = _entity(2023, 1), _entity(2024, 1)
+    run = _run(tmp_path, [a, b], [_fact(a, previous), _fact(b, current)], reverse=True)
+    options = ("--fewer-listed", "2", "1", "--limit", "1")
+    original = _read(tmp_path, run, *options)["listed_comparison"]
+    assert original["status"] == status and "earlier" in original and "later" in original
+    _set_annual_clock(tmp_path, run, "2024-01-01T00:00:00Z", "2024-01-01T00:00:01Z",
+                      "2024-01-01T08:00:02.000001+08:00", "2024-01-01T00:00:02Z")
+    plain = _read(tmp_path, run, "--limit", "1")
+    before = _snapshot(tmp_path)
+    report = _read(tmp_path, run, *options)
+    proof = report.pop("listed_comparison")
+    assert report == plain and report["site_coverage"] == "unknown" and _snapshot(tmp_path) == before
+    assert proof == {"roster": 2, "observations": 1, "scope": "listed_ids_only", "source_review": "declared_only",
+                     "status": "unresolved", "reason": "unverified_or_incomparable"}
+
+
+@pytest.mark.parametrize(("index", "invalid"), [
+    (0, "2024-02-01T00:00:00"), (0, "2024-02-01T00:00:04Z"),
+    (1, "2024-01-31T23:59:59.999999Z"), (1, "2024-02-01T00:00:01-00:00"),
+    (2, "2024-02-01T00:00:02"), (2, "invalid"),
+    (3, "2024-02-01T00:00:03-00:00"),
+    (2, "2024-02-01T01:00:01+00:60"), (2, "2024-02-01T00:00:03.0000001Z"),
+    (2, "2024-02-01T00:00:01-0000"), (2, "2024-02-01x00:00:01Z"),
+])
+def test_invalid_annual_clock_cannot_support_a_numeric_bound(tmp_path, index, invalid):
+    a, b = _entity(2023, 1), _entity(2024, 1)
+    run = _run(tmp_path, [a, b], [_fact(a), _fact(b, "excluded")])
+    stamps = [f"2024-02-01T00:00:0{i}Z" for i in range(4)]
+    stamps[index] = invalid
+    _set_annual_clock(tmp_path, run, *stamps)
+    proof = _read(tmp_path, run, *_OPTION)["listed_comparison"]
+    assert proof["status"] == "unresolved" and "earlier" not in proof and "later" not in proof
+
+
+@pytest.mark.parametrize("stamps", [
+    ("2023-12-31T23:59:59.999999Z", "2024-01-01T08:00:00+08:00",
+     "2023-12-31T23:59:59.999999+00:00", "2023-12-31T19:00:00-05:00"),
+    ("2024-01-01T00:00:00Z",) * 4,
+    ("2024-02-01T00:00:00Z", "2024-01-31T23:30:01-00:30",
+     "2024-02-01T05:45:02+05:45", "2024-02-01T00:00:03Z"),
+])
+def test_annual_receipt_window_includes_both_endpoints_in_any_file_order(tmp_path, stamps):
+    a, b = _entity(2023, 1), _entity(2024, 1)
+    run = _run(tmp_path, [a, b], [_fact(a), _fact(b, "excluded")])
+    original = _read(tmp_path, run, *_OPTION)["listed_comparison"]
+    assert original["status"] == "fewer_in_list"
+    _set_annual_clock(tmp_path, run, *stamps)
+    assert _read(tmp_path, run, *_OPTION)["listed_comparison"] == original
+
+
+def test_annual_clock_uses_the_actual_utc_year_at_the_boundary(tmp_path):
+    a, b = _entity(2023, 1), _entity(2024, 1)
+    run = _run(tmp_path, [a, b], [_fact(a), _fact(b, "excluded")])
+    _set_annual_clock(tmp_path, run, "2023-12-31T23:59:57Z", "2023-12-31T23:59:58Z",
+                      "2023-12-31T23:59:59Z", "2024-01-01T07:59:59+08:00")
+    proof = _read(tmp_path, run, *_OPTION)["listed_comparison"]
+    assert proof["status"] == "unresolved" and "earlier" not in proof and "later" not in proof

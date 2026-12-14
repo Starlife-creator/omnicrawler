@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
+
+from ..state.field_observations import field_instant
 
 _MAX_TTL_SECONDS = 10 * 366 * 24 * 3600
 
 
 def _aware_time(value: str) -> datetime:
-    if len(value) > 48 or "T" not in value:
-        raise ValueError("请提供带时区的 ISO 时间")
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        raise ValueError("请提供带时区的 ISO 时间")
-    return parsed.astimezone(UTC)
+    try:
+        if "T" not in value:
+            raise ValueError
+        return field_instant(value)
+    except (ValueError, OverflowError):
+        raise ValueError("请提供带时区的 ISO 时间") from None
 
 
 def freshness_policy(rules: list[str], as_of: str | None) -> tuple[datetime, dict[str, int]]:

@@ -132,6 +132,7 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
         old_raw, new_raw = base.raw, proposed.raw
         sections = {name for name in old_raw.keys() | new_raw.keys()
                     if name not in old_raw or name not in new_raw or json_text(old_raw[name]) != json_text(new_raw[name])}
+        links = None
         start, changed_fields, source_scope = "review_full_scope", [], None
         if not sections and old_digest == new_digest:
             start = "no_configuration_change"
@@ -161,10 +162,20 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
                     start = "verify_source_before_projection"
                     source_scope = {"distinct_seen": len({value[0] for value in seen if value[0]}),
                                     "records_seen": len(seen), "scan_truncated": len(bounded) > len(seen)}
+                    if base.source_kind == "file":
+                        from .finished_source_links import local_request_links_match
+
+                        matches = bool(old_fields and new_fields) and local_request_links_match(
+                            conn, run_id, base, proposed, changed_fields, len(seen), len(bounded) > len(seen),
+                        )
+                        links = "consistent_receipts" if matches else "review_required"
+                        if not matches:
+                            start = "review_full_scope"
 
     return redact_plan_output({
         "status": "finished_impact_preview", "run_id": run_id, "start_from": start,
         "changed_sections": sorted(sections), "changed_fields": changed_fields, "source_scope": source_scope,
+        **({"local_request_links": links} if links else {}),
         "reuse_verified": False, "dependency_index_complete": False,
         "network_requests": 0, "applied": False,
         "note": "原件清单尚未验真；涉及去重、连接、聚合或未知边时须扩大核对，不凭这份预估复用或发布。",

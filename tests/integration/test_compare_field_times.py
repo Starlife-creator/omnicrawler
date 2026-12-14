@@ -210,3 +210,81 @@ def test_explicit_field_ttl_uses_200_not_304_and_never_revives_missing(tmp_path,
     missing = fresh("A", "C", timestamp)
     assert missing["stock"]["status"] == "missing"
     assert "age_seconds" not in missing["stock"]
+
+
+@pytest.fixture(scope="module")
+def _ttl_source(tmp_path_factory):
+    # The loopback server has stopped before any comparison. Every test below
+    # resets all six timestamps, using only this disposable 200/304 pair.
+    task, runs, _ = _run_sequence(tmp_path_factory.mktemp("field-clock"), "observations")
+    return task, runs["A"], runs["B"]
+
+
+def _ttl_args(source, *, replace=None, at="2024-01-01T00:02Z"):
+    task, body, check = source
+    stamps = ["2024-01-01T00:00:00Z"] * 3 + ["2024-01-01T00:01:00Z"] * 3
+    if replace is not None:
+        stamps[replace[0]] = replace[1]
+    with closing(sqlite3.connect(task.parent / "work" / "state.sqlite3")) as db, db:
+        for run, code, (start, response, end) in ((body, 200, stamps[:3]), (check, 304, stamps[3:])):
+            assert db.execute("UPDATE runs SET started_at=?, finished_at=? WHERE run_id=?", (start, end, run)).rowcount == 1
+            assert db.execute("UPDATE responses SET fetched_at=? WHERE run_id=? AND status_code=?",
+                              (response, run, code)).rowcount == 1
+    return ["compare-runs", "-c", str(task), body, check, "--field-ttl", "stock=120", "--freshness-at", at]
+
+
+@pytest.mark.parametrize(("index", "bad"), [
+    (0, "2024-01-01T01:00:00+00:60"),
+    (1, "2024-01-01T01:00:00+0060"),
+    (1, "2024-01-01T00:00:00-0000"),
+    (1, "2024-01-01T00:00:00.0000001Z"),
+    (1, "2024-01-01T00:01:00+00:00:60"),
+    (2, "2024-01-01T00:00:00"),
+    (3, "2024-01-01T00:01:00-00:00"),
+    (4, "2024-01-01T00:01:00.0000001Z"),
+    (4, "2024-01-01T01:01:00+00:60"),
+    (5, "2024-01-01T00:01:00-00"),
+])
+def test_invalid_receipt_time_cannot_prove_a_field_age(_ttl_source, capsys, index, bad):
+    args = _ttl_args(_ttl_source, replace=(index, bad))
+    task, body, check = _ttl_source
+    plain = _compare(task, body, check, capsys, times=False)
+    main(args)
+    report = json.loads(capsys.readouterr().out)
+    clocks, result = report.pop("field_times"), report.pop("field_freshness")
+    assert report == plain and len(clocks) == len(result["rows"]) == 2
+    assert all(not row["fields"] and row["status"] == "unknown" for row in clocks)
+    assert all(row["fields"]["stock"] == {"status": "unknown", "ttl_seconds": 120} for row in result["rows"])
+
+
+@pytest.mark.parametrize("at", [
+    "2024-01-01T00:02:00-00:00", "2024-01-01T01:02:00+00:60", "2024-01-01T00:02:00.0000001Z",
+    "2024-01-01T00:02:00", "0001-01-01T00:00:00+01:00", "2024-01-01T00:02.5Z",
+    "2024-01-01T00:02:00+00:00:00.0000001",
+])
+def test_invalid_eval_time_keeps_cli_input_error(_ttl_source, capsys, at):
+    with pytest.raises(SystemExit) as stopped:
+        main(["--json", *_ttl_args(_ttl_source, at=at)])
+    result = json.loads(capsys.readouterr().out)
+    assert stopped.value.code == result["exit_code"] == 1 and result["ok"] is False
+    assert result["error"]["type"] == "ValueError" and result["error"]["is_retryable"] is False
+    assert not result["output"] and "field_freshness" not in result
+
+
+@pytest.mark.parametrize(("at", "status", "age"), [
+    ("2024-01-01T00:02Z", "fresh", 120),
+    ("20240101T054700+0545", "fresh", 120),
+    ("2024-W01-1T00:02:30,5+00:00:30.5", "fresh", 120),
+    ("2024-01-01T00:02:00.000000000Z", "fresh", 120),
+    ("2024-01-01T00:02:00.000001Z", "stale", 120.000001),
+])
+def test_exact_eval_time_uses_only_the_body_not_the_recheck(_ttl_source, capsys, at, status, age):
+    main(_ttl_args(_ttl_source, replace=(1, "2023-12-31T23:30:00-00:30"), at=at))
+    report = json.loads(capsys.readouterr().out)
+    field = _item(report)["fields"]["stock"]
+    assert (field["observed_run_id"], field["checked_run_id"]) == _ttl_source[1:]
+    assert len(report["field_freshness"]["rows"]) == 2
+    for row in report["field_freshness"]["rows"]:
+        entry = row["fields"]["stock"]
+        assert entry["status"] == status and entry["age_seconds"] == age
+        assert entry["observed_200_at"] == field["last_observed_200_at"]

@@ -12,7 +12,7 @@ from .revision_materials import _require_local, _verify_materials
 
 _SMALL = 2 * 1024 * 1024
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-_PLACEHOLDER = {"unknown", "none", "null", "tbd", "all", "unspecified", "na", "unavailable"}
+_PLACEHOLDER = {"unknown", "none", "null", "tbd", "all", "unspecified", "na", "n/a", "-", "unavailable"}
 
 
 def _token(value: Any) -> bool:
