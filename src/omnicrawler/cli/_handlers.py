@@ -1343,6 +1343,18 @@ def _run_delivery(args: argparse.Namespace) -> None:
     from ..services.delivery_bundle import create_bundle, preview_bundle, verify_bundle
     from ..services.delivery_views import load_unique_json, load_view, save_view
 
+    if args.delivery_action == "tender-review":
+        from ..services.tender_review import review_tenders
+
+        if getattr(args, "_ambiguous_fixture", False):
+            raise ValueError("公告路径与摘要参数各限指定一次")
+        _json(review_tenders(
+            Path(args.recipe), confirm=args.confirm, with_baseline=args.with_baseline,
+            output=Path(args.output) if args.output else None,
+            previous_input=Path(args.previous_input) if args.previous_input else None,
+            previous_sha256=args.previous_sha256,
+        ))
+        return
     if args.delivery_action == "revision-export":
         from ..services.revision_export import export_revision_snapshot
 

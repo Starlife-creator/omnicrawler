@@ -116,6 +116,13 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         command.add_argument("--revision", required=True, help="已接受的修订 ID")
     share.add_argument("--field", required=True, action="append", help="须选中修订字段；可重复选择原业务键")
     share.add_argument("-o", "--output", required=True, help="新数据 ZIP 的路径，不覆盖已有文件")
+    tender = commands.add_parser("tender-review", help="核对法语公告文本的标段、前件与投标截止时间")
+    tender.add_argument("recipe", help="本地公告材料和已选择的规则 JSON")
+    tender.add_argument("--confirm", action=_FixtureArgument, help="确认预览返回的 confirm_sha256")
+    tender.add_argument("--with-baseline", action="store_true", help="确认输出全部基线，含未选标段")
+    tender.add_argument("--output", "-o", action=_FixtureArgument, help="另存为新的完整 JSON 快照")
+    tender.add_argument("--previous-input", action=_FixtureArgument, help="上次已交付的公告清单")
+    tender.add_argument("--previous-sha256", action=_FixtureArgument, help="上次成品摘要")
     revision = commands.add_parser("revision-preview", help="按显式前驱离线预览字段修订，不发布")
     revision.add_argument("fixture", help="格式 1 修订输入 JSON")
     revision.add_argument("--review-links", action="store_true",

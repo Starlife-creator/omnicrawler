@@ -196,6 +196,13 @@ def test_stability_requires_three_new_consecutive_observations(tmp_path, monkeyp
     assert workflow.execute("close", config_path=config)["status"] == "closed"
 
 
+@pytest.mark.parametrize("label", ["08/08/2025 à 14:00", "投标截止时间 14:00"])
+def test_training_selector_uses_utf8_for_fragments_without_meta(label):
+    sample = workflow._sample({"sample_id": "selected", "url": "https://example.test/",
+        "html": f'<time class="due">{label}</time>', "expected": [{"deadline": label}]})
+    assert workflow._training_selector_hints(sample) == {"deadline": ["time.due"]}
+
+
 def test_training_selector_hint_uses_only_labeled_values_and_small_dom_clues():
     sample = workflow._sample({"sample_id": "selected", "url": "https://example.test/",
         "html": '<h3>Wrong heading</h3><time class="deadline" data-private="not-a-clue">2030-01-12 14:00</time>',

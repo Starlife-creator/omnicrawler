@@ -71,7 +71,8 @@ def _training_selector_hints(training: ComparisonSample) -> dict[str, list[str]]
     if not values:
         return {}
     try:
-        root = lxml_html.fromstring(training.response.body, parser=lxml_html.HTMLParser(no_network=True))
+        parser = lxml_html.HTMLParser(no_network=True, encoding="utf-8")
+        root = lxml_html.fromstring(training.response.body, parser=parser)
     except (etree.ParserError, ValueError):
         return {}
     hints: dict[str, list[str]] = {}

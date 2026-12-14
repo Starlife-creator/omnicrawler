@@ -130,6 +130,37 @@ outputs:
 这不是所有扩展的文件系统事务：需要读取固定输出文件的进程内导出器、其他权限的扩展、降级执行环境继续沿用原有顺序。已写出的其他插件产物与外部副作用不会回滚；有多个必需项时仍应逐项查看回执。
 
 
+## 只跟踪法语采购公告的收件截止时间
+
+使用 `delivery tender-review` 可以按项目和标段核对连续的法语 eForms 公告。准备同一项目的 2–32 份按时间排列的 UTF-8 文本或 HTML。每份不超过 2 MiB，总计不超过 16 MiB。已授权的公开 HTML 可使用 [采集示例](../examples/announcement_changes/collect_tenders.py)，按顺序传入一个新目录和同站的公告地址。它使用普通任务的 robots、域名和预算限制，核对本次运行的归档摘要后生成 notices.json。动态页面、扫描件及原始 PDF 需先在适用的工具中转换并核对文本层。
+
+手工准备的 notices.json 示例
+
+```json
+{
+  "rule": {"selector": "time.reception-des-offres"},
+  "notices": [
+    {"source": "https://public.example/original", "file": "original.txt"},
+    {"source": "https://public.example/change", "file": "change.html"}
+  ]
+}
+```
+
+使用真实来源替换示例地址。审核命令仅读取清单目录下的本地材料。用 `lots` 数组选择要跟踪的标段，例如 `["LOT-0002"]`。省略时检查所有标段。导出包含全部基线，未选中标段保留原值。
+
+要复用已比较的 AI 候选，把 `rule` 换成 `{"preview":"repair-preview.json","candidate_id":"已选编号"}`。只接受已通过改善判定的 deadline CSS 候选。预览文件须由你信任，编号校验不认证来源。训练时把一个标段内起始为日/月/年的各日期行按原顺序放在同一 div.lot 中，每行 p 包含字段名与 time，time 类名取字段名去重音后的最后三个英文字符词，以连字符连接。可用投标收件日期作标注，澄清和开标日期作反例。规则作用于此结构，不直接应用到未整理的网页 DOM。重新核对时不调用模型，不需要密钥。
+
+```bash
+omnicrawler delivery tender-review notices.json
+omnicrawler delivery tender-review notices.json --confirm "<confirm_sha256>" --with-baseline -o reviewed.json
+```
+
+确认前检查 `affected_lots`、变化前后的原文位置、`unknown_offsets` 和基线是否还有更早的前件。每份公告的 `contrasts` 为每标列出至多一条易混淆的澄清或开标日期，便于对照所选收件时间。比较字段为当地钟面时间 wall_deadline，不补未知时区或推断 UTC。HTML 使用正文块序号，普通文本使用行号，带 L 行号的材料保留原标记。保留审核报告、原文件与回执。核对的摘要覆盖清单、所选规则与材料，实际写入前再次校验。只在 ready_for_review 时产生确认摘要。
+
+续接时在预览和确认两条命令中都加上 `--previous-input 上次清单.json --previous-sha256 上次成品摘要`。新清单保留原链并追加修订，规则及选取范围保持一致。先前材料应仍可读取。查看 `pending_changes` 获取本轮待处理项，`changes` 保留历史。没有新增选中变化时返回 no_selected_changes，无需写文件或重取详情。针对提供独立标段接口的任务，见 [按变更键补采与取消恢复](../examples/announcement_changes/LOT_CORRECTIONS.md)。
+
+遇到缺件、重复标段、断链、显式偏移冲突，或者更正说明提到延期而表格未变等情况，needs_review 阻止导出。按 issues 核对原文并补齐材料，重新预览。说明冲突检测只覆盖部分法语表述，不能取代人工复核。清单第一个版本是自选基线，可以是较早的更正件。此流程不证明发布者身份，也不判断公告的法律效力。
+
 ## 预览逐字段修订链
 ```bash
 omnicrawler delivery revision-preview revisions.json --json

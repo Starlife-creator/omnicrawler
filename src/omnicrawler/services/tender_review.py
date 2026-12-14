@@ -1,0 +1,190 @@
+"""Explicit review of linked French tender texts. Only confirmed snapshots are written."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from ..extraction.french_tenders import parse_notice
+from ..security.paths import require_workspace_path
+from .delivery_views import load_unique_json
+from .document_facade import preview_revisions
+from .revision_export import check_continuation, export_revision_bytes
+from .revision_materials import _require_local, read_local_input
+
+
+def _read(root: Path, hint: Any) -> bytes:
+    if not isinstance(hint, str) or not hint or hint != hint.strip() or hint.startswith("~"):
+        raise ValueError("须指定清单目录内的相对文件名")
+    path = Path(hint)
+    if path.drive or path.root or ".." in path.parts or ":" in hint:
+        raise ValueError("请将材料放在清单目录内")
+    _require_local(root / path)
+    return read_local_input(require_workspace_path(path, root=root, what="公告材料"), 2 * 1024 * 1024)
+
+
+def _rule(root: Path, spec: Any) -> dict[str, str]:
+    if not isinstance(spec, dict):
+        raise ValueError("请明确选择日期字段选择器或已比较的候选")
+    if set(spec) == {"selector"} and isinstance(spec["selector"], str):
+        return {"selector": spec["selector"], "origin": "manual"}
+    if set(spec) != {"preview", "candidate_id"}:
+        raise ValueError("须提供候选预览及唯一候选 ID")
+    data = _read(root, spec["preview"])
+    report = load_unique_json(data)
+    if not isinstance(report, dict) or report.get("status") != "preview" or not isinstance(report.get("candidates"), list):
+        raise ValueError("预览格式不符")
+    rows = [row for row in report["candidates"] if isinstance(row, dict)
+            and isinstance(row.get("candidate"), dict) and row["candidate"].get("candidate_id") == spec["candidate_id"]]
+    if len(rows) != 1:
+        raise ValueError("未能唯一定位所选候选")
+    rule = rows[0]["candidate"]
+    comparison = rows[0].get("comparison")
+    if (not isinstance(comparison, dict) or comparison.get("improves_safely") is not True
+            or rule.get("field") != "deadline" or rule.get("origin") != "llm" or rule.get("rule_type") != "css"
+            or not isinstance(rule.get("new_rule"), str) or not isinstance(rule.get("old_rule"), str)):
+        raise ValueError("只接受比较通过的 deadline CSS 候选")
+    seed = f"deadline:css:{rule['old_rule']}:{rule['new_rule']}"
+    if hashlib.sha256(seed.encode()).hexdigest()[:20] != spec["candidate_id"]:
+        raise ValueError("预览编号与日期规则不一致")
+    return {"selector": rule["new_rule"], "origin": "preview", "candidate_id": spec["candidate_id"],
+            "preview_sha256": hashlib.sha256(data).hexdigest()}
+
+
+def _revision(notice: dict[str, Any], first: bool) -> dict[str, Any]:
+    return {
+        "revision": notice["revision"], "parent": None if first else notice.get("parent"),
+        "evidence": {"source": notice["source"], "sha256": notice["sha256"]},
+        "writes": [{"key": [notice["procedure"], key], "values": {"wall_deadline": row["wall_deadline"]},
+                    "locators": {"wall_deadline": row["locator"]}} for key, row in notice["lots"].items()],
+    }
+
+
+def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+    if after["procedure"] != before["procedure"] or after.get("parent") != before["revision"]:
+        return [{"reason": "predecessor_mismatch"}]
+    old, new = before["lots"], after["lots"]
+    if old.keys() != new.keys():
+        return [{"reason": "incomplete_coverage", "missing": sorted(old.keys() - new.keys()),
+                 "unexpected": sorted(new.keys() - old.keys())}]
+    changed = {key for key in old if old[key]["wall_deadline"] != new[key]["wall_deadline"]}
+    issues = []
+    for claim in after["claims"]:
+        if not changed or ("ensemble des lots" in claim["text"].lower() and len(changed) != len(old)):
+            issues.append({"reason": "deadline_claim_conflicts_with_table", **claim})
+    return issues
+
+
+def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
+    raw = read_local_input(path, 128 * 1024)
+    config = load_unique_json(raw)
+    root = path.parent.resolve()
+    if (not isinstance(config, dict) or set(config) - {"notices", "rule", "lots"}
+            or not isinstance(config.get("notices"), list) or not 2 <= len(config["notices"]) <= 32):
+        raise ValueError("须按时间顺序提供 2–32 件公告及字段规则")
+    rule = _rule(root, config.get("rule"))
+    notices: list[dict[str, Any]] = []
+    files: dict[str, str] = {}
+    issues: list[dict[str, Any]] = []
+    offsets: dict[str, set[str]] = {}
+    unknown = []
+    total = 0
+    for i, item in enumerate(config["notices"]):
+        if not isinstance(item, dict) or set(item) != {"file", "source"} or not isinstance(item["source"], str):
+            raise ValueError("公告项须包含 file、source")
+        url = urlsplit(item["source"])
+        if url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment:
+            raise ValueError("请提供不含凭据、查询和片段的公开 HTTPS 来源标识")
+        try:
+            data = _read(root, item["file"])
+            total += len(data)
+            if total > 16 * 1024 * 1024:
+                raise ValueError("公告累计超过 16 MiB")
+            markup = Path(item["file"]).suffix.lower() in {".htm", ".html"}
+            notice = parse_notice(data, rule["selector"], html_source=markup)
+        except (FileNotFoundError, ValueError) as exc:
+            issues.append({"notice_index": i, "reason": "material_unavailable", "detail": str(exc)})
+            break
+        notice.update(source=item["source"], sha256=hashlib.sha256(data).hexdigest())
+        rid = notice["revision"]
+        if rid in files:
+            issues.append({"notice_index": i, "reason": "duplicate_revision"})
+        if notices:
+            issues.extend({"notice_index": i, **issue} for issue in _issues(notices[-1], notice))
+        for lot, row in notice["lots"].items():
+            if row["offset"] == "unknown":
+                unknown.append({"revision": rid, "lot": lot})
+            else:
+                offsets.setdefault(lot, set()).add(row["offset"])
+        files[rid] = item["file"]
+        notices.append(notice)
+    for key, zones in offsets.items():
+        if len(zones) > 1:
+            issues.append({"reason": "inconsistent_offsets", "lot": key})
+    result: dict[str, Any] = {"status": "needs_review", "issues": issues, "notices": notices,
+                              "rule": rule, "unknown_offsets": unknown, "clock": "wall_time_only",
+                              "source_identity_authenticated": False, "published": False}
+    if issues:
+        return result, b"", files
+    first = notices[0]
+    if first.get("parent") in files:
+        result["issues"].append({"reason": "cyclic_predecessor"})
+        return result, b"", files
+    selection: dict[str, Any] = {"fields": ["wall_deadline"]}
+    if "lots" in config:
+        keys = config["lots"]
+        if (not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k in first["lots"] for k in keys)
+                or len(set(keys)) != len(keys)):
+            raise ValueError("所选标段须唯一且存在于基线")
+        selection["keys"] = [[first["procedure"], k] for k in keys]
+    bundle = {"schema_version": 1, "base_revision": first["revision"], "selection": selection,
+              "revisions": [_revision(n, i == 0) for i, n in enumerate(notices)]}
+    encoded = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(encoded) > 2 * 1024 * 1024:
+        raise ValueError("生成的修订包超过 2 MiB，请缩小范围")
+    projection = preview_revisions(bundle)
+    if projection["status"] != "ready_for_review":
+        raise ValueError("修订链不完整")
+    changes = projection["changes"]
+    result.update(status="ready_for_review" if changes else "no_selected_changes",
+                  change_counts=projection["change_counts"], changes=changes,
+                  affected_lots=sorted({row["key"][1] for row in changes}),
+                  baseline_predecessor=first.get("parent"), input_sha256=hashlib.sha256(encoded).hexdigest())
+    result["recipe_sha256"] = hashlib.sha256(raw).hexdigest()
+    return result, encoded, files
+
+
+def review_tenders(
+    path: Path, *, confirm: str | None = None, output: Path | None = None, with_baseline: bool = False,
+    previous_input: Path | None = None, previous_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Review once, then re-read and compare all inputs at explicit confirmation."""
+    report, data, files = _prepare(path)
+    if (previous_input is None) != (previous_sha256 is None):
+        raise ValueError("续接需同时提供上次清单与成品摘要")
+    previous = None
+    if previous_input is not None and previous_sha256 is not None and data:
+        prior, previous, _ = _prepare(previous_input)
+        if not previous or prior["rule"] != report["rule"]:
+            raise ValueError("上次公告材料不完整或规则变化，请重新审核")
+        bundle = load_unique_json(data)
+        current = {"reviewed_chain": [n["revision"] for n in report["notices"]],
+                   "selection": bundle["selection"], "changes": report["changes"]}
+        continuation = check_continuation(previous, previous_sha256, bundle, current, preview=True)
+        report["continuation"] = continuation
+        count = continuation["new_changes"]
+        report["pending_changes"] = report["changes"][-count:] if count else []
+        report["affected_lots"] = sorted({c["key"][1] for c in report["pending_changes"]})
+        if not count:
+            report["status"] = "no_selected_changes"
+    if report["status"] == "ready_for_review":
+        report["confirm_sha256"] = hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()
+    if output is None and confirm is None and not with_baseline:
+        return report
+    if not with_baseline or output is None or not confirm or confirm != report.get("confirm_sha256"):
+        raise ValueError("须确认相同预览摘要、完整基线及新输出路径，待审核或无变化时禁止写出")
+    receipt = export_revision_bytes(data, files, path.parent.resolve(), report["input_sha256"], output,
+                                    previous=previous, previous_sha256=previous_sha256)
+    return {**receipt, "confirm_sha256": confirm, "rule": report["rule"], "affected_lots": report["affected_lots"]}

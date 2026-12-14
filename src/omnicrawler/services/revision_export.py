@@ -89,9 +89,8 @@ def _snapshot(bundle: dict[str, Any], input_sha256: str) -> dict[str, Any]:
     }
 
 
-def _continuation(previous_input: Path, expected: str, bundle: dict[str, Any],
-                  snapshot: dict[str, Any]) -> dict[str, Any]:
-    raw = read_local_input(previous_input, 2 * 1024 * 1024)
+def check_continuation(raw: bytes, expected: str, bundle: dict[str, Any],
+                       snapshot: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
     old = load_unique_json(raw)
     prior = _snapshot(old, hashlib.sha256(raw).hexdigest())
     digest = hashlib.sha256()
@@ -101,7 +100,7 @@ def _continuation(previous_input: Path, expected: str, bundle: dict[str, Any],
         raise ValueError("上次输入重建的快照与上次导出回执不一致")
     prefix = prior["reviewed_chain"]
     chain = snapshot["reviewed_chain"]
-    if (len(chain) <= len(prefix) or chain[:len(prefix)] != prefix
+    if (chain[:len(prefix)] != prefix
             or prior["selection"] != snapshot["selection"]):
         raise ValueError("续接须保持基线与所选范围，且只在原链末尾追加修订")
     # Include unselected writes and locators. JSON encoding distinguishes true, 1 and 1.0.
@@ -114,7 +113,7 @@ def _continuation(previous_input: Path, expected: str, bundle: dict[str, Any],
     if history(old) != history(bundle):
         raise ValueError("续接输入改写了已核对的修订内容或证据")
     added = len(snapshot["changes"]) - len(prior["changes"])
-    if added <= 0:
+    if added < 0 or (not preview and not added):
         raise ValueError("追加修订中没有选中的新更正")
     return {"previous_sha256": expected, "new_revisions": len(chain) - len(prefix), "new_changes": added}
 
@@ -124,23 +123,35 @@ def export_revision_snapshot(
     previous_input: Path | None = None, previous_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Include all baseline fields. Selection controls only which changes are carried forward."""
+    raw = read_local_input(fixture, 2 * 1024 * 1024)
+    materials = load_unique_json(read_local_input(manifest, 128 * 1024))
+    prior = read_local_input(previous_input, 2 * 1024 * 1024) if previous_input is not None else None
+    return export_revision_bytes(raw, materials, manifest.parent.resolve(), input_sha256, output,
+                                 previous=prior, previous_sha256=previous_sha256)
+
+
+def export_revision_bytes(
+    raw: bytes, materials: Any, root: Path, input_sha256: str, output: Path, *,
+    previous: bytes | None = None, previous_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Use the same verification and publication path for prepared and extracted revisions."""
     _require_local(output)
     if output.suffix.lower() != ".json" or not output.parent.is_dir() or ":" in output.name or ".." in output.parts:
         raise ValueError("请指定已有目录内的新 JSON 文件")
     if output.exists():
         raise FileExistsError("快照目标已存在，拒绝替换")
-    if (previous_input is None) != (previous_sha256 is None):
+    if (previous is None) != (previous_sha256 is None):
         raise ValueError("续接须同时提供上次修订输入和上次导出回执的 sha256")
-    raw = read_local_input(fixture, 2 * 1024 * 1024)
+    if max(len(raw), len(previous or b"")) > 2 * 1024 * 1024:
+        raise ValueError("修订输入超过 2 MiB")
     if hashlib.sha256(raw).hexdigest() != input_sha256:
         raise ValueError("修订输入与已核对的摘要不一致，请重新预览")
     bundle = load_unique_json(raw)
     snapshot = _snapshot(bundle, input_sha256)
     result: dict[str, Any] = {}
-    if previous_input is not None and previous_sha256 is not None:
-        result["continuation"] = _continuation(previous_input, previous_sha256, bundle, snapshot)
-    materials = load_unique_json(read_local_input(manifest, 128 * 1024))
-    receipt, _ = _verify_materials(bundle, materials, manifest.parent.resolve(), capture_limit=0, local_only=True)
+    if previous is not None and previous_sha256 is not None:
+        result["continuation"] = check_continuation(previous, previous_sha256, bundle, snapshot)
+    receipt, _ = _verify_materials(bundle, materials, root, capture_limit=0, local_only=True)
     if receipt["issues"]:
         raise ValueError("修订材料不齐全或摘要不一致")
     sha = _write(snapshot, output)
