@@ -501,6 +501,45 @@ def _validate_policy_sections(config: AppConfig, errors: list[str]) -> None:
         )
 
 
+def require_verified_robots(config: AppConfig) -> bool:
+    """An absent opt-in must not change existing task or delivery fingerprints."""
+    http = config.section("http")
+    enabled = http.get("robots_require_verified_response", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("http.robots_require_verified_response 必须是布尔值")
+    if not enabled:
+        return False
+    source = config.section("source")
+    seeds = source.get("seeds")
+    limit, retries = http.get("max_redirects"), http.get("retries")
+    session, egress = config.section("session"), config.section("egress")
+    browser = config.section("browser")
+    if (
+        config.source_kind not in {"rest", "crawl", "static_html"} or http.get("engine") != "urllib"
+        or type(limit) is not int or limit != 0 or http.get("auto_browser_fallback") is not False
+        or not all(http.get(k) is True for k in (
+            "respect_robots", "robots_fail_closed", "verify_tls", "resolve_dns", "dns_fail_closed",
+        ))
+        # A fetcher retry would send another request without another robots check.
+        or type(retries) is not int or retries != 0 or http.get("keep_alive")
+        or egress.get("enabled") is not True or egress.get("credential_domains")
+        or session.get("persist_cookies") is not False or session.get("bridge_to_http") is not False
+        or browser.get("actions") or browser.get("persist_profile")
+        or any(config.section("auth").values()) or http.get("tls_insecure_domains")
+        or not isinstance(seeds, list) or not seeds or not all(
+            isinstance(seed, str) and re.fullmatch(r"https?://[^/?#@\\\s]+(?:/[^?#\\\s]*)?", seed) for seed in seeds
+        )
+        or source.get("method", "GET") != "GET" or source.get("payload") is not None
+        or any(source.get(k) for k in (
+            "login", "auth_check", "headers", "seed_template_overrides", "params", "pagination",
+        ))
+        or http.get("headers") or http.get("proxy")
+    ):
+        raise ValueError("http.robots_require_verified_response 仅用于普通无参 URL、无身份和请求体的 urllib GET；"
+                         "要求重试与跳转均为整数 0，关闭会话桥、持久 Cookie、长连接、浏览器回退，保留出网与 robots/TLS/DNS 保护")
+    return enabled
+
+
 def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[str], list[str]]:
     """校验配置。
 
@@ -573,7 +612,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             # 静态 DOM 里没有列表、但页面内嵌了完整数据时，用它补齐而不是直接判失败。
             "embedded_json",
         },
-        "http": set(DEFAULTS["http"]) | {"retry_max", "render_missing_fields"},
+        "http": set(DEFAULTS["http"]) | {"retry_max", "render_missing_fields", "robots_require_verified_response"},
         "incremental": set(DEFAULTS["incremental"]) | {"since_date"},
         # Keep the absent opt-in out of legacy plan/delivery fingerprints.
         "outputs": set(DEFAULTS["outputs"]) | {
@@ -788,6 +827,10 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             except re.error as exc:
                 errors.append(f"crawl.{pattern_key} 正则非法 {str(pattern)!r}: {exc}")
     http = config.section("http")
+    try:
+        require_verified_robots(config)
+    except ValueError as exc:
+        errors.append(str(exc))
     if http.get("proxy") not in ("", None):
         from .proxy_config import parse_proxy_endpoint
 

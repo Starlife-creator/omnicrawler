@@ -130,6 +130,18 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   实际等待间隔（与 `delay_seconds` 取较大者）。此前只读 `Allow`/`Disallow`，
   即「能不能抓」尊重了、「抓多快」没尊重 —— 后者才是站点最容易因此封禁我们的一项。
   取该值**不额外发请求**（只读已缓存的 robots）。
+- `robots_require_verified_response`（可选布尔，缺省关闭）：若任务不能接受规则文件缺失或不明确，请设为 `true`。
+  适用于 `rest/crawl/static_html` 的无登录、无请求体 `urllib` GET；只用普通 URL 字符串种子，不含用户信息、查询串或片段。
+  须设 `http.max_redirects: 0`、`http.retries: 0`（均为整数）、`http.auto_browser_fallback: false`、
+  `session.bridge_to_http: false`，保留 `egress.enabled: true` 和 robots、TLS、DNS 校验及失败关闭。
+  不用代理、自定义头、认证配置、持久会话、长连接、分页参数或浏览器动作。仅指配置入口，不检查 URL 路径中的隐含身份；
+  请用全新工作区和公开的无凭据 URL，单件任务另限一个种子、一个正文且不发现链接。
+  每次检查均需原地址直接返回完整 200：单一 `text/plain`，UTF-8，可核对长度，非分块、非压缩。
+  成功策略只供当前检查，不继承缓存、最短重验间隔或条件请求；失败仍可缓存拒绝。每次读规则都计入出网预算，
+  单件直接成功至少留两次（规则、正文各一次）。缺省模式仍按原缓存规则工作。
+  首版只认一组 `User-agent: *` 后紧接连续的 `Allow` 或 `Disallow` 非空简单路径（以 `/` 开头，仅 ASCII 字母、数字及 `/._~-`）。
+  复杂策略或其他指令即使有效也保守停止。所有 4xx（包括 404）、304、空响应、挑战页面或格式不明时都不获取正文。
+  成功核验只表示响应符合这个子集，仍按原规则和出网预算判断具体路径；并非网站授权或签名证明。
 - `crawl_delay_cap_seconds`（默认 `60`）：`Crawl-delay` 的**上限**秒数。
   **设为 `0` 表示不设上限**（完全照抄站点声明）。默认 60 的理由：真实站点偶有把
   `Crawl-delay` 写成 3600 的（多数是配置错误），照抄会让一次采集停摆一小时。

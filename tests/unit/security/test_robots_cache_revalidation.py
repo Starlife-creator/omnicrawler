@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import contextlib
+import email.message
 import email.utils
 import time
 import urllib.error
@@ -99,6 +100,8 @@ def _policy(
         "project": {"name": "ttl", "workspace": "work"},
         "source": {"kind": "static_html", "seeds": [f"{ORIGIN}/"]},
         "http": {**DEFAULTS["http"], "respect_robots": True, **http},
+        "egress": {"enabled": True},
+        "session": {"persist_cookies": False, "bridge_to_http": False},
     }
     return RobotsPolicy(
         AppConfig(tmp_path / "task.yaml", tmp_path, raw, tmp_path / "work"),
@@ -108,9 +111,10 @@ def _policy(
 
 
 def _http_error(code: int, headers: dict[str, str] | None = None) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(
-        f"{ORIGIN}/robots.txt", code, "msg", headers or {}, None
-    )
+    values = email.message.Message()
+    for key, value in (headers or {}).items():
+        values[key] = value
+    return urllib.error.HTTPError(f"{ORIGIN}/robots.txt", code, "msg", values, None)
 
 
 # ── TTL 上限 ────────────────────────────────────────────────────────────
@@ -389,3 +393,54 @@ def test_robots_ranking_needs_intact_evidence(tmp_path: Path, relaxed: str, monk
         monkeypatch.setattr(policy._cache[ORIGIN].policy, "explicitly_allows", evict)
     assert not policy.cached_explicitly_allows(ORIGIN + "/good")
     assert len(opener.requests) == 1
+
+
+@pytest.mark.parametrize("second", ["304", "different", "truncated"])
+def test_verified_revalidation_needs_a_complete_direct_200(tmp_path: Path, second: str) -> None:
+    body = b"User-agent: *\nAllow: /\n"
+    headers = {"Content-Type": "text/plain", "Content-Length": str(len(body)), "ETag": '"v1"'}
+    repeated = _Response(body[:-1] if second == "truncated" else body, headers)
+    if second == "different":
+        repeated.url = f"{ORIGIN}/elsewhere"
+    opener = _Opener([_Response(body, headers), _http_error(304) if second == "304" else repeated])
+    policy = _policy(tmp_path, opener, _Egress(), max_redirects=0, auto_browser_fallback=False,
+                     robots_require_verified_response=True, retries=0, robots_cache_ttl_seconds=0)
+    assert policy.allowed(f"{ORIGIN}/items")
+    assert not policy.allowed(f"{ORIGIN}/items")
+    assert len(opener.requests) == 2 and "if-none-match" not in opener.requests[1]
+
+
+@pytest.mark.parametrize("freshness", [
+    {"Cache-Control": "max-age=0"}, {"Cache-Control": "max-age=1"},
+    {"Cache-Control": "max-age=60", "Age": "59"}, {"Cache-Control": "no-cache"},
+    {"Cache-Control": "private, no-store"}, {"Expires": "Fri, 01 Jan 1999 00:00:00 GMT"},
+    {"Cache-Control": "max-age=3600"}, {},
+])
+def test_verified_robots_permission_is_single_use(tmp_path, freshness, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    body = b"User-agent: *\nAllow: /\n"
+    headers = {"Content-Type": "text/plain", "Content-Length": str(len(body)), "ETag": '"v1"', **freshness}
+    opener = _Opener([_Response(body, headers), _http_error(404)])
+    policy = _policy(tmp_path, opener, _Egress(), max_redirects=0, auto_browser_fallback=False,
+                     robots_require_verified_response=True, retries=0)
+    url = ORIGIN + "/items"
+    assert policy.allowed(url)
+    now[0] += 2
+    assert not policy.allowed(url)
+    assert not policy.cached_explicitly_allows(url)
+    assert len(opener.requests) == 2 and "if-none-match" not in opener.requests[1]
+
+
+def test_verified_robots_changed_rules_apply_immediately(tmp_path):
+    def response(rule: bytes) -> _Response:
+        body = b"User-agent: *\n" + rule + b"\n"
+        return _Response(body, {"Content-Type": "text/plain", "Content-Length": str(len(body))})
+
+    opener = _Opener([response(b"Allow: /"), response(b"Disallow: /items")])
+    policy = _policy(tmp_path, opener, _Egress(), max_redirects=0, auto_browser_fallback=False,
+                     robots_require_verified_response=True, retries=0)
+    assert policy.allowed(ORIGIN + "/first")
+    assert not policy.allowed(ORIGIN + "/items")
+    assert len(opener.requests) == 2
+    assert ORIGIN not in policy._cache

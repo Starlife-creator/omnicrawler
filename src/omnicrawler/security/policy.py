@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..core.bounded_io import read_bounded
-from ..core.config import AppConfig
+from ..core.config import AppConfig, require_verified_robots
 from ..core.errors import PolicyBlockedError, ResponseTooLargeError
 from .robots_signals import (
     RobotsSignals,
@@ -546,6 +546,40 @@ def _ranking_response(response: Any, requested: str, headers: list[tuple[str, st
         return False
 
 
+def _verified_robots_text(response: Any, requested: str, headers: list[tuple[str, str]], body: bytes) -> str:
+    """Accept one direct, complete policy. This check never grants access."""
+    keys = [key.lower() for key, _ in headers]
+    if (response.status != 200 or response.geturl() != requested
+            or keys.count("content-type") != 1 or keys.count("content-length") != 1
+            or _header_value(headers, "content-length") != str(len(body))
+            or not re.fullmatch(r'text/plain(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?',
+                                _header_value(headers, "content-type"), re.I | re.ASCII)
+            or {"content-range", "content-encoding", "transfer-encoding", "location", "refresh",
+                "www-authenticate", "proxy-authenticate", "retry-after"}.intersection(keys)):
+        raise ValueError("robots.txt 没有可核实的完整直接响应")
+    text = body.decode("utf-8").replace("\r\n", "\n")
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029<>]", text):
+        raise ValueError("robots.txt 含不支持的文本")
+    # Check shape, not permissions. Avoid group-selection and wildcard differences
+    # across Python versions. Do not discard unknown directives or join groups.
+    group = rules = closed = False
+    for raw in text.split("\n"):
+        line = raw.partition("#")[0].strip(" \t")
+        if not line:
+            closed = group
+        elif not group and re.fullmatch(r"user-agent[ \t]*:[ \t]*\*", line, re.I | re.ASCII):
+            group = True
+        elif group and not closed and re.fullmatch(
+            r"(?:allow|disallow)[ \t]*:[ \t]*/[a-z0-9._~/-]*", line, re.I | re.ASCII,
+        ):
+            rules = True
+        else:
+            raise ValueError("robots.txt 不符合受支持的单规则组格式")
+    if not rules:
+        raise ValueError("robots.txt 缺少路径规则")
+    return text
+
+
 class RobotsPolicy:
     def __init__(
         self,
@@ -563,6 +597,7 @@ class RobotsPolicy:
         self.revalidation_floor = (
             _MIN_REVALIDATION_SECONDS if revalidation_floor is None else max(0.0, float(revalidation_floor))
         )
+        self.require_verified = require_verified_robots(config)
         self.enabled = bool(http.get("respect_robots", True))
         self.fail_closed = bool(http.get("robots_fail_closed", True))
         self.user_agent = str(http.get("user_agent", "OmniCrawler"))
@@ -651,6 +686,14 @@ class RobotsPolicy:
                     #   Last-Modified / ETag 去重验证（304 ⇒ 沿用上一份策略）。
                     loaded = self._load(origin, previous=entry)
                     policy = loaded.policy
+                    if self.require_verified and isinstance(policy, ConservativeRobots):
+                        # Strict checks are single-use. Never retain a policy or its
+                        # validators, not even for the normal revalidation floor.
+                        # Failures can still throttle further checks by caching False.
+                        with self._lock:
+                            self._cache.pop(origin, None)
+                            _bound_fifo(self._origin_locks, _ROBOTS_CACHE_MAX_ORIGINS)
+                        return policy.can_fetch(self.user_agent, url)
                     with self._lock:
                         self._cache[origin] = _RobotsCacheEntry(
                             time.monotonic() + loaded.ttl,
@@ -691,7 +734,7 @@ class RobotsPolicy:
         try:
             opener = self._safe_opener()
             headers = {"User-Agent": self.user_agent, "Accept": "text/plain,*/*;q=0.1"}
-            if previous is not None:
+            if previous is not None and not self.require_verified:
                 # ★ 只在**有过期条目**时带条件头：没有 previous 就发条件请求是无意义地
                 #   声明"我有一份你没见过的副本"。
                 if previous.last_modified:
@@ -715,13 +758,20 @@ class RobotsPolicy:
                     body = read_bounded(response, self.max_bytes, egress=self._egress, label="robots.txt")
                     response_headers = header_items(getattr(response, "headers", None))
                     rankable = _ranking_response(response, request.full_url, response_headers)
-            text = body.decode("utf-8", errors="replace")
+                    if self.require_verified:
+                        text = _verified_robots_text(response, request.full_url, response_headers, body)
+                    else:
+                        text = body.decode("utf-8", errors="replace")
             parser.parse(text.splitlines())
             self._record_crawl_delay(origin, parser, text)
             self._record_sitemaps(origin, parser, text)
             self._record_request_rate(origin, parser, text)
             self._record_signals(origin, text, response_headers)
             self._audit_declarations(origin)
+            if self.require_verified:
+                self.ttl_sources[origin] = ("single-use", 0.0)
+                _bound_fifo(self.ttl_sources, _ROBOTS_CACHE_MAX_ORIGINS)
+                return _RobotsLoad(parser, 0.0)
             ttl, source = self._response_ttl(response_headers)
             self.ttl_sources[origin] = source
             _bound_fifo(self.ttl_sources, _ROBOTS_CACHE_MAX_ORIGINS)
@@ -734,6 +784,9 @@ class RobotsPolicy:
                 ranking_agent=headers["User-Agent"] if rankable and source[0] != "floor" else "",
             )
         except urllib.error.HTTPError as exc:
+            if self.require_verified:
+                self._record_robots_outcome(origin, "http", f"HTTP {exc.code}", False)
+                return _RobotsLoad(False, self.ttl)
             if exc.code == 304 and previous is not None:
                 # ★ 304 = "你那份还是新的"。沿用上一份策略与凭据，只刷新 TTL。
                 #   不能落到下面的 4xx/5xx 分支：304 不在 400..499 里，会被算成
