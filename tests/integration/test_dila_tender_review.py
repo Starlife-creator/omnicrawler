@@ -420,3 +420,220 @@ def test_whole_empty_contrast_is_absence_not_selector_permission(tmp_path):
     assert review_tenders(_whole(tmp_path, lambda x: x.replace("10:30:00.000Z", "10:30:00+00:00")))[
         "status"
     ] == "ready_for_review"
+
+
+def _single_xml(i):
+    xml = _xml(i)
+    reason = """<c:Change>
+    <d:ChangeDescription languageID="FRA">Date limite de réception des offres : Au lieu de "26/12/2031 16:20" lire
+    "09/01/2032 09:05". RENSEIGNEMENTS COMPLEMENTAIRES EN COURS DE CONSULTATION :
+    Au lieu de "20/12/2031 à 14h30" lire "05/01/2032 à 08h15".</d:ChangeDescription>
+    <d:ProcurementDocumentsChangeDate>2031-07-02+02:00</d:ProcurementDocumentsChangeDate>
+    <d:ProcurementDocumentsChangeIndicator>true</d:ProcurementDocumentsChangeIndicator>
+    <c:ChangedSection><d:ChangedSectionIdentifier>LOT-0047</d:ChangedSectionIdentifier></c:ChangedSection>
+    </c:Change>
+    <c:ChangeReason><b:ReasonCode listName="change-corrig-justification">cor-buy</b:ReasonCode>
+    <d:ReasonDescription languageID="FRA">REPORT DE LA DATE LIMITE DE RECEPTION DES OFFRES</d:ReasonDescription>
+    </c:ChangeReason>"""
+    xml = xml.replace("<c:ChangeReason><b:ReasonCode>cor-buy</b:ReasonCode></c:ChangeReason>", reason)
+    day, clock, request = [("2031-12-26", "16:20:00", "20/12/2031 à 14h30"),
+                           ("2032-01-09", "09:05:00", "05/01/2032 à 08h15")][i]
+    heading = '<b:ID>DEMO42</b:ID><b:Name languageID="FRA">Réseau</b:Name>'
+    case = f"""<b:IssueDate>2031-07-0{i+1}+02:00</b:IssueDate>
+    <a:ProcurementProject>{heading}<b:Description languageID="FRA">Premier</b:Description></a:ProcurementProject>
+    <a:ProcurementProjectLot><b:ID schemeName="Lot">LOT-0047</b:ID>
+      <a:ProcurementProject>{heading}<b:Description languageID="FRA">Second</b:Description>
+      <b:Note languageID="FRA">Pour obtenir tous les renseignements complémentaires, écrire au service.
+        Pour permettre au pouvoir adjudicateur de formuler une réponse en temps utile,
+        la demande devra parvenir au plus tard le {request}. Merci.</b:Note></a:ProcurementProject>
+      <a:TenderingProcess><a:TenderSubmissionDeadlinePeriod>
+        <b:EndDate>{day}+02:00</b:EndDate><b:EndTime>{clock}+02:00</b:EndTime>
+      </a:TenderSubmissionDeadlinePeriod></a:TenderingProcess>
+    </a:ProcurementProjectLot>"""
+    return xml[:xml.index("<a:ProcurementProject>")] + case + xml[xml.index("</ContractNotice>"):]
+
+
+def _single(root, edit=None, selector="time.reception-des-offres"):
+    task = _task(root, selector=selector)
+    for i in (0, 1):
+        xml = _single_xml(i)
+        if i and edit:
+            updated = edit(xml)
+            assert updated != xml
+            xml = updated
+        (root / f"31-10{i+1}.xml").write_bytes(xml.encode())
+    return task
+
+
+def test_single_change_keeps_note_question_separate_from_deadline(tmp_path, capsys):
+    job = _single(tmp_path)
+    args = ["delivery", "tender-review", str(job)]
+    main(args)
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["status"] == "ready_for_review" and preview["affected_lots"] == ["LOT-0047"]
+    a, b = preview["notices"]
+    for notice, inquiry in [(a, "20/12/2031 à 14h30"), (b, "05/01/2032 à 08h15")]:
+        contrast, = notice["contrasts"]
+        assert contrast["role"] == "unverified_question_mention" and "wall_deadline" not in contrast
+        assert not notice["lots"]["LOT-0047"]["questions_present"]
+        assert contrast["raw"] == inquiry and contrast["offset"] == "unknown"
+        assert contrast["locator"].endswith("ProcurementProject/Note")
+        assert "business_number" not in notice["lots"]["LOT-0047"]
+    claim, = b["claims"]
+    assert claim["document_change_date"] == "2031-07-02+02:00"
+    assert claim["section_locator"].endswith("ChangedSectionIdentifier")
+    out = tmp_path / "fresh.json"
+    main(args + ["--confirm", preview["confirm_sha256"], "--output", str(out), "--with-baseline"])
+    receipt = json.loads(capsys.readouterr().out)
+    change, = json.loads(out.read_bytes())["changes"]
+    assert change["before"]["value"] == "2031-12-26T16:20:00"
+    assert change["after"]["value"] == "2032-01-09T09:05:00"
+    assert change["after"]["locator"].endswith("TenderSubmissionDeadlinePeriod")
+    assert receipt["sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
+    main(args + ["--previous-input", str(job), "--previous-sha256", receipt["sha256"]])
+    assert json.loads(capsys.readouterr().out)["status"] == "no_selected_changes"
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("LOT-0047</d:", "LOT-0048</d:"),
+    ("<c:ChangedSection>", "<c:ChangedSection/><c:ChangedSection>"),
+    ("<c:Change>", "<c:Change/><c:Change>"),
+    ("<d:ChangeDescription", "<d:ChangeDescription/><d:ChangeDescription"),
+    ("26/12/2031", "25/12/2031"), ("09/01/2032", "08/01/2032"),
+    ("09/01/2032 09:05", "05/01/2032 08:15"),
+    ("20/12/2031 à 14h30", "20/12/2031 à 15h30"),
+    ('05/01/2032 à 08h15"', '04/01/2032 à 08h15"'),
+    ("05/01/2032 à 08h15. Merci", "06/01/2032 à 08h15. Merci"),
+    ("la demande devra", "la livraison devra"),
+    ("renseignements complémentaires", "offres complémentaires"),
+    ("Merci.", "Merci. Le 06/01/2032 à 08h15."),
+    ("Merci.", "Autre mention."),
+    ("au service.", "au service. Ne pas considérer :"),
+    ("<c:ChangedSection>", "<c:ChangedSection>Annulation"),
+    ("Au lieu de", "Ne pas remplacer"), ("REPORT DE", "ANNULATION DU REPORT DE"),
+    ("RECEPTION DES OFFRES", "RECEPTION DES QUESTIONS"),
+    ("EN COURS DE CONSULTATION", "POUR LE DEPOT DES OFFRES"),
+    ("</d:ChangeDescription>", " Sauf mention contraire.</d:ChangeDescription>"),
+    ("true</d:Procurement", "false</d:Procurement"),
+    ("2031-07-02+02:00</d:", "2031-06-31+02:00</d:"),
+    ("2031-07-02+02:00</d:", "2031-07-01+02:00</d:"),
+    ("2032-01-09+02:00", "2032-01-09Z"), ("09:05:00+", "09:05:00.010+"),
+    ("09:05:00+", "09:05:01+"), ("Second", "Altéré"), ("DEMO42", "DEMO43"),
+    ('<b:ID>DEMO42</b:ID>', '<b:ID>DEMO42</b:ID><b:ID>DEMO42</b:ID>'),
+    ("</a:TenderingProcess>", "<a:AdditionalInformationRequestPeriod/></a:TenderingProcess>"),
+])
+def test_single_notice_refuses_unproved_pair(tmp_path, old, new):
+    task = _single(tmp_path, lambda s: s.replace(old, new))
+    report = review_tenders(task)
+    assert report["status"] == "needs_review" and "confirm_sha256" not in report
+
+
+def test_single_utc_evidence_distinct_from_unzoned_questions(tmp_path):
+    task = _single(tmp_path)
+    for i in (1, 2):
+        path = tmp_path / f"31-10{i}.xml"
+        raw = path.read_bytes().replace(b"+02:00", b"Z").replace(b":00Z</b:EndTime>", b":00.000+00:00</b:EndTime>")
+        path.write_bytes(raw)
+    preview = review_tenders(task)
+    assert preview["status"] == "ready_for_review"
+    assert preview["notices"][1]["lots"]["LOT-0047"]["offset"] == "+00:00"
+    assert preview["notices"][1]["contrasts"][0]["offset"] == "unknown"
+    changed = tmp_path / "31-102.xml"
+    changed.write_text(_single_xml(1), encoding="utf8")
+    report = review_tenders(task)
+    assert report["status"] == "needs_review" and report["issues"][0]["reason"] == "inconsistent_offsets"
+    assert "confirm_sha256" not in report
+
+
+@pytest.mark.parametrize("selector", ["time", "time.demande-d-informations", "time.d-informations-complementaires"])
+def test_single_note_is_not_submission(tmp_path, selector):
+    report = review_tenders(_single(tmp_path, selector=selector))
+    assert report["status"] == "needs_review" and "confirm_sha256" not in report
+
+
+def _inquiry_context(tmp_path, before, after):
+    task = _single(tmp_path)
+    for i in (1, 2):
+        path = tmp_path / f"31-10{i}.xml"
+        raw = path.read_text(encoding="utf8")
+        raw = raw.replace("Pour obtenir", before + "Pour obtenir").replace("Merci.", after)
+        path.write_text(raw, encoding="utf8")
+    return task
+
+
+_HEADING = "Conditions du marché.\nRENSEIGNEMENTS COMPLEMENTAIRES EN COURS DE CONSULTATION : Cf. article 12 du RC. "
+_NEXT = "\nPRESENTATION DES CANDIDATURES : Lettre à fournir."
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("", "Ce délai de demande ne s'applique pas à cette consultation."),
+    ("", "Ce délai de demande ne s’applique\npas à cette consultation."),
+    ("", "Merci. Ne pas tenir compte de cette date."),
+    ("", "Merci.\nCONSULTATION : Règle non applicable."),
+    ("Disposition suspendue. ", "Merci."),
+    (_HEADING + "\n" + _HEADING, _NEXT),
+    (_HEADING, "Merci." + _NEXT + "\nDemande de renseignements : délai sans effet."),
+    (_HEADING, "Merci." + _NEXT + "\nUne autre échéance concerne ces questions."),
+    (_HEADING, "Merci." + _NEXT + "\nHeure de remplacement : 09h05."),
+    (_HEADING, "\nPRESENTATION DES CANDIDATURES ET QUESTIONS : autre délai."),
+    (_HEADING + "Ceci n'est qu'un exemple. ", _NEXT),
+    (_HEADING, "Délai retiré." + _NEXT),
+    (_HEADING, "\nEXCLUSION : La date est sans effet." + _NEXT),
+    (_HEADING, " Merci. PRESENTATION DES CANDIDATURES : Règle sans effet."),
+    (_HEADING, "Les demandes tardives seront examinées. " + _NEXT),
+])
+def test_identical_note_qualifiers_in_both_versions_still_block(tmp_path, capsys, before, after):
+    task = _inquiry_context(tmp_path, before, after)
+    main(["delivery", "tender-review", str(task)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "needs_review" and "confirm_sha256" not in report
+
+
+@pytest.mark.parametrize("ending", [
+    "", "Merci.", "Les demandes tardives ne seront pas traitées.",
+    "Les demandes reçues hors délai ne seront pas prises en compte.",
+])
+def test_single_positive_inquiry_block_followed_by_another_section(tmp_path, ending):
+    task = _inquiry_context(tmp_path, _HEADING, ending + _NEXT)
+    assert review_tenders(task)["status"] == "ready_for_review"
+
+
+def test_stable_question_clause_does_not_authorize_an_unrelated_note_change(tmp_path):
+    task = _inquiry_context(tmp_path, _HEADING, "Merci." + _NEXT)
+    path = tmp_path / "31-102.xml"
+    path.write_text(path.read_text(encoding="utf8").replace("Lettre à fournir", "Pièce à fournir"), encoding="utf8")
+    report = review_tenders(task)
+    assert report["status"] == "needs_review" and "confirm_sha256" not in report
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("Ne pas tenir compte de la date de consultation ci-dessous.\n" + _HEADING, _NEXT),
+    (_HEADING, _NEXT + " La date de consultation indiquée ci-dessus est sans effet."),
+    (_HEADING, "\nDOCUMENTS À FOURNIR : La date indiquée à la rubrique précédente ne s’applique pas à cette consultation."),
+    (_HEADING, _NEXT + " Le rappel ci‐dessus ne concerne pas ce marché."),
+    (_HEADING, _NEXT + " L’avis précédent reste seul applicable."),
+    (_HEADING, _NEXT + " Le dépôt des offres reste inchangé."),
+    (_HEADING, _NEXT + " La section précédente reste applicable."),
+    (_HEADING, _NEXT + " Les horaires sont inchangés."),
+    (_HEADING, _NEXT + " La règle susmentionnée est une hypothèse."),
+    (_HEADING, _NEXT + " La date indiquée au paragraphe\nsupérieur reste valable."),
+    (_HEADING, _NEXT + " Tout doit être envoyé avant le 18 octobre."),
+    (_HEADING, _NEXT + " La mise au point ci-après ne concerne pas les opérateurs."),
+    (_HEADING, _NEXT + " Les dates ci-dessous ne sont pas définitives."),
+    (_HEADING, "\nDOCUMENTS À FOURNIR : Cette information est sans effet."),
+    ("Le jour calendaire suivant la date limite pour poser des questions est exclu.\n" + _HEADING, _NEXT),
+])
+def test_same_outside_reference_cannot_qualify_either_clock(tmp_path, capsys, before, after):
+    job = _inquiry_context(tmp_path, before, after)
+    main(["delivery", "tender-review", str(job)])
+    probe = json.loads(capsys.readouterr().out)
+    assert probe["status"] == "needs_review" and "confirm_sha256" not in probe
+
+
+def test_limited_relative_reference_to_question_day_does_not_set_a_deadline(tmp_path):
+    before = ("L'acheteur peut apporter, au plus tard le jour calendaire suivant la date limite pour poser "
+              "des questions, des modifications au dossier de consultation.\n" + _HEADING)
+    job = _inquiry_context(tmp_path, before, "\nPRÉSENTATION DES CANDIDATURES : Cf. article 7 du RC.")
+    report = review_tenders(job)
+    assert report["status"] == "ready_for_review"
+    assert report["notices"][1]["lots"]["LOT-0047"]["wall_deadline"] == "2032-01-09T09:05:00"

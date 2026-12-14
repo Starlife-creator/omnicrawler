@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from datetime import date, datetime
 from io import BytesIO
 from typing import Any
@@ -303,6 +304,185 @@ def _whole_claim(changes: Element, reason: Element, lots: dict[str, Any]) -> dic
             "scope_locators": [locators[k] for k in sorted(locators)]}
 
 
+# The two clocks are not interchangeable. The question wall time in a lot Note carries no offset.
+_STATED = r"[0-9]{2}/[0-9]{2}/[0-9]{4} "
+_DUE_CLOCK = _STATED + r"[0-9]{2}:[0-9]{2}"
+_QUERY_CLOCK = _STATED + r"à [0-9]{2}h[0-9]{2}"
+_REPLACEMENTS = re.compile(
+    rf'Date limite de r[ée]ception des offres : Au lieu de "({_DUE_CLOCK})" lire "({_DUE_CLOCK})"\. '
+    rf'RENSEIGNEMENTS COMPL[ÉE]MENTAIRES EN COURS DE CONSULTATION : '
+    rf'Au lieu de "({_QUERY_CLOCK})" lire "({_QUERY_CLOCK})"\.', re.I,
+)
+_QUERY = re.compile(
+    r"Pour permettre au pouvoir adjudicateur de formuler une réponse en temps utile,\s+"
+    rf"la demande devra parvenir au plus tard le ({_QUERY_CLOCK})\.", re.I,
+)
+
+
+_QUESTION_HEADING = re.compile(
+    r"^[ \t]*RENSEIGNEMENTS COMPL[ÉE]MENTAIRES EN COURS DE CONSULTATION[ \t]*:", re.M,
+)
+_NEXT_HEADING = re.compile(
+    r"^[ \t]*(?:PR[ÉE]SENTATION DES CANDIDATURES|MODALIT[ÉE]S DE CANDIDATURE|DOCUMENTS [AÀ] FOURNIR)[ \t]*:", re.M,
+)
+_INQUIRY_START = re.compile(
+    r"(?:Cf\. article [0-9]{1,3} du RC\. )?"
+    r"(?:Demandez les renseignements complémentaires par écrit|"
+    r"Pour obtenir (?:tous )?les renseignements complémentaires"
+    r"(?: qui leur seraient nécessaires au cours de leur étude)?, "
+    r"(?:écrire au service|les candidats (?:doivent|devront) faire parvenir une demande écrite"
+    r"(?: sur la plateforme des achats de l['’][EÉ]tat(?: \(PLACE\))?)?))\.", re.I,
+)
+_INQUIRY_END = re.compile(
+    r"(?:Merci|Fin des précisions|"
+    r"Les demandes (?:tardives|jugées tardives|reçues hors délai) "
+    r"(?:ne seront pas (?:traitées|prises en compte)|"
+    r"n['’]engagent pas le pouvoir adjudicateur(?: et ne peuvent avoir de conséquence sur la validité de la procédure)?))\.",
+    re.I,
+)
+
+
+# Accept a reference to when the *documents* may be edited, never a new date assignment.
+_EDIT_WINDOW = re.compile(
+    r"(?:^|(?<=\. ))(?:Le pouvoir adjudicateur|L['’]acheteur)"
+    r"(?: se réserve le droit d['’]| peut )apporter,? au plus tard le jour calendaire"
+    r" suivant la date limite pour poser des questions,? des modifications(?: de détails?)?"
+    r" au dossier de consultation\.", re.I,
+)
+# Neither a second time-bearing topic nor a reference between sections can be resolved
+# by this profile. Even a positive statement or a repeated statement remains unsupported.
+_OTHER_TOPIC = re.compile(
+    r"\b(?:dates?|horaires?|heures?|delais?|echeances?|calendriers?|jours?|[0-9]{1,2}h|"
+    r"questions?|demandes?|remise|reception|depot|(?:renseignements|informations) complementaires|"
+    r"ci (?:dessus|dessous|avant|apres|contre)|plus (?:haut|bas)|precedent\w*|precite\w*|"
+    r"sus(?:vise|dit|mentionne)\w*|rubriques?|paragraphes?|alineas?|"
+    r"(?:ce|cette|ces) (?:disposition|indication|information|mention|regle|clause)\w*)\b",
+)
+
+
+def _check_surrounding_sections(prefix: str, following: str) -> None:
+    if following:
+        # A heading-like prefix followed by a qualifier is not an independent section.
+        introduction = following.partition(":")[2].partition("\n")[0].strip()
+        if not re.fullmatch(r"(?:Cf\. (?:partie [IVX]{1,6}|article [0-9]{1,3}) du RC|"
+                            r"(?:Lettre|Dossier|Pièces?) à fournir)\.", introduction, re.I):
+            raise ValueError(_BAD)
+    prior = _EDIT_WINDOW.sub("", " ".join(prefix.split()), count=1)
+    folded = unicodedata.normalize("NFKD", prior + " " + following).casefold()
+    text = re.sub(r"[\W_]+", " ", "".join(c for c in folded if not unicodedata.combining(c)))
+    if (_OTHER_TOPIC.search(text)
+            or re.search(r"\b[0-9]{1,2} (?:janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|"
+                         r"octobre|novembre|decembre)\b", text)):
+        raise ValueError(_BAD)
+
+
+def _question_context(note: str, found: re.Match[str]) -> None:
+    """Require the complete request and any qualification, not merely a matching date in two similar notes."""
+    heads = list(_QUESTION_HEADING.finditer(note))
+    start, end = 0, len(note)
+    if heads:
+        if len(heads) != 1:
+            raise ValueError(_BAD)
+        start = heads[0].end()
+        following = _NEXT_HEADING.search(note, start)
+        if following:
+            end = following.start()
+        _check_surrounding_sections(note[:heads[0].start()], note[end:])
+    if not start <= found.start() < found.end() <= end:
+        raise ValueError(_BAD)
+    before = " ".join(note[start:found.start()].split())
+    after = " ".join(note[found.end():end].split())
+    if not _INQUIRY_START.fullmatch(before) or (after and not _INQUIRY_END.fullmatch(after)):
+        raise ValueError(_BAD)
+
+
+def _stated_wall(text: str) -> str:
+    fmt = "%d/%m/%Y à %Hh%M" if " à " in text else "%d/%m/%Y %H:%M"
+    try:
+        return datetime.strptime(text, fmt).isoformat()
+    except ValueError as exc:
+        raise ValueError(_BAD) from exc
+
+
+def _single_lot(
+    notice: Element, project: Element, node: Element, published: str, selector: str,
+) -> tuple[dict[str, Any], list[dict[str, str]], str]:
+    path = _BASE + "/ProcurementProjectLot[1]"
+    key = _value(node, _B + "ID", schemeName="Lot")
+    sub = _one(node, _A + "ProcurementProject")
+    identity = _value(sub, _B + "ID")
+    name = _value(sub, _B + "Name", languageID="FRA")
+    description = _value(sub, _B + "Description", languageID="FRA")
+    if (not re.fullmatch(r"LOT-[0-9]{4}", key) or key == "LOT-0000"
+            or not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", identity) or identity != _value(project, _B + "ID")
+            or name != _value(project, _B + "Name", languageID="FRA")
+            or re.search(r"\b(?:lots?\s+(?:n[°º]\s*)?|n[°º]\s*)[0-9]", name, re.I)):
+        raise ValueError(_BAD)
+    note = _value(sub, _B + "Note", languageID="FRA")
+    found = _QUERY.search(note)
+    if (not found
+            or len(re.findall(r"\b[0-9]{1,2}[/.–-][0-9]{1,2}[/.–-][0-9]{2,4}\b", note)) != 1
+            or len(re.findall(r"\b[0-9]{1,2}\s*[:h]\s*[0-9]{2}\b", note, re.I)) != 1
+            or re.search(r"\b(?:annul\w*|report\w*|prolong\w*|décal\w*|date limite(?! pour poser des questions))\b",
+                         " ".join(note.split()), re.I)):
+        raise ValueError(_BAD)
+    _question_context(note, found)
+    # Only this exact timestamp may differ. No other change in the lot note is authorized.
+    frame = note[:found.start(1)] + "\0" + note[found.end(1):]
+    context = hashlib.sha256("\0".join((identity, name, description, frame)).encode()).hexdigest()
+    process = _one(node, _A + "TenderingProcess")
+    if _children(process, _A + "AdditionalInformationRequestPeriod") or _children(process, _A + "OpenTenderEvent"):
+        raise ValueError(_BAD)
+    deadline = "TenderSubmissionDeadlinePeriod"
+    selected = _period(_one(process, _A + deadline), path + "/TenderingProcess/" + deadline)
+    inquiry = _stated_wall(found[1])
+    issue = _value(notice, _B + "IssueDate")
+    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})" + _ZONE, issue)
+    if (not match or match[2].replace("Z", "+00:00") != selected["offset"]
+            or date.fromisoformat(match[1]) > date.fromisoformat(published)
+            or inquiry[:10] < published or inquiry >= selected["wall_deadline"]):
+        raise ValueError(_BAD)
+    locator = path + "/ProcurementProject/Note"
+    label = "Date limite de demande d’informations complémentaires"
+    _pick([(_DEADLINE, selected["raw"], selected["locator"]), (label, found[1], locator)], selector)
+    contrast = {"role": "unverified_question_mention", "raw": found[1], "offset": "unknown", "locator": locator,
+                "label": label, "lot": key, "selected_locator": selected["locator"]}
+    row = {**selected, "lot_locator": path + "/ID", "lot_context": context, "questions_present": False,
+           "internal_locator": path + "/ProcurementProject/ID", "title_locator": path + "/ProcurementProject/Name"}
+    return {key: row}, [contrast], issue
+
+
+def _single_claim(
+    changes: Element, reason: Element, lots: dict[str, Any], question: dict[str, str], issue: str,
+) -> dict[str, Any]:
+    change = _one(changes, _AC + "Change")
+    section = _one(change, _AC + "ChangedSection")
+    key = _value(section, _BC + "ChangedSectionIdentifier")
+    document_date = _value(change, _BC + "ProcurementDocumentsChangeDate")
+    why = " ".join(_value(reason, _BC + "ReasonDescription", languageID="FRA").split())
+    if (len(changes) != 3 or len(change) != 4 or len(section) != 1 or key not in lots or len(reason) != 2
+            or any((elem.text or "").strip() or any((x.tail or "").strip() for x in elem)
+                   for elem in (changes, change, section, reason))
+            or _one(reason, _B + "ReasonCode").get("listName") != "change-corrig-justification"
+            or _value(change, _BC + "ProcurementDocumentsChangeIndicator") != "true" or document_date != issue
+            or not re.fullmatch(r"REPORT DE LA DATE LIMITE DE R[ÉE]CEPTION DES OFFRES", why, re.I)):
+        raise ValueError(_BAD)
+    text = " ".join(_value(change, _BC + "ChangeDescription", languageID="FRA").split())
+    match = _REPLACEMENTS.fullmatch(text)
+    if not match:
+        raise ValueError(_BAD)
+    old, new, old_question, new_question = map(_stated_wall, match.groups())
+    if (old >= new or old_question >= new_question or new != lots[key]["wall_deadline"]
+            or match[4] != question["raw"]):
+        raise ValueError(_BAD)
+    return {"declared_lots": [key], "text": text, "locator": _CHANGE_PATH + "/Change/ChangeDescription",
+            "section_locator": _CHANGE_PATH + "/Change/ChangedSection/ChangedSectionIdentifier",
+            "previous_deadline": old, "previous_question_mention": match[3], "document_change_date": document_date,
+            "scope_locators": [_CHANGE_PATH + "/ChangeReason/ReasonDescription",
+                               _CHANGE_PATH + "/Change/ProcurementDocumentsChangeIndicator",
+                               _CHANGE_PATH + "/Change/ProcurementDocumentsChangeDate", question["locator"]]}
+
+
 def _extension_claims(note: str, titles: dict[str, list[Row]], lots: dict[str, Any]) -> list[dict[str, Any]]:
     # Only a direct affirmative instruction in the main project note is supported.
     text = " ".join(note.split())
@@ -367,13 +547,17 @@ def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]
         not _LOT_NO.match(_value(_one(lot, _A + "ProcurementProject"), _B + "Name", languageID="FRA")) for lot in nodes
     )
     titles: dict[str, list[Row]] = {}
+    single_issue = None
     if technical:
         project = _one(notice, _A + "ProcurementProject")
         if _children(project, _B + "Note"):
             raise ValueError(_BAD)
         project_id = _value(project, _B + "ID")
         _, context = _stable_text(project)
-        lots, contrasts = _technical_lots(nodes, selector)
+        if len(nodes) == 1:
+            lots, contrasts, single_issue = _single_lot(notice, project, nodes[0], published, selector)
+        else:
+            lots, contrasts = _technical_lots(nodes, selector)
     else:
         lots, titles, contrasts = _lots(notice, selector, daily_project)
     locations = {"procedure": _BASE + "/ContractFolderID", "revision": _BASE + "/ID",
@@ -385,6 +569,9 @@ def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]
         result["daily_context"] = hashlib.sha256((daily_project + "\0" + note).encode()).hexdigest()
     if technical:
         result["technical_context"] = hashlib.sha256((project_id + "\0" + context).encode()).hexdigest()
+    if single_issue is not None:
+        result["single_issue"] = single_issue
+        locations["single_issue"] = _BASE + "/IssueDate"
     if _children(extension, _AC + "Changes") or _children(ref, "ANNONCE_ANTERIEUR"):
         changes = _one(extension, _AC + "Changes")
         parent = _value(changes, _BC + "ChangedNoticeIdentifier").lower()
@@ -395,7 +582,9 @@ def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]
             raise ValueError(_BAD)
         locations["parent"] = _CHANGE_PATH + "/ChangedNoticeIdentifier"
         locations["parent_idweb"] = _REF + "/ANNONCE_ANTERIEUR/IDWEB"
-        if technical:
+        if single_issue is not None:
+            claims = [_single_claim(changes, reason, lots, contrasts[0], single_issue)]
+        elif technical:
             claims = [_whole_claim(changes, reason, lots)]
         elif daily_project is not None:
             claims = [_daily_claim(daily_project, changes, reason, lots, contrasts)]

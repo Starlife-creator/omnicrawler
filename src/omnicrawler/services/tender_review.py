@@ -75,9 +75,17 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
         identity = ("business_number", "internal_sha256", "title_sha256", "lot_context")
         if (before["published"] > after["published"] or before.get("daily_context") != after.get("daily_context")
                 or before.get("technical_context") != after.get("technical_context")
+                or ("single_issue" in before) != ("single_issue" in after)
                 or any(old[k].get(f) != new[k].get(f) for k in old for f in identity)):
             return [{"reason": "dila_identity_mismatch"}]
     changed = {key for key in old if old[key]["wall_deadline"] != new[key]["wall_deadline"]}
+    if "single_issue" in after:
+        claim = after["claims"][0]
+        key = claim["declared_lots"][0]
+        if (claim["previous_deadline"] != old[key]["wall_deadline"]
+                or claim["previous_question_mention"] != before["contrasts"][0]["raw"]
+                or after["single_issue"][:10] < before["single_issue"][:10]):
+            return [{"reason": "dila_previous_values_mismatch"}]
     if "daily_context" in after:
         old_opening = {r["lot"]: r["wall_deadline"] for r in before["contrasts"]}
         new_opening = {r["lot"]: r["wall_deadline"] for r in after["contrasts"]}
@@ -168,6 +176,9 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
     if issues:
         return result, b"", files
     first = notices[0]
+    if "single_issue" in first and "parent" in first:
+        issues.append({"reason": "dila_unverified_previous_values"})
+        return result, b"", files
     if "technical_context" in first and not _consistent_internal_ids(notices):
         issues.append({"reason": "dila_identity_mismatch"})
         return result, b"", files
