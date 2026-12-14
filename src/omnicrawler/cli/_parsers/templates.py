@@ -60,6 +60,12 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
                                     help="与 --example-rows 同用：另给不同标识的完整真值、来源 URL 和本地 HTML/JSON 页面")
     template_recommend.add_argument("--limit", type=int, default=5, help="最多返回几条推荐（默认 5）")
 
+    scenario = templates_sub.add_parser(
+        "scenario-preview", help="离线核对双签模板包的场景与精确依赖声明；不安装、不运行",
+    )
+    scenario.add_argument("snapshot", help="本地官方签名目录（含 catalog.json 和 catalog.json.sig）")
+    scenario.add_argument("package", help="本地双签模板包目录（含 scenario.v1.json）")
+
     template_install = templates_sub.add_parser("install", help="从已签名市场安装模板到项目 templates_installed")
     template_install.add_argument("template_id", help="市场模板的完整 ID")
     template_install.add_argument("--config", "-c", help="项目配置；使用其市场源、信任设置与出口策略")

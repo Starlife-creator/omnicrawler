@@ -287,3 +287,34 @@ plugins:
 目录条目可附 `scenario_card`，GUI 仅以有界纯文本显示。格式 1 声明 problem、inputs、outputs、permissions、components、offline、host_version、limitations；每项为非空有限文本。状态分为 unverified、fixture_verified、site_verified；已验证状态必须给出 verified_at 和 evidence（相对路径及 SHA-256）。`tools/gates/check_scenario_cards.py <卡片...> --evidence-root <目录>` 校验非空集合、路径边界与实际证据摘要，零输入、缺失、越界或摘要不符均拒绝。
 
 卡片不运行任务，不授予权限，不替代签名，也不把本地固定样本验证升级为真实站点验证。新公告、商品和论文卡片位于工作区开发目录；未改写历史签名包或正式市场目录。当前市场安装验收证明本地签名注册表与固定样本插件可用，未证明主机断网或真实出版商登录。
+
+### 只读预览本地签名场景
+
+`omnicrawler templates scenario-preview CATALOG_DIR TEMPLATE_DIR` 比较同一模板的不同路线。例如，先看简单路线是否只依赖宿主，再看增强路线缺哪个精确版本的扩展。参数依次是本机签名目录和一个已解开的模板包目录。无需指定项目；不会下载、安装、启用、改预算或写回配置，也不会查询本机安装记录。原有 `templates list`、`templates recommend` 行为不变。
+
+这不是市场库存或交付承诺。仅支持应用内置信任根签署的本地快照。预览先验目录签名，与随附签名目录比较序号和可用时间戳；不会更新缓存，也不知道快照发布后的变化。模板整包清单摘要、ID、版本及创作者指纹必须匹配目录，且清单必须通过创作者和同一维护者的双签校验。仅消费清单内固定的 `template.yaml` 和 `scenario.v1.json`；不打开目录中声明的其他包路径或上游地址。目录 JSON 上限 4 MiB；包最多 128 个目录及文件条目、合计 8 MiB，模板 256 KiB，场景 64 KiB。旧包没有此成员时不猜测路线，不能给已签名包直接补文件。
+
+以下仅说明可选的包内 **声明格式**，不是在售模板或真实可用依赖：
+
+```json
+{
+  "schema_version": 1,
+  "scenario_card": {
+    "schema_version": 1, "problem": "比较同规格商品价格",
+    "inputs": "带商品编号和价格的记录", "outputs": "按商品编号整理的表",
+    "output_fields": {"sku": "string", "price": "number"},
+    "permissions": "仅示例", "components": "增强路线另需表格组件",
+    "offline": "固定样本", "host_version": ">=1.0.0", "limitations": "未验证实际交付"
+  },
+  "business_key": ["sku"], "required_columns": ["sku", "price"],
+  "routes": [
+    {"id": "basic", "plugins": [], "components": []},
+    {"id": "enhanced", "plugins": [{"id": "sample-prices", "version": "1.0.0"}],
+     "components": [{"id": "sample-tables", "version": "2.0.0"}]}
+  ]
+}
+```
+
+首版只接受未验证说明卡，宿主约束与目录及模板最低版本一致；业务键非空且包含在必需列中，必需列要同时出现在卡片输出类型与模板提取字段中。模板须显式声明 `template.required_plugins`（无则 `[]`），有则用 `id` 与 `version: "==1.0.0"` 这样的精确约束，每条路线都须包含这些插件。路线 1–8 条，每类依赖最多 16 项，ID 不重复，只允许精确三段数字版本，不接受配置覆盖或路径。模板只解析字面 YAML，不展开别名、标签或引用。
+
+返回 `scope: signed_snapshot_only`、目录序号、目录与模板包摘要，以及逐路线和逐项状态。按阻断优先级，`incompatible` 是宿主、平台或撤销等约束不允许；`missing` 是快照未列出精确版本；`unknown` 是元数据不足或插件所需能力未确认有声明提供者；`compatible` 仅表示上述声明匹配。`runtime_available` 始终为 `null`。实际安装、激活、权限、固定样本试跑和用户交付仍须分别核验。

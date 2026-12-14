@@ -415,6 +415,11 @@ def _run_tutorial(args: argparse.Namespace) -> None:
 
 @_register("templates")
 def _run_templates(args: argparse.Namespace) -> None:
+    if args.templates_command == "scenario-preview":
+        from ..services.scenario_preview import preview_scenario
+
+        _json(preview_scenario(args.snapshot, args.package))
+        return
     if args.templates_command == "install":
         from ..commands.template_market_install import install_template
 
