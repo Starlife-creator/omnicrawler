@@ -239,6 +239,14 @@ def _geometry(root, blob, number, dpi):
 
 def inspect(workspace, run, filename, digest, manifest_sha, page, dpi=72):
     """Inspect a single closed application run without invoking the processor or accessing any origin."""
+    with _archive(workspace, run, filename, digest, manifest_sha, page, dpi) as (blob, facts, _, _):
+        result = _geometry(Path(workspace), blob, page, dpi)
+    return {**_FLAGS, **result, "status": "geometry_checked", **facts}
+
+
+@contextmanager
+def _archive(workspace, run, filename, digest, manifest_sha, page, dpi):
+    """One immutable PDF snapshot; check all three files and the closed database again on success."""
     stop = monotonic() + 15
     require(type(page) is int and 1 <= page <= 32 and type(dpi) is int and dpi in (72, 144)
             and re.fullmatch("[a-f0-9]{32}", run)
@@ -260,6 +268,17 @@ def inspect(workspace, run, filename, digest, manifest_sha, page, dpi=72):
     require(re.fullmatch("[0-9a-f]{64}", key))
     source = root / "raw" / f"{key}_{digest[:12]}.pdf"
     selected[source] = (8 * _MIB, digest, local(source, 8 * _MIB))
+
+    def verify():
+        require(all(local(p) == previous for p, previous in dirs.items()))
+        for path, proof in selected.items():
+            read(path, *proof)
+        require(all(local(p, cap) == stamp for p, (cap, _, stamp) in selected.items()))
+        require(all(local(p) == previous for p, previous in dirs.items()))
+        require(_database_version(database) == version and local(database, 128 * _MIB) == original)
+        _closed(database)
+        require(monotonic() < stop, "time_budget")
+
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4 * _MIB)
         db.set_progress_handler(lambda: int(monotonic() > stop), 2500)
@@ -272,18 +291,11 @@ def inspect(workspace, run, filename, digest, manifest_sha, page, dpi=72):
         blob = read(source, *selected[source])
         require(blob.startswith(b"%PDF-") and read(pdf, *selected[pdf]) == blob)
         require(monotonic() < stop, "time_budget")
-        result = _geometry(root, blob, page, dpi)
-    require(all(local(p) == previous for p, previous in dirs.items()))
-    for path, proof in selected.items():
-        read(path, *proof)
-    require(all(local(p, cap) == stamp for p, (cap, _, stamp) in selected.items()))
-    require(all(local(p) == previous for p, previous in dirs.items()))
-    require(_database_version(database) == version and local(database, 128 * _MIB) == original)
-    _closed(database)
-    require(monotonic() < stop, "time_budget")
-    return {**_FLAGS, **result, "status": "geometry_checked", "run": run, "pdf_sha256": digest,
-            "observation": "digest_pinned_snapshot", "claims_current_workspace": False,
-            "manifest_sha256": manifest_sha, "request_fingerprint": entry["request_fingerprint"]}
+        facts = {"run": run, "pdf_sha256": digest, "manifest_sha256": manifest_sha,
+                 "observation": "digest_pinned_snapshot", "claims_current_workspace": False,
+                 "request_fingerprint": entry["request_fingerprint"]}
+        yield blob, facts, stop, verify
+    verify()
 
 
 def main():

@@ -31,3 +31,23 @@ python -B examples/pdf_region_receipt/inspect_region.py --workspace "/absolute/p
 ## 本地回归
 
 `python -B examples/pdf_region_receipt/test_inspect_region.py -v` 会在临时目录创建自制 PDF，走原生文件导入并删除可变输入，再核对归档。此测试不同于上面的只读命令。未安装项目 PDF 可选依赖时，四个图形用例会显式跳过，命令应返回 `pdf_dependencies_unavailable`；这种结果不能当作渲染已通过。
+
+## 可选：只识别已经选定的像素窗（Linux 源码示例）
+
+`ocr_crop.py` 是另一条**本地消费**路径。它复用上面的原生来源回执、归档和交付文件校验，不接受孤立 PDF 或保存下来的“成功” JSON。它不调用或替代 `inspect_region.py` 的几何对照，不复用其 BGR 摘要或坐标。这里固定采用 **Poppler 144 dpi 像素网格**，只输出指定窗口的灰度栅格给 OCR。没有整页 OCR、整页参考栅格、原文替换、自动框选或回写。不是应用、市场组件或插件运行时的授权示范。
+
+仅在可信的本机 Linux、受信任且有权做离线文字识别的已停止写入工作区使用。还需信任本机预装工具及系统库。此参考版只接受 `ocr_crop.py` 中 `_PINS` 固定的一组文件：`/usr/bin` 下 Poppler 25.03.0 的 pdfinfo、pdfimages、pdftotext、pdftoppm，Tesseract 5.5.0 及固定目录的 eng.traineddata。逐个检查文件类型、权限、版本标识和 SHA-256；不是软件来源鉴真，不验证动态库。不同构建（即使同版）或缺任一文件都不运行；不下载、不安装、不搜索 PATH 或切换语言。此路径不需要项目的 PDF 可选依赖。**不要将不可信 PDF 交给本机原生工具**，文件和子进程限制不构成解析沙箱。
+
+1. 先按上面的条件独立核准原件、清单和运行。在已有可信的页面视图中人工选一个只有一行英文的窗，坐标必须按本例的 144 dpi 网格确定。左、上从 0 起算，右、下不含；下例的数值仅是样本。第一次不识别，只核回执、分析版面和渲染选区，输出 `awaiting_crop_approval`。预览**也会**把整份核准 PDF 以标准输入送给本地 Poppler；不会发送给 Tesseract。
+
+```sh
+python -B examples/pdf_region_receipt/ocr_crop.py --workspace "/absolute/path/work" --run RUN_ID --filename FILENAME --sha256 PDF_SHA256 --manifest-sha256 MANIFEST_SHA256 --page 1 --box 180 432 660 544
+```
+
+2. 核对运行、两份摘要、页号、区域、引擎、`pgm_sha256` 与 `approval_sha256` 后，如确实同意显示该选区的识别文字，在**完全相同的命令**后追加 `--approve-local-ocr --approval-sha256 APPROVAL_SHA256`，最后一项用预览值。不要自动管道确认。该摘要绑定这次选择和输入、工具及栅格，不是身份签名或一次性令牌。每次显式运行都可能再识别一次。只有走完末尾复核才返回 `local_crop_ocr`、`text` 及同一组证据。输出含识别文本，勿写到公开日志；结果需人工核对。失败返回 2，`needs_review` 不含识别文字；这不保证失败前没有运行 OCR。命令格式错误由参数解析器拒绝。
+
+只支持 pdfinfo 报告的零旋转、原点为零、整数宽高且 MediaBox/CropBox 一致的页面，最多 32 页，所选页最多 250 万像素、单幅普通图像。只按 Poppler 输出核上限，不推断物理尺寸或其他解析器等价。区域最多 50 万像素且严格小于整页的 60%；拒绝纯色窗、没有原生词或与 pdftotext 的词框相交的窗；不判断区域是否恰好是那幅图、是否能读、是否是目标字段。`protected_native_sha256` 指所选页 pdftotext 的词框 XHTML 字节摘要，`raster_sha256` 是像素摘要，`pgm_sha256` 还含 PGM 头。工具只收固定参数与管道数据，使用精简环境和固定工作目录；每次子进程约 4 秒，上下文总预算 15 秒，限制各管道字节数。工具返回异常、非预期诊断（只容忍明确的只读字体缓存提示）、不完整栅格、无法核准的文本或中途工作区变化时停审。
+
+`pdftotext -bbox` 的返回也必须符合固定版式：去掉已知声明（不读取外部 DTD），只接受单一 XHTML 命名空间、一个 `head` 和一条 `body/doc/page` 路径。页内只能有直接的 `word` 叶节点。页头可为空，或有开头的纯文本 `title`、按固定顺序出现的 Subject、Keywords、Author、Creator、Producer、CreationDate、ModDate 元数据（各自可省略）；未知结构、命名空间或藏在其他节点中的正文一律停审。
+
+本地验证：`python -B examples/pdf_region_receipt/test_ocr_crop.py -v`。测试在临时目录创建合成材料，经 ApplicationService 导入后移除可变输入，在有上述工具的 Linux 上确实调用本地英文 OCR。工具不匹配会明确跳过，不能算验证通过。
