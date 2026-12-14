@@ -134,6 +134,11 @@ outputs:
 
 使用 `delivery tender-review` 可以按项目和标段核对连续的法语 eForms 公告。准备同一项目的 2–32 份按时间排列的 UTF-8 文本或 HTML。每份不超过 2 MiB，总计不超过 16 MiB。已授权的公开 HTML 可使用 [采集示例](../examples/announcement_changes/collect_tenders.py)，按顺序传入一个新目录和同站的公告地址。它使用普通任务的 robots、域名和预算限制，核对本次运行的归档摘要后生成 notices.json。动态页面、扫描件及原始 PDF 需先在适用的工具中转换并核对文本层。
 
+本地原件还支持法国 DILA 开放档案中一种已核对的 BOAMP XML。整组使用 `.xml` 原始文件，来源标识是对应 `https://echanges.dila.gouv.fr/OPENDATA/BOAMP/FluxHistorique/Boamp_v240/年/月/日/公告号.xml`。按文件内发布日期和 IDWEB 核对地址，不联网，不据此宣称来源已鉴真。本入口不解析内嵌 HTML；XML 不匹配时停在待核，不回退到全文搜索。
+
+- 只认 3.2.5 的 `ann/DONNEES/EFORMS/ContractNotice`、法语 UBL 2.3 / eforms-sdk-1.13、明确带编号的标段标题与两类日期。日期和时刻的 UTC 偏移必须显式且一致。以投标收件截止为业务值，答疑为对照，继续核验所选日期规则；原始日期、时刻、偏移及节点位置保留在预览中，成品保持原来的当地钟面值及原件证据。
+- 每件 IDWEB 唯一；更正须同时指向上一件的公告版本和 IDWEB，使用本格式的简明 `cor-buy` 变更头。只支持主项目法语说明以明确的 `Report de la date limite …` 开头、指明单标、两标或全部标段且截止时间确实延后的情形。说明中如另列 `… est reportée au …`，也须与逐标表的时间相符。提前、撤销、其他更正结构、缺证或与全表差异不符均待核。仅选择部分标段不能绕过全表核对。
+
 手工准备的 notices.json 示例
 
 ```json

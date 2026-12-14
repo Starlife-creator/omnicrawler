@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..extraction.dila_eforms import parse_dila_notice
 from ..extraction.french_tenders import parse_notice
 from ..security.paths import require_workspace_path
 from .delivery_views import load_unique_json
@@ -63,13 +64,19 @@ def _revision(notice: dict[str, Any], first: bool) -> dict[str, Any]:
 
 
 def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
-    if after["procedure"] != before["procedure"] or after.get("parent") != before["revision"]:
+    if (after["procedure"] != before["procedure"] or after.get("parent") != before["revision"]
+            or after.get("parent_idweb") != before.get("idweb") or ("idweb" in after) != ("idweb" in before)):
         return [{"reason": "predecessor_mismatch"}]
     old, new = before["lots"], after["lots"]
     if old.keys() != new.keys():
         return [{"reason": "incomplete_coverage", "missing": sorted(old.keys() - new.keys()),
                  "unexpected": sorted(new.keys() - old.keys())}]
+    if "idweb" in after and (before["published"] > after["published"]
+                             or any(old[k]["business_number"] != new[k]["business_number"] for k in old)):
+        return [{"reason": "dila_identity_mismatch"}]
     changed = {key for key in old if old[key]["wall_deadline"] != new[key]["wall_deadline"]}
+    if "idweb" in after and any(new[k]["wall_deadline"] < old[k]["wall_deadline"] for k in changed):
+        return [{"reason": "dila_extension_contradicted"}]
     # Distinct structural changes can each declare part of the correction. A statement
     # explicitly limiting the whole notice must still agree on its own, before selection.
     structural = {key for c in after["claims"] if c.get("section_locator") for key in c.get("declared_lots", [])}
@@ -109,8 +116,12 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
             total += len(data)
             if total > 16 * 1024 * 1024:
                 raise ValueError("公告累计超过 16 MiB")
-            markup = Path(item["file"]).suffix.lower() in {".htm", ".html"}
-            notice = parse_notice(data, rule["selector"], html_source=markup)
+            suffix = Path(item["file"]).suffix.lower()
+            if suffix == ".xml":
+                notice = parse_dila_notice(data, rule["selector"], item["source"])
+                notice["file"] = item["file"]
+            else:
+                notice = parse_notice(data, rule["selector"], html_source=suffix in {".htm", ".html"})
         except (FileNotFoundError, ValueError) as exc:
             issues.append({"notice_index": i, "reason": "material_unavailable", "detail": str(exc)})
             break
@@ -136,7 +147,11 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
     if issues:
         return result, b"", files
     first = notices[0]
-    if first.get("parent") in files:
+    web_ids = [n["idweb"] for n in notices if "idweb" in n]
+    if len(web_ids) != len(set(web_ids)):
+        issues.append({"reason": "duplicate_idweb"})
+        return result, b"", files
+    if first.get("parent") in files or first.get("parent_idweb") in web_ids:
         result["issues"].append({"reason": "cyclic_predecessor"})
         return result, b"", files
     selection: dict[str, Any] = {"fields": ["wall_deadline"]}
