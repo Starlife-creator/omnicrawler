@@ -153,6 +153,18 @@ omnicrawler delivery revision-export revisions.json --materials files.json --inp
 
 目标须为已有本机目录下的新 JSON 文件，最大 32 MiB。写完后一次性生成，不覆盖已有文件，不修改任务、数据库或原交付。中断后检查目标是否已生成，再用原摘要重试。回执中的 `sha256` 可用于核对成品。
 
+### 从上次已核对的交付继续
+
+保留上次的修订输入原文件、导出回执和材料。准备包含原链及追加修订的完整新输入，先运行 `revision-preview` 核对新内容，再导出到另一个文件。
+
+```bash
+omnicrawler delivery revision-export next.json --materials all-files.json --input-sha256 "<本次预览的input_sha256>" --previous-input revisions.json --previous-sha256 "<上次导出回执的sha256>" --with-baseline --output next-reviewed.json
+```
+
+两项 `--previous-*` 参数须配对使用。上次输入按原字节绑定，重新排版也会改变摘要。工具在内存中重建上次快照，与提供的成品摘要核对，无需读取旧成品。核对依据是你指定的可信回执，工具不会自动寻找最新版本或确认旧成品当前是否完好。
+
+新输入可以调整修订项的排列顺序，但必须保留原前驱链、选取范围及全部既有修订内容，包括未选中的字段和定位符。保留原有写入行及筛选列表的次序。只允许在链尾追加，至少有一项新的选中变化才会写出文件。全部材料会重新验摘要。回执的 `continuation` 记录上次成品摘要、新增修订数和新增选中字段变化次数，`change_counts` 仍统计完整历史。同一字段连续更正两次计为两次变化。
+
 ### 仅预览跨来源前件候选
 
     omnicrawler delivery revision-preview revisions.json --materials files.json --review-links

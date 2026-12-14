@@ -125,6 +125,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     snapshot.add_argument("fixture", help="已预览的修订输入 JSON")
     snapshot.add_argument("--materials", action=_FixtureArgument, required=True, help="本地材料清单")
     snapshot.add_argument("--input-sha256", action=_FixtureArgument, required=True, help="已核对的预览输入摘要")
+    snapshot.add_argument("--previous-input", action=_FixtureArgument, help="续接时指定上次修订输入 JSON")
+    snapshot.add_argument("--previous-sha256", action=_FixtureArgument, help="续接时指定上次导出回执的 sha256")
     snapshot.add_argument("--with-baseline", action="store_true", required=True,
                           help="确认输出全部基线，含未选中的记录和字段")
     snapshot.add_argument("--output", action=_FixtureArgument, required=True, help="新 JSON 文件，禁止覆盖")
