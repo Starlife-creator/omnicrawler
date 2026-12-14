@@ -859,16 +859,34 @@ def _run_component_recipe(args: argparse.Namespace) -> None:
             )
         from ..services.component_install import format_bytes
 
-        total = int(plan.get("declared_total_bytes") or 0)
-        installed = int(plan.get("estimated_installed_bytes") or 0)
+        total = plan.get("declared_total_bytes")
+        installed = plan.get("estimated_installed_bytes")
         # **两个数都要给**：只报下载量会形成虚假安全感 ——
         # `.whl` 是 ZIP，原生扩展解压后约为下载量的 2 倍。
         print(
             f"将安装组件 {plan['name']} {plan['version']}，"
             f"需拉取 {len(plan['artifacts'])} 个构件。"
         )
-        print(f"  下载量：{format_bytes(total)}（{total} 字节）")
-        print(f"  磁盘占用：约 {format_bytes(installed)}（解压后，估算）")
+        if total is None or installed is None:
+            print("  下载量：未知（有构件未声明大小）")
+            print("  磁盘占用：未知（无法估算总量）")
+        else:
+            def amount(value: int) -> str:
+                mib = 1024 * 1024
+                if 0 < value < mib:
+                    return "不足 1 MiB"
+                if "declared_raw_bytes" in plan and value % mib:
+                    whole, rest = divmod(value, mib)
+                    return f"{whole}.{rest * 100 // mib:02d} MiB"
+                return format_bytes(value)
+
+            print(f"  下载量：{amount(total)}（{total} 字节）")
+            if installed < 1024 * 1024:
+                print("  磁盘占用：估算值不足 1 MiB（实际占用未知）")
+            else:
+                print(f"  磁盘占用：约 {amount(installed)}（解压后，估算）")
+        if "declared_raw_bytes" in plan:
+            print(f"  本平台已声明的 raw 输入：{plan['declared_raw_bytes']} 字节（按声明逐项累计，估算下限，非实测占用）")
         for item in plan["artifacts"]:
             # 内置构件没有 url（字节随包），显示来源而不是空行。
             if str(item.get("source") or "remote").lower() == "builtin":

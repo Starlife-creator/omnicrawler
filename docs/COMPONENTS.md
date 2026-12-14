@@ -21,6 +21,15 @@ omnicrawler components install-recipe --recipe recipe.json --download   # 实际
 
 不加 `--download` 时**一个字节都不下载**——从上游拉字节是显式对外动作。
 
+预览只计算本平台选中的构件。`inspect-recipe` 的 `declared_total_bytes` 是声明总量，
+`estimated_installed_bytes` 是安装后估算量，均以字节为单位。已声明大小的单文件
+（`format: raw`）另列 `declared_raw_bytes` 小计，作为估算下限，不按整 MiB 向下截掉。
+例如只选中一个 2,469,156 字节的 raw 文件时，估算量是 2,469,156 字节。
+有构件未声明大小时，两项总量为 `null`，文本预览显示“未知”；已知 raw 小计仍可见。
+raw 小计按每条输入声明累加，即使目标路径相同也不去重，并非最终文件的占用量。
+归档沿用原有整 MiB 估算，正数向下取整后也可能是零。此时文本只提示估算值不足
+1 MiB，实际占用未知。这些值不能说明临时空间、剩余容量或内存是否足够。
+
 ## Wheel-Pack 组件在**隔离子进程**里运行
 
 `entry.runner: worker-wheelpack` 的组件由独立 Python 子进程执行：
