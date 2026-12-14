@@ -137,6 +137,11 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     snapshot.add_argument("--with-baseline", action="store_true", required=True,
                           help="确认输出全部基线，含未选中的记录和字段")
     snapshot.add_argument("--output", action=_FixtureArgument, required=True, help="新 JSON 文件，禁止覆盖")
+    lookup = commands.add_parser("tender-lookup", help="在已核准的本地 DILA 回执索引中反查直接更正候选")
+    lookup.add_argument("index", help="已审核、同目录含 raw 归档的本地 JSON 索引")
+    lookup.add_argument("--original", required=True, action=_FixtureArgument, help="原始公告 IDWEB")
+    lookup.add_argument("--lot", required=True, action=_FixtureArgument, help="技术标段标识，如 LOT-0002")
+    lookup.add_argument("--index-sha256", required=True, action=_FixtureArgument, help="已核准的索引文件摘要")
     verify = commands.add_parser("verify", help="离线核对交付包，不解压到磁盘")
     verify.add_argument("bundle", help="需验证的 OmniCrawler 数据交付 ZIP")
     notification_preview = sub.add_parser("preview-notifications", help="离线对照两份通知规则；不会发通知")

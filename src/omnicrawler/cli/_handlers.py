@@ -1408,6 +1408,13 @@ def _run_delivery(args: argparse.Namespace) -> None:
                 report["status"] = "materials_unverified"
         _json({**report, "input_sha256": hashlib.sha256(raw).hexdigest()})
         return
+    if args.delivery_action == "tender-lookup":
+        from ..services.tender_lookup import lookup_tenders
+
+        if getattr(args, "_ambiguous_fixture", False):
+            raise ValueError("原始公告、标段及索引摘要各限指定一次")
+        _json(lookup_tenders(args.index, original=args.original, lot=args.lot, index_sha256=args.index_sha256))
+        return
     if args.delivery_action == "verify":
         _json(verify_bundle(Path(args.bundle)))
         return

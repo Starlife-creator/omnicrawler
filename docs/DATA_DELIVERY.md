@@ -173,6 +173,22 @@ omnicrawler delivery tender-review notices.json --confirm "<confirm_sha256>" --w
 
 遇到缺件、重复标段、断链、显式偏移冲突，或者更正说明提到延期而表格未变等情况，needs_review 阻止导出。按 issues 核对原文并补齐材料，重新预览。说明冲突检测只覆盖部分法语表述，不能取代人工复核。清单第一个版本是自选基线，可以是较早的更正件。此流程不证明发布者身份，也不判断公告的法律效力。
 
+## 从已有 DILA 归档反查直接更正
+
+只知道原始公告号和技术标段时，可在事先核准的一批本地回执中反查，不必先选出更正件或按日期排列。此命令不联网、不载入任务、不查看索引之外的文件，也不改写成品。
+
+```bash
+omnicrawler delivery tender-lookup index.json --original 31-101 --lot LOT-0002 --index-sha256 "<核准索引的 SHA-256>"
+```
+
+先按获准的批次范围从既有采集记录准备冻结副本，保留原始工作区不变：
+
+1. 取该批每条已核准的 `responses` 回执，只保留 `url`、`final_url`、`request_fingerprint`、`status_code`、`content_type`、`size_bytes`、`content_sha256` 七个原字段，不填本地路径。限未跳转的匿名普通 GET（无自定义头、无请求体、类型为 page），原始状态 200，类型为 text/xml 或 application/xml。只支持上文列出的 DILA XML 结构。不得用 304、手工补的正文或历史缓存替代本次缺失的回执。
+2. 索引为 UTF-8 JSON，顶层仅有 `version`（整数 1）、`complete`（布尔值）和 `receipts`（上述对象组成的数组）。若翻页中断或尚未收齐本批记录，写 `false`。索引不超过 128 KiB，限 1–32 条，单件不超过 2 MiB，累计不超过 16 MiB。把获准的原始字节按原名复制到索引同级的 `raw/<request_fingerprint>_<content_sha256 前12位><后缀>`，不要使用链接。与采集端一样，按本机 MIME 表确定唯一后缀：仅接受 `.xml` 或 application/xml 对应的 `.xsl`。两者均只解析为公告 XML，不执行样式表。跨机映射不一致或遇到其他后缀时停审，请回到原采集环境核对；不会换后缀尝试。先独立复核范围和摘要，再传入已核准的索引文件 SHA-256（小写）。
+3. `candidates_for_review` 只表示发现一个待复核的直接延期。按 `original.slot` 与 `candidates[].slot`（从 1 起）定位回执，复核摘要、双重前件标识、标段和日期位置后，另用 `tender-review` 核验。对全标段更正先核对整张标段表：原文缺少内部编号不补猜；已给出的内部编号与技术标段须前后一一对应，即使冲突出现在未选标段也停审。重复回执只计一个候选；不同版本抢指同一原件、同身份异文、缺件、断页或证据不足返回 `incomplete`，补齐后重新审定索引及其摘要。索引或参数无效则拒绝运行。
+
+`no_match_in_index` 仅表示此批未匹配所选标段的直接延期，不表示源站无变化。命令核对回执、归档字节和原文内的身份，不接管生产库；索引摘要只证明文件与核准版本相同，不能认证发布者、采集运行或全站覆盖时间。它不订阅源站、不递归追更、不生成交付确认码。
+
 ## 预览逐字段修订链
 ```bash
 omnicrawler delivery revision-preview revisions.json --json
