@@ -70,10 +70,17 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
         return [{"reason": "incomplete_coverage", "missing": sorted(old.keys() - new.keys()),
                  "unexpected": sorted(new.keys() - old.keys())}]
     changed = {key for key in old if old[key]["wall_deadline"] != new[key]["wall_deadline"]}
+    # Distinct structural changes can each declare part of the correction. A statement
+    # explicitly limiting the whole notice must still agree on its own, before selection.
+    structural = {key for c in after["claims"] if c.get("section_locator") for key in c.get("declared_lots", [])}
     issues = []
     for claim in after["claims"]:
-        if not changed or ("ensemble des lots" in claim["text"].lower() and len(changed) != len(old)):
-            issues.append({"reason": "deadline_claim_conflicts_with_table", **claim})
+        expected = structural if claim.get("section_locator") else set(claim.get("declared_lots", []))
+        if claim.get("scope_unresolved"):
+            issues.append({"reason": "deadline_scope_unresolved", **claim})
+        elif not changed or (expected and expected != changed):
+            issues.append({"reason": "deadline_claim_conflicts_with_table",
+                           "changed_lots": sorted(changed), "expected_lots": sorted(expected), **claim})
     return issues
 
 

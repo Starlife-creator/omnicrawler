@@ -199,3 +199,195 @@ def test_failed_approval_cannot_advance_after_rule_edit(tmp_path):
     with pytest.raises(ValueError):
         review_tenders(task, confirm=digest, output=tmp_path / "invalid.json", with_baseline=True)
     assert not (tmp_path / "invalid.json").exists()
+
+
+_ONLY_2 = [
+    "2.1.4 Informations générales",
+    "Informations complémentaires : Report de la date limite de remise des offres pour le lot",
+    "n°2 uniquement.",
+]
+
+
+def _scope_task(root, new, *, early=(), sections=(), titles=(1, 2, 3), fmt="txt"):
+    path = _task(root, ["11"] * 3, new)
+    lines = _notice(2, new).splitlines()
+    for n, title in reversed(list(enumerate(titles, 1))):
+        if title:
+            index = lines.index(f"5.1 Identifiant technique du lot : LOT-{n:04d}")
+            lines.insert(index + 1, f"Titre : Lot n°{title} : Article témoin")
+    lines[1:1] = early
+    lines[-1:-1] = sections
+    if fmt == "html":
+        _save(path, {**json.loads(path.read_bytes()), "notices": [
+            {"file": "1.txt", "source": "https://public.example/1"},
+            {"file": "2.html", "source": "https://public.example/2"},
+        ]})
+        (root / "2.html").write_text("".join(f"<p>{line}</p>" for line in lines), encoding="utf8")
+    else:
+        if fmt == "indexed":
+            lines = [f"L{i}@P2: {line}" for i, line in enumerate(lines, 101)]
+        (root / "2.txt").write_text("\n".join(lines), encoding="utf8")
+    return path
+
+
+def _scope_section(*lots):
+    return [
+        "10.1 Modification",
+        *(f"Identifiant de la section : LOT-{n:04d}" for n in lots),
+        "Description des modifications : Report de la date limite de réception des",
+        "offres.",
+    ]
+
+
+@pytest.mark.parametrize(("new", "titles", "sections"), [
+    (["12", "11", "11"], (1, 2, 3), ()),  # wrong lot
+    (["12", "12", "11"], (1, 2, 3), ()),  # extra lot
+    (["11"] * 3, (1, 2, 3), ()),  # no change
+    (["11", "12", "11"], (1, None, 3), ()),  # never infer the business ID by position
+    (["11", "12", "11"], (2, 2, 3), ()),  # ambiguous title
+    (["11", "12", "11"], (1, 2, 3), _scope_section(1)),  # incompatible declarations
+])
+def test_early_scope_holds_snapshot_and_rejects_stale_cli_confirmation(tmp_path, capsys, new, titles, sections):
+    path = _scope_task(tmp_path, ["11", "12", "11"], early=_ONLY_2)
+    digest = review_tenders(path)["confirm_sha256"]
+    old = tmp_path / "accepted.json"
+    _publish(path, old)
+    old_bytes = old.read_bytes()
+    _scope_task(tmp_path, new, early=_ONLY_2, titles=titles, sections=sections)
+    main(["delivery", "tender-review", str(path)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "needs_review" and "confirm_sha256" not in report
+    assert report["issues"][0]["reason"] in {"deadline_claim_conflicts_with_table", "deadline_scope_unresolved"}
+    with pytest.raises(ValueError):
+        review_tenders(path, confirm=digest, output=tmp_path / "unsafe.json", with_baseline=True)
+    assert not (tmp_path / "unsafe.json").exists() and old.read_bytes() == old_bytes
+
+
+@pytest.mark.parametrize(("fmt", "locator"), [("txt", "line/3"), ("indexed", "L103@P2"), ("html", "block/3")])
+def test_early_scope_resolves_explicit_title_and_keeps_locator(tmp_path, fmt, locator):
+    task = _scope_task(tmp_path, ["12", "11", "11"], early=_ONLY_2, titles=(2, 1, 3), fmt=fmt)
+    report = review_tenders(task)
+    assert report["status"] == "ready_for_review" and report["affected_lots"] == ["LOT-0001"]
+    claim, = report["notices"][1]["claims"]
+    assert claim["declared_lots"] == ["LOT-0001"] and claim["locator"] == locator
+    assert claim["scope_locators"] and claim["scope_locators"][-1] != locator
+
+
+@pytest.mark.parametrize(("section", "new"), [
+    ((1, 2), ["12", "11", "11"]),
+    ((1, 2), ["12", "12", "12"]),
+    ((1, 99), ["12", "11", "11"]),
+    ((1, 1), ["12", "11", "11"]),
+])
+def test_scope_checked_before_requested_subset(tmp_path, section, new):
+    path = _scope_task(tmp_path, new, sections=_scope_section(*section))
+    data = json.loads(path.read_bytes())
+    report = review_tenders(_save(path, {**data, "lots": ["LOT-0001"]}))
+    assert report["status"] == "needs_review" and "confirm_sha256" not in report
+    assert report["issues"][0]["reason"] in {"deadline_claim_conflicts_with_table", "deadline_scope_unresolved"}
+
+
+def test_valid_structural_scope_allows_selected_subset(tmp_path):
+    path = _scope_task(tmp_path, ["12", "12", "11"], sections=_scope_section(1, 2))
+    data = json.loads(path.read_bytes())
+    report = review_tenders(_save(path, {**data, "lots": ["LOT-0001"]}))
+    assert report["status"] == "ready_for_review" and report["affected_lots"] == ["LOT-0001"]
+    claim, = report["notices"][1]["claims"]
+    assert claim["declared_lots"] == ["LOT-0001", "LOT-0002"] and len(claim["scope_locators"]) >= 2
+    _publish(path, tmp_path / "safe.json")
+
+
+def test_unrelated_scope_is_not_authority(tmp_path):
+    task = _scope_task(tmp_path, ["11", "12", "11"], early=[
+        "Informations complémentaires : Report de la date limite de demande de renseignements pour le lot n°1 uniquement.",
+        "Titre : Report de la date limite de réception des offres pour le lot n°3 uniquement.",
+    ], sections=[
+        "10.1 Changement", "Identifiant de la section : LOT-0001",
+        "Description des changements : Pour le lot 1, une variante uniquement sur la nature du matériau.",
+        "10.2 Changement", "Description des changements : Report de la date limite de réception des offres.",
+    ])
+    report = review_tenders(task)
+    assert report["status"] == "ready_for_review" and report["affected_lots"] == ["LOT-0002"]
+
+
+@pytest.mark.parametrize(("new", "ready"), [
+    (["11", "11", "11"], False),
+    (["12", "11", "11"], False),
+    (["12", "12", "12"], False),
+    (["12", "12", "11"], True),
+])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_quoted_deadline_followed_by_replacement_is_one_change(tmp_path, capsys, new, ready, wrapped):
+    # Synthetic values; eForms can place the field name and the replacement in adjacent sentences.
+    lines = _scope_section(1, 2)[:3] + [
+        'Description des modifications : Article "5.1.12"',
+        'Objet "Date limite de réception des offres".',
+        'Au lieu de : "11/01/2026 à 14:00" LIRE : "12',
+        '/01/2026 à 14:00"',
+    ]
+    if not wrapped:
+        lines[4:6] = [" ".join(lines[4:6])]
+    path = _scope_task(tmp_path, new, sections=lines, fmt="indexed")
+    main(["delivery", "tender-review", str(path)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == ("ready_for_review" if ready else "needs_review")
+    assert ("confirm_sha256" in report) == ready
+    claim, = report["notices"][1]["claims"]
+    assert claim["declared_lots"] == ["LOT-0001", "LOT-0002"]
+    assert claim["locator"].endswith("@P2") and len(claim["scope_locators"]) == len(lines) - 1
+
+
+@pytest.mark.parametrize("boundary", [
+    "10.2 Modification",
+    "Description des changements : Ouverture des plis",
+    "Titre : Nouvelle rubrique",
+    "Avis sur les conditions de livraison.",
+])
+def test_quoted_deadline_never_borrows_a_different_change(tmp_path, boundary):
+    lines = _scope_section(2)[:2] + [
+        'Description des modifications : Objet "Date limite de réception des offres".',
+        boundary,
+        'Au lieu de : "11/01/2026 à 14:00" LIRE : "12/01/2026 à 14:00"',
+    ]
+    report = review_tenders(_scope_task(tmp_path, ["11"] * 3, sections=lines))
+    assert report["status"] == "no_selected_changes" and not report["notices"][1]["claims"]
+
+
+@pytest.mark.parametrize(("first", "new", "status"), [
+    ("Report de la date limite de réception des offres.", ["12", "12", "11"], "ready_for_review"),
+    ("Report de la date limite de réception des offres.", ["12", "11", "11"], "needs_review"),
+    ("Variante sur la nature du matériau.", ["11", "12", "11"], "ready_for_review"),
+    ("Variante sur la nature du matériau.", ["12", "12", "11"], "needs_review"),
+])
+def test_independent_deadline_sections_cover_only_their_own_lots(tmp_path, first, new, status):
+    lines = [*_scope_section(1)[:2], "Description des modifications : " + first, *_scope_section(2)]
+    report = review_tenders(_scope_task(tmp_path, new, sections=lines))
+    assert report["status"] == status
+    assert ("confirm_sha256" in report) == (status == "ready_for_review")
+
+
+@pytest.mark.parametrize("ending", [
+    ["sur le point 2.4", "pour le lot n°2 uniquement."],
+    [*("texte de continuation" for _ in range(8)), "pour le lot n°2 uniquement."],
+    ["pour le lot n°2 ou n°3."],
+    ["pour le lot n°9 uniquement."],
+])
+def test_wrapped_or_uncertain_scope_cannot_authorize_the_wrong_lot(tmp_path, ending):
+    early = ["Informations complémentaires : Report de la date limite de remise des offres", *ending]
+    report = review_tenders(_scope_task(tmp_path, ["12", "11", "11"], early=early))
+    assert report["status"] == "needs_review" and "confirm_sha256" not in report
+
+
+def test_negated_change_never_authorizes_a_matching_change(tmp_path):
+    early = ["Informations complémentaires : Aucun report de la date limite de remise des offres pour le lot n°2 uniquement."]
+    report = review_tenders(_scope_task(tmp_path, ["11", "12", "11"], early=early))
+    assert report["status"] == "needs_review" and "confirm_sha256" not in report
+
+
+def test_section_scope_survives_document_flag_without_crossing_sections(tmp_path):
+    sections = _scope_section(2)
+    sections.insert(2, "Documents modifiés : oui")
+    task = _scope_task(tmp_path, ["12", "11", "11"], sections=sections)
+    assert review_tenders(task)["status"] == "needs_review"
+    task = _scope_task(tmp_path, ["11", "12", "11"], sections=sections)
+    assert review_tenders(task)["status"] == "ready_for_review"

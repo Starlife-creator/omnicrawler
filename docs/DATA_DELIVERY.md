@@ -159,6 +159,8 @@ omnicrawler delivery tender-review notices.json --confirm "<confirm_sha256>" --w
 
 续接时在预览和确认两条命令中都加上 `--previous-input 上次清单.json --previous-sha256 上次成品摘要`。新清单保留原链并追加修订，规则及选取范围保持一致。先前材料应仍可读取。查看 `pending_changes` 获取本轮待处理项，`changes` 保留历史。没有新增选中变化时返回 no_selected_changes，无需写文件或重取详情。针对提供独立标段接口的任务，见 [按变更键补采与取消恢复](../examples/announcement_changes/LOT_CORRECTIONS.md)。
 
+选择要导出的标段前，先用相邻公告的全部截止时间核对更正范围。例如只声明第二标延期、实际却只有第一标改变，即使只选第一标也会停审。同一更正小节中的 `Identifiant de la section` 按技术标识核对，独立小节只汇总明确涉及投标截止的范围，不合并无关的材料更正。带引号的截止字段也可由本字段内紧邻的 `Au lieu de … LIRE …` 两个日期说明更改；`Informations complémentaires` 中明确的单标延期可跨行，业务编号须由标段标题或内部标识唯一对应，不按出现顺序猜测。已识别的范围不明或彼此矛盾时，查看 `issues` 和 `scope_locators`，核实原文后重新预览。该检查只会阻止交付，不按说明改写表中日期。
+
 遇到缺件、重复标段、断链、显式偏移冲突，或者更正说明提到延期而表格未变等情况，needs_review 阻止导出。按 issues 核对原文并补齐材料，重新预览。说明冲突检测只覆盖部分法语表述，不能取代人工复核。清单第一个版本是自选基线，可以是较早的更正件。此流程不证明发布者身份，也不判断公告的法律效力。
 
 ## 预览逐字段修订链

@@ -86,13 +86,141 @@ def _blocks(data: bytes) -> list[str]:
     return [line.strip() for line in " ".join(parts).splitlines() if line.strip()]
 
 
+_DESCRIPTION = {"description", "description des modifications", "description des changements"}
+_LOT_NO = re.compile(r"lot\s+(?:n[°º]\s*)?([0-9]{1,4})(?=\s|:|-|$)", re.I)
+_SCOPE = re.compile(r"\bpour le lot\s+(?:n[°º]\s*)?([0-9]{1,4})(?: uniquement)?[.,]?$", re.I)
+_PAIR = re.compile(r"\bpour les lots ([0-9]{1,4}) et ([0-9]{1,4})[.,]?$", re.I)
+_ALL = re.compile(r"\b(?:ensemble des lots|tous les lots)\b", re.I)
+
+
+def _lot_numbers(lots: dict[str, list[Row]]) -> dict[str, dict[int, str]]:
+    """Business numbers are labels, not positions or suffixes of technical IDs."""
+    numbers: dict[str, dict[int, str]] = {}
+    for key, rows in lots.items():
+        labels: dict[int, str] = {}
+        for label, raw, at in rows:
+            if label == "Titre":
+                match = _LOT_NO.match(raw)
+            elif label == "Identifiant interne":
+                match = re.search(r"\bLOT\s+([0-9]{1,4})$", raw, re.I)
+            else:
+                continue
+            if match:
+                labels.setdefault(int(match[1]), at)
+        numbers[key] = labels
+    return numbers
+
+
+def _scope(text: str, sections: list[tuple[str, str]], numbers: dict[str, dict[int, str]]) -> dict[str, Any]:
+    technical = {key for key, _ in sections}
+    refs = [at for _, at in sections]
+    resolved = len(technical) == len(sections) and technical <= numbers.keys()
+    named: set[str] = set()
+    if re.search(r"\blots?\b", text, re.I):
+        match = _SCOPE.search(text) or _PAIR.search(text)
+        if len(re.findall(r"\blots?\b", text, re.I)) != 1:
+            resolved = False
+        elif _ALL.search(text):
+            named = set(numbers)
+        elif match:
+            for number in match.groups():
+                owners = [key for key, titles in numbers.items() if int(number) in titles]
+                if len(owners) != 1 or len(numbers[owners[0]]) != 1 or owners[0] in named:
+                    resolved = False
+                    break
+                key = owners[0]
+                named.add(key)
+                refs.append(numbers[key][int(number)])
+        else:
+            resolved = False
+    if not resolved or (technical and named and technical != named):
+        return {"scope_unresolved": True, "scope_locators": refs}
+    if not technical and not named:
+        return {}
+    return {"declared_lots": sorted(technical or named), "scope_locators": refs}
+
+
+_CHANGE_BLOCK = re.compile(r"10\.[0-9]+\.?(?: (?:modification|changement)s?)?", re.I)
+_FIELD_START = re.compile(r"^(?:[^\W\d_][\w ’'()/-]{0,95}:|[0-9]+\.[0-9]+|Section [0-9]+)", re.I)
+_DATE_SUBJECT = re.compile(r"""\bdate (?:limite )?de (?:réception|remise) des (?:offres|plis)["»”']?\.$""", re.I)
+_DATE_VALUE = r"\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}\b"
+_REPLACEMENT = re.compile(
+    rf"""^au lieu de\s*:?\s*["«“']?{_DATE_VALUE}[^.;]{{0,80}}\blire\s*:?\s*["«“']?{_DATE_VALUE}""", re.I,
+)
+
+
+def _claim_text(lines: list[tuple[str, str]], index: int, raw: str) -> tuple[list[str], list[str], bool]:
+    """Fold wrapped lines inside one field. A limit is uncertainty, not the end of a claim."""
+    parts, locators = [raw.strip()], [lines[index][0]]
+    truncated = False
+    for at, fragment in lines[index + 1:index + 10]:
+        if _FIELD_START.match(fragment) and not re.match(r"^(?:au lieu de|lire)\s*:", fragment, re.I):
+            break
+        if len(parts) == 9:
+            truncated = True
+            break
+        parts.append(fragment)
+        locators.append(at)
+    sentences = re.split(r"(?<=[.;])\s+", " ".join(parts))
+    claims = []
+    for pos, sentence in enumerate(sentences):
+        if not _CLAIM.search(sentence):
+            continue
+        # eForms can quote the field, then give the two dates in the very next sentence.
+        if pos + 1 < len(sentences) and _DATE_SUBJECT.search(sentence) and _REPLACEMENT.match(sentences[pos + 1]):
+            sentence += " " + sentences[pos + 1]
+        if _UPDATE.search(sentence):
+            claims.append(sentence)
+    return claims, locators, truncated
+
+
+def _deadline_claims(lines: list[tuple[str, str]], lots: dict[str, list[Row]]) -> list[dict[str, Any]]:
+    """Use only explicit correction fields; technical IDs belong to their own Change block."""
+    numbers = _lot_numbers(lots)
+    pending: list[tuple[str, str]] = []
+    claims = []
+    block = ""
+    parent_seen = False
+    for index, (at, content) in enumerate(lines):
+        head, colon, raw = content.partition(":")
+        label = head.strip().casefold()
+        if _CHANGE_BLOCK.fullmatch(content):
+            pending, block = [], at
+            continue
+        if colon and label == "identifiant de la section":
+            pending.append((raw.strip(), at))
+            continue
+        if block and label in {"modification", "changement", "documents modifiés"}:
+            continue
+        sections, pending = pending, []
+        section_at, block = block, ""
+        if _META.get(head.strip().replace("’", "'")) == "parent":
+            parent_seen = True
+        info = label == "informations complémentaires"
+        if not colon or not (info or label in _DESCRIPTION) or (label == "description" and not parent_seen):
+            continue
+        statements, locators, truncated = _claim_text(lines, index, raw)
+        for sentence in statements:
+            scope = _scope(sentence, [] if info else sections, numbers)
+            if truncated or re.search(r"\b(?:aucun(?:e)?|sans|pas de|non|inchangée?)\b", sentence, re.I):
+                scope["scope_unresolved"] = True
+            if info and not scope:
+                continue
+            if scope:
+                scope["scope_locators"] = [*locators, *scope.get("scope_locators", [])]
+            if section_at and sections and not info and not re.search(r"\blots?\b", sentence, re.I):
+                scope["section_locator"] = section_at
+            claims.append({"locator": at, "text": sentence[:1024], **scope})
+    return claims
+
+
 def parse_notice(data: bytes, selector: str, *, html_source: bool = False) -> dict[str, Any]:
     """Parse one text-layer notice, optionally with indexed lines from a reader."""
     identity: dict[str, str] = {}
     locations: dict[str, str] = {}
     lots: dict[str, list[Row]] = {}
     headings: dict[str, str] = {}
-    claims: list[dict[str, str]] = []
+    normalized: list[tuple[str, str]] = []
     lot = ""
     seen: set[str] = set()
     lines = _blocks(data) if html_source else data.decode("utf-8-sig").splitlines()
@@ -106,9 +234,10 @@ def parse_notice(data: bytes, selector: str, *, html_source: bool = False) -> di
         if locator in seen:
             raise ValueError("公告行号重复")
         seen.add(locator)
-        label, colon, raw = " ".join(content.split()).partition(":")
-        if "parent" in identity and _CLAIM.search(content) and _UPDATE.search(content):
-            claims.append({"locator": locator, "text": content[:1024]})
+        content = " ".join(content.split())
+        if content:
+            normalized.append((locator, content))
+        label, colon, raw = content.partition(":")
         if not colon:
             continue
         label, raw = label.strip(), raw.strip()
@@ -144,4 +273,4 @@ def parse_notice(data: bytes, selector: str, *, html_source: bool = False) -> di
                 contrasts.append({"lot": key, "label": label, "raw": other, "locator": at,
                                   "selected_locator": locator})
                 break
-    return {**identity, "locations": locations, "lots": records, "claims": claims, "contrasts": contrasts}
+    return {**identity, "locations": locations, "lots": records, "claims": _deadline_claims(normalized, lots), "contrasts": contrasts}
