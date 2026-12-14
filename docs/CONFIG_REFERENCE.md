@@ -135,7 +135,12 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   `Crawl-delay` 写成 3600 的（多数是配置错误），照抄会让一次采集停摆一小时。
   ★ 被钳制时**打 WARNING 并记录**（站点声明 X 秒 → 按 Y 秒执行），
   并写进该请求的 `meta["crawl_delay_clamped"]` —— 静默的"变慢"用户无法解释。
-- `max_redirects/max_response_bytes`。
+- `max_redirects`（默认 `10`）：普通 `urllib` 采集在 YAML 或 JSON 中显式设为**整数 `0`** 时，robots.txt 和正文均不跟随 HTTP 重定向。
+  布尔值、字符串和小数不启用这一模式；请使用整数。
+  保留 `respect_robots: true` 和 `robots_fail_closed: true` 时，robots.txt 重定向会阻止正文请求。
+  如只需要单次 HTTP 尝试，另设 `retries: 0`、`auto_browser_fallback: false`，并使用非浏览器数据源。
+  这个限制不控制浏览器导航，也不代替链接发现范围或请求预算。
+- `max_response_bytes`：单次响应的字节上限。
 - `verify_tls`（默认 `true`）与 `tls_insecure_domains`：**TLS 校验降级必须是有作用域的**。
   这两个键共同构成一个开关，不能被单独使用：
   - `verify_tls: true`（默认）：一切照旧，`tls_insecure_domains` 不生效（若配了会提示「不生效」）。

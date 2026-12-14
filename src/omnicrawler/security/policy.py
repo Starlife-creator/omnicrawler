@@ -1133,11 +1133,13 @@ class RobotsPolicy:
 
                 if self._egress is None:
                     self._egress = EgressBroker(self.config)
+                limit = self.config.section("http").get("max_redirects")
                 self._opener = build_safe_opener(
                     self.config,
                     target_policy=self._egress.policy,
                     include_cookies=False,
                     egress=self._egress,
+                    allow_redirects=not (type(limit) is int and limit == 0),
                 )
         return self._opener
 

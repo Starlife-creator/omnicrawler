@@ -381,6 +381,7 @@ class HTTPFetcher:
         self.purpose = purpose
         self.cookie_session = get_cookie_session(config)
         self.cookie_jar = self.cookie_session.jar
+        limit = self.http.get("max_redirects")
         self.opener = build_safe_opener(
             config,
             target_policy=self.target_policy,
@@ -388,6 +389,7 @@ class HTTPFetcher:
             egress=self.egress,
             capability=self.capability,
             purpose=self.purpose,
+            allow_redirects=not (type(limit) is int and limit == 0),
         )
         self._login_done = False
         self._login_lock = threading.Lock()

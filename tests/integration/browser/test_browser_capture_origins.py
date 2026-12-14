@@ -30,7 +30,7 @@ def _site(handler):
 @pytest.mark.skipif(os.environ.get("OMNICRAWL_BROWSER_TESTS") != "1", reason="requires local Chromium")
 @pytest.mark.parametrize("include_partner", [False, True])
 def test_cross_origin_can_render_but_must_opt_in_to_evidence(tmp_path: Path, include_partner: bool):
-    visited = []
+    visited: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
