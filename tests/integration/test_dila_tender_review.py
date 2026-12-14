@@ -201,3 +201,112 @@ def test_dila_ambiguous_business_title_cannot_name_multiple_lots(tmp_path, suffi
     path = _task(tmp_path, lambda xml: xml.replace("Lot n°2 :", f"Lot n°2{suffix} :", 1))
     result = review_tenders(path)
     assert result["status"] == "needs_review" and "confirm_sha256" not in result
+
+
+_DAILY = "https://echanges.dila.gouv.fr/OPENDATA/BOAMP/2031/07/"
+
+
+def _daily_xml(i):
+    change = """<c:Change><d:ChangeDescription languageID="FRA">
+    La section 5 concernant le lot n°17 est modifiée.
+    La date limite de remise des offres est prolongée au 22 juillet 2031 à 14h00.
+    La date d'ouverture des plis est également prolongée au 22 juillet 2031 à 15h00.
+    Pour les autres lots, la date limite de remise des offres reste inchangée.
+    </d:ChangeDescription>
+    <c:ChangedSection><d:ChangedSectionIdentifier>LOT-0049</d:ChangedSectionIdentifier></c:ChangedSection></c:Change>
+    <c:ChangeReason><b:ReasonCode listName="change-corrig-justification">cor-buy</b:ReasonCode>
+    <d:ReasonDescription languageID="FRA">A la suite de la modification des pièces du DCE concernant uniquement
+    le lot n°17, il est nécessaire de décaler la date limite de remise des offres uniquement pour ce lot.
+    </d:ReasonDescription></c:ChangeReason>"""
+    xml = _xml(i).replace("<c:ChangeReason><b:ReasonCode>cor-buy</b:ReasonCode></c:ChangeReason>", change)
+    project = '<b:ID>TEST</b:ID><b:Note languageID="FRA">Informations communes.</b:Note>'
+    xml = xml.replace(f'<b:Note languageID="FRA">{_NOTE}</b:Note>', "", 1)
+    marker = "<a:ProcurementProject></a:ProcurementProject>"
+    xml = xml.replace(marker, f"<a:ProcurementProject>{project}</a:ProcurementProject>")
+    selected = []
+    for k, number in ((1, 45), (2, 17), (3, 24)):
+        day = 22 if k == 2 and i else 20
+        lot = _lot(k, day)
+        old = lot[lot.index("<a:Additional"):lot.index("</a:TenderingProcess>")]
+        name = lot[lot.index("<b:Name"):lot.index("</a:ProcurementProject>")]
+        opening = f"""<a:OpenTenderEvent><b:OccurrenceDate>2031-07-{day}+02:00</b:OccurrenceDate>
+        <b:OccurrenceTime>15:00:00+02:00</b:OccurrenceTime></a:OpenTenderEvent>"""
+        title = f'<b:ID>TEST{number}</b:ID><b:Name languageID="FRA">Matière {k}</b:Name>'
+        selected.append(lot.replace(old, opening).replace(name, title).replace("LOT-0002", "LOT-0049"))
+    payload = "".join(selected[::-1] if i else selected)
+    return xml[:xml.index("<a:ProcurementProjectLot>")] + payload + xml[xml.index("</ContractNotice>"):]
+
+
+def _daily(tmp_path, edit=None, selector="time.reception-des-offres"):
+    job = _task(tmp_path, selector=selector, lots=["LOT-0049"])
+    spec = json.loads(job.read_bytes())
+    for i, item in enumerate(spec["notices"]):
+        name = item["file"]
+        item["source"] = f"{_DAILY}0{i+1}/{name}"
+        xml = _daily_xml(i)
+        if edit and i:
+            new = edit(xml)
+            assert xml != new
+            xml = new
+        (tmp_path / name).write_bytes(xml.encode())
+    job.write_text(json.dumps(spec), encoding="utf8")
+    return job
+
+
+def test_daily_section_and_explicit_clocks_control_the_real_preview(tmp_path, capsys):
+    job = _daily(tmp_path)
+    cmd = ["delivery", "tender-review", str(job)]
+    main(cmd)
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0049"]
+    after = result["notices"][1]
+    claim, = after["claims"]
+    assert claim["section_locator"].endswith("/ChangedSection/ChangedSectionIdentifier")
+    assert claim["declared_lots"] == ["LOT-0049"] and claim["declared_number"] == 17
+    assert after["contrasts"][1]["time_locator"].endswith("/OpenTenderEvent/OccurrenceTime")
+    out = tmp_path / "daily.json"
+    main([*cmd, "--confirm", result["confirm_sha256"], "--with-baseline", "--output", str(out)])
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
+    change, = json.loads(out.read_bytes())["changes"]
+    assert change["after"]["value"] == "2031-07-22T14:00:00"
+    assert change["after"]["source"] == _DAILY + "02/31-102.xml"
+    assert change["after"]["sha256"] == hashlib.sha256((tmp_path / "31-102.xml").read_bytes()).hexdigest()
+    assert "TenderSubmissionDeadlinePeriod" in change["after"]["locator"]
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("LOT-0049</d:", "LOT-0001</d:"), ("LOT-0049</d:", "LOT-0999</d:"),
+    ("<c:ChangedSection>", "<c:ChangedSection/><c:ChangedSection>"), ("<c:Change>", "<c:Change/><c:Change>"),
+    ("lot n°17,", "lot n°45,"), ("lot n°17 est", "lot n°45 est"), ("TEST17", "TEST16"),
+    ("TEST24", "TEST45"), ("TEST24", "TEST21"), ("Matière 3", "Autre objet"),
+    ("à 14h00", "à 15h00"), ("à 15h00", "à 17h00"),
+    ("est prolongée", "n’est pas prolongée"), ("remise des offres", "modification des documents"),
+    ("reste inchangée", "est également prolongée"), ("Informations communes.", _NOTE),
+    ("15:00:00+02:00", "15:00:00+01:00"),
+    ("<a:OpenTenderEvent>", "<a:AdditionalInformationRequestPeriod/><a:OpenTenderEvent>"),
+    ("<b:OccurrenceDate>", "<b:OccurrenceDate/><b:OccurrenceDate>"),
+    ("<b:OccurrenceDate>2031-07-20", "<b:OccurrenceDate>2031-07-21"),
+    ("<b:EndDate>2031-07-20", "<b:EndDate>2031-07-21"),
+])
+def test_daily_cannot_ignore_a_scope_or_clock_conflict_before_selection(tmp_path, old, new):
+    job = _daily(tmp_path, lambda xml: xml.replace(old, new, 1))
+    result = review_tenders(job)
+    assert result["status"] == "needs_review" and "confirm_sha256" not in result
+
+
+@pytest.mark.parametrize("route", [
+    "https://echanges.dila.gouv.fr.example/OPENDATA/BOAMP/2031/07/",
+    "https://echanges.dila.gouv.fr/OPENDATA/BOAMP/2031/08/",
+    _BASE, _DAILY + "../07/",
+])
+def test_daily_source_cannot_be_remapped(tmp_path, route):
+    job = _daily(tmp_path)
+    job.write_bytes(job.read_bytes().replace(_DAILY.encode(), route.encode()))
+    assert review_tenders(job)["status"] == "needs_review"
+
+
+def test_daily_opening_is_not_a_submission_deadline(tmp_path):
+    result = review_tenders(_daily(tmp_path, selector="time.douverture-des-plis"))
+    assert result["status"] == "needs_review" and "命中了其他日期" in result["issues"][0]["detail"]
+    assert review_tenders(_daily(tmp_path, selector="time"))["status"] == "needs_review"

@@ -71,10 +71,18 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
     if old.keys() != new.keys():
         return [{"reason": "incomplete_coverage", "missing": sorted(old.keys() - new.keys()),
                  "unexpected": sorted(new.keys() - old.keys())}]
-    if "idweb" in after and (before["published"] > after["published"]
-                             or any(old[k]["business_number"] != new[k]["business_number"] for k in old)):
-        return [{"reason": "dila_identity_mismatch"}]
+    if "idweb" in after:
+        identity = ("business_number", "internal_sha256", "title_sha256")
+        if (before["published"] > after["published"] or before.get("daily_context") != after.get("daily_context")
+                or any(old[k].get(f) != new[k].get(f) for k in old for f in identity)):
+            return [{"reason": "dila_identity_mismatch"}]
     changed = {key for key in old if old[key]["wall_deadline"] != new[key]["wall_deadline"]}
+    if "daily_context" in after:
+        old_opening = {r["lot"]: r["wall_deadline"] for r in before["contrasts"]}
+        new_opening = {r["lot"]: r["wall_deadline"] for r in after["contrasts"]}
+        if (changed != {k for k in old if new_opening[k] != old_opening[k]}
+                or any(new_opening[k] < old_opening[k] for k in changed)):
+            return [{"reason": "dila_opening_conflict"}]
     if "idweb" in after and any(new[k]["wall_deadline"] < old[k]["wall_deadline"] for k in changed):
         return [{"reason": "dila_extension_contradicted"}]
     # Distinct structural changes can each declare part of the correction. A statement
