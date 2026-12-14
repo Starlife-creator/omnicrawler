@@ -1202,6 +1202,16 @@ def _run_recovery(args: argparse.Namespace) -> None:
 
 @_register("compare-runs")
 def _run_compare_runs(args: argparse.Namespace) -> None:
+    if getattr(args, "agenda_preview", False):
+        if (getattr(args, "_ambiguous_fixture", False) or args.output is not None or args.field_times
+                or args.field_ttl or args.freshness_at is not None or args.event_history is not None):
+            raise ValueError("议程预览仅接受一个原始配置，不与事件回放、文件输出或时钟选项混用")
+        from ..services.agenda_preview import preview_agenda
+        from ..templates.formal_capture import load_public_config
+
+        _json(preview_agenda(load_public_config(Path(args.config)), args.before_run, args.after_run))
+        return
+
     field = getattr(args, "event_history", None)
     if field is not None:
         if (getattr(args, "_ambiguous_fixture", False) or args.output is not None or args.field_times
