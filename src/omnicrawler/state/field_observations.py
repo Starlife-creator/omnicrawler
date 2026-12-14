@@ -148,7 +148,7 @@ class FieldHistory:
         except (AttributeError, TypeError, KeyError, ValueError):
             return None
 
-    def clock_pages(self, before_run: str, url: str) -> list[_Page]:
+    def clock_pages(self, before_run: str, url: str, *, run_window: tuple[str, ...] = ()) -> list[_Page]:
         """Recent receipts for one representation, newest first. Never cross the requested end run."""
         from ..services.delivery_views import load_unique_json
 
@@ -162,12 +162,23 @@ class FieldHistory:
         last_id, fingerprint, requested_url = endpoint[0]
         if not isinstance(fingerprint, str) or not _SHA.fullmatch(fingerprint):
             return []
+        limit = len(run_window) or _HISTORY_LIMIT
+        if run_window:
+            if limit > _HISTORY_LIMIT or run_window[0] != before_run or run_window[-1] != self.run:
+                return []
+            # Check ONLY identifiers first; corrupted ordering must never open a neighbouring run's archive.
+            ordered = self.db.execute(
+                "SELECT run_id FROM responses WHERE final_url=? AND id<=? ORDER BY id DESC LIMIT ?",
+                (url, last_id, limit),
+            )
+            if tuple(r[0] for r in ordered) != run_window[::-1]:
+                return []
         rows = self.db.execute(
             "SELECT r.id,r.run_id,r.request_fingerprint,r.etag,r.last_modified,u.started_at,u.finished_at,"
             "r.url,f.payload_json FROM responses r LEFT JOIN runs u ON u.run_id=r.run_id "
             "LEFT JOIN stage_checkpoints f ON f.run_id=r.run_id AND f.stage='fetch' "
             "AND f.idempotency_key=r.request_fingerprint AND f.status='succeeded' "
-            "WHERE r.final_url=? AND r.id<=? ORDER BY r.id DESC LIMIT ?", (url, last_id, _HISTORY_LIMIT),
+            "WHERE r.final_url=? AND r.id<=? ORDER BY r.id DESC LIMIT ?", (url, last_id, limit),
         )
         pages: list[_Page] = []
         later_time = None
@@ -202,7 +213,10 @@ class FieldHistory:
             return []
         return pages
 
-    def _field_traces(self, page: _Page, url: str, kind: str, identity: str, row: dict[str, Any]) -> set[str]:
+    def _field_traces(
+        self, page: _Page, url: str, kind: str, identity: str, row: dict[str, Any],
+        *, direct_rules: dict[str, Any] | None = None,
+    ) -> set[str]:
         """Read the original extraction trace by primary key; never attribute derived columns to the source."""
         from ..core.models import CrawlRequest, ExtractedRecord
         from ..core.record_storage_identity import storage_identity
@@ -226,6 +240,17 @@ class FieldHistory:
             return set()
         if not isinstance(proof, dict):
             return set()
+        if direct_rules is not None:
+            if type(proof.get("item")) is not int or proof["item"] != position:
+                return set()
+            for name, rule in direct_rules.items():
+                entry = proof.get(name)
+                if (not isinstance(entry, dict) or entry.get("path") != name or entry.get("source_url") != url
+                        or entry.get("conflicts") or json_text(entry.get("rule")) != json_text(rule)
+                        or type(entry.get("matches")) is not int or entry["matches"] != int(name in row)
+                        or any(k not in entry or json_text(entry[k]) != json_text(row.get(name))
+                               for k in ("raw_value", "clean_value"))):
+                    return set()
         supported = set()
         for name, value in row.items():
             item = proof.get(name)
@@ -238,6 +263,7 @@ class FieldHistory:
     def field_times(
         self, pages: list[_Page], before_run: str, url: str, kind: str, identity: str,
         before: dict[str, Any], after: dict[str, Any], ignored: set[str],
+        *, direct_rules: dict[str, Any] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Bind a check to the exact row observed in its 200. No values or source URLs leave this view."""
         fields: dict[str, dict[str, Any]] = {}
@@ -259,7 +285,7 @@ class FieldHistory:
                 ).fetchone()
                 if entity is None or entity[0] != actual:
                     return {}
-                supported = self._field_traces(page, url, kind, identity, row)
+                supported = self._field_traces(page, url, kind, identity, row, direct_rules=direct_rules)
                 if not supported.issuperset(self.keys):
                     return {}
                 observed = actual

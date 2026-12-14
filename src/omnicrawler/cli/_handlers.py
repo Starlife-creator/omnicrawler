@@ -1197,6 +1197,17 @@ def _run_recovery(args: argparse.Namespace) -> None:
 
 @_register("compare-runs")
 def _run_compare_runs(args: argparse.Namespace) -> None:
+    field = getattr(args, "event_history", None)
+    if field is not None:
+        if (getattr(args, "_ambiguous_fixture", False) or args.output is not None or args.field_times
+                or args.field_ttl or args.freshness_at is not None):
+            raise ValueError("事件阶段回放只接受一个配置和阶段字段，不与写文件、字段时钟或时效选项混用")
+        from ..services.event_history import replay_event_history
+        from ..templates.formal_capture import load_public_config
+
+        _json(replay_event_history(load_public_config(Path(args.config)), args.before_run, args.after_run, field))
+        return
+
     from ..services.document_facade import compare_runs
     from ..state import StateStore  # 惰性：见模块 docstring
 

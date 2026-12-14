@@ -196,12 +196,14 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         help="控制动作：status=查看；pause/resume=暂停/继续；stop=请求安全停止",
     )
     compare = sub.add_parser("compare-runs", help="对比两次运行的新增、删除和字段变化")
-    compare.add_argument("--config", "-c", required=True, help="任务配置文件路径")
+    compare.add_argument("--config", "-c", required=True, action=_FixtureArgument, help="任务配置文件路径")
     compare.add_argument("before_run", help="基线运行 id（见 status 输出）")
     compare.add_argument("after_run", help="对比目标运行 id")
     compare.add_argument("--field-ttl", action="append", metavar="FIELD=SECONDS", help="按已核验取回正文时间评估指定字段新鲜度，可重复")
     compare.add_argument("--freshness-at", metavar="ISO_TIME", help="与 --field-ttl 合用，显式指定带时区的评估时刻")
     compare.add_argument("--field-times", action="store_true", help="列出同源观测字段最近取回正文与条件核验的独立时间")
+    compare.add_argument("--event-history", action=_FixtureArgument, metavar="FIELD",
+                         help="只读回放单一本地 JSON 明示的事件阶段；按事件和标段双键核对 2–8 次连续观测，不发通知")
     compare.add_argument(
         "--output", "-o", help="把对比报告写到该路径（缺省只打印摘要）",
     )
