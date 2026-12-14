@@ -207,3 +207,54 @@ def test_candidate_receipts_leave_damaged_or_unavailable_history_alone(tmp_path)
         assert result["candidate_receipt"]["decision"] == "matched"
         assert history.read_bytes() == content and "PRIVATE" not in json.dumps(result["candidate_receipt"])
     assert sdk.run(task, require_sample_match=True)["status"] == "succeeded"
+
+
+def test_gui_save_keeps_the_local_trial_bound_to_the_same_inputs(tmp_path, capsys):
+    pytest.importorskip("ruamel.yaml")
+    from omnicrawler.cli import main
+    from omnicrawler.gui.core.config_serializer import load_yaml_versioned, save_yaml
+    from omnicrawler.templates.capture import config_digest
+
+    task = tmp_path / "configs" / "task.yaml"
+    task.parent.mkdir()
+    task.write_text("""
+project: {name: local, task_id: stable-task, workspace: work/local}
+source: {kind: file, local_files: [a.json, b.json]}
+crawl: {max_pages: 2, concurrency: 1}
+outputs: {jsonl: true, csv: false, xlsx: false}
+extract: {mode: json, item_path: "$.items[*]", fields: {sku: {path: sku}, amount: {path: amount}}}
+""", encoding="utf-8")
+    for name, sku, amount in (("a.json", "Q1", 12), ("b.json", "Q2", 21)):
+        (task.parent / name).write_text(json.dumps({"items": [{"sku": sku, "amount": amount}]}), encoding="utf-8")
+    before = load_config(task)
+    trial = sdk.sample(task, pages=2)
+    assert trial["ok"] and trial["sample"]["processed"] == trial["sample"]["records"] == 2
+    receipt_path = Path(trial["acceptance_reference"])
+    receipt = receipt_path.read_bytes()
+    plan = sdk.compile(task)["plan_hash"]
+    assert json.loads(receipt)["plan_hash"] == plan
+
+    model, original = load_yaml_versioned(task)
+    saved = save_yaml(model, task, expected_sha256=original)
+    reopened, current = load_yaml_versioned(task)
+    assert saved == current and reopened.task_id == model.task_id == "stable-task"
+    assert receipt_path.read_bytes() == receipt
+    assert config_digest(load_config(task)) == config_digest(before)
+    capsys.readouterr()
+    main(["plan", "-c", str(task)])
+    assert json.loads(capsys.readouterr().out)["plan_hash"] == sdk.compile(task)["plan_hash"] == plan
+    run = sdk.run(task, require_sample_match=True)
+    assert run["status"] == "succeeded" and run["execution"]["bound_to_trial"] and run["records"] == 2
+    records = (before.workspace / "output" / "records.jsonl").read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(row) for row in records]
+    assert sorted((row["data"]["sku"], row["data"]["amount"]) for row in rows) == [("Q1", 12), ("Q2", 21)]
+    inputs = {path.as_uri(): hashlib.sha256(path.read_bytes()).hexdigest() for path in task.parent.glob("*.json")}
+    assert len(rows) == len(inputs) == 2
+    assert {row["request_fingerprint"]: inputs[row["source_url"]] for row in rows} == {
+        sample["request_fingerprint"]: sample["content_sha256"] for sample in json.loads(receipt)["samples"]
+    }
+
+    # Matching plan and task identity do not authorize a replacement input.
+    (task.parent / "b.json").write_text('{"items":[]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="试跑计划不一致"):
+        sdk.run(task, require_sample_match=True)

@@ -22,7 +22,7 @@ from ..._version import __version__ as GUI_VERSION  # noqa: N812
 from ...core.config_defaults import DEFAULTS
 from ...core.field_value_source import ATTR_KEY, position_of
 from ...core.secrets_store import SecretsStore
-from ...core.utils import atomic_write_text
+from ...core.utils import atomic_write_text, user_agent
 from ..i18n import _
 from .config_model import CrawlConfig, DownloadConfig, FieldDef
 
@@ -245,6 +245,7 @@ def to_yaml(config: CrawlConfig, *, include_generated_header: bool = True) -> st
     root["resources"] = resources
 
     if config.passthrough:
+        _omit_implicit_file_defaults(config, root)
         root = CommentedMap(_deep_overlay(copy.deepcopy(config.passthrough), root))
         _sync_seed_overrides(config, root["source"])
 
@@ -557,6 +558,39 @@ def format_yaml(yaml_str: str) -> str:
     stream = StringIO()
     yaml_handler.dump(data, stream)
     return stream.getvalue()
+
+
+def _omit_implicit_file_defaults(config: CrawlConfig, root: dict) -> None:
+    """Do not change an existing local task's plan or trial just by saving.
+
+    Only omit defaults added by the GUI overlay. The original YAML stays
+    authoritative for explicit settings. This never resolves or opens inputs.
+    """
+    source = _passthrough_section(config, "source")
+    project = _passthrough_section(config, "project")
+    files = source.get("local_files")
+    if (config.source_kind != "file" or source.get("kind") != "file"
+            or config.seed_urls or source.get("seeds", []) != [] or "seed_urls" in config.passthrough
+            or not config.task_id or project.get("task_id") != config.task_id
+            or not isinstance(files, list) or not 1 <= len(files) <= 1000
+            or not all(isinstance(path, str) and path.strip() for path in files)):
+        return
+    if "intent" not in project and config.task_intent == CrawlConfig.task_intent:
+        del root["project"]["intent"]
+    if "user_agent" not in _passthrough_section(config, "http") and config.user_agent == user_agent("GUI"):
+        del root["http"]["user_agent"]
+    original = _passthrough_section(config, "ai").get("extraction", {})
+    if not isinstance(original, dict):
+        return
+    extraction = root["ai"]["extraction"]
+    defaults = {"mode": CrawlConfig.extraction_mode, "prompt": "",
+                "chunk_strategy": CrawlConfig.ai_chunk_strategy,
+                "max_tokens_per_chunk": CrawlConfig.ai_max_tokens_per_chunk}
+    for key, default in defaults.items():
+        if key not in original and extraction[key] == default:
+            del extraction[key]
+    if not extraction:
+        del root["ai"]["extraction"]
 
 
 def _sync_seed_overrides(config: CrawlConfig, source: dict) -> None:

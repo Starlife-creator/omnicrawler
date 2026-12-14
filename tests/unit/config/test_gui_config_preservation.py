@@ -432,3 +432,62 @@ def test_legacy_cursor_pagination_without_type_is_kept() -> None:
     )
     assert loaded.pagination == legacy
     assert from_yaml(to_yaml(loaded)).pagination == legacy
+
+
+@pytest.mark.parametrize("existing", [None, {}, {"mode": "hybrid"}, {"mode": "selector", "prompt": "keep"}])
+def test_saved_local_task_only_omits_implicit_defaults(existing) -> None:
+    import json
+
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+
+    raw: dict = {"project": {"name": "local", "task_id": "local-task"},
+                 "source": {"kind": "file", "local_files": ["input.json"], "seeds": []}}
+    if existing is not None:
+        raw["http"] = {"user_agent": "Local/1.0"}
+        raw["ai"] = {"extraction": existing}
+        raw["project"]["intent"] = "auto"
+    config = from_yaml(json.dumps(raw))
+    saved = from_yaml(to_yaml(config)).passthrough
+    assert saved["ai"].get("extraction") == existing
+    assert saved["project"].get("intent") == raw["project"].get("intent")
+    assert saved["http"].get("user_agent") == raw.get("http", {}).get("user_agent")
+    assert config.passthrough == raw
+
+    config.user_agent = "Edited/2.0"
+    config.task_intent = "monitor"
+    config.extraction_mode = "ai"
+    config.ai_extraction_prompt = None if existing else "new"
+    config.ai_chunk_strategy = "heading"
+    config.ai_max_tokens_per_chunk = 1024
+    restored = from_yaml(to_yaml(config))
+    assert restored.user_agent == "Edited/2.0" and restored.task_intent == "monitor"
+    assert restored.extraction_mode == "ai" and restored.ai_extraction_prompt == config.ai_extraction_prompt
+    assert restored.ai_chunk_strategy == "heading" and restored.ai_max_tokens_per_chunk == 1024
+
+
+@pytest.mark.parametrize("other", ["remote", "legacy", "different", "seeded", "legacy_seed", "no_inputs", "invalid"])
+def test_local_default_preservation_leaves_other_documents_alone(other) -> None:
+    import json
+
+    from omnicrawler.gui.core.config_model import CrawlConfig
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+
+    raw: dict = {"project": {"name": "local", "task_id": "local-task"},
+                 "source": {"kind": "file", "local_files": ["input.json"]}}
+    if other == "legacy":
+        del raw["project"]["task_id"]
+    elif other == "remote":
+        raw["source"] = {"kind": "crawl", "seeds": ["https://example.invalid/"]}
+    elif other == "seeded":
+        raw["source"]["seeds"] = ["file:///input.json"]
+    elif other == "legacy_seed":
+        raw["seed_urls"] = ["file:///input.json"]
+    elif other in {"no_inputs", "invalid"}:
+        raw["source"]["local_files"] = [] if other == "no_inputs" else ["input.json", ""]
+    config = from_yaml(json.dumps(raw))
+    if other == "different":
+        config.task_id = "new-task"
+    saved = from_yaml(to_yaml(config)).passthrough
+    assert saved["http"]["user_agent"] == CrawlConfig().user_agent
+    assert saved["project"]["intent"] == "auto"
+    assert saved["ai"]["extraction"]["mode"] == "selector"

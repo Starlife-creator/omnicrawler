@@ -100,3 +100,49 @@ def test_undeclared_prices_and_opaque_ids_survive_real_json_file_delivery(tmp_pa
         assert {row["id"]: (row["amount"], row["amount_raw"]) for row in rows} == {
             key: (row["amount"], row["amount_raw"]) for key, row in expected.items()
         }
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+def test_display_column_collision_respects_supplier_type(tmp_path: Path, as_text: bool) -> None:
+    # The destination of an inferred amount is independent of the supplier field's own contract.
+    row = {"price": "$51.77", "price_raw": "£49.00"}
+    (tmp_path / "prices.json").write_text(json.dumps([row]), encoding="utf-8")
+    fields = {key: {"path": key} for key in row}
+    if as_text:
+        fields["price_raw"]["type"] = "text"
+    config = {
+        "project": {"name": "collision", "workspace": "work"},
+        "source": {"kind": "file", "local_files": ["prices.json"]},
+        "extract": {"mode": "json", "item_path": "$[*]", "fields": fields},
+        "export": {"formats": ["jsonl", "csv", "xlsx"]},
+    }
+    task = tmp_path / "task.yaml"
+    task.write_text(yaml.safe_dump(config), encoding="utf-8")
+    result = ApplicationService(task).run()
+    assert (result["status"], result["records"], result["errors"]) == ("succeeded", 1, 0)
+    expected = {"price": "51.77", "price_raw": "£49.00" if as_text else "49", "price_raw_2": "$51.77"}
+    if not as_text:
+        expected["price_raw_raw"] = "£49.00"
+    with StateStore(tmp_path / "work" / "state.sqlite3") as state:
+        saved, = state.rows("SELECT data_json, evidence_json FROM records WHERE run_id=?", (result["run_id"],))
+        assert json.loads(saved["data_json"]) == expected
+        notes = json.loads(saved["evidence_json"])["_normalization"]
+    for key, source in row.items():
+        if key == "price_raw" and as_text:
+            assert key not in notes
+        else:
+            assert expected[notes[key]["source_display_field"]] == notes[key]["original"] == source
+    files = result["export"]["files"]
+    record, = Path(files["jsonl"]).read_text(encoding="utf-8").splitlines()
+    assert json.loads(record)["data"] == expected
+    with Path(files["csv"]).open(encoding="utf-8-sig", newline="") as stream:
+        csv_row, = csv.DictReader(stream)
+    book = load_workbook(files["xlsx"], read_only=True, data_only=False)
+    try:
+        header, values = book.active.values
+        excel_row = dict(zip(header, values, strict=True))
+    finally:
+        book.close()
+    for delivered in (csv_row, excel_row):
+        assert {key: delivered[key] for key in expected} == expected
+        assert ("price_raw_raw" in delivered) == (not as_text)
