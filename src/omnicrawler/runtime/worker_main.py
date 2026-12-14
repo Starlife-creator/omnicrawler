@@ -5,14 +5,14 @@ import contextlib
 import os
 import sys
 import threading
-from dataclasses import asdict
+from dataclasses import replace
 from multiprocessing.connection import Listener
 from pathlib import Path
 from typing import Any
 
 from ..core.logging_utils import configure_logging
 from ..services.application_service import ApplicationService
-from .execution_backend import WorkerSession, _read_session, _write_session
+from .execution_backend import _read_session, _write_session
 from .result_state import succeeded_payload
 
 #: 会话文件消失后，worker 再等多久才判定自己成了孤儿并退出。
@@ -26,6 +26,8 @@ class WorkerRuntime:
         self.session_file = session_file
         self.session = _read_session(session_file)
         self.service = ApplicationService(self.session.config_path)
+        if self.session.desktop_trial is not None:
+            self.service._desktop_trial = self.session.desktop_trial
         self.state: dict[str, Any] = {"status": "starting", "session_id": self.session.session_id}
         self._lock = threading.Lock()
         self._shutdown = threading.Event()
@@ -40,7 +42,7 @@ class WorkerRuntime:
         if self.session.family == "AF_UNIX":
             with contextlib.suppress(OSError):
                 os.chmod(self.session.address, 0o600)
-        ready = WorkerSession(**{**asdict(self.session), "status": "running", "pid": os.getpid()})
+        ready = replace(self.session, status="running", pid=os.getpid())
         _write_session(self.session_file, ready)
         with self._lock:
             self.state = {"status": "running", "session_id": self.session.session_id, "pid": ready.pid}

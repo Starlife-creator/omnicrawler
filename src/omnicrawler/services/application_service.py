@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..core.config import AppConfig, load_config, validate_config
 from ..core.utils import atomic_write, utcnow
+from ..pipeline_ops.desktop_trial import DesktopTrial
 from ..pipeline_ops.plan_compiler import TaskPlan, compile_task_plan, diff_plans
 from ..pipeline_ops.task_ir import TaskIR
 from ..state import StateStore
@@ -102,6 +103,7 @@ class ApplicationService:
         self.config_path = Path(config_path).expanduser().resolve()
         self.event_sink = event_sink
         self._config_cache: AppConfig | None = None
+        self._desktop_trial: DesktopTrial | None = None
         self._config_signature: tuple[int, int] | None = None
         # B-P3-6：配置缓存按 mtime/size 判定，跨线程 reload 竞争由 RLock 串行化。
         self._config_lock = threading.RLock()
@@ -109,6 +111,10 @@ class ApplicationService:
     def _ensure_config(self) -> AppConfig:
         """Return cached config dict, reloading only when the file mtime has changed."""
         with self._config_lock:
+            if self._desktop_trial is not None:
+                if self._config_cache is None:
+                    self._config_cache = self._desktop_trial.load(self.config_path)
+                return self._config_cache
             try:
                 stat = self.config_path.stat()
                 signature = (stat.st_mtime_ns, stat.st_size)
@@ -165,7 +171,13 @@ class ApplicationService:
         from ..templates.evidence import requires_formal_trial
 
         require_sample_match = requires_formal_trial(config.raw) or require_sample_match
-        if require_sample_match:
+        desktop_scope = None
+        if self._desktop_trial is not None:
+            if resume or retry_failed or max_pages is not None or retry_batch_from is not None:
+                raise ValueError("桌面试跑只能用于同一新任务")
+            desktop_scope = self._desktop_trial.verify(config, plan.plan_hash, exact_required=require_sample_match)
+            require_sample_match = desktop_scope == "exact"
+        elif require_sample_match:
             from ..pipeline_ops.trial import require_matching_trial
 
             if max_pages is not None and max_pages != config.section("crawl")["max_pages"]:
@@ -199,7 +211,8 @@ class ApplicationService:
             status = result_status if isinstance(result_status, str) else "unknown"
             return {**result, "plan_hash": plan.plan_hash,
                     "execution": {"max_pages": config.section("crawl").get("max_pages") if max_pages is None else max_pages,
-                                  "resume": resume, "retry_failed": retry_failed, "bound_to_trial": require_sample_match}}
+                                  "resume": resume, "retry_failed": retry_failed, "bound_to_trial": require_sample_match,
+                                  **({"desktop_trial_scope": desktop_scope} if desktop_scope else {})}}
         finally:
             # S2.5.36：异常路径也发 run_finished，监听方不再永久等待
             self._emit("stage", "run_finished", {"plan_hash": plan.plan_hash, "status": status})

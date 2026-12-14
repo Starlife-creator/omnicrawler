@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ...core.utils import utcnow
+from ...pipeline_ops.desktop_trial import DesktopTrial
 from ...runtime.execution_backend import LocalWorkerBackend
 from ..core.config_model import CrawlConfig
 from ..core.config_serializer import save_yaml
@@ -121,7 +123,11 @@ class WorkerTaskRunner(QObject):
         # 无论是否推导出配套 worker，都重建 backend，避免残留旧路径的 worker 命令
         self._backend = LocalWorkerBackend(worker_command=_derive_worker_command(command_path))
 
-    def start(self, config: CrawlConfig, log_level: str = "INFO", *, resume: bool = False) -> bool:
+    def start(self, config: CrawlConfig, log_level: str = "INFO", *, resume: bool = False,
+              desktop_trial: DesktopTrial | None = None) -> bool:
+        if resume and desktop_trial is not None:
+            self.log_line.emit(_("续跑不能携带新任务的试跑凭据"), "error")
+            return False
         if self.is_running:
             self.log_line.emit(_("任务正在运行，请先停止或等待完成。"), "warn")
             return False
@@ -150,9 +156,12 @@ class WorkerTaskRunner(QObject):
         try:
             check_task_destination(config, self._yaml_path)
             new_snapshot = not self._yaml_path.exists() and not self._yaml_path.is_symlink()
-            save_yaml(config, self._yaml_path)
+            saved = save_yaml(config, self._yaml_path)
             created = new_snapshot
-            result = self._backend.start(self._yaml_path, resume=True) if resume else self._backend.start(self._yaml_path)
+            if desktop_trial is not None:
+                result = self._backend.start(self._yaml_path, desktop_trial=replace(desktop_trial, snapshot_sha256=saved))
+            else:
+                result = self._backend.start(self._yaml_path, resume=True) if resume else self._backend.start(self._yaml_path)
         except Exception as exc:
             # S3.1.8：启动失败清理残留配置（backend.start 失败不留孤 YAML）
             if created and self._yaml_path is not None:

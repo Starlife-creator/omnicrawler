@@ -11,6 +11,7 @@ from typing import Any
 from PySide6.QtCore import QTimer, Slot
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QSystemTrayIcon
 
+from ...pipeline_ops.desktop_trial import DesktopTrial
 from ..core.background_worker import BackgroundWorker, run_worker
 from ..core.run_states import is_delivered, is_success, is_terminal, normalize_state, state_label
 from ..core.workers import SampleRunWorker
@@ -39,6 +40,8 @@ class RunController(_BaseDelegate):
     _login_hint_gate: LoginHintGate | None = None
     _delivery: _RunDelivery | None = None
     _starting = False
+    _trial_requested = False
+    _desktop_trial: DesktopTrial | None = None
     _monitor_buttons: tuple[QPushButton, QPushButton, QPushButton] | None = None
 
     def current_workspace(self) -> Path:
@@ -117,7 +120,7 @@ class RunController(_BaseDelegate):
         # 放在最前：即便环境检查没过，用户"又一次点了运行"这件事本身就该重置。
         if self._login_hint_gate is not None:
             self._login_hint_gate.reset()
-        if not resume and not self._trial_gate_open():
+        if not resume and (not self._trial_gate_open() or (self._trial_requested and self._desktop_trial is None)):
             QMessageBox.warning(
                 mw, _("试跑已失效"),
                 _("采集范围或字段规则已变更，或交付设置无效。请先完成一次小样本试跑再运行。"),
@@ -170,7 +173,12 @@ class RunController(_BaseDelegate):
         delivery = self._capture_delivery()
         self._starting = True
         try:
-            ok = mw._task_runner.start(mw._config, resume=True) if resume else mw._task_runner.start(mw._config)
+            if resume:
+                ok = mw._task_runner.start(mw._config, resume=True)
+            elif self._desktop_trial is not None:
+                ok = mw._task_runner.start(mw._config, desktop_trial=self._desktop_trial)
+            else:
+                ok = mw._task_runner.start(mw._config)
         finally:
             self._starting = False
         if not ok:
@@ -447,6 +455,9 @@ class RunController(_BaseDelegate):
         if mw._sample_jobs:
             ToastManager.instance().info(_("已有试跑正在收尾，请等待完成后再试。"))
             return
+        # Invalidate before the next attempt, including failure before a Worker is created.
+        self._trial_requested = True
+        self._desktop_trial = None
         pages = 3 if pages is None else pages
         from ..views.task_canvas_logic import crawl_fingerprint
 
@@ -478,10 +489,16 @@ class RunController(_BaseDelegate):
             processed = int(sample.get("processed", 0) or 0)
             records = int(sample.get("records", 0) or 0)
             ok = result.get("ok") is True and sample.get("accepted") is True
+            current = still_current()
+            self._desktop_trial = None
+            if ok and current and "candidate_receipt" in result:
+                try:
+                    self._desktop_trial = DesktopTrial.observed(worker._sample_config, result)
+                except ValueError:
+                    ok = False
             summary = _("只读试跑处理了 {0} 页，提取了 {1} 条记录。").format(processed, records)
             if not ok:
                 summary += _(" 运行状态为 {0}，未通过试跑判定。").format(status)
-            current = still_current()
             mw._task_canvas.set_trial_result(
                 ok and current,
                 summary if current else _("配置已变化，旧试跑仅供参考。") + "\n" + summary,
@@ -496,6 +513,7 @@ class RunController(_BaseDelegate):
                 ToastManager.instance().warning(_("试跑未通过：请按工作台中的诊断建议修正"))
 
         def failed(message: str) -> None:
+            self._desktop_trial = None
             if mw._close_after_background_jobs:
                 return
             current = still_current()

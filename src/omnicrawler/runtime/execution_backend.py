@@ -21,6 +21,7 @@ from ..core.config import AppConfig, load_config
 from ..core.file_lock import file_lock
 from ..core.run_state import TERMINAL_RUN_STATES
 from ..core.utils import atomic_write, utcnow
+from ..pipeline_ops.desktop_trial import DesktopTrial
 from ..services.application_service import ApplicationService
 from .result_state import succeeded_payload
 
@@ -37,6 +38,7 @@ class WorkerSession:
     status: str
     created_at: str
     resume_from_checkpoint: bool = False
+    desktop_trial: DesktopTrial | None = None
 
 
 WORKER_SESSION_FILENAME = "worker-session.json"
@@ -207,7 +209,10 @@ class LocalWorkerBackend:
         self._process: subprocess.Popen[bytes] | None = None
         self._session_shutdown_requested = False
 
-    def start(self, config_path: str | Path, *, resume: bool = False) -> dict[str, Any]:
+    def start(self, config_path: str | Path, *, resume: bool = False,
+              desktop_trial: DesktopTrial | None = None) -> dict[str, Any]:
+        if desktop_trial is not None and resume:
+            raise ValueError("续跑不能携带新任务的试跑凭据")
         # A terminal worker keeps its listener for reconnects. End the previous
         # session before replacing its metadata and Popen handle on a new run.
         if self.session is not None:
@@ -215,7 +220,7 @@ class LocalWorkerBackend:
             if previous.get("status") not in TERMINAL_RUN_STATES:
                 raise RuntimeError("已有独立 Worker 任务正在运行，请先停止或等待完成")
             self.shutdown()
-        config = load_config(config_path)
+        config = desktop_trial.load(Path(config_path)) if desktop_trial is not None else load_config(config_path)
         session_file = config.workspace.resolve() / WORKER_SESSION_FILENAME
         # The record is the only reconnect handle. Serialize check + publication + spawn
         # across CLI processes, not just this backend. A cold-start handshake need not hold the lock.
@@ -224,7 +229,10 @@ class LocalWorkerBackend:
             session_file.with_suffix(".lock"), timeout=0, busy_message="工作区正在启动或关闭 Worker，请稍后重试"
         ):
             _require_workspace_available(session_file)
-            self._spawn(config, session_file, resume=resume)
+            if desktop_trial is not None:
+                self._spawn(config, session_file, resume=False, desktop_trial=desktop_trial)
+            else:
+                self._spawn(config, session_file, resume=resume)
         last_error = ""
         while time.monotonic() < deadline:
             try:
@@ -234,13 +242,14 @@ class LocalWorkerBackend:
                 time.sleep(0.05)
         raise RuntimeError(f"本地Worker启动超时: {last_error or 'Worker未在时限内就绪（可查看工作区 logs/local-worker.log）'}")
 
-    def _spawn(self, config: AppConfig, session_file: Path, *, resume: bool) -> None:
+    def _spawn(self, config: AppConfig, session_file: Path, *, resume: bool,
+               desktop_trial: DesktopTrial | None = None) -> None:
         session_id = uuid.uuid4().hex
         # S2.5 修正：套接字不再放工作区里（POSIX sun_path 上限会被深工作区撑爆 ⇒ worker 起不来）
         family, address = _worker_address(session_file.parent, session_id)
         session = WorkerSession(
             session_id, str(config.path), str(session_file.parent), address, family,
-            secrets.token_urlsafe(32), 0, "starting", utcnow(), resume_from_checkpoint=resume,
+            secrets.token_urlsafe(32), 0, "starting", utcnow(), resume_from_checkpoint=resume, desktop_trial=desktop_trial,
         )
         log_path = config.workspace / "logs" / "local-worker.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -427,7 +436,10 @@ class FutureRemoteBackend:
 def _write_session(path: Path, session: WorkerSession) -> None:
     # S2.5.21：IPC 安全核心是随机的 auth_token（连接须 authkey 匹配），
     # 不依赖 chmod 0600（Windows 无 POSIX 权限语义，chmod 仅尽力而为）。
-    atomic_write(path, json.dumps(asdict(session), ensure_ascii=False, indent=2).encode("utf-8"))
+    values = asdict(session)
+    if session.desktop_trial is None:
+        values.pop("desktop_trial")
+    atomic_write(path, json.dumps(values, ensure_ascii=False, indent=2).encode("utf-8"))
     try:
         os.chmod(path, 0o600)
     except OSError:
@@ -438,6 +450,10 @@ def _read_session(path: Path) -> WorkerSession:
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
         raise ValueError("Worker会话文件无效")
+    if "desktop_trial" in value:
+        if value.get("resume_from_checkpoint") is not False:
+            raise ValueError("新任务试跑凭据与续跑标志不匹配")
+        value["desktop_trial"] = DesktopTrial.from_session(value["desktop_trial"])
     return WorkerSession(**value)
 
 

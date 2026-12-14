@@ -226,11 +226,17 @@ def record_candidate(config: AppConfig, reference: dict[str, Any], report: bytes
     return result
 
 
-def require_matching_trial(config: AppConfig, plan_hash: str) -> None:
+def require_matching_trial(config: AppConfig, plan_hash: str, *,
+                           witnessed: tuple[str, str] | None = None) -> None:
     """Bind the execution to an actual successful observation, never a plan hash alone."""
     try:
         with (config.workspace / "preflight_acceptance.json").open("rb") as handle:
-            proof = json.loads(handle.read(1024 * 1024 + 1))
+            raw = handle.read(1024 * 1024 + 1)
+        if witnessed is not None and (len(raw) > 1024 * 1024 or hashlib.sha256(raw).hexdigest() != witnessed[1]):
+            raise ValueError("试跑回执不匹配")
+        proof = json.loads(raw)
+        if witnessed is not None and proof.get("run_id") != witnessed[0]:
+            raise ValueError("试跑记录不匹配")
         if (proof.get("config_sha256") == config_digest(config) and proof.get("plan_hash") == plan_hash
                 and proof.get("decision") in {"matched", "confirmed_empty"}
                 and proof.get("versions", {}).get("components_consistent") is True
