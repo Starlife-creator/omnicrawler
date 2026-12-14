@@ -255,7 +255,9 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     recovery.add_argument("--backup", help="rollback-config使用的已验证配置备份")
     recovery.add_argument("--apply", "--yes", action="store_true", help="执行破坏性操作（rollback-config 需要）")
     plan = sub.add_parser("plan", help="把任务编译为可解释、可校验哈希的执行计划")
-    plan.add_argument("--config", "-c", required=True, help="任务配置文件路径")
+    plan.add_argument("--config", "-c", required=True, action=_FixtureArgument, help="任务配置文件路径")
+    plan.add_argument("--coverage-preview", action=_FixtureArgument, metavar="MANIFEST",
+                      help="用一份本地清单离线预估单快照覆盖，仅输出到 stdout，不影响实际运行")
     plan.add_argument("--compare", help="与另一配置的计划进行字段级差异比较")
     plan.add_argument("--share-preview", action="append", metavar="CONFIG", help="与明确选中的其他任务预估匿名种子重合，不执行请求，可重复")
     plan.add_argument("--impact-run", metavar="RUN_ID", help="从已结束运行预估重算起点；需要 --compare")

@@ -293,3 +293,59 @@ http:
 输出中的逻辑种子槽、暂定组数是纸面预估，不是互联网可达性、已共享响应或已经节省的请求数。
 预估仅读配置，不作 DNS、robots 或网络调用，不写工作区，不授予后续网络访问权限。
 认证、条件请求、插件、不同的语言/路由以及不确定的目标不共用；实际协调器必须单独验证各自预算、终址和响应。
+
+### 单快照覆盖预估（仅本地，不改变采集顺序）
+
+`omnicrawler plan -c job.yaml --coverage-preview coverage.v1.json`
+
+成功时直接输出 JSON。需要统一的错误格式时，在 `plan` 前加全局选项 `--json`。
+
+已有一份**同一时点、同一业务键**的完整清单时，可以比较新空队列按原序取前 K 个种子和有各组下限的选法。
+例如 A、B 各有成员 1 和 2，C 有成员 3。预算为两次提交时，原序只能覆盖两个成员，改选第 1、3 槽能覆盖三个，也照顾到第二组。
+预估只读这两个本机常规文件，结果仅发往 stdout；不与其他预估、比较、运行修订或文件输出合用。两个路径各指定一次，不接受链接、设备路径、网络路径或上级目录跳转。
+
+`job.yaml`（UTF-8，至多 1 MiB）。这是静态任务子集的示例，不是放宽普通任务的配置规则：
+
+```yaml
+source:
+  kind: crawl
+  seeds: [https://example.org/a, https://example.org/b, https://example.org/c]
+crawl: {strategy: priority, max_requests: 2, max_pages: 2, max_depth: 0}
+http: {retries: 0, max_redirects: 0, auto_browser_fallback: false}
+egress: {allowed_domains: [example.org]}
+plugins: {paths: [], enabled_market_plugins: []}
+incremental: {skip_unchanged: false}
+extract:
+  mode: html
+  item_selector: article
+  fields: {sku: {selector: .sku, required: true}}
+  deduplicate_by: [sku]
+```
+
+显式正整数提交预算 K = min(max_requests, max_pages, 种子数)。max_pages 至多 1,000,000，预估输入 max_requests 至多 100,000,000。仅同一明确允许域下的匿名 HTTPS GET 静态种子；
+路径使用简单 ASCII 段，不含端口、查询或片段。保留严格的 robots、DNS 和 TLS 检查。仅一个必填的 HTML 业务键，也是唯一去重键。
+不要加入账户、环境变量、密钥引用、YAML 锚点或标签、插件路径、外部文件、分页、反馈、增量或渲染等其他选项。
+
+`coverage.v1.json`（UTF-8，至多 128 KiB，深度至多 8）。仅为预估提供数据，**不写入任务配置**：
+
+```json
+{
+  "version": 1, "snapshot": "2026-12-14", "field": "sku", "units": "coordinator_submission",
+  "weights": {"1": 1, "2": 1, "3": 1},
+  "roster": {"main": ["1", "2"], "small": ["3"]},
+  "floors": {"main": 1, "small": 1},
+  "candidates": [
+    {"seed": "https://example.org/a", "cost": 1, "members": ["1", "2"]},
+    {"seed": "https://example.org/b", "cost": 1, "members": ["1", "2"]},
+    {"seed": "https://example.org/c", "cost": 1, "members": ["3"]}
+  ]
+}
+```
+
+- 一份清单只声明一个时点，字段名与必填键相同。每个种子按字面值一一对应，2–96 个，每项成本为整数 1，含 1–64 个不同的已知成员。
+- 1–1024 个成员各有非负整数权重（至多 100000）。分成 1–8 个互斥且完整的非空组，每组声明下限（0 至该组人数），组名、成员和时点标识为 1–128 个字符。
+- `fifo` 和 `recommendation` 中的 `slots` 按 YAML 顺序从 1 起算，`group_slot` 按 roster 顺序从 1 起算。只显示组序号、命中数、分母、下限和比率等摘要，不回显 URL 或标识。先满足各组下限，再最大化去重权重，相同收益优先早槽。
+- `predicted` 是可证明的模型选法。组合数不超过 4096 时穷举；超出后只在权重全为 1、候选互不重叠、每项只含一组成员时按各组最短达标前缀再补满余量。已证下限无法满足为 `infeasible_model`，超出可证范围为 `unproven`。未提供名单为 `unknown`，非单位正整数成本为 `unsupported`；这些状态都不推荐槽位。其他格式、标识映射或配额错误会拒绝输入（退出 2），不会退回普通 plan。
+
+预估看不到新页、失败、重定向或成员变化，不能验证名单来源或实际站点覆盖，不折算 robots、重试、流量或费用。
+实际命中、成功和覆盖均为 null；不访问网络、工作区或历史数据库，不签发执行许可，正式运行不会读取预估结果。

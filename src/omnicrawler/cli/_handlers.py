@@ -1122,6 +1122,16 @@ def _run_plan(args: argparse.Namespace) -> None:
     impact = getattr(args, "impact_run", None)
     share = getattr(args, "share_preview", None)
     revision_run = getattr(args, "revision_run", None)
+    coverage = getattr(args, "coverage_preview", None)
+    if coverage is not None:
+        from ..core.errors import ConfigParseError
+        from ..services.coverage_preview import preview_coverage
+
+        if (getattr(args, "_ambiguous_fixture", False) or not coverage.strip() or not args.config.strip()
+                or any(value is not None for value in (args.compare, args.output, impact, share, revision_run))):
+            raise ConfigParseError("覆盖预估只接受一份配置和一份清单，不支持比较、其他预览或文件输出")
+        _json(preview_coverage(args.config, coverage))
+        return
     if impact is not None:
         if not args.compare or args.output or revision_run is not None or share:
             raise ValueError("重算预估需要 --compare；不能与暂停修订、共享预估或文件输出合用")

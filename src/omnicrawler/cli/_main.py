@@ -175,7 +175,15 @@ class _ArgumentParser(argparse.ArgumentParser):
         if wants_json:
             raw = [tok for tok in raw if tok != "--json"]
             raw.insert(0, "--json")
-        parsed = super().parse_args(raw, namespace)
+        # Root-parser errors (e.g. surplus arguments) can occur after a child already parsed.
+        # Use argparse's actual command selection, not a filename or value equal to "plan".
+        if namespace is None:
+            namespace = argparse.Namespace()
+        self._active_namespace = namespace
+        try:
+            parsed = super().parse_args(raw, namespace)
+        finally:
+            self._active_namespace = None
         if wants_json and not getattr(parsed, "json", False):
             # 子命令里可能没有 `json` 属性（父级加的在 namespace 上应该有）
             parsed.json = True
@@ -222,6 +230,13 @@ class _ArgumentParser(argparse.ArgumentParser):
         # `_seen_argv` 由 `parse_args` 在解析前记录，进程内随之更新。
         seen = getattr(self, "_seen_argv", None)
         argv = list(seen) if seen is not None else sys.argv[1:]
+        active = getattr(self, "_active_namespace", None)
+        # Child errors can precede argument binding. Accept only this option or its unambiguous abbreviations.
+        if ((getattr(active, "command", None) == "plan" and getattr(active, "coverage_preview", None) is not None)
+                or ("--coverage-preview" in self._option_string_actions
+                    and any(arg.startswith("--cov") and "--coverage-preview".startswith(arg.partition("=")[0])
+                            for arg in argv))):
+            message = "请核对 plan -c CONFIG --coverage-preview MANIFEST 的参数"
         if "--json" in argv:
             import json as _json
 
@@ -500,8 +515,9 @@ def main(argv: list[str] | None = None) -> None:
         if not any(a in argv for a in ("-h", "--help")):
             print("\n💡 提示: 运行 omnicrawler wizard 开始交互创建配置，或 omnicrawler --help 查看全部命令", file=sys.stderr)
         raise
-    if args.command == "workspace" and args.action == "preview":
-        # A package preview must not initialize a data directory or a log file.
+    coverage_preview = args.command == "plan" and getattr(args, "coverage_preview", None) is not None
+    if coverage_preview or (args.command == "workspace" and args.action == "preview"):
+        # Read-only previews must not initialize a data directory or a log file.
         configure_logging(args.log_level, args.log_format, file_logging=False)
     else:
         configure_logging(args.log_level, args.log_format)
@@ -513,7 +529,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(130)
     except Exception as exc:  # CLI error boundary.
         # A-P3-8：错误出口统一走脱敏管道；仅调试模式（--log-level DEBUG）保留原始异常文本。
-        debug = getattr(args, "log_level", "INFO") == "DEBUG"
+        # Coverage preview never prints local source paths, even on malformed input in debug mode.
+        debug = not coverage_preview and getattr(args, "log_level", "INFO") == "DEBUG"
         if debug:
             import traceback
 
