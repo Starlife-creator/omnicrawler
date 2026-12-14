@@ -35,6 +35,17 @@ def _clock(raw: str) -> tuple[str, str]:
     return value.isoformat(), f"{sign}{int(hour):02d}:{minute or '00'}"
 
 
+def date_projection(dates: list[Row]) -> str:
+    """Render the escaped, date-only DOM shared by review and training."""
+    parts = ['<div class="lot">']
+    for label, raw, _ in dates:
+        ascii_label = unicodedata.normalize("NFKD", label.lower()).encode("ascii", "ignore").decode()
+        slug = "-".join(re.findall("[a-z]+", ascii_label)[-3:])
+        kind = "has-offset" if re.search(r"\(UTC[+-]\d+", raw) else "local-clock"
+        parts.append(f'<p class="{kind}">{html.escape(label)} : <time class="{slug}">{html.escape(raw)}</time></p>')
+    return "".join(parts) + "</div>"
+
+
 def _pick(rows: list[Row], selector: str) -> Row:
     """Rebuild the same escaped, date-only DOM used for teaching."""
     if not re.fullmatch(r"(?:time)?\.[a-z-]{1,96}|time", selector):
@@ -42,13 +53,7 @@ def _pick(rows: list[Row], selector: str) -> Row:
     dates = [r for r in rows if re.match(r"^\d{2}/\d{2}/\d{4}(?:\s|$)", r[1])]
     if not dates or len(dates) > 128:
         raise ValueError("日期证据缺失或数量超限")
-    parts = ['<div class="lot">']
-    for label, raw, _ in dates:
-        ascii_label = unicodedata.normalize("NFKD", label.lower()).encode("ascii", "ignore").decode()
-        slug = "-".join(re.findall("[a-z]+", ascii_label)[-3:])
-        kind = "has-offset" if re.search(r"\(UTC[+-]\d+", raw) else "local-clock"
-        parts.append(f'<p class="{kind}">{html.escape(label)} : <time class="{slug}">{html.escape(raw)}</time></p>')
-    root = dom.fromstring("".join(parts) + "</div>")
+    root = dom.fromstring(date_projection(dates))
     chosen = root.cssselect(selector)
     if len(chosen) != 1 or chosen[0].tag != "time":
         raise ValueError("候选规则未唯一命中投标截止时间")

@@ -140,6 +140,8 @@ class DisabledProvider:
 
 
 class OpenAICompatibleProvider:
+    single_attempt_only = False
+
     def __init__(
         self,
         name: str,
@@ -303,7 +305,8 @@ class OpenAICompatibleProvider:
             target_policy=self.egress.policy, include_cookies=False,
             egress=self.egress, purpose="ai",
         )
-        for attempt in range(AI_RETRY_ATTEMPTS):
+        attempts = 1 if self.single_attempt_only else AI_RETRY_ATTEMPTS
+        for attempt in range(attempts):
             timeout = min(self.timeout, self._remaining(deadline))
             reservation = self.accounting.reserve(payload)
             settled = False
@@ -329,7 +332,7 @@ class OpenAICompatibleProvider:
                 try:
                     body = _read_error_body(exc, self.api_key)
                     retryable = exc.code in {408, 429} or 500 <= exc.code <= 599
-                    if not retryable or attempt + 1 >= AI_RETRY_ATTEMPTS:
+                    if not retryable or attempt + 1 >= attempts:
                         raise RuntimeError(_format_http_error(self.name, exc, body)) from exc
                     delay = min(8.0, AI_RETRY_BASE_DELAY * (2 ** attempt))
                     # ★ 2026-12-03：此前用 `.isdigit()` 自写判断，于是 **HTTP-date 形式**
@@ -341,7 +344,7 @@ class OpenAICompatibleProvider:
                 finally:
                     exc.close()
             except (ssl.SSLError, TimeoutError, ConnectionError, OSError, urllib.error.URLError) as exc:
-                if attempt + 1 >= AI_RETRY_ATTEMPTS:
+                if attempt + 1 >= attempts:
                     raise RuntimeError(_format_network_error(self.name, exc, self.timeout)) from exc
                 delay = min(8.0, AI_RETRY_BASE_DELAY * (2 ** attempt))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:

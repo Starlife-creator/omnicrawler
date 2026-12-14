@@ -23,6 +23,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     repair.add_argument("--candidate", help="本地规则草案 JSON，不接受自评分")
     repair.add_argument("--from-preview", help="只读复跑时使用的 AI 预览 JSON")
     repair.add_argument("--candidate-id", help="在该预览中明确选定的候选编号")
+    repair.add_argument("--review-deadline", nargs="?", const="", metavar="ANNOTATION",
+                        help="仅 preview：无文件展示待填的单字段纠正，带文件本地核对；仍须另加 --generate 才请求 AI")
     repair.add_argument("--generate", action="store_true", help="显式使用配置的 AI 生成候选，仅发送训练快照")
     repair.add_argument("--max-rounds", type=int, default=1, help="AI 请求上限，1–3；缺证据不应用")
     field_suggest = sub.add_parser("field-suggest", help="从保存的 HTML 自动推荐稳定字段选择器")

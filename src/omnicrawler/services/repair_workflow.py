@@ -98,8 +98,13 @@ def _training_selector_hints(training: ComparisonSample) -> dict[str, list[str]]
     return hints
 
 
-def _evidence(path: Path) -> tuple[ComparisonSample, list[ComparisonSample], list[ComparisonSample]]:
-    bundle = _read(path)
+def _evidence(path: Path, *, deadline: bool = False) -> tuple[ComparisonSample, list[ComparisonSample], list[ComparisonSample]]:
+    if deadline:
+        from .deadline_review import read_evidence
+
+        bundle = read_evidence(path)
+    else:
+        bundle = _read(path)
     if bundle.get("format") != 1:
         raise ValueError("不支持的修复证据格式")
     training = _sample(bundle["training"])
@@ -270,7 +275,12 @@ def execute(
     action: str, *, config_path: Path, evidence: Path | None = None,
     candidate_path: Path | None = None, generate: bool = False, max_rounds: int = 1,
     preview_path: Path | None = None, candidate_id: str | None = None,
+    deadline_annotation: str | None = None,
 ) -> dict[str, Any]:
+    if deadline_annotation is not None and (
+        action != "preview" or evidence is None or candidate_path is not None or max_rounds != 1
+    ):
+        raise ValueError("日期纠正只用于单轮 repair preview，需要独立证据且不能混用本地候选")
     if action == "replay":
         if evidence is None or preview_path is None or not candidate_id or generate or candidate_path is not None:
             raise ValueError("复跑需要 --evidence、--from-preview 和 --candidate-id，不能同时生成或指定新规则")
@@ -282,6 +292,19 @@ def execute(
     config = load_config(config_path)
     state_path = config.workspace / ".repair-active.json"
     report_path = config.workspace / "repair-preview.json"
+    review = None
+    reviewed_samples = None
+    if deadline_annotation is not None and evidence is not None:
+        from .deadline_review import review_deadline
+
+        reviewed_samples = _evidence(evidence, deadline=True)
+        offline = _offline_config(config)
+        binding = _replay_binding(offline, *reviewed_samples)
+        review = review_deadline(offline, reviewed_samples[0], binding, deadline_annotation)
+        if not generate:
+            return {**review.diagnostic, "model_called": False, "applied": False, "candidates": []}
+        if review.diagnostic.get("approved_for_model") is not True:
+            raise ValueError("尚未授权发送选定的公开训练日期")
     with session_lease(config.workspace):
         state = _read(state_path) if state_path.is_file() else {}
         if state and state.get("config_path") != str(config.path.resolve()):
@@ -310,7 +333,7 @@ def execute(
                 return {"status": "rolled_back", "candidate_id": state["candidate"]["candidate_id"]}
             if evidence is None:
                 raise ValueError("需要明确选择的本地修复证据")
-            training, current, historical = _evidence(evidence)
+            training, current, historical = reviewed_samples or _evidence(evidence)
             active = config
             if action == "observe":
                 if state.get("phase") != "applied" or config_digest(config.raw) != state.get("active_sha256"):
@@ -344,7 +367,9 @@ def execute(
             if state.get("phase") == "applied" and action == "apply":
                 raise ValueError("已有修复待观察；不能叠加覆盖回滚点")
             candidates: list[RepairCandidate] = []
-            if generate:
+            if review is not None:
+                candidates = review.propose(config, build_provider)
+            elif generate:
                 ai = config.section("ai")
                 if str(ai.get("mode", "disabled")).lower() == "disabled":
                     raise ValueError("AI 未启用；可以提供本地候选规则进行确定性比较")
@@ -407,7 +432,23 @@ def execute(
                       "candidates": [{"candidate": asdict(candidate), "comparison": {**asdict(comparison), "improves_safely": comparison.improves_safely}} for candidate, comparison in evaluated]}
             if action == "preview" and generate:
                 report["replay_binding"] = _replay_binding(config, training, current, historical)
-            atomic_write(report_path, json.dumps(report, ensure_ascii=False, indent=2).encode())
+            if review is not None:
+                report["deadline_review"] = review.diagnostic
+                payload = json.dumps(report, ensure_ascii=False, indent=2).encode()
+                digest = hashlib.sha256(payload).hexdigest()
+                report_path = config.workspace / f"repair-preview-{digest}.json"
+                if report_path.is_symlink() or report_path.is_junction():
+                    raise ValueError("日期预览路径须为直连文件")
+                report_path = require_workspace_path(report_path, root=config.workspace)
+                if not report_path.exists():
+                    atomic_write(report_path, payload)
+                else:
+                    from .revision_materials import read_local_input
+
+                    if read_local_input(report_path, len(payload)) != payload:
+                        raise ValueError("已有日期预览摘要不一致")
+            else:
+                atomic_write(report_path, json.dumps(report, ensure_ascii=False, indent=2).encode())
             if action == "preview" or not evaluated:
                 return {**report, "report": str(report_path)}
             if len(evaluated) != 1:
