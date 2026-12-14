@@ -72,8 +72,9 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
         return [{"reason": "incomplete_coverage", "missing": sorted(old.keys() - new.keys()),
                  "unexpected": sorted(new.keys() - old.keys())}]
     if "idweb" in after:
-        identity = ("business_number", "internal_sha256", "title_sha256")
+        identity = ("business_number", "internal_sha256", "title_sha256", "lot_context")
         if (before["published"] > after["published"] or before.get("daily_context") != after.get("daily_context")
+                or before.get("technical_context") != after.get("technical_context")
                 or any(old[k].get(f) != new[k].get(f) for k in old for f in identity)):
             return [{"reason": "dila_identity_mismatch"}]
     changed = {key for key in old if old[key]["wall_deadline"] != new[key]["wall_deadline"]}
@@ -97,6 +98,18 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
             issues.append({"reason": "deadline_claim_conflicts_with_table",
                            "changed_lots": sorted(changed), "expected_lots": sorted(expected), **claim})
     return issues
+
+
+def _consistent_internal_ids(notices: list[dict[str, Any]]) -> bool:
+    """Missing evidence stays missing. Present identifiers must be one-to-one across the whole chain."""
+    forward: dict[str, str] = {}
+    reverse: dict[str, str] = {}
+    for notice in notices:
+        for key, row in notice["lots"].items():
+            value = row.get("internal_id")
+            if value is not None and (forward.setdefault(key, value) != value or reverse.setdefault(value, key) != key):
+                return False
+    return True
 
 
 def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
@@ -155,6 +168,9 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
     if issues:
         return result, b"", files
     first = notices[0]
+    if "technical_context" in first and not _consistent_internal_ids(notices):
+        issues.append({"reason": "dila_identity_mismatch"})
+        return result, b"", files
     web_ids = [n["idweb"] for n in notices if "idweb" in n]
     if len(web_ids) != len(set(web_ids)):
         issues.append({"reason": "duplicate_idweb"})

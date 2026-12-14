@@ -23,7 +23,7 @@ _AC = "{http://data.europa.eu/p27/eforms-ubl-extension-aggregate-components/1}"
 _BC = "{http://data.europa.eu/p27/eforms-ubl-extension-basic-components/1}"
 _BASE = "/ann/DONNEES/EFORMS/ContractNotice"
 _REF = "/ann/GESTION/REFERENCE"
-_ZONE = r"([+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)"
+_ZONE = r"(Z|[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)"
 _BAD = "DILA 公告结构、身份或日期证据缺失、歧义或超出支持范围"
 
 
@@ -78,15 +78,18 @@ def _period(node: Element, path: str, *, opening: bool = False) -> dict[str, str
     day = _value(node, _B + prefix + "Date")
     time = _value(node, _B + prefix + "Time")
     left = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})" + _ZONE, day)
-    right = re.fullmatch(r"([0-9]{2}:[0-9]{2}:[0-9]{2})" + _ZONE, time)
-    if not left or not right or left[2] != right[2]:
+    right = re.fullmatch(r"([0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.0{1,9})?" + _ZONE, time)
+    if not left or not right:
+        raise ValueError(_BAD)
+    offset = left[2].replace("Z", "+00:00")
+    if offset == "-00:00" or offset != right[2].replace("Z", "+00:00"):
         raise ValueError(_BAD)
     try:
         wall = datetime.fromisoformat(left[1] + "T" + right[1])
     except ValueError as exc:
         raise ValueError(_BAD) from exc
-    return {"wall_deadline": wall.isoformat(), "offset": left[2], "raw_date": day, "raw_time": time,
-            "raw": f"{wall:%d/%m/%Y %H:%M:%S} (UTC{left[2]})", "locator": path,
+    return {"wall_deadline": wall.isoformat(), "offset": offset, "raw_date": day, "raw_time": time,
+            "raw": f"{wall:%d/%m/%Y %H:%M:%S} (UTC{offset})", "locator": path,
             "date_locator": path + "/" + prefix + "Date", "time_locator": path + "/" + prefix + "Time"}
 
 
@@ -218,6 +221,88 @@ def _daily_claim(
                                _BASE + "/ProcurementProject/ID", lots[key]["internal_locator"], opening["locator"]]}
 
 
+def _stable_text(project: Element) -> tuple[str, str]:
+    name = _value(project, _B + "Name", languageID="FRA")
+    description = _value(project, _B + "Description", languageID="FRA")
+    if _children(project, _B + "Note"):
+        note = " ".join(_value(project, _B + "Note", languageID="FRA").split())
+        if re.search(r"\b(?:date limite|report\w*|annul\w*|décal\w*|prolong\w*|échéance|ouverture)\b", note, re.I):
+            raise ValueError(_BAD)
+    return name, hashlib.sha256((name + "\0" + description).encode()).hexdigest()
+
+
+def _technical_lots(
+    nodes: list[Element], selector: str,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    if not 2 <= len(nodes) <= 512:
+        raise ValueError(_BAD)
+    lots: dict[str, Any] = {}
+    contrasts = []
+    names: set[str] = set()
+    for i, node in enumerate(nodes, 1):
+        path = f"{_BASE}/ProcurementProjectLot[{i}]"
+        key = _value(node, _B + "ID", schemeName="Lot")
+        project = _one(node, _A + "ProcurementProject")
+        title, identity = _stable_text(project)
+        internal = _value(project, _B + "ID") if _children(project, _B + "ID") else None
+        label = " ".join(title.casefold().split())
+        if (key in lots or not re.fullmatch("LOT-[0-9]{4}", key) or label in names or label[0].isdigit()
+                or re.search(r"\b(?:lots?\s+(?:n[°º]\s*)?|n[°º]\s*)[0-9]", title, re.I)
+                or (internal is not None and not re.fullmatch(r"[1-9][0-9]{0,3}", internal))):
+            raise ValueError(_BAD)
+        names.add(label)
+        process = _one(node, _A + "TenderingProcess")
+        base = path + "/TenderingProcess/"
+        deadline = "TenderSubmissionDeadlinePeriod"
+        selected = _period(_one(process, _A + deadline), base + deadline)
+        choices = [(_DEADLINE, selected["raw"], selected["locator"])]
+        present = {}
+        fields = [
+            ("AdditionalInformationRequestPeriod", "Date limite de demande d’informations complémentaires",
+             "questions_present"),
+            ("OpenTenderEvent", "Date d’ouverture des plis", "opening_present"),
+        ]
+        for field, text, flag in fields:
+            present[flag] = bool(_children(process, _A + field))
+            if not present[flag]:
+                continue
+            opening = field == "OpenTenderEvent"
+            other = _period(_one(process, _A + field), base + field, opening=opening)
+            if (other["offset"] != selected["offset"]
+                    or (opening and other["wall_deadline"] <= selected["wall_deadline"])
+                    or (not opening and other["wall_deadline"] > selected["wall_deadline"])):
+                raise ValueError(_BAD)
+            choices.append((text, other["raw"], other["locator"]))
+            contrasts.append({**other, "lot": key, "label": text, "selected_locator": selected["locator"]})
+        if len(choices) == 1 and selector == "time":
+            raise ValueError(_BAD)
+        _pick(choices, selector)
+        lots[key] = {**selected, **present, "lot_locator": path + "/ID", "lot_context": identity,
+                     "title_locator": path + "/ProcurementProject/Name", "internal_id": internal,
+                     "internal_locator": path + "/ProcurementProject/ID" if internal is not None else None}
+    return lots, contrasts
+
+
+def _whole_claim(changes: Element, reason: Element, lots: dict[str, Any]) -> dict[str, Any]:
+    """BT-762 is context, not BT-141. Require a single all-section change AND a verified delay for every lot."""
+    change = _one(changes, _AC + "Change")
+    sections = _children(change, _AC + "ChangedSection")
+    text = " ".join(_value(reason, _BC + "ReasonDescription", languageID="FRA").split())
+    if (len(changes) != 3 or len(reason) != 2 or len(sections) != len(change) or len(sections) != len(lots)
+            or _one(reason, _B + "ReasonCode").get("listName") != "change-corrig-justification"
+            or not re.fullmatch(rf"Report (?:de la )?{_SUBJECT}\.?", text, re.I)):
+        raise ValueError(_BAD)
+    locators = {}
+    for i, section in enumerate(sections, 1):
+        key = _value(section, _BC + "ChangedSectionIdentifier")
+        if len(section) != 1 or key in locators or key not in lots:
+            raise ValueError(_BAD)
+        locators[key] = _CHANGE_PATH + f"/Change/ChangedSection[{i}]/ChangedSectionIdentifier"
+    return {"locator": _CHANGE_PATH + "/ChangeReason/ReasonDescription", "text": text,
+            "basis": "BT-762 + all BT-13716 + per-lot BT-131", "declared_lots": sorted(locators),
+            "scope_locators": [locators[k] for k in sorted(locators)]}
+
+
 def _extension_claims(note: str, titles: dict[str, list[Row]], lots: dict[str, Any]) -> list[dict[str, Any]]:
     # Only a direct affirmative instruction in the main project note is supported.
     text = " ".join(note.split())
@@ -275,7 +360,22 @@ def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]
         sensitive = r"\b(?:date limite|report\w*|décal\w*|annul\w*|prolong\w*|ouverture|échéance)\b"
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", daily_project) or re.search(sensitive, note, re.I):
             raise ValueError(_BAD)
-    lots, titles, contrasts = _lots(notice, selector, daily_project)
+    nodes = _children(notice, _A + "ProcurementProjectLot")
+    if not 1 <= len(nodes) <= 512:
+        raise ValueError(_BAD)
+    technical = daily_project is None and all(
+        not _LOT_NO.match(_value(_one(lot, _A + "ProcurementProject"), _B + "Name", languageID="FRA")) for lot in nodes
+    )
+    titles: dict[str, list[Row]] = {}
+    if technical:
+        project = _one(notice, _A + "ProcurementProject")
+        if _children(project, _B + "Note"):
+            raise ValueError(_BAD)
+        project_id = _value(project, _B + "ID")
+        _, context = _stable_text(project)
+        lots, contrasts = _technical_lots(nodes, selector)
+    else:
+        lots, titles, contrasts = _lots(notice, selector, daily_project)
     locations = {"procedure": _BASE + "/ContractFolderID", "revision": _BASE + "/ID",
                  "version": _BASE + "/VersionID", "idweb": _REF + "/IDWEB",
                  "published": "/ann/GESTION/INDEXATION/DATE_PUBLICATION"}
@@ -283,6 +383,8 @@ def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]
                               "locations": locations, "lots": lots, "contrasts": contrasts, "claims": []}
     if daily_project is not None:
         result["daily_context"] = hashlib.sha256((daily_project + "\0" + note).encode()).hexdigest()
+    if technical:
+        result["technical_context"] = hashlib.sha256((project_id + "\0" + context).encode()).hexdigest()
     if _children(extension, _AC + "Changes") or _children(ref, "ANNONCE_ANTERIEUR"):
         changes = _one(extension, _AC + "Changes")
         parent = _value(changes, _BC + "ChangedNoticeIdentifier").lower()
@@ -293,7 +395,9 @@ def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]
             raise ValueError(_BAD)
         locations["parent"] = _CHANGE_PATH + "/ChangedNoticeIdentifier"
         locations["parent_idweb"] = _REF + "/ANNONCE_ANTERIEUR/IDWEB"
-        if daily_project is not None:
+        if technical:
+            claims = [_whole_claim(changes, reason, lots)]
+        elif daily_project is not None:
             claims = [_daily_claim(daily_project, changes, reason, lots, contrasts)]
         else:
             if len(changes) != 2 or len(reason) != 1:

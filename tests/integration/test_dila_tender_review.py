@@ -310,3 +310,113 @@ def test_daily_opening_is_not_a_submission_deadline(tmp_path):
     result = review_tenders(_daily(tmp_path, selector="time.douverture-des-plis"))
     assert result["status"] == "needs_review" and "命中了其他日期" in result["issues"][0]["detail"]
     assert review_tenders(_daily(tmp_path, selector="time"))["status"] == "needs_review"
+
+
+def _whole_xml(i):
+    # The two stable technical IDs intentionally do not encode the internal numbers.
+    change = """<c:Change>
+    <c:ChangedSection><d:ChangedSectionIdentifier>LOT-0088</d:ChangedSectionIdentifier></c:ChangedSection>
+    <c:ChangedSection><d:ChangedSectionIdentifier>LOT-0027</d:ChangedSectionIdentifier></c:ChangedSection>
+    </c:Change>
+    <c:ChangeReason><b:ReasonCode listName="change-corrig-justification">cor-buy</b:ReasonCode>
+    <d:ReasonDescription languageID="FRA">Report date limite de remise des offres</d:ReasonDescription>
+    </c:ChangeReason>"""
+    xml = _xml(i).replace("<c:ChangeReason><b:ReasonCode>cor-buy</b:ReasonCode></c:ChangeReason>", change)
+    heading = """<b:ID>DEMO-4</b:ID><b:Name languageID="FRA">Rénovation</b:Name>
+    <b:Description languageID="FRA">Travaux</b:Description>"""
+    start = xml.index("<a:ProcurementProject>") + len("<a:ProcurementProject>")
+    end = xml.index("</a:ProcurementProject>")
+    xml = xml[:start] + heading + xml[end:]
+    payload = []
+    for k, tech, name in [(7, 88, "Peinture"), (1, 27, "Plomberie")]:
+        internal = "" if i and k == 7 else f"<b:ID>{k}</b:ID>"
+        qa = "" if i and k == 7 else """<a:AdditionalInformationRequestPeriod>
+          <b:EndDate>2031-08-06Z</b:EndDate><b:EndTime>10:03:20.000Z</b:EndTime>
+        </a:AdditionalInformationRequestPeriod>"""
+        payload.append(f"""<a:ProcurementProjectLot><b:ID schemeName="Lot">LOT-{tech:04d}</b:ID>
+        <a:ProcurementProject>{internal}<b:Name languageID="FRA">{name}</b:Name>
+        <b:Description languageID="FRA">Phase {k}</b:Description></a:ProcurementProject>
+        <a:TenderingProcess><a:TenderSubmissionDeadlinePeriod>
+          <b:EndDate>2031-08-{21 if i else 14}Z</b:EndDate><b:EndTime>10:30:00.000Z</b:EndTime>
+        </a:TenderSubmissionDeadlinePeriod>{qa}</a:TenderingProcess></a:ProcurementProjectLot>""")
+    body = "".join(payload[::-1] if i else payload)
+    return xml[:xml.index("<a:ProcurementProjectLot>")] + body + xml[xml.index("</ContractNotice>"):]
+
+
+def _whole(root, edit=None, selector="time.reception-des-offres", lots=None):
+    path = _task(root, selector=selector, lots=lots)
+    for i in (0, 1):
+        raw = _whole_xml(i)
+        if i and edit:
+            changed = edit(raw)
+            assert changed != raw
+            raw = changed
+        (root / f"31-10{i+1}.xml").write_bytes(raw.encode())
+    return path
+
+
+def test_full_structural_amendment_uses_technical_keys_not_missing_internal_numbers(tmp_path, capsys):
+    job = _whole(tmp_path)
+    cmd = ["delivery", "tender-review", str(job)]
+    main(cmd)
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0027", "LOT-0088"]
+    old, new = result["notices"]
+    assert old["lots"]["LOT-0088"]["internal_id"] == "7"
+    row = new["lots"]["LOT-0088"]
+    assert row["internal_id"] is None and "business_number" not in row
+    assert row["raw_date"] == "2031-08-21Z" and row["raw_time"] == "10:30:00.000Z" and row["offset"] == "+00:00"
+    assert not row["questions_present"] and not row["opening_present"]
+    assert len(old["contrasts"]) == 2 and len(new["contrasts"]) == 1
+    assert new["contrasts"][0]["raw_time"] == "10:03:20.000Z"
+    assert new["claims"][0]["locator"].endswith("ChangeReason/ReasonDescription")
+    assert len(new["claims"][0]["scope_locators"]) == 2
+    output = tmp_path / "verified.json"
+    main([*cmd, "--confirm", result["confirm_sha256"], "--with-baseline", "--output", str(output)])
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+    data = json.loads(output.read_bytes())
+    assert len(data["changes"]) == 2
+    assert {c["after"]["value"] for c in data["changes"]} == {"2031-08-21T10:30:00"}
+    assert all("TenderSubmissionDeadlinePeriod" in c["after"]["locator"] for c in data["changes"])
+    assert review_tenders(_whole(tmp_path, lots=["LOT-0027"]))["affected_lots"] == ["LOT-0027"]
+    with pytest.raises(ValueError):
+        review_tenders(_whole(tmp_path, lots=["7"]))
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("<c:Change>", "<c:Change/><c:Change>"),
+    ("<c:Change>", "<c:Change><d:ChangeDescription>Other</d:ChangeDescription>"),
+    ("<c:Change>", "<c:Change><c:DocumentReference/>"),
+    ("LOT-0088</d:", "LOT-0027</d:"), ("LOT-0088</d:", "LOT-0004</d:"),
+    ("<c:ChangedSection><d:ChangedSectionIdentifier>LOT-0088</d:ChangedSectionIdentifier></c:ChangedSection>", ""),
+    ("<d:ChangedSectionIdentifier>", '<d:ChangedSectionIdentifier xmlns:d="urn:foreign">'),
+    ("Report date limite", "Annulation du report de la date limite"),
+    ("Report date limite", "Report éventuel de la date limite"),
+    ("Report date limite de remise des offres", "Report de la date d’ouverture des plis"),
+    ("<b:ID>1</b:ID>", "<b:ID>7</b:ID>"), ("<b:ID>1</b:ID>", "<b:ID>19</b:ID>"),
+    ("DEMO-4", "DEMO-5"), ("Peinture", "Plomberie"), ("Phase 7", "Phase modifiée"),
+    ("2031-08-21Z", "2031-08-21+01:00"), ("10:30:00.000Z", "10:30:00.001Z"),
+    ("10:30:00.000Z", "24:00:00.000Z"), ("10:30:00.000Z", "10:30:00.000"),
+    ("2031-08-21Z", "2031-08-14Z"), ("2031-08-21Z", "2031-08-10Z"),
+    ("<b:EndTime>10:03:20.000Z</b:EndTime>", ""),
+    ("<a:AdditionalInformationRequestPeriod>",
+     "<a:AdditionalInformationRequestPeriod/><a:AdditionalInformationRequestPeriod>"),
+    ("<a:TenderingProcess>", "<a:TenderingProcess><a:OpenTenderEvent/>"),
+])
+def test_full_amendment_does_not_bypass_scope_or_precision(tmp_path, old, new):
+    path = _whole(tmp_path, lambda xml: xml.replace(old, new, 1), lots=["LOT-0088"])
+    report = review_tenders(path)
+    assert report["status"] == "needs_review" and "confirm_sha256" not in report
+
+
+def test_whole_empty_contrast_is_absence_not_selector_permission(tmp_path):
+    def no_contrast(xml):
+        start = xml.index("<a:AdditionalInformationRequestPeriod>")
+        end = xml.index("</a:AdditionalInformationRequestPeriod>") + len("</a:AdditionalInformationRequestPeriod>")
+        return xml[:start] + xml[end:]
+    assert review_tenders(_whole(tmp_path, no_contrast))["status"] == "ready_for_review"
+    assert review_tenders(_whole(tmp_path, no_contrast, selector="time"))["status"] == "needs_review"
+    assert review_tenders(_whole(tmp_path, lambda x: x.replace("10:30:00.000Z", "10:30:00+00:00")))[
+        "status"
+    ] == "ready_for_review"
