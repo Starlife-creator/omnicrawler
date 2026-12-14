@@ -200,7 +200,36 @@ def test_training_selector_hint_uses_only_labeled_values_and_small_dom_clues():
     sample = workflow._sample({"sample_id": "selected", "url": "https://example.test/",
         "html": '<h3>Wrong heading</h3><time class="deadline" data-private="not-a-clue">2030-01-12 14:00</time>',
         "expected": [{"deadline": "2030-01-12 14:00", "absent": "not-a-clue"}]})
-    assert workflow._training_selector_hints(sample) == {"deadline": ["time.deadline"]}
+    assert workflow._training_selector_hints(sample) == {"deadline": [".deadline"]}
+    ambiguous = workflow._sample({"sample_id": "mixed", "url": "https://example.test/",
+        "html": '<span class="deadline">Unknown</span><time class="deadline">14:00</time>',
+        "expected": [{"deadline": "14:00"}]})
+    assert workflow._training_selector_hints(ambiguous) == {"deadline": ["time.deadline"]}
+
+
+def test_replay_without_provider_key(tmp_path, monkeypatch):
+    path, _, evidence, _ = _fixture(tmp_path)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    provider = {"api_key": "${TEST_REPAIR_KEY}", "model": "test", "base_url": "https://example.test/v1"}
+    raw["ai"].update(default_provider="demo", providers={"demo": provider})
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    monkeypatch.setenv("TEST_REPAIR_KEY", "fixture-value")
+    _fixture_provider(monkeypatch)
+    preview = workflow.execute("preview", config_path=path, evidence=evidence, generate=True)
+    monkeypatch.delenv("TEST_REPAIR_KEY")
+    monkeypatch.setattr(workflow, "build_provider", lambda *a, **kw: pytest.fail("unexpected model access"))
+
+    def replay():
+        return workflow.execute(
+            "replay", config_path=path, evidence=evidence, preview_path=tmp_path / "work/repair-preview.json",
+            candidate_id=preview["candidates"][0]["candidate"]["candidate_id"],
+        )
+
+    assert replay()["model_called"] is False
+    provider["model"] = "other"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="不一致"):
+        replay()
 
 
 def _fixture_provider(monkeypatch):
