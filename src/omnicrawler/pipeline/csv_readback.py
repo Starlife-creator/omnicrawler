@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from ..core.utils import excel_safe
-from .record_readback import RecordLabel, expected_table_rows
+from .record_readback import ReadbackSurface, RecordLabel, expected_table_rows
 
 
 def _physical_lines(stream: TextIO, remaining: int) -> Iterator[str]:
@@ -52,4 +52,4 @@ def verify_records_csv(path: Path, labels: list[RecordLabel], data_rows: list[An
         if check is not None:
             check()
     except (OSError, ValueError, csv.Error, KeyError, RecursionError, OverflowError):
-        raise ValueError(f"records.csv 第 {position} 条（含表头）交付复核失败，未发布本次结果") from None
+        raise ReadbackSurface.CSV.rejection(f"records.csv 第 {position} 条（含表头）交付复核失败，未发布本次结果") from None

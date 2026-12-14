@@ -5,8 +5,47 @@ import json
 import math
 import stat
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from enum import Enum
 from pathlib import Path
 from typing import Any, NamedTuple
+
+
+class ReadbackSurface(Enum):
+    """Host-owned failure labels. No exception text, paths or plugin fields are parsed."""
+
+    JSONL = "jsonl"
+    CSV = "csv"
+    XLSX = "xlsx"
+
+    def rejection(self, message: str) -> ValueError:
+        # The CLI reports the exact exception type. Keep the existing ValueError.
+        error = ValueError(message)
+        if _current.get() is not None:
+            _current.set((error, self))
+        return error
+
+    @staticmethod
+    def identify(error: Exception) -> ReadbackSurface | None:
+        failure = _current.get()
+        return failure[1] if failure is not None and failure[0] is error else None
+
+
+# Only the *same* exception from the current export can annotate its receipt.
+# Outside the scope, e.g. direct file exports, no exception is retained.
+_current: ContextVar[tuple[ValueError | None, ReadbackSurface | None] | None] = ContextVar(
+    "record_readback_rejection", default=None,
+)
+
+
+@contextmanager
+def observe_readbacks() -> Iterator[None]:
+    token = _current.set((None, None))
+    try:
+        yield
+    finally:
+        _current.reset(token)
 
 
 class RecordLabel(NamedTuple):
@@ -137,4 +176,4 @@ def verify_records_jsonl(path: Path, labels: list[RecordLabel], fingerprints: li
             if stream.read(1):
                 raise ValueError("extra record")
     except (OSError, ValueError, KeyError, RecursionError, OverflowError):
-        raise ValueError(f"records.jsonl 第 {line} 行交付复核失败，未发布本次结果") from None
+        raise ReadbackSurface.JSONL.rejection(f"records.jsonl 第 {line} 行交付复核失败，未发布本次结果") from None

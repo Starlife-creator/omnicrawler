@@ -14,6 +14,7 @@ from typing import Any
 from ..core.export_policy import (
     configured_exporters,
     optional_exporters,
+    verify_artifact_report_requested,
     verify_jsonl_requested,
     verify_records_csv_requested,
     verify_records_xlsx_requested,
@@ -31,6 +32,7 @@ from .delivery_cutoff import ConfirmedDelivery, DeliveryCutoff, DeliveryStoppedE
 from .export_receipts import capture_export_receipts, export_receipts_match
 from .exporters import _DeliveryReceiptUnknownError, _observed_export, export_all
 from .primary_delivery_custody import guard_configured_primary
+from .record_readback import ReadbackSurface, observe_readbacks
 
 
 def _as_int(value: object) -> int:
@@ -146,7 +148,7 @@ class _PipelineExports(_PipelineBase):
         from ..pipeline_ops.record_batch_delivery import checked_batch_export
         checked_batch_export(self.config, self.state, run_id)
         privacy = delivery_privacy(self.config)
-        with delivery_privacy_session(privacy):
+        with delivery_privacy_session(privacy), observe_readbacks():
             return self._run_configured_exports(run_id, force=force, privacy=privacy, retry_exporter=retry_exporter)
 
     def _run_configured_exports(self, run_id: str, *, force: bool, privacy: DeliveryPrivacy,
@@ -167,6 +169,9 @@ class _PipelineExports(_PipelineBase):
         verify_xlsx = verify_records_xlsx_requested(outputs)
         if verify_xlsx and self.registry.exporters.get("default") is not export_all:
             raise ValueError("outputs.verify_records_xlsx 仅支持内置主导出器 default")
+        verify_report = verify_artifact_report_requested(outputs)
+        if verify_report and self.registry.exporters.get("default") is not export_all:
+            raise ValueError("outputs.verify_artifact_report 仅支持内置主导出器 default")
         optional = optional_exporters(outputs)
         if self.config.section("plugins").get("fail_open", False):
             optional.update(names[1:])  # Preserve the legacy global continuation policy.
@@ -231,6 +236,7 @@ class _PipelineExports(_PipelineBase):
                     {"state": state_digest, "config": self.config.raw, "artifacts": artifact_snapshot,
                      "privacy": privacy.fingerprint(),
                      # Older versions accepted unknown options without performing the check.
+                     **({"artifact_report_readback_version": 1} if verify_report else {}),
                      **({"jsonl_readback_version": 1} if verify_jsonl else {}),
                      **({"records_csv_readback_version": 1} if verify_csv else {}),
                      **({"records_xlsx_readback_version": 1} if verify_xlsx else {})},
@@ -328,6 +334,15 @@ class _PipelineExports(_PipelineBase):
                     detail = self.registry.task_plugins.get(name, {})
                     code = "E_PERMISSION" if detail.get("reason") == "E_PERMISSION" else "exporter_unavailable"
                 attempts[name].update(status="failed", reason=code)
+                if (exporter_raised and name == primary == "default"
+                        and self.registry.exporters.get(name) is export_all):
+                    surface = ReadbackSurface.identify(exc)
+                    if surface is not None and {
+                        ReadbackSurface.JSONL: verify_jsonl,
+                        ReadbackSurface.CSV: verify_csv,
+                        ReadbackSurface.XLSX: verify_xlsx,
+                    }[surface]:
+                        attempts[name]["readback"] = surface.value
                 self.state.fail_export(idempotency_key, f"{code}: 附加导出器未能完成交付" if tolerated else str(exc))
                 if not tolerated:
                     saved: dict[str, Any] = {"delivery_outcome": {"status": "failed", "primary": primary,

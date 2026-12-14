@@ -12,7 +12,7 @@ from typing import Any, BinaryIO
 
 from ..core.utils import excel_safe
 from .delivery_cutoff import DeliveryStoppedError
-from .record_readback import RecordLabel, expected_table_rows
+from .record_readback import ReadbackSurface, RecordLabel, expected_table_rows
 
 _SHEET = "结构化记录"
 
@@ -133,7 +133,7 @@ def verify_records_xlsx(path: Path, labels: list[RecordLabel], data_rows: list[A
     except (DeliveryStoppedError, CancelledError):
         raise
     except _CellOverrideError:
-        raise ValueError("extraction_results.xlsx 结构化记录含合并单元格或超链接，交付复核失败，未发布本次结果") from None
+        raise ReadbackSurface.XLSX.rejection("extraction_results.xlsx 结构化记录含合并单元格或超链接，交付复核失败，未发布本次结果") from None
     except Exception:
         # ZIP/XML readers can include raw input or filenames in their exceptions.
-        raise ValueError(f"extraction_results.xlsx 结构化记录第 {position} 行（含表头）交付复核失败，未发布本次结果") from None
+        raise ReadbackSurface.XLSX.rejection(f"extraction_results.xlsx 结构化记录第 {position} 行（含表头）交付复核失败，未发布本次结果") from None

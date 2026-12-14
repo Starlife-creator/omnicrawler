@@ -10,6 +10,8 @@ from ..core.config import load_config
 from ..state import StateStore
 from ..state.state_store_discovery import run_end_coverage
 
+_READBACK_LABELS = {"jsonl": "JSONL", "csv": "CSV", "xlsx": "XLSX"}
+
 
 def execute(config: str, *, output_format: str = "json") -> dict[str, Any]:
     loaded = load_config(config)
@@ -36,7 +38,8 @@ def execute(config: str, *, output_format: str = "json") -> dict[str, Any]:
                 summary = _saved_summary((latest or {}).get("summary_json"))
                 if (latest or {}).get("finished_at"):
                     result["crawl"]["coverage_at_run_end"] = run_end_coverage(summary, run_id)
-                delivery = _delivery_status(state, run_id, summary)
+                failed_run = bool(latest and latest.get("finished_at") and latest.get("status") == "failed")
+                delivery = _delivery_status(state, run_id, summary, failed_run=failed_run)
                 if delivery:
                     result["crawl"]["delivery"] = delivery
             totals = result["crawl"].get("totals") or {}
@@ -204,10 +207,13 @@ def _saved_summary(summary_json: object) -> dict[str, Any]:
     return summary if isinstance(summary, dict) else {}
 
 
-def _delivery_status(state: StateStore, run_id: str, summary: dict[str, Any]) -> dict[str, Any] | None:
+def _delivery_status(state: StateStore, run_id: str, summary: dict[str, Any], *,
+                     failed_run: bool) -> dict[str, Any] | None:
     """Keep the immutable run-end outcome separate from the mutable delivery ledger."""
     export = summary.get("export")
-    outcome = export.get("delivery_outcome") if isinstance(export, dict) else None
+    if not isinstance(export, dict):
+        return None
+    outcome = export.get("delivery_outcome")
     if not isinstance(outcome, dict) or not isinstance(outcome.get("exporters"), dict):
         return None
     primary = outcome.get("primary")
@@ -222,6 +228,16 @@ def _delivery_status(state: StateStore, run_id: str, summary: dict[str, Any]) ->
             "required": attempt["required"], "at_run_end": at_end,
             "latest_receipt": state.export_receipt_status(f"{run_id}:export:{name}"),
         }
+        # A repair can change the latest receipt, never why this run ended.
+        # Project only the host's failed primary shape, not plugin/retry data.
+        surface = attempt.get("readback")
+        if (failed_run and name == primary == "default" and attempt["required"] and at_end == "failed"
+                and summary.get("run_id") == run_id and summary.get("status") == "failed"
+                and set(export) == {"delivery_outcome"} and set(outcome) == {"primary", "status", "exporters"}
+                and outcome["status"] == "failed" and attempt.get("reason") == "invalid_input"
+                and set(attempt) == {"status", "reason", "required", "readback"}
+                and isinstance(surface, str) and surface in _READBACK_LABELS):
+            facts[name]["readback_at_run_end"] = surface
     if not isinstance(primary, str) or primary not in facts:
         return None
     return {"primary": primary, "exporters": facts}
@@ -237,6 +253,8 @@ def _print_delivery(delivery: dict[str, Any]) -> None:
         role = "主交付" if name == primary else ("必需" if fact["required"] else "可选")
         receipt = labels.get(fact["latest_receipt"], "未知")
         print(f"  {name}（{role}）: 运行结束时 {labels[fact['at_run_end']]}；最新回执 {receipt}")
+        if surface := fact.get("readback_at_run_end"):
+            print(f"    运行结束时：{_READBACK_LABELS[surface]} 读回复核失败")
     primary_ok = exporters[primary]["latest_receipt"] == "succeeded"
     if primary_ok and any(name != primary and fact["latest_receipt"] == "failed"
                           for name, fact in exporters.items()):

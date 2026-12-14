@@ -14,14 +14,15 @@ def configured_exporters(outputs: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(name for name in names if name))
 
 
-def _readback(outputs: dict[str, Any], option: str, product: str) -> bool:
+def _readback(outputs: dict[str, Any], option: str, product: str | None) -> bool:
     enabled = outputs.get(option, False)
     if not isinstance(enabled, bool):
         raise ValueError(f"outputs.{option} 必须为布尔值")
     if enabled:
         primary = str(outputs.get("exporter", "default")).strip().casefold() or "default"
-        if primary != "default" or outputs.get(product, True) is not True:
-            raise ValueError(f"outputs.{option} 需要内置主导出器 default 且 outputs.{product} 为 true")
+        if primary != "default" or (product is not None and outputs.get(product, True) is not True):
+            requirement = f" 且 outputs.{product} 为 true" if product is not None else ""
+            raise ValueError(f"outputs.{option} 需要内置主导出器 default{requirement}")
     return enabled
 
 
@@ -35,6 +36,11 @@ def verify_records_csv_requested(outputs: dict[str, Any]) -> bool:
 
 def verify_records_xlsx_requested(outputs: dict[str, Any]) -> bool:
     return _readback(outputs, "verify_records_xlsx", "xlsx")
+
+
+def verify_artifact_report_requested(outputs: dict[str, Any]) -> bool:
+    # The built-in report is unconditional, even without table exports.
+    return _readback(outputs, "verify_artifact_report", None)
 
 
 def optional_exporters(outputs: dict[str, Any]) -> set[str]:

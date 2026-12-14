@@ -303,6 +303,7 @@ outputs:
   verify_records_csv: false
   xlsx: true
   verify_records_xlsx: false
+  verify_artifact_report: false
   parquet: false
   duckdb: false
   exporter: default
@@ -314,6 +315,15 @@ outputs:
   page_markdown: false
   privacy: null
 ```
+
+如需核对附件核验报告与本次交付摘要是否一致，可设 `outputs.verify_artifact_report: true`（默认关闭）。
+本机内置主导出器 `default` 在发布前多读一遍暂存的 `artifact_integrity.json`，按内置格式对照摘要中
+已经过本次隐私策略处理的 `artifact_integrity`，包括条目顺序、字段类型和内容。格式不符或读取失败时，
+保留上一份交付。无需开启任何主表格式，不支持 Redis、Scrapy 或替代主导出器。
+
+`delivery.artifact_report_readback` 中的 `status: matched`、`scope: report_only` 只表示报告一致。
+例如，报告和摘要都如实记录附件损坏时，报告复核仍可通过。请另看 `artifact_integrity` 的
+`ok`、`missing`、`corrupt`（如未被隐私策略移除）。这一步不重读原附件，也不验证来源或市场插件产物。
 
 需要在覆盖旧结果前逐行复核 `records.jsonl` 时，设置 `outputs.verify_jsonl: true`（默认关闭）。
 仅适用于本机内置主导出器 `default` 且须启用 `outputs.jsonl`；不能用于 Redis、Scrapy 或替代主导出器。
@@ -339,6 +349,14 @@ outputs:
 `delivery.records_xlsx_readback` 记下 `status: matched` 和数据行数 `records`。
 按内置写入器的长整数文本、数字有效位、安全前缀和截断规则核对；不还原被截断的内容，也不区分同样写成
 空白的值。该结果不证明表格软件的显示效果、辅助工作表、附件、市场插件产物或来源事实正确。
+
+内置主导出在上述任一读回步骤拒绝发布时，运行摘要
+`export.delivery_outcome.exporters.default` 保留 `reason: invalid_input`，并以 `readback` 标明
+本次拒绝的是 `jsonl`、`csv` 或 `xlsx`。这是当前运行的 `pipeline_summary.json`，不是上一份成功交付的
+`summary.json`。它只指出实际失败的一项，不代表其他产物已复核。未开启、成功或其他类别的失败不加该字段。
+`status --format text` 在主交付下展示该原因；`status --json` 的
+`crawl.delivery.exporters.default.readback_at_run_end` 记录同一格式。它描述运行结束时的失败，
+与后来可能已成功的 `latest_receipt` 分开。
 
 正文自动交付默认关闭；显式设 `outputs.page_markdown: true` 后只从本次归档生成，可与结构化格式共存。已启用正文交付且没有明确的语义正文容器时，会尝试识别唯一可信的纯正文块；有多个候选或证据不足则按原有整页回退。不会为此默认开启归档、改变结构化采集规则，或关闭隐私过滤。[产物、独立回执与离线重试](DATA_DELIVERY.md#把网页正文读成-markdown而不是导出结果表)。
 

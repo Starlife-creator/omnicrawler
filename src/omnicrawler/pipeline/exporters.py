@@ -19,6 +19,7 @@ from typing import Any, NamedTuple
 
 from ..core.config import AppConfig
 from ..core.export_policy import (
+    verify_artifact_report_requested,
     verify_jsonl_requested,
     verify_records_csv_requested,
     verify_records_xlsx_requested,
@@ -536,6 +537,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     files: dict[str, str] = {}
     # Keep only the missing provenance field, and only when readback is requested.
     fingerprints: list[str] | None = [] if verify_jsonl_requested(outputs) else None
+    verify_report = verify_artifact_report_requested(outputs)
     verify_csv = verify_records_csv_requested(outputs)
     verify_xlsx = verify_records_xlsx_requested(outputs)
     longest_jsonl_line = 0
@@ -1032,6 +1034,12 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
         verify_records_xlsx(output / "extraction_results.xlsx", labels, parsed_data, extract_fields,
                             cutoff.check if cutoff is not None else None)
         delivery["records_xlsx_readback"] = {"status": "matched", "records": len(labels)}
+    if verify_report:
+        from .artifact_report_readback import verify_artifact_report
+
+        cutoff = DeliveryCutoff.for_run(state, run_id) if confirm is not None else None
+        verify_artifact_report(integrity_path, summary["artifact_integrity"], cutoff.check if cutoff is not None else None)
+        delivery["artifact_report_readback"] = {"status": "matched", "scope": "report_only"}
     summary_path = output / "summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     files["summary"] = str(final / summary_path.name)

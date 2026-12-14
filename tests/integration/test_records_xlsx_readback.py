@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -413,7 +414,10 @@ def test_crlf_loss_is_not_silently_accepted_on_alternate_xml_writers(tmp_path):
     if observed == expected:
         assert ApplicationService(path).export(current)["delivery"]["records_xlsx_readback"]["records"] == 2
     else:
-        assert observed == "a\nb\nc"
+        # On Windows, et_xmlfile writes a\r\r\nb\rc for a\r\nb\rc.
+        # XML readers return two LFs there, versus one on Linux.
+        windows_fallback = sys.platform == "win32" and not openpyxl.xml.LXML
+        assert observed == ("a\n\nb\nc" if windows_fallback else "a\nb\nc")
         with pytest.raises(ValueError, match="第 2 行"):
             ApplicationService(path).export(current)
         assert before == (workbook.read_bytes(), workbook.stat().st_mtime_ns)
