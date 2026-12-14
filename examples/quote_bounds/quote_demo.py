@@ -6,6 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 
 from omnicrawler.services.column_preview import _column_snapshot
 from omnicrawler.services.delivery_branches import _check_parent
@@ -27,6 +28,20 @@ FLAGS = {"profile": "synthetic_independent_quotes_v1", "source_authenticated": F
          "cart_changes": 0, "orders_placed": 0, "official_feature": False}
 _CLOCK = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
                     r"(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))")
+
+
+def local_task():
+    """The only task profile for this example; fixed files and no external services."""
+    return {
+        "project": {"name": "QuoteDemo", "workspace": "work", "task_id": "quote-prototype", "root": "."},
+        "plugins": {"paths": [], "enabled_market_plugins": []},
+        "ai": {"mode": "disabled"},
+        "source": {"kind": "file", "local_files": ["manifest.json", "quotes.json"]},
+        "crawl": {"max_pages": 2, "max_depth": 0, "concurrency": 1},
+        "extract": {"mode": "json", "item_path": "$[*]", "fields": {}},
+        "updates": {"enabled": True, "revisit_completed": True, "use_conditional_requests": False, "coverage": "observations"},
+        "incremental": {"archive_raw": True, "skip_unchanged": False}, "outputs": {"jsonl": True, "csv": False, "xlsx": False},
+    }
 
 
 def require(ok):
@@ -52,7 +67,7 @@ def code(value):
     return value
 
 
-def _search(offers, budget, split, max_work):
+def _search(offers, budget, split, max_work, deadline=None):
     """Unpruned explicit quantities; dominance only at identical quantity after consuming each pool."""
     require(type(max_work) is int and 1 <= max_work <= MAX_WORK)
     # For each reachable quantity keep its cheapest plan, then least orders; input row breaks exact ties.
@@ -68,6 +83,8 @@ def _search(offers, budget, split, max_work):
                 if work == max_work:
                     cut = True
                     break
+                if deadline is not None and work % 1024 == 0 and monotonic() >= deadline:
+                    raise TimeoutError
                 work += 1
                 if amount > budget - cost:
                     continue  # never break: a larger order might include free shipping
@@ -97,14 +114,19 @@ class Frame:
     run_id: str
 
 
-def solve(frame, max_work=MAX_WORK):
+def solve(frame, max_work=MAX_WORK, *, local_archive=False, stop_at=None):
     terms, prices = frame.terms, frame.prices
     require(1 <= len(terms) <= 8 and 1 <= len(prices) <= 2000)
     require(frame.start <= frame.roster_time <= frame.cutoff and frame.start <= frame.quote_time <= frame.cutoff)
     request = {k: terms[0][k] for k in REQUEST}
-    require(request["case"] == "synthetic_v1" and request["sku"] == "demo_piece" and request["variant"] == "standard"
-            and request["region"] == "CN-SH" and request["buyer"] == "demo_public"
-            and request["currency"] == "CNY" and request["tax_mode"] == "exclusive_add_once"
+    if local_archive:
+        require(request["case"] == "local_quotes_v1" and request["buyer"] == "public")
+        code(request["sku"])
+        code(request["variant"])
+    else:
+        require(request["case"] == "synthetic_v1" and request["sku"] == "demo_piece"
+                and request["variant"] == "standard" and request["buyer"] == "demo_public")
+    require(request["region"] == "CN-SH" and request["currency"] == "CNY" and request["tax_mode"] == "exclusive_add_once"
             and request["split"] in ("yes", "no") and request["stock_model"] == "independent_one_order_per_shop"
             and request["discount_model"] == "local_only_no_stacking")
     budget, split, deadline = bounded(request["budget"]), request["split"] == "yes", clock(request["deliver_by"])
@@ -147,7 +169,7 @@ def solve(frame, max_work=MAX_WORK):
             options[shop].append((qty, total, ordinal))
     for shop, domain in allowed.items():
         gaps.extend((shop, n, "unquoted") for n in sorted(domain) if (shop, n) not in observations)
-    count, (total, orders, selected), work, stopped = _search(options, budget, split, max_work)
+    count, (total, orders, selected), work, stopped = _search(options, budget, split, max_work, stop_at)
     exact = not gaps and not stopped
     # Even a zero quantity gap does not settle price/order ties if a branch is still open.
     evidence = []
@@ -161,7 +183,8 @@ def solve(frame, max_work=MAX_WORK):
                          "eta": q["eta"], "valid_until": min(clock(q["expires"]), clock(t["stock_until"])).isoformat()})
     require(sum(x["quantity"] for x in evidence) == count and sum(x["minor"]["total"] for x in evidence) == total
             and len({x["shop"] for x in evidence}) == orders and total <= budget)
-    return {**FLAGS, "archive_pair_verified": False, "status": "finite_optimum" if exact else "lower_bound_only",
+    return {**FLAGS, "profile": ("local_quotes_v1" if local_archive else FLAGS["profile"]),
+            "archive_pair_verified": False, "status": "finite_optimum" if exact else "lower_bound_only",
             "as_of": frame.cutoff.isoformat(), "run": frame.run_id, "request": request,
             "manifest_sha256": frame.manifest_hash, "quotes_sha256": frame.quote_hash,
             "units": count, "total_minor": total, "orders": orders, "witness": evidence,

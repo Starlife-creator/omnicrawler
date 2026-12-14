@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from quote_demo import COMMON, Frame, require
+from quote_demo import COMMON, Frame, local_task, require
 
 from omnicrawler.services.application_service import ApplicationService
 
@@ -58,16 +58,7 @@ def money(q, amount):
 def ingest(root: Path, frame):
     cfg = root / "demo.yaml"
     if not cfg.exists():
-        cfg.write_text(json.dumps({
-            "project": {"name": "QuoteDemo", "workspace": "work", "task_id": "quote-prototype", "root": "."},
-            "plugins": {"paths": [], "enabled_market_plugins": []},
-            "ai": {"mode": "disabled"},
-            "source": {"kind": "file", "local_files": ["manifest.json", "quotes.json"]},
-            "crawl": {"max_pages": 2, "max_depth": 0, "concurrency": 1},
-            "extract": {"mode": "json", "item_path": "$[*]", "fields": {}},
-            "updates": {"enabled": True, "revisit_completed": True, "use_conditional_requests": False, "coverage": "observations"},
-            "incremental": {"archive_raw": True, "skip_unchanged": False}, "outputs": {"jsonl": True, "csv": False, "xlsx": False},
-        }), encoding="utf-8")
+        cfg.write_text(json.dumps(local_task()), encoding="utf-8")
     for target, rows in (("manifest.json", frame.terms), ("quotes.json", frame.prices)):
         (root / target).write_bytes(encode(rows))
     result = ApplicationService(cfg).run()
