@@ -28,6 +28,14 @@ _ZONE = r"(Z|[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)"
 _BAD = "DILA 公告结构、身份或日期证据缺失、歧义或超出支持范围"
 
 
+class DilaFormatGateError(ValueError):
+    """A recognized, readable archive failed a specifically identified format prerequisite."""
+
+    def __init__(self, gate: str, detail: str) -> None:
+        super().__init__(detail)
+        self.gate = gate
+
+
 def _tree(data: bytes) -> Element:
     depth = count = 0
     try:
@@ -535,6 +543,13 @@ def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]
     daily_project = None
     if source == daily_url:
         project = _one(notice, _A + "ProcurementProject")
+        project_ids = _children(project, _B + "ID")
+        if len(project_ids) != 1:
+            raise DilaFormatGateError(
+                "daily_project_id_missing" if not project_ids else "daily_project_id_ambiguous",
+                "已读取 DILA 日档 XML，但不含唯一的项目内部 ID（ProcurementProject/ID）；"
+                "不会用采购程序 ID 替代，原件保留待核。",
+            )
         daily_project = _value(project, _B + "ID")
         note = " ".join(_value(project, _B + "Note", languageID="FRA").split())
         sensitive = r"\b(?:date limite|report\w*|décal\w*|annul\w*|prolong\w*|ouverture|échéance)\b"

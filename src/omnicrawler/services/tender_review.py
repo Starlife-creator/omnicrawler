@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..extraction.dila_eforms import parse_dila_notice
+from ..extraction.dila_eforms import DilaFormatGateError, parse_dila_notice
 from ..extraction.french_tenders import parse_notice
 from ..security.paths import require_workspace_path
 from .delivery_views import load_unique_json
@@ -175,6 +175,10 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
                 notice["file"] = item["file"]
             else:
                 notice = parse_notice(data, rule["selector"], html_source=suffix in {".htm", ".html"})
+        except DilaFormatGateError as exc:
+            issues.append({"notice_index": i, "reason": "dila_format_not_supported",
+                           "format_gate": exc.gate, "detail": str(exc)})
+            break
         except (FileNotFoundError, ValueError) as exc:
             issues.append({"notice_index": i, "reason": "material_unavailable", "detail": str(exc)})
             break

@@ -306,6 +306,44 @@ def test_daily_source_cannot_be_remapped(tmp_path, route):
     assert review_tenders(job)["status"] == "needs_review"
 
 
+@pytest.mark.parametrize(("replacement", "gate"), [
+    ("", "daily_project_id_missing"),
+    ("<b:ID>TEST</b:ID><b:ID>OTHER</b:ID>", "daily_project_id_ambiguous"),
+])
+def test_daily_project_format_gate_stops_delivery_without_calling_it_a_missing_file(tmp_path, capsys,
+                                                                                   replacement, gate):
+    job = _daily(tmp_path)
+    cmd = ["delivery", "tender-review", str(job)]
+    main(cmd)
+    ready = json.loads(capsys.readouterr().out)
+    assert ready["status"] == "ready_for_review"
+    old = tmp_path / "prior-reviewed.json"
+    main([*cmd, "--confirm", ready["confirm_sha256"], "--with-baseline", "-o", str(old)])
+    assert json.loads(capsys.readouterr().out)["sha256"] == hashlib.sha256(old.read_bytes()).hexdigest()
+    saved = old.read_bytes(), old.stat().st_mtime_ns
+    raw = tmp_path / "31-101.xml"
+    absent = raw.read_text(encoding="utf-8").replace("<b:ID>TEST</b:ID>", replacement, 1)
+    raw.write_text(absent, encoding="utf-8")
+    main(cmd)
+    result = json.loads(capsys.readouterr().out)
+    issue, = result["issues"]
+    assert result["status"] == "needs_review" and "confirm_sha256" not in result
+    assert (issue["notice_index"], issue["reason"], issue["format_gate"]) == (0, "dila_format_not_supported", gate)
+    assert "ProcurementProject/ID" in issue["detail"]
+    assert "OTHER" not in issue["detail"] and "TEST" not in issue["detail"]
+    discarded = tmp_path / "not-created.json"
+    with pytest.raises(SystemExit) as error:
+        main([*cmd, "--confirm", ready["confirm_sha256"], "--with-baseline", "-o", str(discarded)])
+    assert error.value.code == 1
+    capsys.readouterr()
+    assert not discarded.exists() and saved == (old.read_bytes(), old.stat().st_mtime_ns)
+    assert raw.read_text(encoding="utf-8") == absent
+    raw.unlink()
+    main(cmd)
+    missing, = json.loads(capsys.readouterr().out)["issues"]
+    assert missing["reason"] == "material_unavailable" and "format_gate" not in missing
+
+
 def test_daily_opening_is_not_a_submission_deadline(tmp_path):
     result = review_tenders(_daily(tmp_path, selector="time.douverture-des-plis"))
     assert result["status"] == "needs_review" and "命中了其他日期" in result["issues"][0]["detail"]

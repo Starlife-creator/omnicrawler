@@ -284,6 +284,8 @@ omnicrawler delivery tender-review notices.json --confirm "<confirm_sha256>" --w
 
 选择要导出的标段前，先用相邻公告的全部截止时间核对更正范围。例如只声明第二标延期、实际却只有第一标改变，即使只选第一标也会停审。同一更正小节中的 `Identifiant de la section` 按技术标识核对，独立小节只汇总明确涉及投标截止的范围，不合并无关的材料更正。带引号的截止字段也可由本字段内紧邻的 `Au lieu de … LIRE …` 两个日期说明更改；`Informations complémentaires` 中明确的单标延期可跨行，业务编号须由标段标题或内部标识唯一对应，不按出现顺序猜测。已识别的范围不明或彼此矛盾时，查看 `issues` 和 `scope_locators`，核实原文后重新预览。该检查只会阻止交付，不按说明改写表中日期。
 
+DILA 日档 XML 可读取但项目内部 ID（`ProcurementProject/ID`）缺失或出现多次时，报告 `dila_format_not_supported`，`format_gate` 分别为 `daily_project_id_missing`、`daily_project_id_ambiguous`。这不表示原件丢失：不使用采购程序 ID 代填，不放行或重新下载，也不改动旧交付。
+
 遇到缺件、重复标段、断链、显式偏移冲突，或者更正说明提到延期而表格未变等情况，needs_review 阻止导出。按 issues 核对原文并补齐材料，重新预览。说明冲突检测只覆盖部分法语表述，不能取代人工复核。清单第一个版本是自选基线，可以是较早的更正件。此流程不证明发布者身份，也不判断公告的法律效力。
 
 断链问题以 `predecessor_mismatch` 报告，`notice_index` 是断点后的当前公告（从 0 起）。`recovery_action=verify_predecessor` 表示核对项目、前件版本及适用的公告号；`review_separate_branches` 仅表示相邻两件声明同一前件，不表示任一支线有效。对照原件与旧交付后，只重新预览经核可续接的一条；不能确认就保留旧交付。不能拼接支线或沿用旧确认摘要，本提示不改变待核与确认条件。
