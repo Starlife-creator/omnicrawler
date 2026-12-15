@@ -22,6 +22,7 @@ from ..core.export_policy import (
     verify_artifact_report_requested,
     verify_jsonl_requested,
     verify_records_csv_requested,
+    verify_records_parquet_requested,
     verify_records_xlsx_requested,
 )
 from ..core.file_lock import file_lock
@@ -37,7 +38,7 @@ from ..security.redaction import redact_log_text
 from ..state import StateStore
 from .delivery_cutoff import DeliveryCutoff
 from .export_receipts import validate_default_export_directory
-from .record_readback import RecordLabel, verify_records_jsonl
+from .record_readback import ReadbackSurface, RecordLabel, verify_records_jsonl
 from .submission_budget import submission_receipt
 
 LOGGER = logging.getLogger("omnicrawler")
@@ -557,6 +558,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     verify_report = verify_artifact_report_requested(outputs)
     verify_csv = verify_records_csv_requested(outputs)
     verify_xlsx = verify_records_xlsx_requested(outputs)
+    verify_parquet = verify_records_parquet_requested(outputs)
     longest_jsonl_line = 0
     labels: list[RecordLabel] = []
     # The report still needs the parsed objects. Keep them, not a second copy
@@ -846,11 +848,19 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 ) from exc
             files["xlsx"] = str(path)
 
+    parquet_plan = None
+    if verify_parquet:
+        from .parquet_readback import plan_records_parquet
+
+        cutoff = DeliveryCutoff.for_run(state, run_id) if confirm is not None else None
+        parquet_plan = plan_records_parquet(labels, parsed_data, cutoff.check if cutoff is not None else None)
     if outputs.get("parquet", False):
         try:
             import pyarrow as pa
             import pyarrow.parquet as pq
         except ImportError:
+            if verify_parquet:
+                raise ReadbackSurface.PARQUET.rejection("records.parquet 读回复核需要已安装 pyarrow，未发布本次结果") from None
             optional_warnings.append(
                 "Parquet output was requested but pyarrow is unavailable; install omnicrawler-platform[storage]"
             )
@@ -1047,6 +1057,13 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
         verify_records_xlsx(output / "extraction_results.xlsx", labels, parsed_data, extract_fields,
                             cutoff.check if cutoff is not None else None)
         delivery["records_xlsx_readback"] = {"status": "matched", "records": len(labels)}
+    if parquet_plan is not None:
+        from .parquet_readback import verify_records_parquet
+
+        cutoff = DeliveryCutoff.for_run(state, run_id) if confirm is not None else None
+        verify_records_parquet(output / "records.parquet", parquet_plan,
+                               cutoff.check if cutoff is not None else None)
+        delivery["records_parquet_readback"] = {"status": "matched", "records": len(labels)}
     if verify_report:
         from .artifact_report_readback import verify_artifact_report
 

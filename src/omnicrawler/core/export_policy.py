@@ -38,6 +38,13 @@ def verify_records_xlsx_requested(outputs: dict[str, Any]) -> bool:
     return _readback(outputs, "verify_records_xlsx", "xlsx")
 
 
+def verify_records_parquet_requested(outputs: dict[str, Any]) -> bool:
+    enabled = _readback(outputs, "verify_records_parquet", "parquet")
+    if enabled and outputs.get("parquet", False) is not True:
+        raise ValueError("outputs.verify_records_parquet 需要 outputs.parquet=true")
+    return enabled
+
+
 def verify_artifact_report_requested(outputs: dict[str, Any]) -> bool:
     # The built-in report is unconditional, even without table exports.
     return _readback(outputs, "verify_artifact_report", None)

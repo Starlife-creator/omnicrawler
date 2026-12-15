@@ -320,6 +320,7 @@ outputs:
   verify_records_csv: false
   xlsx: true
   verify_records_xlsx: false
+  verify_records_parquet: false
   verify_artifact_report: false
   parquet: false
   duckdb: false
@@ -332,6 +333,16 @@ outputs:
   page_markdown: false
   privacy: null
 ```
+
+如需独立回读本机主交付的 `records.parquet`，可启用以下选项（默认关闭）：
+
+```yaml
+outputs:
+  parquet: true
+  verify_records_parquet: true
+```
+
+只支持内置主导出器 `default`，且须有可用的 `pyarrow`。核对行序、字段、值与类型，仅接受平面、无字段名冲突的同类型标量列：字符串、布尔、64 位有符号整数、有限双精度小数和空值；缺值与空值在 Parquet 中均为空。嵌套字段、混合非空类型或超限内容会拒绝本次导出，不覆盖旧交付。上限为 10,000 条、128 列、32 MiB 投影文本、64 MiB 暂存文件及压缩/解压声明总字节，文件尾最多 1 MiB。只核对受控暂存中的本次内置产物，不用于打开任意外部 Parquet。与 `verify_artifact_report` 的报告核对（`scope: report_only`）不同。
 
 如需核对附件核验报告与本次交付摘要是否一致，可设 `outputs.verify_artifact_report: true`（默认关闭）。
 本机内置主导出器 `default` 在发布前多读一遍暂存的 `artifact_integrity.json`，按内置格式对照摘要中

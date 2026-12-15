@@ -17,6 +17,7 @@ from ..core.export_policy import (
     verify_artifact_report_requested,
     verify_jsonl_requested,
     verify_records_csv_requested,
+    verify_records_parquet_requested,
     verify_records_xlsx_requested,
 )
 from ..core.run_state import SUCCESS_RUN_STATES
@@ -169,6 +170,9 @@ class _PipelineExports(_PipelineBase):
         verify_xlsx = verify_records_xlsx_requested(outputs)
         if verify_xlsx and self.registry.exporters.get("default") is not export_all:
             raise ValueError("outputs.verify_records_xlsx 仅支持内置主导出器 default")
+        verify_parquet = verify_records_parquet_requested(outputs)
+        if verify_parquet and self.registry.exporters.get("default") is not export_all:
+            raise ValueError("outputs.verify_records_parquet 仅支持内置主导出器 default")
         verify_report = verify_artifact_report_requested(outputs)
         if verify_report and self.registry.exporters.get("default") is not export_all:
             raise ValueError("outputs.verify_artifact_report 仅支持内置主导出器 default")
@@ -239,7 +243,8 @@ class _PipelineExports(_PipelineBase):
                      **({"artifact_report_readback_version": 1} if verify_report else {}),
                      **({"jsonl_readback_version": 1} if verify_jsonl else {}),
                      **({"records_csv_readback_version": 1} if verify_csv else {}),
-                     **({"records_xlsx_readback_version": 1} if verify_xlsx else {})},
+                     **({"records_xlsx_readback_version": 1} if verify_xlsx else {}),
+                     **({"records_parquet_readback_version": 1} if verify_parquet else {})},
                     sort_keys=True, ensure_ascii=False, default=str,
                 ).encode("utf-8")).hexdigest()
                 receipt = _DefaultReceipt(self.state, self.workspace, run_id, idempotency_key, state_digest,
@@ -341,6 +346,7 @@ class _PipelineExports(_PipelineBase):
                         ReadbackSurface.JSONL: verify_jsonl,
                         ReadbackSurface.CSV: verify_csv,
                         ReadbackSurface.XLSX: verify_xlsx,
+                        ReadbackSurface.PARQUET: verify_parquet,
                     }[surface]:
                         attempts[name]["readback"] = surface.value
                 self.state.fail_export(idempotency_key, f"{code}: 附加导出器未能完成交付" if tolerated else str(exc))

@@ -18,6 +18,7 @@ class ReadbackSurface(Enum):
     JSONL = "jsonl"
     CSV = "csv"
     XLSX = "xlsx"
+    PARQUET = "parquet"
 
     def rejection(self, message: str) -> ValueError:
         # The CLI reports the exact exception type. Keep the existing ValueError.

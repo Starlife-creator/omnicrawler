@@ -617,7 +617,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         # Keep the absent opt-in out of legacy plan/delivery fingerprints.
         "outputs": set(DEFAULTS["outputs"]) | {
             "exporter_options", "page_markdown", "verify_jsonl", "verify_records_csv",
-            "verify_records_xlsx", "verify_artifact_report",
+            "verify_records_xlsx", "verify_records_parquet", "verify_artifact_report",
         },
         "plugins": set(DEFAULTS["plugins"]) | {
             # ★ 2026-12-03：**多索引配置**。`AppConfig.plugin_catalogs`（同文件）专门读它，
@@ -1066,6 +1066,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         verify_artifact_report_requested,
         verify_jsonl_requested,
         verify_records_csv_requested,
+        verify_records_parquet_requested,
         verify_records_xlsx_requested,
     )
     try:
@@ -1075,6 +1076,8 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             errors.append("当前数据源不使用本机主交付流程，不支持 outputs.verify_jsonl")
         if verify_records_csv_requested(outputs) and config.source_kind in {"redis", "scrapy"}:
             errors.append("当前数据源不使用本机主交付流程，不支持 outputs.verify_records_csv")
+        if verify_records_parquet_requested(outputs) and config.source_kind in {"redis", "scrapy"}:
+            errors.append("当前数据源不使用本机主交付流程，不支持 outputs.verify_records_parquet")
         if verify_records_xlsx_requested(outputs) and config.source_kind in {"redis", "scrapy"}:
             errors.append("当前数据源不使用本机主交付流程，不支持 outputs.verify_records_xlsx")
     except ValueError as exc:
