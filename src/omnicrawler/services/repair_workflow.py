@@ -138,7 +138,7 @@ def _observation_identity(current: list[ComparisonSample], historical: list[Comp
     return hashlib.sha256(json.dumps(encoded).encode()).hexdigest()
 
 
-def _baseline(config: AppConfig, state: dict[str, Any]) -> AppConfig:
+def _history_payload(config: AppConfig, state: dict[str, Any]) -> bytes:
     history = Path(state["history"])
     root = (config.root / ".config_history").resolve()
     if root not in history.resolve().parents:
@@ -146,6 +146,11 @@ def _baseline(config: AppConfig, state: dict[str, Any]) -> AppConfig:
     payload = history.read_bytes()
     if hashlib.sha256(payload).hexdigest() != state["history_sha256"]:
         raise ValueError("修复回滚快照哈希不一致")
+    return payload
+
+
+def _baseline(config: AppConfig, state: dict[str, Any]) -> AppConfig:
+    payload = _history_payload(config, state)
     # Use the actual loader beside the original file: preserve relative paths,
     # migrations and protected secret/env resolution without exporting secrets.
     with tempfile.NamedTemporaryFile(dir=config.path.parent, suffix=".yaml", delete=False) as handle:
@@ -156,6 +161,28 @@ def _baseline(config: AppConfig, state: dict[str, Any]) -> AppConfig:
         return replace(config, raw=restored.raw)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _explain_unfinished_rollback(config: AppConfig, state: dict[str, Any]) -> None:
+    """Explain an exact observed restoration without claiming or recording it."""
+    if state.get("phase") != "applied" or type(state.get("format")) is not int or state["format"] != 1:
+        return
+    history, previous, active = (state.get(key) for key in ("history", "history_sha256", "active_sha256"))
+    candidate = state.get("candidate")
+    identity = candidate.get("candidate_id") if isinstance(candidate, dict) else None
+    if (not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{20}", identity)
+            or not isinstance(history, str) or not history
+            or not isinstance(previous, str) or not re.fullmatch(r"[0-9a-f]{64}", previous)
+            or not isinstance(active, str) or not re.fullmatch(r"[0-9a-f]{64}", active)
+            or config_digest(config.raw) == active):
+        return
+    current = config.path.read_bytes()
+    if hashlib.sha256(current).hexdigest() != previous:
+        return
+    if current != _history_payload(config, state) or config.path.read_bytes() != current:
+        raise ValueError("核对期间配置已变化，未写入配置、观察数据或回执")
+    raise ValueError("核对时配置字节已与回滚快照相同，但修复仍记录为已应用，回滚尚未收尾；"
+                     "本次未写入配置、观察数据或回执")
 
 
 def _close_stable_repair(config: AppConfig, state: dict[str, Any], state_path: Path,
@@ -309,6 +336,8 @@ def execute(
         state = _read(state_path) if state_path.is_file() else {}
         if state and state.get("config_path") != str(config.path.resolve()):
             raise ValueError("工作区修复记录属于其他配置，请先完成其观察或回滚")
+        if action == "rollback":
+            _explain_unfinished_rollback(config, state)
         with ObservationStore(config.workspace / "observation.sqlite3") as store:
             # Interrupted applications are recoverable, never silently adopted.
             if state.get("phase") == "prepared" and action != "rollback":

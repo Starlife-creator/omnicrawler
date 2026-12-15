@@ -120,6 +120,42 @@ def test_interrupted_publication_is_recoverable_and_manual_edits_are_not_overwri
     assert workflow.execute("rollback", config_path=config)["status"] == "rolled_back"
 
 
+@pytest.mark.parametrize("drift", [False, True])
+def test_unfinished_rollback_exact_snapshot_only_reports_without_opening_store(tmp_path, monkeypatch, drift):
+    config, proposal, evidence, _ = _fixture(tmp_path)
+    before = config.read_bytes()
+    workflow.execute("apply", config_path=config, candidate_path=proposal, evidence=evidence)
+    active = load_config(config).workspace / ".repair-active.json"
+    pending = active.read_bytes()
+    obs = active.with_name("observation.sqlite3")
+    candidate = workflow.RepairCandidate(**json.loads(pending)["candidate"])
+    with workflow.ObservationStore(obs) as store:
+        store.record_application(candidate, tier_value=2, baseline_quality=.25, rollback_config_sha256=None)
+    config.write_bytes(before)
+    initial = obs.read_bytes()
+    modified = before + b"\n# external edit during diagnostic\n"
+    original_history_payload = workflow._history_payload
+
+    def drift_during_check(*args):
+        result = original_history_payload(*args)
+        config.write_bytes(modified)
+        return result
+
+    def forbidden(*_):
+        pytest.fail("diagnostic must not instantiate the observation store or write its receipt")
+    monkeypatch.setattr(workflow, "ObservationStore", forbidden)
+    monkeypatch.setattr(workflow, "atomic_write", forbidden)
+    if drift:
+        monkeypatch.setattr(workflow, "_history_payload", drift_during_check)
+    else:
+        with pytest.raises(ValueError, match="回滚尚未收尾"):
+            workflow.execute("rollback", config_path=config)
+    with pytest.raises(ValueError, match="核对期间配置已变化" if drift else "回滚尚未收尾"):
+        workflow.execute("rollback", config_path=config)
+    assert config.read_bytes() == (modified if drift else before)
+    assert active.read_bytes() == pending and obs.read_bytes() == initial
+
+
 def test_disabling_llm_blocks_persisted_stable_llm_candidate():
     candidate = replace(candidate_rule("title", "css", "old", "new", ("one",)), origin="llm", observation_rounds=9)
     comparison = ShadowComparison(1, 1, .1, .9, 0, True)
