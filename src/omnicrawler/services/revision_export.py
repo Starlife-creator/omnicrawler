@@ -133,6 +133,7 @@ def export_revision_snapshot(
 def export_revision_bytes(
     raw: bytes, materials: Any, root: Path, input_sha256: str, output: Path, *,
     previous: bytes | None = None, previous_sha256: str | None = None,
+    material_file_limit: int | None = None, material_total_limit: int | None = None,
 ) -> dict[str, Any]:
     """Use the same verification and publication path for prepared and extracted revisions."""
     _require_local(output)
@@ -151,7 +152,9 @@ def export_revision_bytes(
     result: dict[str, Any] = {}
     if previous is not None and previous_sha256 is not None:
         result["continuation"] = check_continuation(previous, previous_sha256, bundle, snapshot)
-    receipt, _ = _verify_materials(bundle, materials, root, capture_limit=0, local_only=True)
+    limits = {} if material_total_limit is None else {"total_limit": material_total_limit}
+    receipt, _ = _verify_materials(bundle, materials, root, capture_limit=0, local_only=True,
+                                    file_limit=material_file_limit, **limits)
     if receipt["issues"]:
         raise ValueError("修订材料不齐全或摘要不一致")
     sha = _write(snapshot, output)

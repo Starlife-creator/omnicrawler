@@ -145,6 +145,12 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     tender.add_argument("--output", "-o", action=_FixtureArgument, help="另存为新的完整 JSON 快照")
     tender.add_argument("--previous-input", action=_FixtureArgument, help="上次已交付的公告清单")
     tender.add_argument("--previous-sha256", action=_FixtureArgument, help="上次成品摘要")
+    tabular_revision = commands.add_parser("revision-table", help="离线核对两版本地整数 CSV；显式确认后另存完整更正")
+    tabular_revision.add_argument("recipe", help="表格修订声明 JSON")
+    tabular_revision.add_argument("--confirm", action=_FixtureArgument, help="本次预览返回的 confirm_sha256")
+    tabular_revision.add_argument("--with-baseline", action="store_true", help="确认包括全部基线")
+    tabular_revision.add_argument("--output", "-o", action=_FixtureArgument, help="已有目录下的新 JSON")
+
     revision = commands.add_parser("revision-preview", help="按显式前驱离线预览字段修订，不发布")
     revision.add_argument("fixture", help="格式 1 修订输入 JSON")
     revision.add_argument("--review-links", action="store_true",

@@ -37,8 +37,12 @@ def verify_revision_materials(bundle: dict[str, Any], materials: Any, root: Path
 
 def _verify_materials(
     bundle: dict[str, Any], materials: Any, root: Path, *, capture_limit: int, local_only: bool = False,
+    file_limit: int | None = None, total_limit: int = _MAX_TOTAL,
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
     """Optionally retain the exact hashed bytes for a bounded, two-source link review."""
+    if (type(total_limit) is not int or not 1 <= total_limit <= _MAX_TOTAL
+            or (file_limit is not None and (type(file_limit) is not int or not 1 <= file_limit <= total_limit))):
+        raise ValueError("修订材料字节预算无效")
     snapshots: dict[str, bytes] = {}
     if not isinstance(materials, dict) or any(not isinstance(key, str) for key in materials):
         raise ValueError("材料清单须为修订 ID 到本地相对文件名的 JSON 对象")
@@ -76,10 +80,22 @@ def _verify_materials(
             payload = bytearray()
             try:
                 with path.open("rb") as stream:
-                    while chunk := stream.read(min(_CHUNK, _MAX_TOTAL - total + 1)):
+                    file_bytes = 0
+                    while True:
+                        limit = min(_CHUNK, total_limit - total + 1)
+                        if file_limit is not None:
+                            limit = min(limit, file_limit - file_bytes + 1)
+                        chunk = stream.read(limit)
+                        if not chunk:
+                            break
+                        file_bytes += len(chunk)
+                        if file_limit is not None and file_bytes > file_limit:
+                            raise ValueError("单份修订材料超过指定字节上限")
                         total += len(chunk)
-                        if total > _MAX_TOTAL:
-                            raise ValueError("修订材料累计超过 128 MiB")
+                        if total > total_limit:
+                            if total_limit == _MAX_TOTAL:
+                                raise ValueError("修订材料累计超过 128 MiB")
+                            raise ValueError("修订材料累计超过指定字节上限")
                         sha.update(chunk)
                         if capture_limit:
                             if len(payload) + len(chunk) > capture_limit:

@@ -1429,6 +1429,17 @@ def _run_delivery(args: argparse.Namespace) -> None:
             previous_sha256=args.previous_sha256,
         ))
         return
+    if args.delivery_action == "revision-table":
+        from ..services.revision_table import review_revision_table
+
+        if getattr(args, "_ambiguous_fixture", False):
+            raise ValueError("修订表格路径和摘要参数限指定一次")
+        _json(review_revision_table(
+            Path(args.recipe), confirm=args.confirm, with_baseline=args.with_baseline,
+            output=Path(args.output) if args.output else None,
+        ))
+        return
+
     if args.delivery_action == "revision-export":
         from ..services.revision_export import export_revision_snapshot
 
