@@ -268,7 +268,7 @@ omnicrawler templates recommend --example-rows format.json
 omnicrawler templates recommend --example-rows format.json --url https://example.test/list --json-file page.json --holdout-rows expected.json
 ```
 
-`format.json` 示例：`[{"sku":"model-1","title":"示例甲","price":12},{"sku":"model-2","title":"示例乙","price":19}]`。这里的样例只表示格式，不是采集结果，也不表示要找回这些实体。当前仅查看内置场景的稳定键（`sku`、`doi`、`notice_id`）和至少另一个同名输出字段。表头按原名匹配；同名不同主体不合并。键须是非空、互异的简短字符串；含多个身份列时先确认粒度。只提供列名对应关系，未知列用首行从 1 开始的列号标出。
+`format.json` 示例：`[{"sku":"model-1","title":"示例甲","price":12},{"sku":"model-2","title":"示例乙","price":19}]`。这里的样例只表示格式，不是采集结果，也不表示要找回这些实体。当前仅查看内置场景的稳定键（`sku`、`doi`、`notice_id`）和至少另一个同名输出字段。表头按原名匹配；同名不同主体不合并。键须是非空、互异的简短字符串；含多个身份列时先确认粒度。只提供列名对应关系。`missing_columns` 只列出样例首行中找不到同名模板字段的列号，从 1 开始。`missing_columns: []` 只表示样例给出的列都能对应模板字段，不表示模板必需字段齐全，也不表示场景可以运行。
 
 本地 JSON 样例限 2–50 行同列对象，每行最多 40 个标量字段，每个输入文件限 256 KiB。可另给不带凭据、查询串或片段的 HTTP(S) 标签、一个本地响应（HTML 用 `--body-file`；JSON 用 `--json-file`），以及 1–50 条完整、同序、同类型的人工留出真值。其标识不能与样例重合。仅当内置处理器完全匹配才标 `matched_local_processor`；报告里的字段只覆盖示例要求且有声明的列，并附模板和页面摘要。仅证明这份输入的处理器输出，不证明真实来源、独立性、业务身份、字段含义或访问授权。已有该来源的失败复验不会被覆盖。不会外发、运行任务、写入复验历史或生成种子地址。
 

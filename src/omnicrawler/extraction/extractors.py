@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
 
@@ -17,6 +18,7 @@ from ..core.config import AppConfig
 from ..core.json_path_syntax import (
     UNSUPPORTED_JSON_PATH_SYNTAX as _UNSUPPORTED_JSON_PATH_SYNTAX,  # noqa: F401 - re-export（配置校验读同一份）
 )
+from ..core.json_path_syntax import Segment
 from ..core.json_path_syntax import (
     reject_unsupported_json_path as _reject_unsupported_json_path,  # noqa: F401 - re-export（配置校验读同一份）
 )
@@ -762,11 +764,11 @@ class HTMLProcessor:
 #: 就会回到「校验说行、运行说不行」。
 
 
-def json_path(value: Any, path: str) -> list[Any]:
+def _json_path_using(value: Any, path: str, tokenize: Callable[[str], Sequence[Segment]]) -> list[Any]:
     if path in {'', '$', '.'}:
         return [value]
     # 分词同时完成「不支持语法 / 无法解析」判定（与在线校验器、配置校验同一份）。
-    segments = _split_path(path)
+    segments = tokenize(path)
     current = [value]
     for kind, payload in segments:
         next_values: list[Any] = []
@@ -791,8 +793,45 @@ def json_path(value: Any, path: str) -> list[Any]:
     return current
 
 
-def _json_field_selection(item: Any, name: Any, rule: Any) -> tuple[str, list[Any], bool]:
+def json_path(value: Any, path: str) -> list[Any]:
+    return _json_path_using(value, path, _split_path)
+
+
+_RESPONSE_PATH_ENTRIES = 64
+_RESPONSE_PATH_CHARACTERS = 8192
+_RESPONSE_PATH_MAX_LENGTH = 256
+
+
+def _response_path_tokenizer() -> Callable[[str], Sequence[Segment]]:
+    """Memoize only successful path syntax, for one response and within both caps."""
+    tokens_by_path: dict[str, tuple[Segment, ...]] = {}
+    retained = 0
+
+    def tokenize(path: str) -> Sequence[Segment]:
+        nonlocal retained
+        previous = tokens_by_path.get(path)
+        if previous is not None:
+            return previous
+        parsed = _split_path(path)
+        if len(tokens_by_path) >= _RESPONSE_PATH_ENTRIES or len(path) > _RESPONSE_PATH_MAX_LENGTH:
+            return parsed
+        # Include the raw key and each retained token string; no response values enter this map.
+        characters = len(path) + sum(len(payload) for _, payload in parsed if isinstance(payload, str))
+        if characters > _RESPONSE_PATH_CHARACTERS - retained:
+            return parsed
+        immutable = tuple(parsed)
+        tokens_by_path[path] = immutable
+        retained += characters
+        return immutable
+
+    return tokenize
+
+
+def _json_field_selection(
+    item: Any, name: Any, rule: Any, *, resolve: Callable[[Any, str], list[Any]] | None = None,
+) -> tuple[str, list[Any], bool]:
     """Select the first matching path; track a present, empty array for all:true."""
+    get_values = json_path if resolve is None else resolve
     candidates = rule.get("paths") if isinstance(rule, dict) else None
     paths = (
         [str(value) for value in candidates]
@@ -803,7 +842,7 @@ def _json_field_selection(item: Any, name: Any, rule: Any) -> tuple[str, list[An
     empty_array_path = None
     nullable_match: tuple[str, list[Any], bool] | None = None
     for candidate in paths:
-        values = json_path(item, candidate)
+        values = get_values(item, candidate)
         if values:
             if many or values[0] is not None or len(paths) == 1:
                 return candidate, values, True
@@ -813,7 +852,7 @@ def _json_field_selection(item: Any, name: Any, rule: Any) -> tuple[str, list[An
                 nullable_match = (candidate, values, True)
             continue
         if many and empty_array_path is None and candidate.endswith("[*]"):
-            parents = json_path(item, candidate[:-3] or "$")
+            parents = get_values(item, candidate[:-3] or "$")
             if parents and all(isinstance(parent, list) and not parent for parent in parents):
                 empty_array_path = candidate
     if nullable_match is not None:
@@ -857,11 +896,12 @@ class JSONProcessor:
                 # Do not copy server-controlled error text into logs or reports.
                 raise ValueError("MediaWiki API 返回错误，不能当作零条记录或完整结果")
         extract = self.config.section("extract")
+        resolve = partial(_json_path_using, tokenize=_response_path_tokenizer())
         array_path = collection_reference(extract)
         if array_path is None:
-            items = json_path(payload, str(extract.get("item_path", "$")))
+            items = resolve(payload, str(extract.get("item_path", "$")))
         else:
-            parents = json_path(payload, array_path)
+            parents = resolve(payload, array_path)
             if len(parents) != 1 or not isinstance(parents[0], list) or not all(isinstance(item, dict) for item in parents[0]):
                 raise ValueError(f"声明的列表 {array_path} 不存在或不是一个对象数组；不能当作零条记录")
             items = parents[0]
@@ -883,7 +923,7 @@ class JSONProcessor:
                 data: dict[str, Any] = {}
                 evidence: dict[str, Any] = {}
                 for name, rule in fields.items():
-                    path, values, present = _json_field_selection(item, name, rule)
+                    path, values, present = _json_field_selection(item, name, rule, resolve=resolve)
                     value: Any = values if isinstance(rule, dict) and rule.get("all") else (values[0] if values else None)
                     entry = {
                         "source_url": result.final_url,

@@ -157,6 +157,8 @@ def _print_text(result: dict[str, Any]) -> None:
         ) if key in coverage and (coverage[key] or key in ("known_discovery_gaps", "workspace_unfinished_requests"))]
         if counts:
             print("              " + "，".join(counts))
+        if coverage["observed_traversal"] == "partial" and (notes := _collection_end_notes(latest)):
+            print("  结束细节：" + "；".join(notes))
     delivery = crawl.get("delivery")
     if delivery:
         _print_delivery(delivery)
@@ -205,6 +207,47 @@ def _saved_summary(summary_json: object) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}  # Legacy/damaged detail must not hide the rest of status.
     return summary if isinstance(summary, dict) else {}
+
+
+def _collection_end_notes(latest: dict[str, Any]) -> list[str]:
+    """Summarize only this finished run's saved collection facts, not today's queue."""
+    run_id, status, finished = (latest.get(key) for key in ("run_id", "status", "finished_at"))
+    if (not isinstance(run_id, str) or not run_id
+            or not all(isinstance(value, str) and value for value in (status, finished))):
+        return []
+    if status not in ("succeeded", "partial_success", "failed", "cancelled"):
+        return []
+    summary = _saved_summary(latest.get("summary_json"))
+    if (summary.get("run_id") != run_id or summary.get("status") != status
+            or run_end_coverage(summary, run_id)["observed_traversal"] != "partial"):
+        return []
+
+    notes: list[str] = []
+    export = summary.get("export")
+    delivery = export.get("delivery") if isinstance(export, dict) and export.get("run_id") == run_id else None
+    frontier = summary.get("frontier")
+    if (status != "cancelled" and isinstance(delivery, dict) and delivery.get("budget_exhausted") is True
+            and isinstance(frontier, dict)):
+        pending, processed = delivery.get("frontier_pending"), summary.get("processed")
+        saved = delivery.get("submission_budget")
+        maximum = saved.get("maximum") if isinstance(saved, dict) else None
+        pages = delivery.get("effective_max_pages")
+        if (type(pending) is int and type(frontier.get("pending")) is int
+                and 0 < pending < 2**63 and pending == frontier["pending"]
+                and type(processed) is int and 0 <= processed < 2**63):
+            from ..pipeline.submission_budget import submission_receipt
+
+            if (isinstance(saved, dict) and saved.get("truncated") is True
+                    and type(maximum) is int and 1 <= maximum < 2**63
+                    and (proof := submission_receipt(saved, processed, pending)) and proof["truncated"]):
+                notes.append("主请求提交额度已截断本轮采集")
+            if (status in ("succeeded", "partial_success") and delivery.get("page_budget_exhausted") is True
+                    and type(pages) is int and 0 <= pages == processed):
+                notes.append("页数上限已截断本轮采集")
+    errors = summary.get("errors")
+    if type(errors) is int and 0 < errors < 2**63:
+        notes.append(f"本轮记录 {errors} 条错误")
+    return notes
 
 
 def _delivery_status(state: StateStore, run_id: str, summary: dict[str, Any], *,

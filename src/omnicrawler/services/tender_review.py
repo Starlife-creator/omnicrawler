@@ -63,10 +63,34 @@ def _revision(notice: dict[str, Any], first: bool) -> dict[str, Any]:
     }
 
 
+def _predecessor_issue(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    parent = before.get("parent")
+    is_dila = "idweb" in before
+    same_kind = is_dila == ("idweb" in after)
+    same_web_parent = (
+        not is_dila or (same_kind and before["idweb"] != after["idweb"]
+                            and bool(before.get("parent_idweb"))
+                            and before["parent_idweb"] == after.get("parent_idweb"))
+    )
+    if (same_kind and same_web_parent and parent and parent == after.get("parent")
+            and before["procedure"] == after["procedure"] and before["revision"] != after["revision"]):
+        return {
+            "reason": "predecessor_mismatch",
+            "recovery_action": "review_separate_branches",
+            "detail": "两件公告声明同一前件。请分别核对原件、标段和已交付修订链。"
+                      "只有经核可续接的更正才可单独重新预览；无法判定时保留旧交付，不拼接支线。",
+        }
+    return {
+        "reason": "predecessor_mismatch",
+        "recovery_action": "verify_predecessor",
+        "detail": "请核对相邻公告的项目及前件版本；BOAMP XML 还须核对前件公告号。补齐或校正后重新预览。",
+    }
+
+
 def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
     if (after["procedure"] != before["procedure"] or after.get("parent") != before["revision"]
             or after.get("parent_idweb") != before.get("idweb") or ("idweb" in after) != ("idweb" in before)):
-        return [{"reason": "predecessor_mismatch"}]
+        return [_predecessor_issue(before, after)]
     old, new = before["lots"], after["lots"]
     if old.keys() != new.keys():
         return [{"reason": "incomplete_coverage", "missing": sorted(old.keys() - new.keys()),
@@ -241,6 +265,10 @@ def review_tenders(
     if output is None and confirm is None and not with_baseline:
         return report
     if not with_baseline or output is None or not confirm or confirm != report.get("confirm_sha256"):
+        first_issue: dict[str, Any] | None = report["issues"][0] if report["issues"] else None
+        if first_issue is not None and first_issue.get("reason") == "predecessor_mismatch":
+            index = first_issue["notice_index"]
+            raise ValueError(f"清单第 {index}、{index + 1} 件不能相连。{first_issue['detail']}")
         raise ValueError("须确认相同预览摘要、完整基线及新输出路径，待审核或无变化时禁止写出")
     receipt = export_revision_bytes(data, files, path.parent.resolve(), report["input_sha256"], output,
                                     previous=previous, previous_sha256=previous_sha256)

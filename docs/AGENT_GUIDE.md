@@ -57,6 +57,10 @@ python tools/gates/check_agent_surface.py --check    # 校验契约完整性（C
 `transient_network`、`component_invalid` 和 `runtime_integrity`。请用
 `is_retryable` 判断是否原样重试，避免用日志关键词分类。
 
+`workspace_create_denied` 表示创建配置指定的工作区时被本机拒绝，采集未启动；退出码仍为 1，
+`is_retryable` 为 false。确认当前用户的目录权限或改用已有权限的可写工作区后可以重试。
+此诊断不把文件已存在、运行中读写文件失败或访问网站被拒绝归为同一原因。
+
 ## 非 TTY 环境下的既定行为
 
 - **插件信任询问**：非 TTY（脚本 / 管道）一律**自动拒绝**（`cli/_handlers.py` 的 `_cli_trust_prompter`）。

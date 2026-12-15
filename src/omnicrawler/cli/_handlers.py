@@ -1344,6 +1344,8 @@ def _run_run_or_resume(args: argparse.Namespace) -> None:
         progress=bool(getattr(args, "progress", False)),
         strict=bool(getattr(args, "strict", False)),
     )
+    if not getattr(args, "json", False):
+        cmd_run.print_submission_budget_cutoff(result)
     _json(result)
     raise SystemExit(int(result.get("exit_code", 0))) from command_exit(
         reason=str(result.get("failure_reason") or "internal_error"),

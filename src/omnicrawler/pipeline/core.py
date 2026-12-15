@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig
-from ..core.errors import TaskStoppedError
+from ..core.errors import TaskStoppedError, WorkspaceCreateDeniedError
 from ..fetching.session import invalidate_cookie_sessions
 from ..fetching.session_lease import session_lease
 from ..quality.diagnostics import DiagnosticRecorder
@@ -107,7 +107,10 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
 
         self.config = config
         self.workspace = config.workspace
-        self.workspace.mkdir(parents=True, exist_ok=True)
+        try:
+            self.workspace.mkdir(parents=True, exist_ok=True)
+        except PermissionError as exc:
+            raise WorkspaceCreateDeniedError() from exc
         self._close_stack = ExitStack()
         dependencies = dependencies or PipelineDependencies()
 

@@ -26,7 +26,7 @@ from ..core.export_policy import (
 )
 from ..core.file_lock import file_lock
 from ..core.safe_data import safe_json_loads
-from ..core.utils import excel_integer_needs_text, excel_safe, utcnow
+from ..core.utils import excel_safe, utcnow
 from ..quality.artifact_integrity import verify_artifacts
 from ..quality.error_center import build_error_center
 from ..quality.output_metrics import record_quality_counts
@@ -200,6 +200,23 @@ def _excel_cell(value: Any) -> Any:
     （含 4 万字符超长值，两边都截到 32700）。
     """
     return excel_safe(value, preserve_integer_precision=True)
+
+
+def _xlsx_row_cells(row: dict[str, Any], headers: list[str]) -> tuple[list[Any], int, int]:
+    """Write and account for a row in one pass, using the canonical cell coercion."""
+    cells: list[Any] = []
+    truncated = text_integers = 0
+    for key in headers:
+        value = row.get(key, "")
+        if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
+            truncated += 1
+        cell = _excel_cell(value)
+        # The conversion already tests exact integer precision. Count the
+        # observed int-to-text transition, without re-running that predicate.
+        if isinstance(cell, str) and isinstance(value, int):
+            text_integers += 1
+        cells.append(cell)
+    return cells, truncated, text_integers
 
 
 def _preserve_previous_delivery(
@@ -794,12 +811,10 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 )
             text_integer_cells = 0
             for row in islice(records or flat_rows(), XLSX_ROW_LIMIT):
-                values = [row.get(key, "") for key in headers]
-                for value in values:
-                    if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
-                        xlsx_truncated_cells += 1
-                text_integer_cells += sum(excel_integer_needs_text(value) for value in values)
-                sheet.append([_excel_cell(value) for value in values])
+                cells, truncated, integers = _xlsx_row_cells(row, headers)
+                xlsx_truncated_cells += truncated
+                text_integer_cells += integers
+                sheet.append(cells)
             quality_sheet = workbook.create_sheet("质量与复核")
             quality_sheet.freeze_panes = "A2"
             quality_sheet.append(quality_headers)
@@ -815,12 +830,10 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 (error_rows, error_sheet, error_headers),
             ):
                 for row in islice(rows, XLSX_ROW_LIMIT):
-                    values = [row.get(key, "") for key in sheet_headers]
-                    for value in values:
-                        if isinstance(value, str) and len(value) > _MAX_CELL_CHARS:
-                            xlsx_truncated_cells += 1
-                    text_integer_cells += sum(excel_integer_needs_text(value) for value in values)
-                    sheet_obj.append([_excel_cell(value) for value in values])
+                    cells, truncated, integers = _xlsx_row_cells(row, sheet_headers)
+                    xlsx_truncated_cells += truncated
+                    text_integer_cells += integers
+                    sheet_obj.append(cells)
             if text_integer_cells:
                 optional_warnings.append(f"XLSX: preserved {text_integer_cells} long integer cells as text")
             path = output / "extraction_results.xlsx"

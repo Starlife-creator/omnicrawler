@@ -271,3 +271,18 @@ def test_nonregular_manifest_never_opened(offline, monkeypatch):
 
     monkeypatch.setattr(Path, "lstat", pipe)
     offline(*_case(), bad=True, reads=1)
+
+
+def test_manifest_validation_suggestion_does_not_misdirect_to_task_yaml(offline):
+    job, data = _case()
+    graph = {"version": 1, "scope": "developer_synthetic", "nodes": [{"id": "PRIVATE-child"}]}
+    wrong_input = offline(job, graph, bad=True)["error"]
+    assert wrong_input["reason"] == "config_invalid" and wrong_input["is_retryable"] is False
+    assert "静态种子" in wrong_input["suggestion"] and "依赖图" in wrong_input["suggestion"]
+    assert "YAML" not in wrong_input["suggestion"] and "validate" not in wrong_input["suggestion"]
+
+    # The task is still parsed and diagnosed first, independently of the supplied manifest.
+    broken_job = offline("source: [", data, bad=True, reads=1)["error"]
+    assert broken_job["reason"] == "config_invalid"
+    assert "YAML 缩进" in broken_job["suggestion"]
+    assert offline(job, data)["recommendation"]["distinct_members"] == 3

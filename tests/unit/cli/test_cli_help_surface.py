@@ -114,3 +114,27 @@ def test_help_renders_groups_examples_and_exit_codes(parser) -> None:
     assert any(title in text for title, _ in _main.USER_COMMAND_GROUPS), (
         "分组标题一个都没渲染出来"
     )
+
+
+@pytest.mark.parametrize("argv", [["repair", "--help"], ["repair", "rollback", "--help"]])
+def test_repair_rollback_help_explains_what_is_restored(argv, capsys) -> None:
+    with pytest.raises(SystemExit) as finished:
+        _main.main(argv)
+    assert finished.value.code == 0
+    output = capsys.readouterr()
+    assert not output.err
+    text = "".join(output.out.split())
+    assert "rollback=只恢复本次修复前的任务配置" in text
+    assert "不会撤回既有采集记录或交付文件" in text
+    assert "需要新交付时，请核对恢复后的配置并重新运行任务" in text
+
+
+def test_example_rows_help_distinguishes_unmapped_columns_from_required_fields(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        _main.main(["templates", "recommend", "--help"])
+    assert exc.value.code == 0
+    text = "".join(capsys.readouterr().out.split())
+    assert "missing_columns仅列出样例里找不到同名模板字段的列号（从1开始）" in text
+    assert "空列表不表示模板必需字段齐全，也不表示场景可以运行" in text

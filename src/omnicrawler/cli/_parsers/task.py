@@ -183,7 +183,11 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     lookup.add_argument("--original", required=True, action=_FixtureArgument, help="原始公告 IDWEB")
     lookup.add_argument("--lot", required=True, action=_FixtureArgument, help="技术标段标识，如 LOT-0002")
     lookup.add_argument("--index-sha256", required=True, action=_FixtureArgument, help="已核准的索引文件摘要")
-    verify = commands.add_parser("verify", help="离线核对交付包，不解压到磁盘")
+    verify = commands.add_parser(
+        "verify",
+        help="只离线核对 ZIP 内的记录与清单，不认证发布者",
+        description="只核对交付 ZIP 内的记录与清单，不解压。不核对 ZIP 外的 CSV、XLSX 或摘要文件，也不认证发布者身份。",
+    )
     verify.add_argument("bundle", help="需验证的 OmniCrawler 数据交付 ZIP")
     notification_preview = sub.add_parser("preview-notifications", help="离线对照两份通知规则；不会发通知")
     notification_preview.add_argument("fixture", help="包含 history、previous_policy、proposed_policy 的 JSON 文件")

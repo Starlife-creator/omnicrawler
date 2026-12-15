@@ -38,6 +38,16 @@ class PolicyBlockedError(PermissionError, OmniCrawlError):
     suggestion = "请确认目标地址、采集范围和访问授权。"
 
 
+class WorkspaceCreateDeniedError(PermissionError, OmniCrawlError):
+    """An OS permission denial while creating the configured run workspace."""
+
+    code = "workspace_create_denied"
+    suggestion = "请确认当前用户有权创建并写入工作区，或选择已有权限的可写工作区；修正后再重试。"
+
+    def __init__(self) -> None:
+        super().__init__("创建工作区时访问被拒绝。")
+
+
 class ResponseTooLargeError(ValueError, OmniCrawlError):
     code = "response_too_large"
     suggestion = "如确需下载该文件，请在高级设置中提高单响应大小上限。"

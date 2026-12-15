@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, TypeVar, overload
 
 from .._version import __version__
-from ..core.errors import MigrationTargetError, SearchQueryError
+from ..core.errors import MigrationTargetError, SearchQueryError, WorkspaceCreateDeniedError
 from ..core.logging_utils import configure_logging
 from ..core.runtime_paths import configure_runtime_environment
 from ..core.utils import atomic_write_text, parse_key_values, user_agent
@@ -627,6 +627,8 @@ def _print_error_hint(exc: Exception) -> None:
             hints.append(exc.suggestion)
         else:
             hints.append("请运行 omnicrawler doctor -c <配置> 检查配置有效性")
+    elif isinstance(exc, WorkspaceCreateDeniedError):
+        hints.append(exc.suggestion)
     elif isinstance(exc, PermissionError):
         # **必须区分「文件权限」与「网络权限」。**
         #

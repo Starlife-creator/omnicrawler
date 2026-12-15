@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..core.config import AppConfig, load_config, validate_config
+from ..core.errors import WorkspaceCreateDeniedError
 from ..core.utils import atomic_write, utcnow
 from ..pipeline_ops.desktop_trial import DesktopTrial
 from ..pipeline_ops.plan_compiler import TaskPlan, compile_task_plan, diff_plans
@@ -185,9 +186,14 @@ class ApplicationService:
             require_matching_trial(config, plan.plan_hash)
         self._emit("stage", "run_started", {"plan_hash": plan.plan_hash})
         pipeline_cls = _lazy("Pipeline")
-        status = "unknown"
+        terminal = {"plan_hash": plan.plan_hash, "status": "unknown"}
         try:
-            with pipeline_cls(config) as pipeline:
+            try:
+                pending_pipeline = pipeline_cls(config)
+            except WorkspaceCreateDeniedError as exc:
+                terminal.update(status="failed", failure_stage="workspace_create", reason=exc.code)
+                raise
+            with pending_pipeline as pipeline:
                 if lifecycle_callback is not None:
                     target = lifecycle_callback
                     # Progress callbacks and lifecycle hooks are separate
@@ -208,14 +214,14 @@ class ApplicationService:
                                           callback=callback, retry_batch_from=retry_batch_from)
             self._write_binding(config, formal_plan_hash=plan.plan_hash)
             result_status = result.get("status")
-            status = result_status if isinstance(result_status, str) else "unknown"
+            terminal["status"] = result_status if isinstance(result_status, str) else "unknown"
             return {**result, "plan_hash": plan.plan_hash,
                     "execution": {"max_pages": config.section("crawl").get("max_pages") if max_pages is None else max_pages,
                                   "resume": resume, "retry_failed": retry_failed, "bound_to_trial": require_sample_match,
                                   **({"desktop_trial_scope": desktop_scope} if desktop_scope else {})}}
         finally:
             # S2.5.36：异常路径也发 run_finished，监听方不再永久等待
-            self._emit("stage", "run_finished", {"plan_hash": plan.plan_hash, "status": status})
+            self._emit("stage", "run_finished", terminal)
 
     def sample(self, *, pages: int = 3) -> dict[str, Any]:
         config = self._ensure_config()

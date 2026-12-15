@@ -637,3 +637,69 @@ def test_limited_relative_reference_to_question_day_does_not_set_a_deadline(tmp_
     report = review_tenders(job)
     assert report["status"] == "ready_for_review"
     assert report["notices"][1]["lots"]["LOT-0047"]["wall_deadline"] == "2032-01-09T09:05:00"
+
+
+@pytest.mark.parametrize(("shape", "action"), [
+    ("same_predecessor", "review_separate_branches"),
+    ("different_web_predecessor", "verify_predecessor"),
+    ("duplicate", "verify_predecessor"),
+    ("current_only", None),
+])
+def test_tender_chain_recovery_guidance_without_selecting_a_branch(tmp_path, capsys, shape, action):
+    prior = _task(tmp_path)
+    prior_preview = review_tenders(prior)
+    old = tmp_path / "accepted.json"
+    stored = review_tenders(prior, confirm=prior_preview["confirm_sha256"], with_baseline=True, output=old)
+    scope = json.loads(prior.read_bytes())
+    if shape == "current_only":
+        scope["notices"] = scope["notices"][-1:]
+    else:
+        later = tmp_path / "private-recovery-source.xml"
+        if shape == "duplicate":
+            metadata = dict(scope["notices"][-1])
+            later.write_bytes((tmp_path / metadata["file"]).read_bytes())
+            metadata["file"] = later.name
+        else:
+            idweb = "31-101" if shape == "same_predecessor" else "31-102"
+            later.write_text((_xml(1)
+                .replace(_IDS[1], "01234567-8888-9999-0000-0123456789ab")
+                .replace("<IDWEB>31-102", "<IDWEB>31-103", 1)
+                .replace("<ANNONCE_ANTERIEUR><IDWEB>31-101", f"<ANNONCE_ANTERIEUR><IDWEB>{idweb}")
+                .replace("2031-07-02</DATE_PUBLICATION>", "2031-07-03</DATE_PUBLICATION>")
+                .replace(_NOTE, _NOTE.replace("n°2", "n°1"), 1)
+                .replace(_lot(2, 22), _lot(2, 20)).replace(_lot(1, 20), _lot(1, 24))),
+                encoding="utf-8")
+            metadata = {"file": later.name, "source": f"{_BASE}03/31-103.xml"}
+        scope["notices"].append(metadata)
+    pending = tmp_path / "private-recovery-recipe.json"
+    pending.write_text(json.dumps(scope), encoding="utf-8")
+    command = ["delivery", "tender-review", str(pending), "--previous-input", str(prior),
+               "--previous-sha256", stored["sha256"]]
+    before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir() if p.is_file()}
+    capsys.readouterr()
+    if action:
+        main(command)
+        preview = json.loads(capsys.readouterr().out)
+        assert preview["status"] == "needs_review" and "confirm_sha256" not in preview
+        assert "pending_changes" not in preview and preview["published"] is False
+        issue, = [issue for issue in preview["issues"] if issue["reason"] == "predecessor_mismatch"]
+        assert issue["notice_index"] == 2 and issue["recovery_action"] == action
+        assert not any(secret in issue["detail"] for secret in (str(tmp_path), _BASE, "31-103", "private-recovery"))
+        if shape == "duplicate":
+            assert "duplicate_revision" in {row["reason"] for row in preview["issues"]}
+    with pytest.raises(SystemExit) as failed:
+        main(["--json", *command, "--confirm", prior_preview["confirm_sha256"], "--with-baseline", "--output", str(old)])
+    captured = capsys.readouterr()
+    assert failed.value.code == 1 and json.loads(captured.out)["ok"] is False
+    error = json.loads(captured.out)["error"]["message"]
+    if shape == "same_predecessor":
+        assert "第 2、3 件" in error and "两件公告声明同一前件" in error and "无法判定时保留旧交付" in error
+    if shape == "different_web_predecessor":
+        assert "核对前件公告号" in error
+    if shape in ("duplicate", "current_only"):
+        assert "两件公告声明同一前件" not in error
+    assert not any(secret in captured.out + captured.err for secret in (
+        str(tmp_path), _BASE, "31-103.xml", "private-recovery", stored["sha256"]))
+    again = review_tenders(prior, previous_input=prior, previous_sha256=stored["sha256"])
+    assert again["status"] == "no_selected_changes" and again["pending_changes"] == []
+    assert {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir() if p.is_file()} == before

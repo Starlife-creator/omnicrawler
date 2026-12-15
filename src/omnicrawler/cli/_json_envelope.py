@@ -107,6 +107,10 @@ REASON_TABLE: dict[str, tuple[bool, str]] = {
         True,
         "资源暂时被占用（文件锁 / SQLite 锁 / 磁盘短暂被占）；原样重试可能成功",
     ),
+    "workspace_create_denied": (
+        False,
+        "请确认当前用户有权创建并写入工作区，或选择已有权限的可写工作区；修正后再重试。",
+    ),
     "disk_full": (
         False,
         "磁盘空间不足；先释放空间再重试，原样重试不会成功",
@@ -187,6 +191,7 @@ EXCEPTION_NAME_REASONS: dict[str, str] = {
     "SessionExpiredError": "credential_missing",
     "ConfigParseError": "config_invalid",
     "MigrationTargetError": "config_invalid",
+    "WorkspaceCreateDeniedError": "workspace_create_denied",
     "SelectorSyntaxError": "config_invalid",
     "ResponseTooLargeError": "config_invalid",
     "TemplateValidationError": "config_invalid",

@@ -16,11 +16,14 @@ _RECORDS_KEY = "records"
 
 
 def test_blocked_without_processing_points_to_security_evidence() -> None:
-    hint = _zero_record_hint({"frontier": {"blocked": 3}, "processed": 0, "records": 0})
+    hint = _zero_record_hint({
+        "run_id": "blocked", "frontier": {"blocked": 3}, "processed": 0, "responses": 0, "records": 0,
+    })
     assert "有效记录为 0" in hint
     assert "安全策略或 robots" in hint
     assert "3" in hint, "应给出被拦数量"
     assert "security-report" in hint, "应指向可查拦截明细的命令"
+    assert "没有登记响应记录" in hint and "页面从未被抓取" not in hint
 
 
 def test_processed_but_no_records_explains_rerun_and_selector_cases() -> None:
@@ -35,12 +38,34 @@ def test_processed_but_no_records_explains_rerun_and_selector_cases() -> None:
     assert "目标网站当前无数据" not in hint
 
 
-def test_nothing_processed_points_to_request_never_sent() -> None:
-    hint = _zero_record_hint({"frontier": {"pending": 5}, "processed": 0, "records": 0})
-    assert "请求根本没发出去" in hint
+def test_no_response_is_not_proof_that_no_request_was_sent() -> None:
+    hint = _zero_record_hint({
+        "run_id": "zero", "frontier": {"pending": 5}, "processed": 0, "responses": 0, "records": 0,
+    })
+    assert "没有登记响应记录" in hint
+    assert "不能判断请求是否发出" in hint
+    assert "请求根本没发出去" not in hint and "DNS" not in hint
     assert "doctor" in hint
     assert "preflight" in hint
 
+
+def test_current_run_response_takes_precedence_over_queue_blocks() -> None:
+    hint = _zero_record_hint({
+        "run_id": "observed", "frontier": {"blocked": 3}, "processed": 0, "responses": 1, "records": 0, "errors": 1,
+    })
+    assert "已登记 1 条响应记录" in hint
+    assert "没有完成页面处理" in hint
+    assert "error_center.html" in hint
+    assert "请求根本没发出去" not in hint and "页面从未被抓取" not in hint
+    assert "已归档" not in hint and "HTTP" not in hint
+
+
+def test_unscoped_count_cannot_confirm_a_response_or_no_response() -> None:
+    for partial in ({"responses": 1}, {"run_id": "run-1", "responses": True}, {"run_id": "run-2", "responses": "0"}):
+        hint = _zero_record_hint({"processed": 0, "records": 0, **partial})
+        assert "摘要不足以确认响应情况" in hint
+        assert "已登记" not in hint
+        assert "请求根本没发出去" not in hint
 
 def test_error_count_is_appended_when_present() -> None:
     plain = _zero_record_hint({"frontier": {}, "processed": 3, "records": 0})

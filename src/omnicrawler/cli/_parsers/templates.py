@@ -40,7 +40,11 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         help="按所需能力过滤（如 js_render / login）；可重复",
     )
 
-    template_recommend = templates_sub.add_parser("recommend", help="根据URL和页面证据推荐模板")
+    template_recommend = templates_sub.add_parser(
+        "recommend", help="根据URL和页面证据推荐模板",
+        epilog="使用 --example-rows 时，missing_columns 仅列出样例里找不到同名模板字段的列号（从 1 开始）。"
+        "空列表不表示模板必需字段齐全，也不表示场景可以运行。",
+    )
     template_recommend.add_argument("url", nargs="?", default="", help="目标网址（位置参数）；也可用 --url")
     template_recommend.add_argument(
         "--url", dest="url_option", default="", action=_FixtureArgument, help="目标网址（选项形式，与位置参数二选一）"

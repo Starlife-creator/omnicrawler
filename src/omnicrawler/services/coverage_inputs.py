@@ -218,4 +218,6 @@ def read_coverage_inputs(config: str, manifest: str) -> CoverageModel:
         raw = json.loads(_read(manifest, 128 << 10), object_pairs_hook=_unique)
         return _manifest(raw, *task)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
-        raise ConfigParseError("覆盖清单无效，请核对本地文件、版本、种子映射、成员、权重和组下限") from None
+        error = ConfigParseError("覆盖清单无效，请核对本地文件、版本、种子映射、成员、权重和组下限")
+        error.suggestion = "请提供静态种子的已知成员清单 JSON；普通覆盖预估不支持依赖图。"
+        raise error from None
