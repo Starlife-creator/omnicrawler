@@ -85,8 +85,8 @@ def _bind_dila(required: set[str], before: dict[str, Any], after: dict[str, Any]
             "original_locator": before["locations"]["published"], "later_locator": after["locations"]["published"]}
 
 
-def transfer_reference(examples: str, examples_sha256: str, index: str, index_sha256: str,
-                       original: str, lot: str) -> dict[str, Any]:
+def teach_reference(examples: str, examples_sha256: str, *,
+                    source_ids: set[str] | None = None) -> dict[str, Any]:
     """Resolve the source binding before opening any target material."""
     pending = {"status": "needs_teaching", "applied": False, "published": False}
     try:
@@ -106,8 +106,20 @@ def transfer_reference(examples: str, examples_sha256: str, index: str, index_sh
     if required != _RULES:
         return {**pending, "ask": "isolated_negatives", "missing": sorted(_RULES - required)}
     count = sum(row["applies"] for row in rows)
+    if source_ids is not None:
+        for row in rows:
+            source_ids.update(_doi(value) for value in (row["original"]["doi"], row["later"]["doi"],
+                                                        *row["later"]["links"].values()))
     teaching = {"examples_sha256": examples_sha256, "binding": field, "positive": count, "negative": len(rows) - count}
+    return {"method": {"version": "direct-correction-v1", "requires": sorted(required)}, "teaching": teaching}
+
+
+def transfer_reference(examples: str, examples_sha256: str, index: str, index_sha256: str,
+                       original: str, lot: str) -> dict[str, Any]:
+    lesson = teach_reference(examples, examples_sha256)
+    if "method" not in lesson:
+        return lesson
+    required = set(lesson["method"]["requires"])
     target = lookup_tenders(index, original=original, lot=lot, index_sha256=index_sha256,
                             review_link=lambda a, b, k: _bind_dila(required, a, b, k))
-    return {"status": target["status"], "method": {"version": "direct-correction-v1", "requires": sorted(required)},
-            "teaching": teaching, "target_binding": "dila-deadline-v1", "target": target}
+    return {**lesson, "status": target["status"], "target_binding": "dila-deadline-v1", "target": target}

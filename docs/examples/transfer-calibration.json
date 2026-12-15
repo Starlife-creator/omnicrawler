@@ -1,0 +1,12 @@
+{
+  "site": "notices.example",
+  "family": "lot-change-v1",
+  "pairs": [
+    {"original_id":"notice-1","later_id":"update-1","original":{"标段":"LOT-1","公布日":"2025-04-05"},"later":{"关联公告":"notice-1","前件":"notice-1","标段号":"LOT-1","发布日期":"2025-04-07","事项":"延期"},"label":"match"},
+    {"original_id":"notice-2","later_id":"update-2","original":{"标段":"LOT-2","公布日":"2025-04-05"},"later":{"关联公告":"notice-2","前件":"notice-2","标段号":"LOT-2","发布日期":"2025-04-07","事项":"延期"},"label":"match"},
+    {"original_id":"notice-3","later_id":"update-3","original":{"标段":"LOT-3","公布日":"2025-04-05"},"later":{"关联公告":"notice-3","前件":"other-3","标段号":"LOT-3","发布日期":"2025-04-07","事项":"延期"},"label":"direct"},
+    {"original_id":"notice-4","later_id":"update-4","original":{"标段":"LOT-4","公布日":"2025-04-05"},"later":{"关联公告":"notice-4","前件":"notice-4","标段号":"LOT-X","发布日期":"2025-04-07","事项":"延期"},"label":"scope"},
+    {"original_id":"notice-5","later_id":"update-5","original":{"标段":"LOT-5","公布日":"2025-04-05"},"later":{"关联公告":"notice-5","前件":"notice-5","标段号":"LOT-5","发布日期":"2025-04-05","事项":"延期"},"label":"later"},
+    {"original_id":"notice-6","later_id":"update-6","original":{"标段":"LOT-6","公布日":"2025-04-05"},"later":{"关联公告":"notice-6","前件":"notice-6","标段号":"LOT-6","发布日期":"2025-04-07","事项":"引用"},"label":"correction"}
+  ]
+}

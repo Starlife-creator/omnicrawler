@@ -159,6 +159,10 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     snapshot.add_argument("--with-baseline", action="store_true", required=True,
                           help="确认输出全部基线，含未选中的记录和字段")
     snapshot.add_argument("--output", action=_FixtureArgument, required=True, help="新 JSON 文件，禁止覆盖")
+    pairs = commands.add_parser("transfer-pairs", help="用已标注目标站样例识别更正字段，再检查独立的未标注事件对")
+    for flag, label in (("examples", "源站教学样例"), ("calibration", "目标站标注材料"), ("holdout", "独立待核材料")):
+        pairs.add_argument("--" + flag, required=True, action=_FixtureArgument, help=label + "的本地 JSON 路径")
+        pairs.add_argument("--" + flag + "-sha256", required=True, action=_FixtureArgument, help=label + "的核准摘要")
     transfer = commands.add_parser("transfer-reference", help="用论文正反例核对直接更正方法，在 DILA 归档复核标段")
     transfer.add_argument("index", help="独立目标站的 DILA 回执索引，须有同目录 raw 归档")
     transfer.add_argument("--original", required=True, action=_FixtureArgument, help="原公告 IDWEB")

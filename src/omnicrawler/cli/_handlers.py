@@ -1470,6 +1470,14 @@ def _run_delivery(args: argparse.Namespace) -> None:
                 report["status"] = "materials_unverified"
         _json({**report, "input_sha256": hashlib.sha256(raw).hexdigest()})
         return
+    if args.delivery_action == "transfer-pairs":
+        from ..services.transfer_pairs import transfer_pairs
+
+        if getattr(args, "_ambiguous_fixture", False):
+            raise ValueError("每项材料和摘要只能指定一次")
+        _json(transfer_pairs(args.examples, args.examples_sha256, args.calibration, args.calibration_sha256,
+                             args.holdout, args.holdout_sha256))
+        return
     if args.delivery_action == "transfer-reference":
         from ..services.reference_transfer import transfer_reference
 

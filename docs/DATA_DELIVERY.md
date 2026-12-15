@@ -299,6 +299,27 @@ omnicrawler delivery transfer-reference index.json --original 31-101 --lot LOT-0
 
 目标绑定固定为 DILA。原件由公告号与版本双重核对，范围由技术标段及截止时间变化核对，另验更正声明和发布日期严格递增。同日发布不能据此推断先后。候选证据仅来自目标 XML，见 target 中的摘要、标段定位、前件定位及 time_evidence。结果只覆盖索引内的直接后件，`no_match_in_index` 表示本批未找到，`incomplete` 表示证据不足。这个入口不自动发现新站字段，也不把论文 DOI 当作公告号。
 
+## 识别另一站点的更正字段
+
+如果目标站没有现成解析器，可以先把已获准的材料整理成原件与后件配对的本地 JSON。`delivery transfer-pairs` 从已标注的事件中选择前件字段、作用范围字段对、发布日期字段对和更正类型字段。它只返回待核候选，不联网，也不改动任何原件或交付。
+
+下面的 PowerShell 示例可从主程序仓库根目录运行。先核对[论文教学样例](examples/paper-reference.json)、[目标站标注样例](examples/transfer-calibration.json)和[独立待核样例](examples/transfer-holdout.json)。三份均为合成材料。
+
+```powershell
+$lesson = "docs/examples/paper-reference.json"
+$cal = "docs/examples/transfer-calibration.json"
+$test = "docs/examples/transfer-holdout.json"
+omnicrawler delivery transfer-pairs --examples $lesson --examples-sha256 (Get-FileHash $lesson).Hash.ToLowerInvariant() --calibration $cal --calibration-sha256 (Get-FileHash $cal).Hash.ToLowerInvariant() --holdout $test --holdout-sha256 (Get-FileHash $test).Hash.ToLowerInvariant()
+```
+
+每份目标文件最多 256 KiB、128 对。两份的 site、family 及列集合必须一致。original_id 和 later_id 由使用者提供，表示同一站点内稳定的文档编号。原件和后件各含 1 至 12 个扁平字段，值为短字符串或 null。日期使用 YYYY-MM-DD，标识和范围按原字符串精确比较。只提供必要的非敏感列，保留原材料供人工核验。每个后件只出现一次，同一原件的内容必须一致。
+
+标注集至少包括两个不同原件的 match 正例，以及四类只违反一项条件的反例。direct 表示前件指错，scope 表示作用范围不同，later 表示日期不晚于原件，correction 表示普通引用。更正与普通引用各用一个稳定类别值。若多个字段都能解释标注，结果为 needs_binding。按 ambiguous 中列出的候选补充一条能区分它们的已核验事件。缺少适用字段时查看 missing，不要强行给出对应关系。
+
+待核集不带 label。程序选定字段后才打开该文件，检查两批及教学样例中可识别的文档编号是否重叠。无法据此排除使用不同编号的同一事件，仍需按完整事件链划分材料。文件摘要用于复核输入，不能认证站点身份。
+
+示例中只有“前件”能排除指向别人的反例。7 对待核材料应返回 2 个 candidate、4 个 excluded 和 1 个 unknown。新类型“撤销”没有标注，留待人工判断。按 reviews 中的 locators 回到待核 JSON 核实证据，路径里的数组下标从 0 开始。被排除只表示不满足这组直接更正条件。
+
 ## 从已有 DILA 归档反查直接更正
 
 只知道原始公告号和技术标段时，可在事先核准的一批本地回执中反查，不必先选出更正件或按日期排列。此命令不联网、不载入任务、不查看索引之外的文件，也不改写成品。
