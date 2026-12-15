@@ -77,6 +77,17 @@ def invoke(cli, code=0):
     return json.loads(proc.stdout)
 
 
+class CropDiagnosticContract(unittest.TestCase):
+    def test_nonempty_pipe_buffer_only_accepts_the_known_poppler_cache_diagnostic(self):
+        warning = ocr._CACHE + b"\n"
+        self.assertTrue(ocr._allowed_stderr("pdftoppm", bytearray(warning)))
+        self.assertTrue(ocr._allowed_stderr("pdftotext", bytearray(warning * 2)))
+        self.assertTrue(ocr._allowed_stderr("tesseract", bytearray()))
+        self.assertFalse(ocr._allowed_stderr("tesseract", bytearray(warning)))
+        self.assertFalse(ocr._allowed_stderr("pdftoppm", bytearray(warning + b"unexpected\n")))
+        self.assertFalse(ocr._allowed_stderr("pdftotext", bytearray(b"unexpected\n")))
+
+
 class BboxContract(unittest.TestCase):
     # Controlled Poppler responses, not a claim that the installed tool emits unsupported tags.
     word = b'<word xMin="120" yMin="240" xMax="150" yMax="250">NOTE</word>'

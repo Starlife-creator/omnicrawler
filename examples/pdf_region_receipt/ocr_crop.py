@@ -47,6 +47,11 @@ def _tools():
     return versions
 
 
+def _allowed_stderr(tool, stderr):
+    # The drained pipe buffer is a bytearray; split bytes so the lines are hashable.
+    return not stderr or (tool in {"pdftoppm", "pdftotext"} and set(bytes(stderr).splitlines()) == {_CACHE})
+
+
 def _run(tool, options, payload, limit, stop):
     """One fixed child, bounded pipes. No caller-selected flags/paths or inherited environment."""
     exe = "/usr/bin/" + tool
@@ -87,8 +92,7 @@ def _run(tool, options, payload, limit, stop):
             if child.poll() is None:
                 child.kill()
     require(monotonic() < deadline, "time_budget")
-    require(not err or (tool in {"pdftoppm", "pdftotext"} and set(err.splitlines()) == {_CACHE}),
-            "tool_diagnostic")
+    require(_allowed_stderr(tool, err), "tool_diagnostic")
     return bytes(out)
 
 
