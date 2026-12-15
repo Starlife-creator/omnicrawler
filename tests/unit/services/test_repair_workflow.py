@@ -487,3 +487,68 @@ def test_sdk_replay_without_workspace_reproduces_history_regression(tmp_path, mo
     assert not result["comparison"]["historical_compatible"]
     assert not result["comparison"]["improves_safely"]
     assert not workspace.exists()
+
+
+def test_observe_database_failure_does_not_commit_first_seen_candidate(tmp_path, capsys):
+    import sqlite3
+    from contextlib import closing
+
+    from omnicrawler.cli import main
+
+    config, candidate, evidence, _ = _fixture(tmp_path)
+    work = tmp_path / "work"
+    args = ["-c", str(config), "--evidence", str(evidence)]
+    main(["repair", "apply", *args, "--candidate", str(candidate)])
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "applied" and result["tier"] == 1
+    active = work / ".repair-active.json"
+    state = json.loads(active.read_bytes())
+    assert state["format"] == 1 and state["phase"] == "applied"
+    history = tmp_path / state["history"]
+    preview = work / "repair-preview.json"
+    readback_paths = (config, active, history, preview)
+    prior = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in readback_paths}
+    database = work / "observation.sqlite3"
+
+    def sql_state(connection):
+        return (connection.execute("SELECT * FROM obs_candidates ORDER BY candidate_id").fetchall(),
+                connection.execute("SELECT * FROM obs_evidence ORDER BY candidate_id").fetchall())
+
+    with closing(sqlite3.connect(database)) as connection:
+        # Keep a real applied format-1 receipt, but reproduce a legacy/restored
+        # DB without its candidate row. Never fabricate an application count.
+        with connection:
+            connection.execute("DELETE FROM obs_candidates WHERE candidate_id=?", (result["candidate_id"],))
+            connection.execute(
+                "INSERT INTO obs_candidates "
+                "(candidate_id,field,rule_type,first_seen_ts,last_seen_ts,observation_rounds,verified_streak) "
+                "VALUES ('other','title','css',1,2,7,2)"
+            )
+            connection.execute("INSERT INTO obs_evidence VALUES ('other','committed')")
+            connection.execute(
+                "CREATE TRIGGER fail_observation BEFORE UPDATE ON obs_candidates "
+                "BEGIN SELECT RAISE(ABORT, 'synthetic observation write refused'); END"
+            )
+        committed = sql_state(connection)
+    with pytest.raises(SystemExit) as stopped:
+        main(["repair", "observe", *args])
+    failure = capsys.readouterr()
+    assert stopped.value.code == 1 and "synthetic observation write refused" in failure.err
+    assert failure.out == ""
+    with closing(sqlite3.connect(database)) as connection:
+        assert sql_state(connection) == committed
+        with connection:
+            connection.execute("DROP TRIGGER fail_observation")
+    main(["repair", "observe", *args])
+    successful = json.loads(capsys.readouterr().out)
+    assert successful["status"] == "observing"
+    observed, = successful["observations"]
+    assert observed["candidate_id"] == result["candidate_id"]
+    assert observed["applied_count"] == observed["verified_streak"] == observed["rollback_required"] == 0
+    with closing(sqlite3.connect(database)) as connection:
+        after = sql_state(connection)
+        assert all(set(previous).issubset(now) for previous, now in zip(committed, after, strict=True))
+        assert len(after[0]) == len(after[1]) == 2
+    main(["repair", "observe", *args])
+    assert json.loads(capsys.readouterr().out) == successful
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in readback_paths} == prior

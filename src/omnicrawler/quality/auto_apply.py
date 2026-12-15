@@ -407,8 +407,9 @@ def step_observe(
         当 regression_count >= l2_regression_threshold（默认连续 2 次影子比较不过关），
         返回 RollbackDirective；调用方应据此 revert active config，随后 mark_rolled_back。
     """
-    promoted = store.promote_for_candidate(candidate)
+    # record_observation inserts a missing candidate and reads its stored
+    # metrics in the same transaction as the evidence and counter updates.
     return store.record_observation(
-        promoted, latest_comparison, l2_regression_threshold=l2_regression_threshold
+        candidate, latest_comparison, l2_regression_threshold=l2_regression_threshold
     )
 
