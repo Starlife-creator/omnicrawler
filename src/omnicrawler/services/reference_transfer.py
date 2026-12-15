@@ -26,7 +26,8 @@ def _checks(original: tuple[str, ...], predecessor: tuple[str, ...], correction:
 
 
 def _doi(value: str) -> str:
-    _require(isinstance(value, str) and re.fullmatch(r"10\.[0-9]{4,9}/[a-zA-Z0-9._-]{1,96}", value) is not None)
+    _require(isinstance(value, str) and re.fullmatch(r"10\.[0-9]{4,9}/[a-zA-Z0-9._/-]{1,96}", value) is not None)
+    _require(all(part not in {"", ".", ".."} for part in value.split("/")[1:]))
     return value.lower()
 
 

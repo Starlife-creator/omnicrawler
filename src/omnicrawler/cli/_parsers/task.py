@@ -159,6 +159,12 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     snapshot.add_argument("--with-baseline", action="store_true", required=True,
                           help="确认输出全部基线，含未选中的记录和字段")
     snapshot.add_argument("--output", action=_FixtureArgument, required=True, help="新 JSON 文件，禁止覆盖")
+    crossref = commands.add_parser("transfer-crossref", help="直接核对已保存的 Crossref 更新与原件响应，离线逐条复核")
+    crossref.add_argument("--examples", required=True, action=_FixtureArgument, help="已标注的论文更正教学 JSON")
+    crossref.add_argument("--examples-sha256", required=True, action=_FixtureArgument, help="已核准的教学文件摘要")
+    for option, label in (("parents", "原件"), ("updates", "更新")):
+        crossref.add_argument("--" + option, required=True, nargs=2, action="append", metavar=("JSON", "SHA256"),
+                              help=f"本地{label} work-list 响应及其核准摘要，可重复")
     pairs = commands.add_parser("transfer-pairs", help="用已标注目标站样例识别更正字段，再检查独立的未标注事件对")
     pairs.add_argument("--auto-pair", action="store_true", help="按明确前件编号及作用范围配对待核文件中的 originals 和 updates")
     for flag, label in (("examples", "源站教学样例"), ("calibration", "目标站标注材料"), ("holdout", "独立待核材料")):

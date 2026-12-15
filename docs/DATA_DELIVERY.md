@@ -299,6 +299,27 @@ omnicrawler delivery transfer-reference index.json --original 31-101 --lot LOT-0
 
 目标绑定固定为 DILA。原件由公告号与版本双重核对，范围由技术标段及截止时间变化核对，另验更正声明和发布日期严格递增。同日发布不能据此推断先后。候选证据仅来自目标 XML，见 target 中的摘要、标段定位、前件定位及 time_evidence。结果只覆盖索引内的直接后件，`no_match_in_index` 表示本批未找到，`incomplete` 表示证据不足。这个入口不自动发现新站字段，也不把论文 DOI 当作公告号。
 
+## 从 Crossref 原始响应复核论文更正
+
+已有 Crossref REST API 保存的 JSON 时，可以直接运行 `delivery transfer-crossref`。它读取本机文件，不联网、不改写归档。先核对教学样例、原件响应和更新响应的来源、内容与使用权限，再用已核准的 SHA-256 校验。以下 PowerShell 示例在主程序仓库根目录运行。
+
+```powershell
+$lesson = "docs/examples/paper-reference.json"
+$original = "parents.json"
+$updates = "updates.json"
+omnicrawler delivery transfer-crossref --examples $lesson --examples-sha256 (Get-FileHash $lesson).Hash.ToLowerInvariant() --parents $original (Get-FileHash $original).Hash.ToLowerInvariant() --updates $updates (Get-FileHash $updates).Hash.ToLowerInvariant()
+```
+
+原件和更新都使用 status 为 ok、message-type 为 work-list、message-version 为 1.0.0 的成功响应，保留 message.total-results 和 message.items。原件需有 DOI、published 和 ISSN，更新另需 update-to。每组可重复传入 1 至 8 个文件，每个不超过 512 KiB，每组总计最多 128 条记录。只覆盖给定页面，不推断全站完整性。页结构、摘要或原件编号无法验证时整批返回 unverified。
+
+本入口沿用论文教学例的四项条件，Crossref 字段对应关系由程序预置。DOI 按大小写不敏感的简化格式精确匹配，支持多段后缀。更新须有出版方明确声明。同一条更新有多条声明时，前件 DOI 和事件类型须一致。原件与更新的 published.date-parts 均须精确到日，更新严格晚于原件。两侧 ISSN 都须通过校验且有交集。期刊相同不能证明某一章节或表格发生变动。
+
+- candidate 表示符合条件的 correction 或 erratum，仍需人工复核。
+- excluded 表示已核对为 retraction 或 withdrawal，仅排除其作为更正的可能，不应忽略撤稿本身。
+- unknown 表示缺少原件、日期不完整、编号重复、自指、声明冲突、其他类型或证据不足。遇到 original_not_found，可另行获取获准的原件响应，再追加一组 `--parents 文件 摘要` 复核。不要重复加入已有原件。
+
+reviews 与输入更新逐条对应，按传入页序排列。page 从 1 起算，pointer 为该页内的 JSON 指针，数组下标从 0 起算。用 sha256 定位原始页面。摘要只绑定本地字节，不验证站点身份。结果不自动应用或发布。
+
 ## 识别另一站点的更正字段
 
 如果目标站没有现成解析器，可以先把已获准的材料整理成原件与后件配对的本地 JSON。`delivery transfer-pairs` 从已标注的事件中选择前件字段、作用范围字段对、发布日期字段对和更正类型字段。它只返回待核候选，不联网，也不改动任何原件或交付。

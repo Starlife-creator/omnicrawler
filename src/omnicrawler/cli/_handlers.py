@@ -1470,6 +1470,13 @@ def _run_delivery(args: argparse.Namespace) -> None:
                 report["status"] = "materials_unverified"
         _json({**report, "input_sha256": hashlib.sha256(raw).hexdigest()})
         return
+    if args.delivery_action == "transfer-crossref":
+        from ..services.transfer_crossref import transfer_crossref
+
+        if getattr(args, "_ambiguous_fixture", False):
+            raise ValueError("教学材料和摘要只能指定一次")
+        _json(transfer_crossref(args.examples, args.examples_sha256, args.parents, args.updates))
+        return
     if args.delivery_action == "transfer-pairs":
         from ..services.transfer_pairs import transfer_pairs
 
