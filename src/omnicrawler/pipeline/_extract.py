@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..core.builtin_alias import AliasRejectedError, BuiltinAlias
 from ..core.errors import ExtractionError
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessResult
 from ..core.plugin_record_batch import IDENTITY_FIELD, batch_selection
@@ -186,6 +187,10 @@ class _PipelineExtract(_PipelineBase):
         discover: bool = True,
         write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
     ) -> None:
+        if any(isinstance(transformer, BuiltinAlias) for transformer in self._transformers):
+            if (result.status != 200 or result.request.kind == "asset"
+                    or result.content_type != "text/html" or result.meta.get("local_import") is not True):
+                raise AliasRejectedError("builtin.copy_missing_alias requires a successful local HTML response")
         raw_path: Path | None = None
         archive = (
             persist_response
@@ -277,7 +282,8 @@ class _PipelineExtract(_PipelineBase):
             self.state.save_record_observation(run_id, result, [])
             return
 
-        if not changed and self.config.section("incremental").get("skip_unchanged", True):
+        if (not changed and self.config.section("incremental").get("skip_unchanged", True)
+                and not any(isinstance(transformer, BuiltinAlias) for transformer in self._transformers)):
             # 未变化只表示无需重复提取，不表示无需重建发现链。游标 API 的派生
             # 请求会在新周期清理；若在这里提前返回，种子未变化时后续页永远不再
             # 访问。普通 HTML 发现到的既有 URL 仍由 frontier 指纹去重。
@@ -333,6 +339,9 @@ class _PipelineExtract(_PipelineBase):
                             # even a local archive that was written may be unavailable later.
                             summary["input_material"] = ("local_archive_written" if raw_path is not None
                                                          else "no_local_archive")
+                        if (any(isinstance(transformer, BuiltinAlias) for transformer in self._transformers)
+                                and type(processor) is not extractors.HTMLProcessor):
+                            raise AliasRejectedError("builtin.copy_missing_alias requires the native HTML processor")
                         outcome = processor.process(result)
                         if (persist_response and type(processor) is extractors.HTMLProcessor
                                 and isinstance(outcome, ProcessResult) and outcome.html_fallback_text_truncations):
@@ -372,6 +381,8 @@ class _PipelineExtract(_PipelineBase):
                         if page is not None:
                             page.hold_counts("extract", summary)
                 if diagnostic is not None:
+                    if any(isinstance(transformer, BuiltinAlias) for transformer in self._transformers):
+                        raise AliasRejectedError("builtin.copy_missing_alias requires complete extracted rows")
                     # No-match does not prove deletion, nor can it replace a good drift baseline.
                     self.state.save_checkpoint(
                         run_id, "record_observation", result.request.fingerprint,
@@ -390,7 +401,12 @@ class _PipelineExtract(_PipelineBase):
                         replay_supported=not (parser_name or extractor_name or per_url_config is not None),
                     )
                 for transformer in self._transformers:
-                    outcome.records = [transform_record(transformer, record) for record in outcome.records]
+                    if isinstance(transformer, BuiltinAlias):
+                        if outcome.requests:
+                            raise AliasRejectedError("builtin.copy_missing_alias requires native local HTML rows")
+                        outcome.records = transformer.apply(result, outcome.records)
+                    else:
+                        outcome.records = [transform_record(transformer, record) for record in outcome.records]
                 # B-1 证据胶囊：提取后、归一化前（门控 OMNICRAWL_CAPSULE_ENABLED=true）
                 # N1：场景基因增强（默认关闭：无 extract.scene 时零行为）
                 # 在归一化前补提缺失字段，让增强值经过 _normalize_records 收敛类型
@@ -509,6 +525,9 @@ class _PipelineExtract(_PipelineBase):
                 )
                 if observation and observation.invalidated:
                     LOGGER.warning("Template invalidated for %s: %s", result.final_url, observation.suggestions)
+                for transformer in self._transformers:
+                    if isinstance(transformer, BuiltinAlias):
+                        transformer.validate_delivery(outcome.records)
                 deduplicate_by = tuple(str(name) for name in extract_config.get("deduplicate_by", []))
                 if batch is None:
                     self._capture_capsules(run_id, result, outcome.records, extract_sec)
@@ -554,6 +573,8 @@ class _PipelineExtract(_PipelineBase):
                         self.state.save_checkpoint(run_id, "plugin_batch_delivery", "required",
                                                    {"reason": reason}, status="failed")
                     raise ExtractionError(f"插件记录批次未交付：{reason}") from None
+                if isinstance(exc, AliasRejectedError):
+                    raise
                 raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
 
         # === Stage: Discover ===

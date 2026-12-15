@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .builtin_alias import selected_alias
 from .config_defaults import SOURCE_KINDS
 from .export_policy import configured_exporters, optional_exporters
 
@@ -27,6 +28,8 @@ def direct_references(
     _add(refs, auth.get("provider"), "auth.provider")
     add_extract_references(refs, extract, "extract.")
     for item in transformers or []:
+        if selected_alias(item):
+            continue
         _add(refs, item.get("name") if isinstance(item, dict) else item, "transformers")
     _add(refs, outputs.get("exporter"), "outputs.exporter")
     for name in outputs.get("plugin_exporters", []) or []:

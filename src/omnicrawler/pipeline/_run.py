@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.browser_capture import api_capture_origins
+from ..core.builtin_alias import AliasRejectedError, BuiltinAlias
 from ..core.errors import (
     ExtractionError,
     PolicyBlockedError,
@@ -224,6 +225,10 @@ class _PipelineRun(_PipelineBase):
         Returns:
             The assembled run summary dict, including export results.
         """
+        native_alias = next((item for item in self._transformers if isinstance(item, BuiltinAlias)), None)
+        if native_alias and (resume or retry_failed or retry_batch_from is not None or run_pdf is True
+                             or max_pages not in (None, 1)):
+            raise AliasRejectedError("builtin.copy_missing_alias requires a fresh one-page local run")
         if retry_batch_from is not None:
             if self._drain_retired or getattr(self, "_close_requested", False):
                 raise RuntimeError("上一轮读取仍在收尾；请关闭管线后重新打开工作区")
@@ -273,6 +278,12 @@ class _PipelineRun(_PipelineBase):
             or str(source_pagination.get("type") or "").strip().lower() in {"link-header", "link", "link_header"}
         )
         reset_api_pagination = not resume and (self.config.source_kind == "site_oai_pmh" or dependent_pages)
+        if native_alias:
+            from ..sources.sources import GenericSource
+
+            if type(self.source) is not GenericSource or reset_all or reset_api_pagination:
+                raise AliasRejectedError("builtin.copy_missing_alias refuses source replacement or frontier reset")
+            native_alias.require_idle_frontier(self.state)
         selection = selection_binding(self.config)
         if resume or retry_failed:
             require_resume_selection(self.state, selection, retry_failed=retry_failed,
@@ -532,6 +543,9 @@ class _PipelineRun(_PipelineBase):
                         completion_error = problem
                     if not draining and completion_error is not None:
                         raise RuntimeError("抓取确认后进度回调失败，未发布本轮交付")
+            except AliasRejectedError:
+                self.state.mark_done(request.fingerprint, status="failed", error="builtin alias input rejected")
+                raise
             except CancelledError:
                 if publishing:
                     raise
@@ -710,6 +724,9 @@ class _PipelineRun(_PipelineBase):
                         frontier_exhausted = self.state.pending_count() == 0
                         break
                     for request in batch:
+                        if native_alias and not native_alias.accepts_request(request):
+                            self.state.mark_done(request.fingerprint, status="pending")
+                            raise AliasRejectedError("builtin.copy_missing_alias refused an unselected request")
                         inflight[executor.submit(self._fetch_checked, run_id, request)] = request
                         scope = _resolve_scope(request.url)
                         domain_active[scope] = domain_active.get(scope, 0) + 1
@@ -786,6 +803,10 @@ class _PipelineRun(_PipelineBase):
             self.metrics.record_stage("crawl", time.monotonic() - started_monotonic)
             if callback:
                 callback("crawl", crawl_status)
+
+            if native_alias and status != "cancelled" and (status != "succeeded" or processed != 1
+                    or not self.state.stats(run_id).get("records")):
+                raise AliasRejectedError("builtin.copy_missing_alias could not complete its local input")
 
             # A stop can arrive after the scheduler's last poll. Bind the
             # remaining checks to this invocation, not to a workspace-global flag.
@@ -914,7 +935,8 @@ class _PipelineRun(_PipelineBase):
                     summary["pdf"] = {"main_records": pdf_summary["main_records"]}
                 if self._failed_delivery is not None and self._failed_delivery[0] == run_id:
                     summary["export"] = self._failed_delivery[1]
-                self._write_pipeline_summary(summary)
+                if not isinstance(exc, AliasRejectedError):
+                    self._write_pipeline_summary(summary)
                 self.state.finish_run(run_id, status, summary)
             if completion_error is None:
                 raise
@@ -932,6 +954,8 @@ class _PipelineRun(_PipelineBase):
         record_id: str | None = None,
     ) -> dict[str, Any]:
         """Re-run extraction, quality and export from archived responses without fetching."""
+        if any(isinstance(transformer, BuiltinAlias) for transformer in self._transformers):
+            raise AliasRejectedError("builtin.copy_missing_alias requires a fresh one-page local run")
 
         if record_id is not None:
             from ._reprocess_source import reprocess_source

@@ -275,6 +275,31 @@ transformers:
 
 按配置顺序在质量检查和存储前执行；插件可返回修改后的记录或字典。
 
+### 本地 HTML：显式复制一个缺失列
+
+不安装转换插件时，可以明确选择主程序内置的 `builtin.copy_missing_alias`。以下示例把同一行的 `title` 字符串复制到新的 `title_copy`；原字段、来源和已有证据保留，不为新列伪造采集证据。
+
+```yaml
+project: {name: local_alias, workspace: work/local-alias}
+source: {kind: file, local_files: [input.html]}
+crawl: {max_depth: 0, max_pages: 1}
+egress: {enabled: false}
+plugins: {paths: [], enabled_market_plugins: []}
+extract:
+  mode: html
+  item_selector: article
+  fields: {title: {selector: h2}}
+transformers:
+  - name: builtin.copy_missing_alias
+    builtin: true
+    options: {source: title, target: title_copy}
+outputs: {exporter: default, csv: true, jsonl: true, xlsx: false}
+```
+
+用 `omnicrawler run -c task.yaml` 发起新运行，只处理明确列出的一个本地 `.html` 或 `.htm` 文件，不续跑、不重提取，也不混用其他转换器、插件导出器或外部记录存储。数据用主 SQLite 和普通导出交付，示例启用 CSV、JSONL。工作区若有不相干待处理项或仍有在途请求，会先拒绝，不清空旧队列。
+
+每个输入须产生 1 至 128 行，每行源值须为非空字符串且最多 1,024 个 UTF-8 字节。任一行缺源值、目标已存在或目标名与保留交付列冲突，整组不发布，已有交付保留；运行失败诊断和原始材料仍可保留。没有 `builtin: true` 不会启用此功能；它不替换已选择的插件，也不是签名插件的批量转换或性能保证。
+
 ## download 与 incremental
 
 - `download.enabled/extensions/media`：附件扩展名白名单和媒体下载。

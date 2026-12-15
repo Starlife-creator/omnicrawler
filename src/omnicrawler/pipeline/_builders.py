@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..core.builtin_alias import BuiltinAlias, selected_alias
 from ..plugins.plugin_runtime import build_extension
 from ._mixin_base import _PipelineBase
 
@@ -32,6 +33,11 @@ class _PipelineBuilders(_PipelineBase):
             raise TypeError("transformers must be a list")
         instances: list[Any] = []
         for item in configured:
+            if selected_alias(item):
+                if len(configured) != 1:
+                    raise ValueError("builtin.copy_missing_alias must be the only transformer")
+                instances.append(BuiltinAlias(self.config, item))
+                continue
             if isinstance(item, str):
                 name, options = item.casefold(), {}
             elif isinstance(item, dict):
