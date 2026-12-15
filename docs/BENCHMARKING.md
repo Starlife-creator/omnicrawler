@@ -2,6 +2,28 @@
 
 > 适用版本：1.3.2 · 配置协议：v5 · 维护状态：现行（历史状态见归档；功能验证以验收账本为准）
 
+## 跨站更正字段对照
+
+在已安装开发依赖的主程序仓库根目录运行下面的命令。对照工具 [tools/benchmarks/benchmark_reference_transfer.py](../tools/benchmarks/benchmark_reference_transfer.py) 读取[自动配对示例](DATA_DELIVERY.md)中的本地 JSON，运行时无需联网。
+
+```bash
+python -m tools.benchmarks.benchmark_reference_transfer --examples docs/examples/paper-reference.json --calibration docs/examples/transfer-calibration.json --holdout docs/examples/transfer-unpaired.json --manual docs/examples/transfer-manual.json --truth docs/examples/transfer-truth.json --rounds 51
+```
+
+每组使用相同的目标事件、精确配对和核对逻辑。工具先预热，再轮换执行顺序，最后才打开答案。输入摘要及每条预测均保留在输出中。
+
+| 组别 | 如何确定目标字段 | 计时范围 |
+| --- | --- | --- |
+| manual | 预先填写目标站的[字段和类别映射](examples/transfer-manual.json) | 读取内存中的映射、配对和核对 |
+| copied | 直接沿用论文样例学到的前件列名和原有的 section、published、kind | 检查列是否存在，可用时配对和核对 |
+| inferred | 用目标标注集推断字段和类别 | 内存中推断、配对和核对 |
+
+[答案](examples/transfer-truth.json)中 holdout_sha256 是待核文件的字节摘要。original_slots 按 updates 顺序给出原件行号，从 1 开始，0 表示本批中没有可采纳的直接更正关系。示例只有第一条后件应指向第三行原件。如果换行或文件内容变化导致摘要不匹配，应复核材料和行序后再准备答案。不要从程序预测生成答案。
+
+预测中的 null 表示无法判断。选错原件同时计入误配和漏配。precision 和 recall 分别按实际提出和应提出的链接计算，分母为零时返回 null。coverage 是给出明确判断的比例，correct_fraction 以全部后件为分母，拒答不得分。示例中手工映射和自动推断都应输出 `[3, 0, null, null]`，缺失原件或范围的两行保持未知。复制组因缺少源站列而全部拒答。
+
+median_ns 是整批内存处理的中位纳秒数。不要把缺列时提前退出的短耗时解释成更高的有效吞吐。计时不含采集、文件读取、清洗、人工配置或标注。人工耗时未测时 human_setup_seconds 为 null。对照结果只适用于本次输入，无法据此推算陌生站首次交付时间。
+
 ## 这份文档解决什么
 
 `优化方案.md` §一 要求「用公开、可复现、可比较的任务结果证明各项优势」，§1.2 对「采集能力」

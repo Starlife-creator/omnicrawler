@@ -1,0 +1,10 @@
+{
+  "binding": {
+    "direct": "前件",
+    "scope": "标段/标段号",
+    "later": "公布日/发布日期",
+    "correction": "事项"
+  },
+  "positive": "延期",
+  "negative": "引用"
+}
