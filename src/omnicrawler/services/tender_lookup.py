@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -88,7 +89,9 @@ def _reference(doc: dict[str, Any], lot: str) -> dict[str, Any]:
             "deadline_locator": doc["lots"][lot]["locator"]}
 
 
-def lookup_tenders(index: str, *, original: str, lot: str, index_sha256: str) -> dict[str, Any]:
+def lookup_tenders(index: str, *, original: str, lot: str, index_sha256: str,
+                   review_link: Callable[[dict[str, Any], dict[str, Any], str], dict[str, Any]] | None = None,
+                   ) -> dict[str, Any]:
     """Return review candidates only. A frozen index cannot establish a publisher watermark."""
     try:
         if (not re.fullmatch(_WEB, original) or not re.fullmatch("LOT-[0-9]{4}", lot)
@@ -141,6 +144,11 @@ def lookup_tenders(index: str, *, original: str, lot: str, index_sha256: str) ->
                 or any(old["offset"] != after["lots"][key]["offset"] for key, old in before["lots"].items())):
             return {**report, "reason": "conflicting_link", "slot": after["slot"]}
         if before["lots"][lot]["wall_deadline"] != after["lots"][lot]["wall_deadline"]:
+            if review_link is not None:
+                evidence = review_link(before, after, lot)
+                if not evidence:
+                    return {**report, "reason": "relation_unverified", "slot": after["slot"]}
+                report["time_evidence"] = evidence
             seed = f"dila-direct-v1:{before['sha256']}:{after['sha256']}:{lot}"
             report["candidates"].append({
                 **_reference(after, lot), "candidate_id": hashlib.sha256(seed.encode()).hexdigest(),

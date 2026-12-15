@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "examples": [
+    {
+      "original": {"doi":"10.1234/base","section":"table-1","published":"2025-03-01"},
+      "later": {"doi":"10.1234/update0","section":"table-1","published":"2025-03-02","kind":"correction","links":{"prior":"10.1234/base","related":"10.1234/base"}},
+      "applies": true
+    },
+    {
+      "original": {"doi":"10.1234/base","section":"table-1","published":"2025-03-01"},
+      "later": {"doi":"10.1234/update1","section":"table-1","published":"2025-03-02","kind":"citation","links":{"prior":"10.1234/base","related":"10.1234/base"}},
+      "applies": false
+    },
+    {
+      "original": {"doi":"10.1234/base","section":"table-1","published":"2025-03-01"},
+      "later": {"doi":"10.1234/update2","section":"table-2","published":"2025-03-02","kind":"correction","links":{"prior":"10.1234/base","related":"10.1234/base"}},
+      "applies": false
+    },
+    {
+      "original": {"doi":"10.1234/base","section":"table-1","published":"2025-03-01"},
+      "later": {"doi":"10.1234/update3","section":"table-1","published":"2025-03-01","kind":"correction","links":{"prior":"10.1234/base","related":"10.1234/base"}},
+      "applies": false
+    },
+    {
+      "original": {"doi":"10.1234/base","section":"table-1","published":"2025-03-01"},
+      "later": {"doi":"10.1234/update4","section":"table-1","published":"2025-03-02","kind":"correction","links":{"prior":"10.1234/else","related":"10.1234/base"}},
+      "applies": false
+    }
+  ]
+}

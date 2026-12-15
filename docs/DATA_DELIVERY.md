@@ -283,6 +283,22 @@ omnicrawler delivery tender-review notices.json --confirm "<confirm_sha256>" --w
 
 遇到缺件、重复标段、断链、显式偏移冲突，或者更正说明提到延期而表格未变等情况，needs_review 阻止导出。按 issues 核对原文并补齐材料，重新预览。说明冲突检测只覆盖部分法语表述，不能取代人工复核。清单第一个版本是自选基线，可以是较早的更正件。此流程不证明发布者身份，也不判断公告的法律效力。
 
+## 从论文更正样例到采购标段
+
+`delivery transfer-reference` 只读核对一个问题：后发文件是否明确更正了指定原件中的指定部分？先从已标注的论文样例中选择唯一能解释正反例的前件字段，再用下节的 DILA 归档反查核对目标标段。整个过程不联网，不采纳或发布更正。
+
+可以先用[合成教学样例](examples/paper-reference.json)和下节准备的独立索引。确认两份文件内容与使用权限后，用 `Get-FileHash -Algorithm SHA256` 分别取文件字节摘要，转为小写。
+
+```bash
+omnicrawler delivery transfer-reference index.json --original 31-101 --lot LOT-0002 --index-sha256 "<索引摘要>" --examples docs/examples/paper-reference.json --examples-sha256 "<教学样例摘要>"
+```
+
+教学文件最多 128 KiB、64 组。每组提供原件 original、待判断文件 later 和布尔标签 applies。两件均有 DOI、部分编号 section 和发布日期 published。待判断文件另有类型 kind（correction 或 citation）及 1 至 8 个候选前件字段 links。每组使用同一套候选字段名，后件 DOI 不得重复。只接受样例所示的简化 DOI、日期和编号格式。
+
+至少提供一条正例及四种单独违反一个条件的反例。样例中，普通引用、另一张表、同日发布及指向其他原件分别排除了四类误判。最后一条里 prior 与 related 不同，只有 prior 能解释标签。若返回 `needs_teaching`，不会读取目标索引。遇到 `distinct_predecessors`，请找一条两个候选字段指向不同论文且已核准标签的样例。遇到 `isolated_negatives`，按 missing 补足单项反例。
+
+目标绑定固定为 DILA。原件由公告号与版本双重核对，范围由技术标段及截止时间变化核对，另验更正声明和发布日期严格递增。同日发布不能据此推断先后。候选证据仅来自目标 XML，见 target 中的摘要、标段定位、前件定位及 time_evidence。结果只覆盖索引内的直接后件，`no_match_in_index` 表示本批未找到，`incomplete` 表示证据不足。这个入口不自动发现新站字段，也不把论文 DOI 当作公告号。
+
 ## 从已有 DILA 归档反查直接更正
 
 只知道原始公告号和技术标段时，可在事先核准的一批本地回执中反查，不必先选出更正件或按日期排列。此命令不联网、不载入任务、不查看索引之外的文件，也不改写成品。

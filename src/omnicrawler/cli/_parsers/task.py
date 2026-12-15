@@ -159,6 +159,13 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     snapshot.add_argument("--with-baseline", action="store_true", required=True,
                           help="确认输出全部基线，含未选中的记录和字段")
     snapshot.add_argument("--output", action=_FixtureArgument, required=True, help="新 JSON 文件，禁止覆盖")
+    transfer = commands.add_parser("transfer-reference", help="用论文正反例核对直接更正方法，在 DILA 归档复核标段")
+    transfer.add_argument("index", help="独立目标站的 DILA 回执索引，须有同目录 raw 归档")
+    transfer.add_argument("--original", required=True, action=_FixtureArgument, help="原公告 IDWEB")
+    transfer.add_argument("--lot", required=True, action=_FixtureArgument, help="目标技术标段，如 LOT-0002")
+    transfer.add_argument("--index-sha256", required=True, action=_FixtureArgument, help="已核准的目标索引摘要")
+    transfer.add_argument("--examples", required=True, action=_FixtureArgument, help="已标注的本地论文更正样例 JSON")
+    transfer.add_argument("--examples-sha256", required=True, action=_FixtureArgument, help="已核准的论文样例摘要")
     lookup = commands.add_parser("tender-lookup", help="在已核准的本地 DILA 回执索引中反查直接更正候选")
     lookup.add_argument("index", help="已审核、同目录含 raw 归档的本地 JSON 索引")
     lookup.add_argument("--original", required=True, action=_FixtureArgument, help="原始公告 IDWEB")
