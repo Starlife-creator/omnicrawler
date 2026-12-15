@@ -107,6 +107,10 @@ def is_numeric_text(value: Any) -> bool:
         text = text[:-1].strip()
     if not text:
         return False
+    # U+2212 is a typographic minus, not a dash/missing-value marker.
+    # Fold only a leading sign for this check, never mutate the archived cell.
+    if text.startswith("−"):
+        return is_numeric_literal("-" + text[1:])
     return is_numeric_literal(text, money=True)
 
 

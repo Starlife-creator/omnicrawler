@@ -304,9 +304,11 @@ def test_numeric_column_detection_thresholds() -> None:
 
 def test_numeric_text_accepts_money_and_percent_but_not_dates_or_text() -> None:
     """数字判据复用 ``_numeric_value``（同一个十进制判据），并放行单个尾随百分号。"""
-    for value in ("100", "1,200,000", "¥1,200", "-3.5", "1.5e3", "50%", "50％", "+5", "-.5"):
+    for value in ("100", "1,200,000", "¥1,200", "-3.5", "1.5e3", "50%", "50％", "+5", "-.5",
+                  "−0.3", "−1,200.5", "−.5%", "−3％"):
         assert is_numeric_text(value) is True, value
-    for value in ("abc", "", "  ", "2024-03-01", "N/A", "12,99", "1.2.3", "NaN", None, True, "1 234"):
+    for value in ("abc", "", "  ", "2024-03-01", "N/A", "12,99", "1.2.3", "NaN", None, True, "1 234",
+                  "—", "–1", "−", "1−2", "−−2", "− 3", "−3%%", "−¥1"):
         assert is_numeric_text(value) is False, value
 
 
