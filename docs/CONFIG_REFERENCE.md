@@ -302,6 +302,9 @@ transformers:
   Tesseract；都没有时给出可操作的原因并记为失败，不再静默跳过）、`none`（不启用后端）、
   `paddle`、`tesseract`。`auto` 不会被固化成某台机器上的具体后端——任务搬到另一台
   机器后仍按那台机器的真实可用性解析。
+- 主任务启用 OCR 时，若已有 PDF 子项目明确用本机 Tesseract（未配置租用组件），
+  `ocr.device: gpu`（或 `gpu:0`）会在预检和执行时被拒绝，不会静默改用 CPU。
+  此检查不表示探测或选择了可用设备，不改变未指定设备、跳过 OCR 或签名组件的处理。
 
 PDF 子项目的 parser、OCR、retrieval、extraction、normalization、validation 和 fields 详见生成配置中的注释及用户指南。
 

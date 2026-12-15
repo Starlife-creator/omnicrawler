@@ -13,6 +13,15 @@ EventCallback = Callable[[str, dict[str, Any]], None]
 StopCallback = Callable[[], bool]
 
 
+def validate_local_ocr_device(ocr: dict[str, Any]) -> None:
+    """Do not let an explicit GPU request silently run the legacy Tesseract route."""
+    if ocr.get("component") or str(ocr.get("backend", "")).strip().lower() != "tesseract":
+        return
+    device = ocr.get("device")
+    if isinstance(device, str) and device.strip().lower().partition(":")[0] == "gpu":
+        raise ValueError("已显式要求 GPU，但本机 Tesseract 工作台入口不支持 GPU；不会静默改用 CPU")
+
+
 def ensure_pdf_project(config: AppConfig) -> tuple[Path, bool]:
     """创建一份持久化的 PDF 工作台配置，之后可独立调整和续跑。"""
     from ..services.document_facade import document_project
@@ -22,7 +31,7 @@ def ensure_pdf_project(config: AppConfig) -> tuple[Path, bool]:
     return project_path, created
 
 
-def _resolve_pdf_project(config: AppConfig) -> tuple[Path, bool, Path]:
+def _resolve_pdf_project(config: AppConfig, *, check_ocr_device: bool = False) -> tuple[Path, bool, Path]:
     # 第 2 批：经由 facade。
     from ..services.document_facade import create_project_config
 
@@ -40,12 +49,15 @@ def _resolve_pdf_project(config: AppConfig) -> tuple[Path, bool, Path]:
             # 条目 7 续：函数内惰性导入，宿主启动期不依赖 pdfx 可选组件。
             from ..services.document_facade import load_pdf_config as load_config
 
-            project_input = Path(load_config(project_path).input_dir)
+            project = load_config(project_path)
+            project_input = Path(project.input_dir)
         except Exception as exc:  # noqa: BLE001 —— 任何加载失败都给可执行的提示
             raise ValueError(
                 f"PDF项目配置无法加载（请删除后重新生成）: {project_path}"
                 f"（{type(exc).__name__}: {exc}）"
             ) from exc
+        if check_ocr_device and not settings.get("skip_ocr", False):
+            validate_local_ocr_device(project.ocr)
         return project_path, False, project_input
     if configured:
         raise FileNotFoundError(f"PDF项目配置不存在: {project_path}")
@@ -123,7 +135,7 @@ def _run_project_pipeline(
             "message": "未发现PDF附件",
         }
 
-    project_path, created, project_input = _resolve_pdf_project(config)
+    project_path, created, project_input = _resolve_pdf_project(config, check_ocr_device=True)
     summary: dict[str, Any] = {
         "enabled": True,
         "documents": documents,

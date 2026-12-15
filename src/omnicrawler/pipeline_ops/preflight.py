@@ -184,6 +184,13 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001 - invalid existing PDF projects must not pass preflight
                 checks.append(PreflightCheck("pdf_project", "error", "PDF项目配置", str(exc) or type(exc).__name__))
     component_name = ocr_settings.get("component") if pdf_settings.get("enabled") and not pdf_settings.get("skip_ocr") else None
+    if pdf_settings.get("enabled") and not pdf_settings.get("skip_ocr"):
+        from .pdf_integration import validate_local_ocr_device
+
+        try:
+            validate_local_ocr_device(ocr_settings)
+        except ValueError as exc:
+            checks.append(PreflightCheck("ocr_device", "error", "OCR设备请求", str(exc), {"action": "open_config"}))
     if component_name:
         try:
             from ..services.component_runtime import leased_ocr_runtime
