@@ -315,6 +315,9 @@ class CsvIndexWorker(BackgroundWorker):
         """
         file_size = self._path.stat().st_size
         from .csv_page_index import index_csv_pages
+        from .csv_review import CsvGaps
+
+        self.gaps = CsvGaps(self._path)
 
         headers, total_rows, offsets = index_csv_pages(
             self._path,
@@ -322,7 +325,9 @@ class CsvIndexWorker(BackgroundWorker):
             max_rows=self._max_rows,
             cancelled=self.isInterruptionRequested,
             on_first_page=self.first_page_ready.emit,
+            gaps=self.gaps,
         )
+        self.gaps.verify()
         return headers, total_rows, float(file_size), offsets
 
     def _emit_result(self, result: Any) -> None:

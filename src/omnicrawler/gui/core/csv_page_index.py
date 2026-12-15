@@ -4,6 +4,10 @@ from __future__ import annotations
 import csv
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .csv_review import CsvGaps
 
 
 def index_csv_pages(
@@ -11,6 +15,7 @@ def index_csv_pages(
     *,
     rows_per_page: int,
     max_rows: int | None = None,
+    gaps: CsvGaps | None = None,
     cancelled: Callable[[], bool] | None = None,
     on_first_page: Callable[[list[str], list[list[str]]], None] | None = None,
 ) -> tuple[list[str], int, list[int]]:
@@ -52,6 +57,8 @@ def index_csv_pages(
                 break
             if count % rows_per_page == 0:
                 offsets.append(offset)
+            if gaps is not None and not gaps.overflow:
+                gaps.collect(len(headers), row, offset)
             count += 1
             if on_first_page is not None:
                 first_page.append(row)

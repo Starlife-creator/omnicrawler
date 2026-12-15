@@ -30,6 +30,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFileDialog,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -50,6 +51,8 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.utils import excel_safe
+from ..core.csv_review import CsvGaps, GapExportWorker
+from ..core.worker_owned_widget import WorkerOwnedWidget
 from ..core.workers import ROWS_PER_PAGE, CsvIndexWorker, JsonlSearchWorker, RecordSearchWorker
 from ..design_system import repolish_widget
 from ..i18n import _
@@ -95,6 +98,8 @@ class CsvStreamModel(QAbstractTableModel):
         #: 每页起始**字节偏移**（后台索引线程建；空列表表示不可用，回退逐行跳过）
         self._byte_offsets: list[int] = []
         self._index_worker: CsvIndexWorker | None = None
+        self.gaps: CsvGaps | None = None
+        self.gap_key: int | None = None
         self.last_error: str | None = None  # A17：最近一次翻页/加载错误（视图层展示）
 
     def load_file_async(self, filepath: Path) -> bool:
@@ -124,6 +129,8 @@ class CsvStreamModel(QAbstractTableModel):
             self._index_worker = None
         self.beginResetModel()
         self._filepath = None
+        self.gaps = None
+        self.gap_key = None
         self._rows = []
         self._headers = []
         self._line_offsets = []
@@ -157,6 +164,7 @@ class CsvStreamModel(QAbstractTableModel):
         if not self._accept_index_data():
             return
         self._total_rows = total_rows
+        self.gaps = getattr(self._index_worker, "gaps", None)
         self._file_size = int(file_size)
         # ★ 2026-11-25：`offsets` 是**字节偏移**（由 CsvIndexWorker 在后台线程建好）。
         # 有了它 `_load_page` 可以直接 seek，不再从文件头逐行跳过。
@@ -220,12 +228,17 @@ class CsvStreamModel(QAbstractTableModel):
             return
 
         start = page * ROWS_PER_PAGE
-        if self._total_rows > 0 and start >= self._total_rows:
+        if self.total_rows > 0 and start >= self.total_rows:
             self._rows = []
             return
 
         self._rows = []
         try:
+            if self.gaps is not None:
+                if self.gap_key is not None:
+                    self._rows = list(self.gaps.rows(self.gap_key, start, start + ROWS_PER_PAGE))
+                    return
+                self.gaps.verify()
             # ★ 2026-11-25：优先用**字节偏移**直接 seek。
             #
             # 原实现每次都从文件头 `for _ in range(start): next(reader)` 逐行跳过，
@@ -310,13 +323,15 @@ class CsvStreamModel(QAbstractTableModel):
 
     @property
     def total_rows(self) -> int:
+        if self.gaps is not None and self.gap_key is not None:
+            return len(self.gaps.offsets[self.gap_key])
         return self._total_rows
 
     @property
     def total_pages(self) -> int:
-        if self._total_rows == 0:
+        if self.total_rows == 0:
             return 0
-        return max(1, (self._total_rows + ROWS_PER_PAGE - 1) // ROWS_PER_PAGE)
+        return max(1, (self.total_rows + ROWS_PER_PAGE - 1) // ROWS_PER_PAGE)
 
     @property
     def headers(self) -> list[str]:
@@ -656,7 +671,7 @@ def _format_fulltext_results(
     return "\n".join(lines)
 
 
-class ResultTable(QWidget):
+class ResultTable(WorkerOwnedWidget):
     """结果查看页 — CSV 表格 + 分页 + 导出。
 
     CSV 索引与 JSONL 证据查找均通过后台线程执行，避免大文件阻塞 UI。
@@ -709,6 +724,20 @@ class ResultTable(QWidget):
         verified_button.clicked.connect(self.verified_delivery_requested)
         view_switch.addWidget(verified_button)
         view_switch.addStretch()
+        self._gap_worker: GapExportWorker | None = None
+        self._gaps = QComboBox()
+        self._gaps.setAccessibleName(_("整表空值复核"))
+        self._gaps.setMinimumWidth(260)
+        self._gaps.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._gaps.setToolTip(_("按整份 CSV 的缺失字段筛选，空白和短行也计入。"))
+        self._gaps.setEnabled(False)
+        self._gaps.currentIndexChanged.connect(self._review_gaps)
+        view_switch.addWidget(self._gaps)
+        self._save_gap_button = QPushButton(_("另存全部缺失行"))
+        self._save_gap_button.setToolTip(_("按原文件顺序导出跨页缺失行，仅保留可见列。请先清空本页搜索。"))
+        self._save_gap_button.setEnabled(False)
+        self._save_gap_button.clicked.connect(lambda: self._save_gaps())
+        view_switch.addWidget(self._save_gap_button)
         layout.addLayout(view_switch)
 
         # 信息栏
@@ -758,6 +787,7 @@ class ResultTable(QWidget):
         export_md_btn = QPushButton(_("导出 Markdown"))
         export_md_btn.setToolTip(_("将完整抓取结果导出为 Markdown 文件"))
         export_md_btn.clicked.connect(self._export_markdown)
+        self._whole_exports = (export_btn, export_md_btn)
         info_layout.addWidget(export_md_btn)
 
         export_filtered_btn = QPushButton(_("导出本页筛选结果"))
@@ -803,6 +833,8 @@ class ResultTable(QWidget):
         header = self._table.horizontalHeader()
         assert header is not None
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        # Bound the first paint cost. Manual resizing remains available for outliers.
+        header.setResizeContentsPrecision(64)
         header.setSectionsMovable(True)
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.customContextMenuRequested.connect(self._show_header_column_menu)
@@ -843,7 +875,7 @@ class ResultTable(QWidget):
         splitter.addWidget(evidence_container)
         splitter.setStretchFactor(0, 4)
         splitter.setStretchFactor(1, 2)
-        layout.addWidget(splitter)
+        layout.addWidget(splitter, 1)
         selection_model = self._table.selectionModel()
         assert selection_model is not None
         selection_model.currentRowChanged.connect(self._show_evidence)
@@ -967,12 +999,15 @@ class ResultTable(QWidget):
         if valid and self._model.headers and 0 <= current.column() < len(self._model.headers):
             col_idx = current.column()
             col_name = self._model.headers[col_idx]
+            if self._delivery_evidence is not None:
+                # Moving horizontally changes the evidence field without a row change.
+                self._selected_evidence_field = col_name
             vals = [
                 str(row[col_idx]).strip()
                 for row in self._model.page_rows
                 if col_idx < len(row) and str(row[col_idx]).strip()
             ]
-            total = len(self._model.page_rows)
+            total = self._model.rowCount()
             unique_cnt = len(set(vals))
             self._info_label.setText(
                 _("列「{0}」：非空 {1}/{2} · 唯一值 {3} 个").format(
@@ -1039,13 +1074,16 @@ class ResultTable(QWidget):
             proxy_rows, title=_("导出选中行"), default_name=default_stem, output_path=output_path,
         )
 
-    def _export_page_rows(
-        self, proxy_rows: Sequence[int], *, title: str, default_name: str, output_path: Path | None = None,
-    ) -> int:
+    def _visible_columns(self) -> list[int]:
         header = self._table.horizontalHeader()
         assert header is not None
         ordered = (header.logicalIndex(visual) for visual in range(header.count()))
-        columns = [col for col in ordered if not header.isSectionHidden(col)]
+        return [col for col in ordered if not header.isSectionHidden(col)]
+
+    def _export_page_rows(
+        self, proxy_rows: Sequence[int], *, title: str, default_name: str, output_path: Path | None = None,
+    ) -> int:
+        columns = self._visible_columns()
         if not columns or not proxy_rows:
             return 0
 
@@ -1089,6 +1127,11 @@ class ResultTable(QWidget):
     def _clear_page_context(self) -> None:
         """Drop row-derived actions even on same-path reload, failure or cancellation."""
         self._cancel_fulltext_search()
+        if self._gap_worker is not None:
+            self._gap_worker.requestInterruption()
+        self._gaps.clear()
+        self._gaps.setEnabled(False)
+        self._sync_gap_actions()
         self._evidence_cache.clear()
         self._clear_row_inspector()
         self._current_page = 0
@@ -1147,13 +1190,87 @@ class ResultTable(QWidget):
 
     def _on_indexing_finished(self, _total_rows: int) -> None:
         """索引任务完成：更新信息栏与分页控件。"""
+        gaps = self._model.gaps
+        if gaps is not None:
+            if gaps.overflow:
+                self._gaps.addItem(_("空值索引超限，仅支持本页复核"))
+            elif not gaps.offsets:
+                self._gaps.addItem(_("整表无空值") if _total_rows else _("整表无记录"))
+            else:
+                count = len(gaps.offsets[-1])
+                self._gaps.addItem(_("整表 · {0:,} / {1:,} 行有缺失").format(count, _total_rows))
+                self._gaps.addItem(_("任意字段缺失 · {:,} 行").format(count), -1)
+                for col, name in enumerate(self._model.headers):
+                    if col in gaps.offsets:
+                        self._gaps.addItem(_("[{0}] {1} · 缺 {2:,} 行").format(
+                            col + 1, name, len(gaps.offsets[col])), col)
+                self._gaps.setEnabled(True)
         self._loading_bar.setVisible(False)
         self._show_row_count_status()
         self._update_pagination()
 
+    def _review_gaps(self, index: int) -> None:
+        key = self._gaps.currentData()
+        if index < 0 or key == self._model.gap_key:
+            return
+        self._search.clear()
+        self._model.gap_key = key
+        self._current_page = 0
+        self._model.go_to_page(0)
+        if key is not None and key >= 0 and self._proxy.rowCount():
+            self._table.scrollTo(self._proxy.index(0, key))
+        self._sync_gap_actions()
+        self._show_row_count_status()
+        self._update_pagination()
+        self._warn_if_page_error()
+
+    def _sync_gap_actions(self) -> None:
+        active = self._model.gap_key is not None
+        for button in self._whole_exports:
+            button.setEnabled(not active)
+        busy = self._gap_worker is not None
+        self._save_gap_button.setText(_("取消另存") if busy else _("另存全部缺失行"))
+        self._save_gap_button.setEnabled(busy or (active and not self._search.text()))
+
+    def _save_gaps(self, target: Path | None = None) -> None:
+        if self._gap_worker is not None:
+            self._gap_worker.requestInterruption()
+            return
+        gaps, key = self._model.gaps, self._model.gap_key
+        if gaps is None or key is None or self._search.text():
+            return
+        columns, headers = self._visible_columns(), self._model.headers
+        if target is None:
+            chosen, __ = QFileDialog.getSaveFileName(
+                self, _("另存所有缺失行到新文件"), "review.csv", _("CSV 文件 (*.csv)"))
+            if not chosen or gaps is not self._model.gaps or key != self._model.gap_key:
+                return
+            target = Path(chosen)
+        worker = GapExportWorker(self, gaps, key, headers, columns, target)
+        self._gap_worker = worker
+        self._sync_gap_actions()
+        worker.succeeded.connect(self._gaps_saved)
+        worker.failed.connect(self._gap_error)
+        worker.finished.connect(self._gap_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _gaps_saved(self, count: object) -> None:
+        from ..widgets.toast import ToastManager
+        ToastManager.instance().success(_("已另存 {} 行缺失记录").format(count))
+
+    def _gap_error(self, message: str) -> None:
+        from ..widgets.toast import ToastManager
+        ToastManager.instance().warning(message)
+
+    def _gap_finished(self) -> None:
+        self._gap_worker = None
+        self._sync_gap_actions()
+
     def _show_row_count_status(self) -> None:
         if self._model.has_index:
-            self._info_label.setText(_("总行数（近似）: {:,} 行").format(self._model.total_rows))
+            template = _("缺失记录 {:,} 行") if self._model.gap_key is not None else _("共 {:,} 行")
+            self._info_label.setText(template.format(self._model.total_rows))
         elif self._model.rowCount():
             shown = _("当前页显示 {0} / {1} 行").format(self._proxy.rowCount(), self._model.rowCount())
             self._info_label.setText(f"{shown} · " + _("正在索引 CSV 行…"))
@@ -1183,6 +1300,7 @@ class ResultTable(QWidget):
         self._info_label.setText(_("索引已取消"))
 
     def _apply_filter(self, text: str) -> None:
+        self._sync_gap_actions()
         self._proxy.setFilterRegularExpression(QRegularExpression(QRegularExpression.escape(text)))
         self._info_label.setText(
             _("当前页显示 {0} / {1} 行").format(self._proxy.rowCount(), self._model.rowCount())
@@ -1484,6 +1602,7 @@ class ResultTable(QWidget):
         if actual != self._current_page and 0 <= actual < self._model.total_pages:
             self._current_page = actual
             self._model.go_to_page(self._current_page)
+            self._warn_if_page_error()
             self._update_pagination()
             self._fit_columns_once()
 
