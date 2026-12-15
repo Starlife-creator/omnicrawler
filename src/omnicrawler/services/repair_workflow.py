@@ -338,10 +338,10 @@ def execute(
             raise ValueError("工作区修复记录属于其他配置，请先完成其观察或回滚")
         if action == "rollback":
             _explain_unfinished_rollback(config, state)
+        # Interrupted applications are recoverable, never silently adopted.
+        if state.get("phase") == "prepared" and action != "rollback":
+            raise ValueError("前次应用未完整提交，请先执行 repair rollback")
         with ObservationStore(config.workspace / "observation.sqlite3") as store:
-            # Interrupted applications are recoverable, never silently adopted.
-            if state.get("phase") == "prepared" and action != "rollback":
-                raise ValueError("前次应用未完整提交，请先执行 repair rollback")
             if action == "close":
                 return _close_stable_repair(config, state, state_path, store)
             if action == "rollback":
