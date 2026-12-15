@@ -401,6 +401,63 @@ omnicrawler delivery tender-lookup index.json --original 31-101 --lot LOT-0002 -
 `no_match_in_index` 仅表示此批未匹配所选标段的直接延期，不表示源站无变化。命令核对回执、归档字节和原文内的身份，不接管生产库；索引摘要只证明文件与核准版本相同，不能认证发布者、采集运行或全站覆盖时间。它不订阅源站、不递归追更、不生成交付确认码。
 
 ## 预览逐字段修订链
+
+### 直接核对两版 CSV（本地整数表）
+
+手头已有同一系列、同一单位的两份本地 CSV 时，可用 `revision-table`，不必手写修订链。把下面两份示例 CSV 和 `recipe.json` 放在同一目录。
+
+`first.csv`：
+
+```csv
+period,count
+2025-01,10
+2025-02,20
+```
+
+`revised.csv`：
+
+```csv
+period,count
+2025-01,12
+2025-02,20
+```
+
+在该目录计算两份文件的 SHA-256。Windows 与 Linux 均可使用已安装的 Python：
+
+```bash
+python -c "from pathlib import Path; from hashlib import sha256; print(sha256(Path('first.csv').read_bytes()).hexdigest()); print(sha256(Path('revised.csv').read_bytes()).hexdigest())"
+```
+
+将两行摘要分别填入 `recipe.json`。示例地址只作来源标识：
+
+```json
+{
+  "schema_version": 1,
+  "source": "https://example.invalid/statistics",
+  "series": "example_count",
+  "unit": "items",
+  "key_column": "period",
+  "value_field": "count",
+  "versions": [
+    {"id": "first", "file": "first.csv", "sha256": "<第一行摘要>", "value_column": "count"},
+    {"id": "revised", "file": "revised.csv", "sha256": "<第二行摘要>", "value_column": "count"}
+  ]
+}
+```
+
+版本按声明顺序填写（先基线，后修订）。每份 CSV 最多 256 KiB、2,000 条数据，须为 UTF-8、恰好两列（先主键，后值列）；两版的主键必须非空、唯一且集合完全相同。只接受整数值；每版可声明自己的值列名，由 `value_field` 统一命名。来源用不带凭据、查询参数或片段的 HTTPS 地址。
+
+```bash
+omnicrawler delivery revision-table recipe.json
+omnicrawler delivery revision-table recipe.json --confirm "<预览的 confirm_sha256>" --with-baseline --output reviewed.json
+```
+
+预览应显示 1 月由整数 10 改为 12。确认后，完整快照还保留未变的 2 月及其基线证据；证据包含声明来源、CSV 摘要和原始行列。使用 **`confirm_sha256`** 确认，不要填 `recipe_sha256` 或 `input_sha256`。改了声明（即使只是空白）或 CSV 后，请重新预览；CSV 改动还需更新对应摘要。目标必须是已有本机目录里的**新 JSON 文件**，不会覆盖旧文件；没有变化不导出。
+
+这个入口只处理显式指定的两份本地 CSV，不下载、不发布，也不认证来源、版本顺序或发布日期。摘要核验不是文件系统原子快照。已有修订链 JSON，或需要续接已交付的历史链，仍使用下面的 `revision-preview` / `revision-export` 流程。
+
+### 核对已有的修订链 JSON
+
 ```bash
 omnicrawler delivery revision-preview revisions.json --json
 ```
