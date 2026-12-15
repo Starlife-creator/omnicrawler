@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -88,13 +89,32 @@ def _predecessor_issue(before: dict[str, Any], after: dict[str, Any]) -> dict[st
 
 
 def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+    cumulative = "daily_all_context" in after
+    if cumulative != ("daily_all_context" in before):
+        return [{"reason": "dila_identity_mismatch"}]
+    web_link = (before.get("idweb") in after["wrapper_history"] if cumulative
+                else after.get("parent_idweb") == before.get("idweb"))
     if (after["procedure"] != before["procedure"] or after.get("parent") != before["revision"]
-            or after.get("parent_idweb") != before.get("idweb") or ("idweb" in after) != ("idweb" in before)):
+            or not web_link or ("idweb" in after) != ("idweb" in before)):
         return [_predecessor_issue(before, after)]
+    if cumulative:
+        citations = before["history_citations"]
+        next_citations = after["history_citations"]
+        if (not before["published"] < after["published"]
+                or not datetime.fromisoformat(before["notice_issued"]) < datetime.fromisoformat(after["notice_issued"])
+                or before["reference_type_context"] != after["reference_type_context"]
+                or set(after["wrapper_history"]) != {*before["wrapper_history"], before["idweb"]}
+                or len(next_citations) != len(citations) + 1 or next_citations[:-1] != citations
+                or next_citations[-1]["idweb"] != before["idweb"]
+                or next_citations[-1]["published"] != before["published"]):
+            return [{"reason": "dila_wrapper_history_mismatch"}]
     old, new = before["lots"], after["lots"]
     if old.keys() != new.keys():
         return [{"reason": "incomplete_coverage", "missing": sorted(old.keys() - new.keys()),
                  "unexpected": sorted(new.keys() - old.keys())}]
+    if cumulative and (before["daily_all_context"] != after["daily_all_context"] or any(
+            old[k]["nondeadline_context"] != new[k]["nondeadline_context"] for k in old)):
+        return [{"reason": "dila_nondeadline_context_changed"}]
     if "idweb" in after:
         identity = ("business_number", "internal_sha256", "title_sha256", "lot_context")
         if (before["published"] > after["published"] or before.get("daily_context") != after.get("daily_context")
@@ -152,10 +172,15 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
             or not isinstance(config.get("notices"), list) or not 2 <= len(config["notices"]) <= 32):
         raise ValueError("须按时间顺序提供 2–32 件公告及字段规则")
     rule = _rule(root, config.get("rule"))
+    selected_lots = config.get("lots")
+    cumulative_opt_in = (isinstance(selected_lots, list) and bool(selected_lots)
+                         and all(isinstance(key, str) and bool(key) for key in selected_lots)
+                         and len(selected_lots) == len(set(selected_lots)))
     notices: list[dict[str, Any]] = []
     files: dict[str, str] = {}
     issues: list[dict[str, Any]] = []
     offsets: dict[str, set[str]] = {}
+    cumulative_version_highwater: dict[str, int] = {}
     unknown = []
     total = 0
     for i, item in enumerate(config["notices"]):
@@ -171,7 +196,8 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
                 raise ValueError("公告累计超过 16 MiB")
             suffix = Path(item["file"]).suffix.lower()
             if suffix == ".xml":
-                notice = parse_dila_notice(data, rule["selector"], item["source"])
+                notice = parse_dila_notice(data, rule["selector"], item["source"],
+                                           allow_cumulative_day=cumulative_opt_in)
                 notice["file"] = item["file"]
             else:
                 notice = parse_notice(data, rule["selector"], html_source=suffix in {".htm", ".html"})
@@ -186,6 +212,18 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
         rid = notice["revision"]
         if rid in files:
             issues.append({"notice_index": i, "reason": "duplicate_revision"})
+        if "daily_all_context" in notice:
+            if not notices:
+                # The out-of-input predecessor is not independently verified.
+                # Its stated revision can impose a rejection floor, never grant acceptance.
+                parent_uid, parent_version = notice["parent"].rsplit("-", 1)
+                cumulative_version_highwater[parent_uid] = int(parent_version)
+            uid, version = rid.rsplit("-", 1)
+            current_version = int(version)
+            if current_version <= cumulative_version_highwater.get(uid, -1):
+                issues.append({"notice_index": i, "reason": "dila_notice_version_not_increasing"})
+            else:
+                cumulative_version_highwater[uid] = current_version
         if notices:
             issues.extend({"notice_index": i, **issue} for issue in _issues(notices[-1], notice))
         for lot, row in notice["lots"].items():
@@ -214,7 +252,8 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
     if len(web_ids) != len(set(web_ids)):
         issues.append({"reason": "duplicate_idweb"})
         return result, b"", files
-    if first.get("parent") in files or first.get("parent_idweb") in web_ids:
+    if (first.get("parent") in files or first.get("parent_idweb") in web_ids
+            or set(first.get("wrapper_history", ())).intersection(web_ids)):
         result["issues"].append({"reason": "cyclic_predecessor"})
         return result, b"", files
     selection: dict[str, Any] = {"fields": ["wall_deadline"]}

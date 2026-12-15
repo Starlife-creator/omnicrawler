@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import unicodedata
 from datetime import date, datetime
@@ -515,7 +516,219 @@ def _extension_claims(note: str, titles: dict[str, list[Row]], lots: dict[str, A
     return claims
 
 
-def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]:
+
+_WEB_ID = r"[0-9]{2}-[0-9]{1,8}"
+_CITE_PREFIX = "cf. Informations complémentaires de l'"
+_CITATION = re.compile(
+    rf"avis rectificatif ([1-9][0-9]?) BOAMP n°({_WEB_ID}) et JOUE n°([0-9]{{1,8}}-[0-9]{{4}})"
+    r" publiés le ([0-9]{2}/[0-9]{2}/[0-9]{4})"
+)
+_CUMULATIVE_CHANGE_FIELD = re.compile(
+    r"La rubrique suivante a été modifiée pour chaque lot\s*:\s*5\.1\.12 "
+    r"Date limite de réception des offres\.", re.I,
+)
+_CUMULATIVE_DELAY = re.compile(
+    r"Suite à l['’]envoi du courrier à tous les candidats du ([0-9]{1,2}) ([a-zéû]+) ([0-9]{4}), "
+    rf"la date limite de remise des offres est reportée pour l['’]ensemble des lots au {_STAMP} locales\.",
+    re.I,
+)
+_CUMULATIVE_UBL_SKIP = frozenset({
+    (_B + "ID",), (_B + "VersionID",), (_B + "IssueDate",), (_B + "IssueTime",),
+    (_A + "ProcurementProjectLot",),
+    (_A + "ProcurementProject", _B + "Description"),
+    (_A + "ProcurementProject", _B + "Note"),
+    (_X + "UBLExtensions", _X + "UBLExtension", _X + "ExtensionContent", _EXT + "EformsExtension", _AC + "Changes"),
+})
+_CUMULATIVE_LOT_SKIP = frozenset({
+    (_A + "TenderingProcess", _A + "TenderSubmissionDeadlinePeriod", _B + "EndDate"),
+    (_A + "TenderingProcess", _A + "TenderSubmissionDeadlinePeriod", _B + "EndTime"),
+})
+
+
+def _xml_context_digest(node: Element, skip: frozenset[tuple[str, ...]]) -> str:
+    """Retain all non-exempt UBL content, including foreign tags and attributes."""
+    def canon(n: Element, path: tuple[str, ...]) -> tuple[Any, ...]:
+        return (n.tag, sorted(n.attrib.items()), (n.text or "").strip(), (n.tail or "").strip(),
+                [canon(k, path + (k.tag,)) for k in n if path + (k.tag,) not in skip])
+
+    return hashlib.sha256(json.dumps(canon(node, ()), ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _closed_meta(node: Element, expected: dict[str, str] | None = None, *, scalar: bool = False) -> None:
+    # A skipped context field must not hide arbitrary attributes, children or mixed text.
+    if (node.attrib != (expected or {}) or (node.tail or "").strip()
+            or (len(node) if scalar else (node.text or "").strip())):
+        raise ValueError(_BAD)
+
+
+def _closed_value(node: Element, name: str, **expected: str) -> str:
+    _closed_meta(_one(node, name), expected, scalar=True)
+    return _value(node, name, **expected)
+
+
+def _notice_issue(notice: Element, published: str) -> datetime:
+    # The issuance clock is distinct from the recipient deadline and may change offsets.
+    issued_date = _closed_value(notice, _B + "IssueDate")
+    issued_time = _closed_value(notice, _B + "IssueTime")
+    day = re.fullmatch(rf"(\d{{4}}-\d{{2}}-\d{{2}}){_ZONE}", issued_date)
+    clock = re.fullmatch(rf"(\d{{2}}:\d{{2}}:\d{{2}}(?:\.\d{{1,6}})?){_ZONE}", issued_time)
+    if not day or not clock or day[1] > published or "-00:00" in (day[2], clock[2]):
+        raise ValueError(_BAD)
+    offset = day[2].replace("Z", "+00:00")
+    if offset != clock[2].replace("Z", "+00:00"):
+        raise ValueError(_BAD)
+    return datetime.fromisoformat(day[1] + "T" + clock[1] + offset)
+
+
+def _history_citations(project: Element, known: set[str], published: str) -> list[dict[str, str]]:
+    # Bibliographic text is recognizable metadata, not the direct predecessor authority.
+    # Only this closed grammar is exempted from the ordinary non-deadline comparison.
+    cited_nodes = [_one(project, _B + suffix) for suffix in ("Description", "Note")]
+    if any(node.attrib != {"languageID": "FRA"} or (node.tail or "").strip() for node in cited_nodes):
+        raise ValueError(_BAD)
+    note = " ".join(_value(project, _B + "Note", languageID="FRA").split())
+    description = " ".join(_value(project, _B + "Description", languageID="FRA").split())
+    if note != description or not note.startswith(_CITE_PREFIX):
+        raise ValueError(_BAD)
+    terms = re.split(r"(?:, | et )(?=avis rectificatif )", note[len(_CITE_PREFIX):])
+    if (not 1 <= len(terms) <= 31
+            or (", ".join(terms[:-1]) + " et " + terms[-1] if len(terms) > 1 else terms[0])
+            != note[len(_CITE_PREFIX):]):
+        raise ValueError(_BAD)
+    result = []
+    read_ids: set[str] = set()
+    last_date = ""
+    for number, term in enumerate(terms, 1):
+        match = _CITATION.fullmatch(term)
+        if not match:
+            raise ValueError(_BAD)
+        ordinal, idweb, publication_number, literal_date = match.groups()
+        cited_date = datetime.strptime(literal_date, "%d/%m/%Y").date().isoformat()
+        if (int(ordinal) != number or idweb not in known or idweb in read_ids
+                or not last_date < cited_date < published
+                or publication_number.rsplit("-", 1)[1] != cited_date[:4]
+                or idweb.split("-", 1)[0] != cited_date[2:4]):
+            raise ValueError(_BAD)
+        result.append({"idweb": idweb, "published": cited_date, "unverified_publication_ref": publication_number})
+        read_ids.add(idweb)
+        last_date = cited_date
+    return result
+
+
+def _cumulative_claim(
+    changes: Element, lots: dict[str, Any], published: str, issue: datetime,
+) -> dict[str, Any]:
+    change = _one(changes, _AC + "Change")
+    reason = _one(changes, _AC + "ChangeReason")
+    sections = _children(change, _AC + "ChangedSection")
+    # Changes is excluded from the stable comparison only after this closed vocabulary
+    # accounts for every scalar, attribute and character (including XML tails).
+    for node in (changes, change, reason, *sections):
+        _closed_meta(node)
+    if ([node.tag for node in changes] != [_BC + "ChangedNoticeIdentifier", _AC + "Change", _AC + "ChangeReason"]
+            or [node.tag for node in reason] != [_B + "ReasonCode", _BC + "ReasonDescription"]
+            or [node.tag for node in change] != [
+                *(_BC + f for f in ("ChangeDescription", "ProcurementDocumentsChangeDate",
+                                    "ProcurementDocumentsChangeIndicator")),
+                *([_AC + "ChangedSection"] * len(sections)),
+            ]):
+        raise ValueError(_BAD)
+    text = " ".join(_closed_value(reason, _BC + "ReasonDescription", languageID="FRA").split())
+    wording = " ".join(_closed_value(change, _BC + "ChangeDescription", languageID="FRA").split())
+    match = _CUMULATIVE_DELAY.fullmatch(text)
+    doc_date = _closed_value(change, _BC + "ProcurementDocumentsChangeDate")
+    doc_day = re.fullmatch(rf"(\d{{4}}-\d{{2}}-\d{{2}}){_ZONE}", doc_date)
+    if (len(sections) != len(lots) or not match or not doc_day
+            or not _CUMULATIVE_CHANGE_FIELD.fullmatch(wording)
+            or _closed_value(reason, _B + "ReasonCode", listName="change-corrig-justification") != "cor-buy"
+            or _closed_value(change, _BC + "ProcurementDocumentsChangeIndicator") != "true"):
+        raise ValueError(_BAD)
+    letter = _wall((*match.groups()[:3], "00", "00"))[:10]
+    target = _wall(match.groups()[3:])
+    if (doc_day[1] != letter or not letter <= issue.date().isoformat() <= published < target[:10]
+            or doc_day[2] == "-00:00"
+            or any(row["wall_deadline"] != target or row["offset"] != doc_day[2].replace("Z", "+00:00")
+                   for row in lots.values())):
+        raise ValueError(_BAD)
+    locators = {}
+    for index, section in enumerate(sections, 1):
+        key = _closed_value(section, _BC + "ChangedSectionIdentifier")
+        if len(section) != 1 or key not in lots or key in locators:
+            raise ValueError(_BAD)
+        locators[key] = _CHANGE_PATH + f"/Change/ChangedSection[{index}]/ChangedSectionIdentifier"
+    return {"locator": _CHANGE_PATH + "/ChangeReason/ReasonDescription", "text": text,
+            "basis": "BT-762 + BT-141 + all BT-13716 + per-lot BT-131",
+            "declared_lots": sorted(locators), "scope_locators": [locators[k] for k in sorted(locators)],
+            "document_change_metadata": {"raw_date": doc_date,
+                                         "locator": _CHANGE_PATH + "/Change/ProcurementDocumentsChangeDate"}}
+
+
+def _cumulative_day(
+    notice: Element, project: Element, ref: Element, indexation: Element, extension: Element, selector: str, *,
+    procedure: str, revision: str, web: str, published: str,
+) -> dict[str, Any]:
+    _value(project, _B + "Name", languageID="FRA")
+    _closed_value(notice, _B + "ID", schemeName="notice-id")
+    _closed_value(notice, _B + "VersionID")
+    _closed_value(notice, _B + "ContractFolderID")
+    _closed_value(indexation, "DATE_PUBLICATION")
+    _closed_meta(ref)
+    _closed_value(ref, "IDWEB")
+    reference_type = _one(ref, "TYPE_AVIS")
+    _closed_meta(reference_type)
+    for c in reference_type:
+        _closed_meta(c)
+    issue = _notice_issue(notice, published)
+    history_nodes = _children(ref, "ANNONCE_ANTERIEUR")
+    for entry in history_nodes:
+        _closed_meta(entry)
+    history = [_closed_value(entry, "IDWEB") for entry in history_nodes]
+    if (not 2 <= len(history) <= 32 or len(history) != len(set(history))
+            or [node.tag for node in ref] != ["IDWEB", "TYPE_AVIS", *(["ANNONCE_ANTERIEUR"] * len(history))]
+            or [c.tag for c in reference_type] != ["FAMILLE", "PERIMETRE", "NATURE", "STATUT"]
+            or any(len(node) != 1 for node in history_nodes)
+            or any(not re.fullmatch(_WEB_ID, item) or item == web for item in history)):
+        raise ValueError(_BAD)
+    citations = _history_citations(project, set(history), published)
+    changes = _one(extension, _AC + "Changes")
+    parent = _closed_value(changes, _BC + "ChangedNoticeIdentifier").lower()
+    if not re.fullmatch(_ID + "-[0-9]{2}", parent):
+        raise ValueError(_BAD)
+    parent_uuid, parent_version = parent.rsplit("-", 1)
+    current_uuid, current_version = revision.rsplit("-", 1)
+    if parent_uuid == current_uuid and int(parent_version) >= int(current_version):
+        raise ValueError(_BAD)
+    nodes = _children(notice, _A + "ProcurementProjectLot")
+    lots, contrasts = _technical_lots(nodes, selector)
+    if contrasts or any(row["internal_id"] is not None for row in lots.values()):
+        raise ValueError(_BAD)
+    for node in nodes:
+        key = _value(node, _B + "ID", schemeName="Lot")
+        period = _one(node, _A + "TenderingProcess", _A + "TenderSubmissionDeadlinePeriod")
+        if (set(child.tag for child in period) != {_B + "EndDate", _B + "EndTime"}
+                or any(leaf.attrib or (leaf.tail or "").strip() for leaf in period)):
+            raise ValueError(_BAD)
+        lots[key]["nondeadline_context"] = _xml_context_digest(node, _CUMULATIVE_LOT_SKIP)
+    claim = _cumulative_claim(changes, lots, published, issue)
+    return {"procedure": procedure, "revision": revision, "idweb": web, "published": published,
+            "parent": parent, "project_internal_id": None, "notice_issued": issue.isoformat(),
+            "reference_type_context": _xml_context_digest(reference_type, frozenset()),
+            "wrapper_history": sorted(history), "history_citations": citations,
+            "daily_all_context": _xml_context_digest(notice, _CUMULATIVE_UBL_SKIP),
+            "locations": {"procedure": _BASE + "/ContractFolderID", "revision": _BASE + "/ID",
+                          "version": _BASE + "/VersionID", "idweb": _REF + "/IDWEB",
+                          "published": "/ann/GESTION/INDEXATION/DATE_PUBLICATION",
+                          "notice_issue_date": _BASE + "/IssueDate", "notice_issue_time": _BASE + "/IssueTime",
+                          "parent": _CHANGE_PATH + "/ChangedNoticeIdentifier",
+                          "wrapper_history": _REF + "/ANNONCE_ANTERIEUR/IDWEB",
+                          "history_citations": _BASE + "/ProcurementProject/Note"},
+            "lots": lots, "contrasts": [], "claims": [claim]}
+
+
+
+def parse_dila_notice(
+    data: bytes, selector: str, source: str, *, allow_cumulative_day: bool = False,
+) -> dict[str, Any]:
     root = _tree(data)
     body = _one(root, "DONNEES")
     envelope = _one(body, "EFORMS")
@@ -527,7 +740,8 @@ def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]
     management = _one(root, "GESTION")
     ref = _one(management, "REFERENCE")
     web = _value(ref, "IDWEB")
-    published = _value(_one(management, "INDEXATION"), "DATE_PUBLICATION")
+    indexation = _one(management, "INDEXATION")
+    published = _value(indexation, "DATE_PUBLICATION")
     archive = "https://echanges.dila.gouv.fr/OPENDATA/BOAMP/"
     suffix = published.replace("-", "/") + "/" + web + ".xml"
     daily_url = archive + suffix
@@ -544,9 +758,25 @@ def parse_dila_notice(data: bytes, selector: str, source: str) -> dict[str, Any]
     if source == daily_url:
         project = _one(notice, _A + "ProcurementProject")
         project_ids = _children(project, _B + "ID")
+        if not project_ids:
+            if allow_cumulative_day:
+                try:
+                    return _cumulative_day(notice, project, ref, indexation, extension, selector, procedure=procedure,
+                                           revision=revision, web=web, published=published)
+                except ValueError as exc:
+                    raise DilaFormatGateError(
+                        "daily_project_id_missing",
+                        "已读取 DILA 日档 XML，但缺少唯一项目内部 ID（ProcurementProject/ID），"
+                        "且未满足可独立核对的累计全标格式；不使用采购程序 ID 代填，原件保留待核。",
+                    ) from exc
+            raise DilaFormatGateError(
+                "daily_project_id_missing",
+                "已读取 DILA 日档 XML，但不含唯一的项目内部 ID（ProcurementProject/ID）；"
+                "不会用采购程序 ID 替代，原件保留待核。",
+            )
         if len(project_ids) != 1:
             raise DilaFormatGateError(
-                "daily_project_id_missing" if not project_ids else "daily_project_id_ambiguous",
+                "daily_project_id_ambiguous",
                 "已读取 DILA 日档 XML，但不含唯一的项目内部 ID（ProcurementProject/ID）；"
                 "不会用采购程序 ID 替代，原件保留待核。",
             )
