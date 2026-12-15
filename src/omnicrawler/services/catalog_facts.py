@@ -6,12 +6,13 @@ import os
 import re
 import secrets
 import sqlite3
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ..core.config import load_config
-from ..core.file_lock import file_lock
+from ..core.file_lock import FileLockBusyError, file_lock
 from .column_preview import _PRIVACY, _checkpoint, _column_snapshot, _digest, _source
 from .coverage_inputs import _read
 from .delivery_views import load_unique_json
@@ -19,7 +20,7 @@ from .revision_export import _write
 
 _KEYS = ["namespace", "sku", "variant", "region", "currency", "tax", "unit"]
 _LIMITS = {"maker": 2592000, "model": 2592000, "price": 3600}
-_ERRORS = (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
+_ERRORS = (FileLockBusyError, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
            RecursionError, OverflowError, UnicodeError)
 
 
@@ -181,27 +182,75 @@ def revoke(source: Path, gid: str) -> dict[str, Any]:
     return {"status": "revoked"}
 
 
-def use(source: Path, target: Path, gid: str) -> dict[str, Any]:
+def _checked(source: Path, target: Path, gid: str) -> tuple[dict[str, Any], dict[str, str]]:
+    approved = _permission(source, gid)
+    _require(approved["target"]["path_sha256"] == _digest(str(target)))
+    plan, values = _plan(source, target, approved["ttl_seconds"])
+    _require(plan == approved)
+    return plan, values
+
+
+def _quote_result(gid: str, other: str, plans: dict[str, dict[str, Any]], fresh: dict[str, list[str]],
+                  values: dict[str, str], price: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    primary, quote = plans[gid], plans[other]
+    _require(primary["target"] == quote["target"] and primary["scope_sha256"] == quote["scope_sha256"])
+    _require(primary["source"]["task"] != quote["source"]["task"])
+    _require("price" in values and fresh[other] == ["price"] and set(quote["ttl_seconds"]) == {"price"})
+    owners = {k: gid for k in fresh[gid]}
+    conflicts = []
+    if "price" not in owners:
+        _require(datetime.fromisoformat(quote["observed_at"]) > datetime.fromisoformat(primary["observed_at"]))
+        owners["price"] = other
+    elif price != values["price"]:
+        del owners["price"]
+        conflicts.append("price")
+    receipt = {"format": "public-catalog-comparison-v1", "target": primary["target"],
+               "scope_sha256": primary["scope_sha256"], "conflicts": conflicts,
+               "sources": {g: p["source"] for g, p in plans.items()},
+               "plan_sha256_by_grant": {g: _digest(p) for g, p in plans.items()},
+               "fields_by_grant": {g: sorted(k for k in owners if owners[k] == g) for g in plans}}
+    result = {"status": "conflict" if conflicts else "referenced", "conflicts": conflicts,
+              "observed_at_by_field": {k: plans[g]["observed_at"] for k, g in owners.items()},
+              "values": {k: values[k] if g == gid else price for k, g in owners.items()},
+              "needs_collection": sorted(values.keys() - owners.keys())}
+    return receipt, result
+
+
+def use(source: Path, target: Path, gid: str, *, supplement: tuple[Path, str] | None = None) -> dict[str, Any]:
     """Return live authorized values separately from the target's own observations."""
     source, target = source.absolute(), target.absolute()
     try:
-        approved = _permission(source, gid)
-        _require(approved["target"]["path_sha256"] == _digest(str(target)))
-        plan, values = _plan(source, target, approved["ttl_seconds"])
-        _require(plan == approved)
-        fresh = _active(plan)
-        _require(bool(fresh))
-        name = f"fact-reference-{secrets.token_hex(16)}.json"
-        receipt = {"grant_id": gid, "source": plan["source"], "target": plan["target"],
-                   "scope_sha256": plan["scope_sha256"], "fields": fresh, "referenced_at": _now().isoformat(),
-                   "observed_at": plan["observed_at"], "plan_sha256": _digest(plan)}
-        with file_lock(_lock_path(source, gid)):
-            _require(_permission(source, gid) == plan)
-            checked, _ = _plan(source, target, approved["ttl_seconds"])
-            _require(checked == plan and _active(plan) == fresh and _permission(source, gid) == approved)
+        plan, values = _checked(source, target, gid)
+        sources = {gid: source}
+        plans = {gid: plan}
+        if supplement is not None:
+            path, other = supplement
+            _require(other != gid)
+            sources[other] = path.absolute()
+            plans[other], quote = _checked(sources[other], target, other)
+        with ExitStack() as locks:
+            for key in sorted(sources):
+                locks.enter_context(file_lock(_lock_path(sources[key], key)))
+            for key, path in sources.items():
+                _require(_checked(path, target, key)[0] == plans[key])
+            fresh = {key: _active(p) for key, p in plans.items()}
+            receipt: dict[str, Any]
+            result: dict[str, Any]
+            if supplement is not None:
+                receipt, result = _quote_result(gid, other, plans, fresh, values, quote["price"])
+            else:
+                fields = fresh[gid]
+                _require(bool(fields))
+                receipt = {"grant_id": gid, "source": plan["source"], "target": plan["target"],
+                           "scope_sha256": plan["scope_sha256"], "fields": fields,
+                           "observed_at": plan["observed_at"], "plan_sha256": _digest(plan)}
+                result = {"status": "referenced", "observed_at": plan["observed_at"],
+                          "values": {k: values[k] for k in fields}, "needs_collection": sorted(values.keys() - set(fields))}
+            _require(all(_permission(path, key) == plans[key] for key, path in sources.items()))
+            name = f"fact-reference-{secrets.token_hex(16)}.json"
+            receipt["referenced_at"] = _now().isoformat()
             _write(receipt, target.parent / "work" / name)
-            _require(_active(plan) == fresh)
-            return {"status": "referenced", "receipt": name, "observed_at": plan["observed_at"],
-                    "values": {k: values[k] for k in fresh}, "needs_collection": sorted(values.keys() - set(fresh))}
+            _require(all(_active(p) == fresh[key] for key, p in plans.items()))
+            return {**result, "receipt": name}
     except _ERRORS:
         return {"status": "unavailable"}

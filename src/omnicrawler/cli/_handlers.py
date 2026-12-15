@@ -1405,7 +1405,8 @@ def _run_delivery(args: argparse.Namespace) -> None:
         if args.delivery_action == "fact-grant":
             _json(catalog_facts.grant(Path(args.config), Path(args.target), args.field, confirm=args.confirm_public))
         elif args.delivery_action == "fact-use":
-            _json(catalog_facts.use(Path(args.config), Path(args.target), args.grant))
+            supplement = (Path(args.supplement[0]), args.supplement[1]) if args.supplement else None
+            _json(catalog_facts.use(Path(args.config), Path(args.target), args.grant, supplement=supplement))
         else:
             _json(catalog_facts.revoke(Path(args.config), args.grant))
         return

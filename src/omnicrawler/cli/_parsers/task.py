@@ -68,6 +68,9 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
             facts.add_argument("--confirm-public", action=_FixtureArgument, help="明确确认可共享公开字段的预览摘要")
         else:
             facts.add_argument("--grant", required=True, action=_FixtureArgument, help="授权编号")
+        if action == "fact-use":
+            facts.add_argument("--supplement", nargs=2, metavar=("CONFIG", "GRANT"), action=_FixtureArgument,
+                               help="用另一已完成目录任务的独立价格授权核对或补充价格")
     create = commands.add_parser("create", help="从指定运行生成选定字段的离线交付包")
     create.add_argument("--config", "-c", required=True, help="已运行任务的 YAML 配置路径")
     create.add_argument("--run-id", required=True, help="要交付的已结束运行 ID")

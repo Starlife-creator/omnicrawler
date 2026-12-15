@@ -172,3 +172,102 @@ def test_revoke_after_config_change(pair):
     assert facts.revoke(a, gid)["status"] == "revoked"
     a.write_bytes(initial)
     assert facts.use(a, b, gid) == {"status": "unavailable"}
+
+def _supplement(b, price="120", fields=None):
+    c = task(b.parent.parent / "quote", "quote", {"price": price})
+    options = fields or ["price=3600"]
+    digest = facts.grant(c, b, options)["confirm_sha256"]
+    return c, facts.grant(c, b, options, confirm=digest)["grant_id"]
+
+
+def test_newer_quote_cli_preserves_each_observation(pair, monkeypatch, capsys):
+    a, b = pair
+    gid = _grant(a, b)
+    c, other = _supplement(b)
+    now = facts._now()
+    monkeypatch.setattr(facts, "_now", lambda: now + timedelta(seconds=61))
+    args = ["delivery", "fact-use", "-c", str(a), "--target", str(b), "--grant", gid,
+            "--supplement", str(c), other]
+    main(args)
+    result = json.loads(capsys.readouterr().out)
+    assert result["values"] == {"model": "E3", "maker": "Arc", "price": "120"}
+    assert result["needs_collection"] == result["conflicts"] == []
+    receipt = json.loads((b.parent / "work" / result["receipt"]).read_bytes())
+    assert receipt["fields_by_grant"] == {gid: ["maker", "model"], other: ["price"]}
+    for path, key, field in [(a, gid, "maker"), (c, other, "price")]:
+        observed = facts._permission(path, key)["observed_at"]
+        assert receipt["sources"][key]["observed_at"] == result["observed_at_by_field"][field] == observed
+    assert "values" not in receipt and "Arc" not in str(receipt)
+    facts.revoke(c, other)
+    main(args)
+    assert json.loads(capsys.readouterr().out) == {"status": "unavailable"}
+    assert len(list((b.parent / "work").glob("fact-reference-*"))) == 1
+
+
+def test_normalized_quote_cannot_bypass_literal_evidence(pair):
+    _, b = pair
+    c = task(b.parent.parent / "quote", "quote", {"price": "100.00"})
+    row = json.loads((c.parent / "work/output/records.jsonl").read_bytes())
+    assert row["evidence"]["price"]["raw_value"] == "100.00" and row["data"]["price"] == "100"
+    with pytest.raises(ValueError):
+        facts.grant(c, b, ["price=300"])
+
+
+@pytest.mark.parametrize("price", ["100", "120"])
+def test_live_price_requires_exact_agreement(pair, price):
+    a, b = pair
+    gid = _grant(a, b)
+    c, other = _supplement(b, price)
+    result = facts.use(a, b, gid, supplement=(c, other))
+    receipt = json.loads((b.parent / "work" / result["receipt"]).read_bytes())
+    assert set(receipt["sources"]) == {gid, other}
+    assert receipt["fields_by_grant"][other] == []
+    if price == "100":
+        assert result["status"] == "referenced" and result["values"]["price"] == price
+        assert result["observed_at_by_field"]["price"] == receipt["sources"][gid]["observed_at"]
+    else:
+        assert result["status"] == "conflict"
+        assert result["values"] == {"maker": "Arc", "model": "E3"}
+        assert "price" not in result["observed_at_by_field"]
+        assert result["needs_collection"] == result["conflicts"] == receipt["conflicts"] == ["price"]
+
+
+@pytest.mark.parametrize("failure", ["expired", "source_changed", "wrong_target", "revoked_primary",
+                                     "duplicate", "scope", "older", "revoked_during_check"])
+def test_price_supplement_fails_closed(pair, failure, monkeypatch, tmp_path):
+    a, b = pair
+    gid = _grant(a, b)
+    target = task(tmp_path / "third", "third", {}) if failure == "wrong_target" else b
+    c, other = _supplement(target, fields=["price=60"] if failure == "expired" else None)
+    if failure == "expired":
+        now = facts._now()
+        monkeypatch.setattr(facts, "_now", lambda: now + timedelta(seconds=61))
+    elif failure == "source_changed":
+        (c.parent / "catalog.json").write_text("[]", encoding="utf8")
+    elif failure == "revoked_primary":
+        facts.revoke(a, gid)
+    elif failure == "duplicate":
+        c, other = a, gid
+    elif failure == "scope":
+        digest = facts.grant(a, b, ["maker=300"])["confirm_sha256"]
+        gid = facts.grant(a, b, ["maker=300"], confirm=digest)["grant_id"]
+    elif failure == "older":
+        digest = facts.grant(a, b, ["price=3600"])["confirm_sha256"]
+        gid = facts.grant(a, b, ["price=3600"], confirm=digest)["grant_id"]
+        digest = facts.grant(c, b, ["price=60"])["confirm_sha256"]
+        other = facts.grant(c, b, ["price=60"], confirm=digest)["grant_id"]
+        now = facts._now()
+        monkeypatch.setattr(facts, "_now", lambda: now + timedelta(seconds=61))
+        a, c, gid, other = c, a, other, gid
+    elif failure == "revoked_during_check":
+        check = facts._checked
+
+        def revoke_after_read(path, target, key):
+            result = check(path, target, key)
+            if key == other:
+                facts.revoke(c, other)
+            return result
+
+        monkeypatch.setattr(facts, "_checked", revoke_after_read)
+    assert facts.use(a, b, gid, supplement=(c, other)) == {"status": "unavailable"}
+    assert not list((b.parent / "work").glob("fact-reference-*"))

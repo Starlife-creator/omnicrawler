@@ -177,6 +177,21 @@ omnicrawler delivery fact-revoke -c source/task.json --grant "<同一grant_id>"
 
 授权、互斥锁与撤销标记保存在来源 work 下。目标 work 中的 `fact-reference-*.json` 记录引用依据及原观察时间，不保存复用值。值仅随成功调用返回，请妥善处理终端输出。撤销和最终引用使用同一进程间锁。撤销只能阻止后续调用，不能追回已经读出的值。重新授权产生新编号，不能复活已撤销的旧授权。请勿手动删除撤销标记或单独恢复历史授权文件。本机文件权限是信任边界，此机制不抵御有权改写整个工作区的操作者。
 
+### 用另一份已采集报价补价或核对价格
+
+在撤销主授权之前，可以加入第三个本地目录任务 quote。沿用上面的来源示例，把 name 和 task_id 改为 quote，在字段定义和记录中同时去掉 maker、model，填入独立取得的 price。主授权必须包含价格，补充授权只允许价格，两者须匹配同一目标运行及七个身份和口径字段。
+
+```bash
+omnicrawler run -c quote/task.json
+omnicrawler delivery fact-grant -c quote/task.json --target target/task.json --field price=300
+omnicrawler delivery fact-grant -c quote/task.json --target target/task.json --field price=300 --confirm-public "<报价预览摘要>"
+omnicrawler delivery fact-use -c source/task.json --target target/task.json --grant "<主授权编号>" --supplement quote/task.json "<报价授权编号>"
+```
+
+- 主价格已过期时，只接受观察时间严格更晚、仍在有效期内的补充价格。时间取自本机读取记录，需自行确认报价资料的新旧。
+- 两份价格均有效时按原字符串比较。完全相同则沿用主价格和原时间。不同则返回 `status=conflict`，在 `conflicts` 和 `needs_collection` 列出 price，保留其他有效字段。若采集时原值 100.00 被清洗为 100，因原值与交付值不一致，授权预览就会拒绝该任务。
+- 双来源结果用 `observed_at_by_field` 标明各字段观察时间。回执中的 `sources` 保留两方证据索引，`fields_by_grant` 列出实际采用的字段。任一授权被撤销、补充价格过期或证据校验失败，整次调用返回 `unavailable`。单来源调用格式保持不变。
+
 ## 只跟踪法语采购公告的收件截止时间
 
 使用 `delivery tender-review` 可以按项目和标段核对连续的法语 eForms 公告。准备同一项目的 2–32 份按时间排列的 UTF-8 文本或 HTML。每份不超过 2 MiB，总计不超过 16 MiB。已授权的公开 HTML 可使用 [采集示例](../examples/announcement_changes/collect_tenders.py)，按顺序传入一个新目录和同站的公告地址。它使用普通任务的 robots、域名和预算限制，核对本次运行的归档摘要后生成 notices.json。动态页面、扫描件及原始 PDF 需先在适用的工具中转换并核对文本层。
