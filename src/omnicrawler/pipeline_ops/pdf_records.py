@@ -8,6 +8,7 @@ import sqlite3
 from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -118,8 +119,15 @@ def _read_doc(db: sqlite3.Connection, digest: str, mode: str, url: str, fingerpr
                     "review_status": review, "validation_status": validation}
             if grp is not None:
                 data["page_group"] = {"index": grp, "first_page": first, "last_page": last}
-            rows.append(ExtractedRecord(url, "pdf_document", data,
-                        {**evidence, "workbench_record_id": rid, "field_pages": provenance}))
+            doc_evidence = {**evidence, "workbench_record_id": rid, "field_pages": provenance}
+            if review == "needs_review":
+                # Propagate an explicit native hold, never turn a source's
+                # confidence or auto-acceptance into a host assessment.
+                doc_evidence["_quality"] = {
+                    "review_required": True, "validation_errors": [], "missing_required": [],
+                    "reason": "workbench_needs_review",
+                }
+            rows.append(ExtractedRecord(url, "pdf_document", data, doc_evidence))
             written += 1
         if not written and not gaps["record_without_fields"] and not gaps["rejected_record"]:
             gaps["no_extracted_fields"] += 1
@@ -135,6 +143,12 @@ def _transform_projection(
     locator_names = tuple(name for name in
                           ("pdf_sha256", "page_no", "workbench_record_id", "record_index", "field_pages", "page_group")
                           if name in record.data)
+    if kind == "pdf_document":
+        # The status belongs to the verified workbench snapshot. A
+        # transformer must not change the hold or add an assessment.
+        locator_names = (*locator_names, "review_status")
+        if "_quality" not in evidence_names:
+            evidence_names = (*evidence_names, "_quality")
 
     def lineage(value: ExtractedRecord) -> str:
         # Immutable even when nested maps are changed in place; typed JSON
@@ -143,7 +157,8 @@ def _transform_projection(
                            {name: value.data[name] for name in locator_names if name in value.data}], sort_keys=True)
 
     expected = lineage(record)
-    value = transform(record)
+    # Snapshot callback-owned content before checking lineage and queuing it.
+    value = deepcopy(transform(record))
     if value.record_type != kind or value.source_url != source or lineage(value) != expected:
         raise _InvalidDocumentError("projection_lineage_changed")
     value.data["pdf_record_key"] = key
