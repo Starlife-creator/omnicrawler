@@ -56,6 +56,18 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     export.add_argument("--retry-exporter", metavar="ID", help="只补导指定运行中先前失败的一项附加交付，不重新采集")
     delivery = sub.add_parser("delivery", help="生成并离线校验数据交付包")
     commands = delivery.add_subparsers(dest="delivery_action", required=True)
+    for action, help_text in (("fact-grant", "预览或明确授权公开目录跨任务引用"),
+                              ("fact-use", "核对授权并记录目标任务的字段引用"),
+                              ("fact-revoke", "撤销本机目录引用授权")):
+        facts = commands.add_parser(action, help=help_text)
+        facts.add_argument("-c", "--config", required=True, action=_FixtureArgument, help="来源目录任务 JSON")
+        if action != "fact-revoke":
+            facts.add_argument("--target", required=True, action=_FixtureArgument, help="目标目录任务 JSON")
+        if action == "fact-grant":
+            facts.add_argument("--field", required=True, action="append", help="字段=有效秒数，从原始观察时刻计算")
+            facts.add_argument("--confirm-public", action=_FixtureArgument, help="明确确认可共享公开字段的预览摘要")
+        else:
+            facts.add_argument("--grant", required=True, action=_FixtureArgument, help="授权编号")
     create = commands.add_parser("create", help="从指定运行生成选定字段的离线交付包")
     create.add_argument("--config", "-c", required=True, help="已运行任务的 YAML 配置路径")
     create.add_argument("--run-id", required=True, help="要交付的已结束运行 ID")

@@ -1397,6 +1397,18 @@ def _run_delivery(args: argparse.Namespace) -> None:
     from ..services.delivery_bundle import create_bundle, preview_bundle, verify_bundle
     from ..services.delivery_views import load_unique_json, load_view, save_view
 
+    if args.delivery_action in {"fact-grant", "fact-use", "fact-revoke"}:
+        from ..services import catalog_facts
+
+        if getattr(args, "_ambiguous_fixture", False):
+            raise ValueError("目录任务、授权编号和确认摘要均只能指定一次")
+        if args.delivery_action == "fact-grant":
+            _json(catalog_facts.grant(Path(args.config), Path(args.target), args.field, confirm=args.confirm_public))
+        elif args.delivery_action == "fact-use":
+            _json(catalog_facts.use(Path(args.config), Path(args.target), args.grant))
+        else:
+            _json(catalog_facts.revoke(Path(args.config), args.grant))
+        return
     if args.delivery_action == "tender-review":
         from ..services.tender_review import review_tenders
 

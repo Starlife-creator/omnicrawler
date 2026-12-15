@@ -130,6 +130,53 @@ outputs:
 这不是所有扩展的文件系统事务：需要读取固定输出文件的进程内导出器、其他权限的扩展、降级执行环境继续沿用原有顺序。已写出的其他插件产物与外部副作用不会回滚；有多个必需项时仍应逐项查看回执。
 
 
+## 两个本地公开目录任务之间的字段引用
+
+仅用于同一用户控制的可信本机目录。来源任务和目标任务分别完成一次成功交付后，所有者可显式授权目标引用尚缺的厂商、型号或价格。引用不替代目标采集，不覆盖原交付，不写入新的响应或观察。
+
+### 可复现的最小输入
+
+准备两个独立目录，各放一个 `task.json` 和一个 UTF-8 `catalog.json`。目前只接受下列固定配置，字段必须与单条输入完全对应，全部使用非空字符串，最长 128 个字符。公开性由所有者确认，不要授权登录后取得的数据、个人信息或受限资料。
+
+来源 catalog.json
+
+```json
+[{"namespace":"tools","sku":"sku-58","variant":"green","region":"CN","currency":"CNY","tax":"included","unit":"box","model":"A19","maker":"North","price":"100"}]
+```
+
+来源 task.json
+
+```json
+{
+  "project":{"name":"source","workspace":"work","task_id":"source","root":"."},
+  "source":{"kind":"file","local_files":["catalog.json"]},
+  "extract":{"mode":"json","item_path":"$[*]","fields":{
+    "namespace":{"path":"namespace"},"sku":{"path":"sku"},"variant":{"path":"variant"},
+    "region":{"path":"region"},"currency":{"path":"currency"},"tax":{"path":"tax"},
+    "unit":{"path":"unit"},"model":{"path":"model"},"maker":{"path":"maker"},"price":{"path":"price"}
+  }},
+  "updates":{"identity_fields":["namespace","sku","variant","region","currency","tax","unit"]},
+  "outputs":{"jsonl":true,"csv":false,"xlsx":false}
+}
+```
+
+目标任务把 name 和 task_id 改成 target，在任务 fields 和目录记录里同时去掉 model、maker、price。七个身份和口径字段须完全相同。字段定义按 public-catalog-v1 固定。经编辑、列修订或存在未合并数据库日志的工作区不能使用此入口。
+
+```bash
+omnicrawler run -c source/task.json
+omnicrawler run -c target/task.json
+omnicrawler delivery fact-grant -c source/task.json --target target/task.json --field model=86400 --field maker=86400 --field price=300
+omnicrawler delivery fact-grant -c source/task.json --target target/task.json --field model=86400 --field maker=86400 --field price=300 --confirm-public "<预览的confirm_sha256>"
+omnicrawler delivery fact-use -c source/task.json --target target/task.json --grant "<授权回执的grant_id>"
+omnicrawler delivery fact-revoke -c source/task.json --grant "<同一grant_id>"
+```
+
+### 时效、证据和撤销
+
+期限单位为秒，从来源任务实际读取本地文件的时刻起算，不保证供应商的原始资料仍为最新。型号和厂商至多 30 天，价格至多 1 小时。引用时再次核验两个任务、当前原件、归档、字段证据和默认 JSONL 的交付摘要。已过期的字段进入 `needs_collection`，不会自动发出请求。全过期、授权撤回、任务或运行变化等情况统一返回 `unavailable`。授权前应另行核对数据来源和使用范围。
+
+授权、互斥锁与撤销标记保存在来源 work 下。目标 work 中的 `fact-reference-*.json` 记录引用依据及原观察时间，不保存复用值。值仅随成功调用返回，请妥善处理终端输出。撤销和最终引用使用同一进程间锁。撤销只能阻止后续调用，不能追回已经读出的值。重新授权产生新编号，不能复活已撤销的旧授权。请勿手动删除撤销标记或单独恢复历史授权文件。本机文件权限是信任边界，此机制不抵御有权改写整个工作区的操作者。
+
 ## 只跟踪法语采购公告的收件截止时间
 
 使用 `delivery tender-review` 可以按项目和标段核对连续的法语 eForms 公告。准备同一项目的 2–32 份按时间排列的 UTF-8 文本或 HTML。每份不超过 2 MiB，总计不超过 16 MiB。已授权的公开 HTML 可使用 [采集示例](../examples/announcement_changes/collect_tenders.py)，按顺序传入一个新目录和同站的公告地址。它使用普通任务的 robots、域名和预算限制，核对本次运行的归档摘要后生成 notices.json。动态页面、扫描件及原始 PDF 需先在适用的工具中转换并核对文本层。
