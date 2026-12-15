@@ -1,4 +1,4 @@
-"""Collect one explicitly approved local price after the primary observation expires."""
+"""Collect one explicitly approved price after the primary observation expires."""
 from __future__ import annotations
 
 import os
@@ -12,6 +12,7 @@ from ..core.file_lock import file_lock
 from . import catalog_facts as facts
 from .application_service import ApplicationService
 from .catalog_facts import _KEYS, _digest, _require, _sha
+from .coverage_inputs import _read
 from .revision_export import _write
 
 
@@ -26,27 +27,32 @@ class _QuoteRun(ApplicationService):
         return self._approved
 
 
-def _preview(plan: dict[str, Any], gid: str, quote: Path, ttl: int) -> tuple[dict[str, Any], AppConfig]:
-    data, raw = facts._task(quote)
-    item = quote.parent / "catalog.json"
-    body, row = facts._catalog_row(item, data)
-    _require(set(row) == {*_KEYS, "price"} and _digest({k: row[k] for k in _KEYS}) == plan["scope_sha256"])
+def _preview(plan: dict[str, Any], gid: str, quote: Path, ttl: int, public_https: bool) -> tuple[dict[str, Any], AppConfig]:
+    data, raw = facts._task(quote, public_https=public_https)
     task = data["project"]["task_id"]
     _require(task not in {plan["source"]["task"], plan["target"]["task"]})
-    meta = item.stat()
-    _require(meta.st_nlink == 1 and datetime.fromisoformat(plan["observed_at"]).timestamp()
-             < meta.st_mtime <= facts._now().timestamp())
+    if public_https:
+        evidence = {"format": "public-catalog-https-v1", "url": data["source"]["seeds"][0], "maximum_requests": 2}
+    else:
+        item = quote.parent / "catalog.json"
+        body = _read(str(item), 65536).encode()
+        row = facts._catalog_row(body, data)
+        _require(set(row) == {*_KEYS, "price"} and _digest({k: row[k] for k in _KEYS}) == plan["scope_sha256"])
+        meta = item.stat()
+        _require(meta.st_nlink == 1 and datetime.fromisoformat(plan["observed_at"]).timestamp()
+                 < meta.st_mtime <= facts._now().timestamp())
+        evidence = {"format": "public-catalog-refresh-v1", "source_sha256": _sha(body), "mtime_ns": meta.st_mtime_ns}
     work = quote.parent / "work"
     _require(not os.path.lexists(work))
     config = load_config(quote, yaml_text=raw)
     _require(config.path == quote and config.workspace == work)
-    return {"format": "public-catalog-refresh-v1", "grant_id": gid, "primary_sha256": _digest(plan),
+    return {**evidence, "grant_id": gid, "primary_sha256": _digest(plan),
             "target_run": plan["target"]["run"], "quote_task": task, "path_sha256": _digest(str(quote)),
-            "config_sha256": _sha(raw.encode()), "source_sha256": _sha(body), "mtime_ns": meta.st_mtime_ns,
-            "price_ttl": ttl}, config
+            "config_sha256": _sha(raw.encode()), "price_ttl": ttl}, config
 
 
-def refresh(source: Path, target: Path, gid: str, quote: Path, ttl: int, *, confirm: str | None = None) -> dict[str, Any]:
+def refresh(source: Path, target: Path, gid: str, quote: Path, ttl: int, *,
+            confirm: str | None = None, public_https: bool = False) -> dict[str, Any]:
     """Use a new workspace exactly once. No permanent grant is issued for the new observation."""
     source, target, quote = source.absolute(), target.absolute(), quote.absolute()
     try:
@@ -57,25 +63,27 @@ def refresh(source: Path, target: Path, gid: str, quote: Path, ttl: int, *, conf
             return {"status": "current"}
         _require(all(not quote.is_relative_to(p.parent) and not p.is_relative_to(quote.parent)
                      for p in (source, target)))
-        preview, config = _preview(plan, gid, quote, ttl)
+        preview, config = _preview(plan, gid, quote, ttl, public_https)
         digest = _digest(preview)
         if confirm is None:
             return {**preview, "status": "preview", "confirm_sha256": digest}
         _require(confirm == digest)
         with file_lock(facts._lock_path(source, gid)):
             _require(facts._checked(source, target, gid)[0] == plan and "price" not in facts._active(plan))
-            _require(_preview(plan, gid, quote, ttl)[0] == preview)
+            _require(_preview(plan, gid, quote, ttl, public_https)[0] == preview)
             config.workspace.mkdir()
         run = _QuoteRun(config).run()
         _require(run["status"] == "succeeded")
         with file_lock(facts._lock_path(source, gid)):
             checked, values = facts._checked(source, target, gid)
             _require(checked == plan)
-            extra, price = facts._plan(quote, target, {"price": ttl})
+            extra, price = facts._plan(quote, target, {"price": ttl}, public_https=public_https)
             observed = extra["source"]
             _require(observed["run"] == run["run_id"] and observed["config_sha256"] == preview["config_sha256"]
-                     and observed["source_sha256"] == preview["source_sha256"] and extra["target"] == plan["target"])
-            _require((quote.parent / "catalog.json").stat().st_mtime_ns == preview["mtime_ns"])
+                     and extra["target"] == plan["target"])
+            if not public_https:
+                _require(observed["source_sha256"] == preview["source_sha256"])
+                _require((quote.parent / "catalog.json").stat().st_mtime_ns == preview["mtime_ns"])
             _require(datetime.fromisoformat(extra["observed_at"]) > datetime.fromisoformat(plan["observed_at"]))
             fresh = facts._active(plan)
             _require("price" not in fresh and facts._active(extra) == ["price"])

@@ -1408,7 +1408,7 @@ def _run_delivery(args: argparse.Namespace) -> None:
             from ..services.catalog_refresh import refresh
 
             _json(refresh(Path(args.config), Path(args.target), args.grant, Path(args.quote),
-                          args.price_ttl, confirm=args.confirm_public))
+                          args.price_ttl, confirm=args.confirm_public, public_https=args.public_https))
         elif args.delivery_action == "fact-use":
             supplement = (Path(args.supplement[0]), args.supplement[1]) if args.supplement else None
             _json(catalog_facts.use(Path(args.config), Path(args.target), args.grant, supplement=supplement))

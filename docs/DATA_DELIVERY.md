@@ -203,9 +203,42 @@ omnicrawler delivery fact-refresh -c source/task.json --target target/task.json 
 
 主价格仍有效时返回 `current`，跳过报价文件读取和任务运行。过期后第一次调用只预览。报价文件的修改时间须晚于主来源的观察时间，不能是未来时间或硬链接。修改时间不能证明供应商的报价日期，请先确认资料确实更新且可以公开共享。确认摘要绑定主授权、目标运行、报价路径、配置、文件内容、修改时间和期限。期限为 1 至 3600 秒，从本次读取报价文件起算。
 
-确认后程序创建独立的 work 目录，运行一次本地文件采集并复核交付证据。成功时返回 `referenced`、可用值和逐字段观察时间。其他过期字段仍列在 `needs_collection`。目标只写引用回执，报价任务保留本次采集的原件和交付文件，不产生可重复使用的报价授权。此命令不会联网获取报价。
+确认后程序创建独立的 work 目录，运行一次本地文件采集并复核交付证据。成功时返回 `referenced`、可用值和逐字段观察时间。其他过期字段仍列在 `needs_collection`。目标只写引用回执，报价任务保留本次采集的原件和交付文件，不产生可重复使用的报价授权。默认的本地文件模式不会联网获取报价。
 
 确认内容变化、已有 work、授权被撤销或交付核验失败时返回 `unavailable`。如果已启动采集，独立工作目录将保留以便检查。请勿删除旧目录来重复使用确认摘要。已完成的报价任务可按上一节单独授权并用 `fact-use --supplement` 核对。
+
+### 按需请求一份获准的公开 HTTPS 报价
+
+只有明确添加 `--public-https` 才允许网络模式。请先确认自己有权访问并公开共享报价。请用全新目录 online，保存下列 online/task.json。把示例域名在三处同步替换成获准的实际域名，填写公开路径，不需要 catalog.json。
+
+```json
+{
+  "project":{"name":"online","workspace":"work","task_id":"online","root":"."},
+  "source":{"kind":"rest","seeds":["https://catalog.example/prices/sku-58.json"]},
+  "session":{"bridge_to_http":false},
+  "http":{"engine":"urllib","auto_browser_fallback":false,"max_redirects":0,"retries":0,
+          "robots_require_verified_response":true,"max_response_bytes":65536},
+  "egress":{"enabled":true,"allowed_schemes":["https"],"allowed_ports":[443],
+            "allowed_domains":["catalog.example"],"maximum_requests":2},
+  "crawl":{"max_depth":0,"max_pages":1,"concurrency":1,"allow_domains":["catalog.example"]},
+  "extract":{"mode":"json","item_path":"$[*]","fields":{
+    "namespace":{"path":"namespace"},"sku":{"path":"sku"},"variant":{"path":"variant"},
+    "region":{"path":"region"},"currency":{"path":"currency"},"tax":{"path":"tax"},
+    "unit":{"path":"unit"},"price":{"path":"price"}
+  }},
+  "updates":{"identity_fields":["namespace","sku","variant","region","currency","tax","unit"]},
+  "outputs":{"jsonl":true,"csv":false,"xlsx":false}
+}
+```
+
+```bash
+omnicrawler delivery fact-refresh -c source/task.json --target target/task.json --grant "<主授权编号>" --quote online/task.json --price-ttl 300 --public-https
+omnicrawler delivery fact-refresh -c source/task.json --target target/task.json --grant "<主授权编号>" --quote online/task.json --price-ttl 300 --public-https --confirm-public "<本次预览的confirm_sha256>"
+```
+
+价格仍有效时返回 `current`。预览不联网，确认前核对预览中的完整 URL，它会写入目标回执。只允许小写域名、默认 HTTPS 端口和以 .json 结尾的简单路径。路径中不能含密钥或身份信息，不接受登录、查询串、重定向、代理、自定义头或其他配置扩展。
+
+确认绑定请求地址及配置。远端内容只能在请求后核对。程序先按[严格 robots 规则](CONFIG_REFERENCE.md)核实访问策略，允许时才读取一次报价。仅接受直接返回的 200 JSON 单行数组，字段与上例完全匹配，身份和计价口径与目标一致，原值与交付值一致。目标只记录通过复核的引用。已发请求无法撤回，失败时请检查独立报价工作区。引用时间取本机接收时间，不证明供应商报价日期。网络报价只供本次确认使用。
 
 ## 只跟踪法语采购公告的收件截止时间
 

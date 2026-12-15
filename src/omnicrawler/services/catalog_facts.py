@@ -37,7 +37,26 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _task(path: Path) -> tuple[dict[str, Any], str]:
+def _https_profile(url: str) -> dict[str, Any]:
+    """Single anonymous HTTPS quote, with one budgeted policy check and one GET."""
+    _require(isinstance(url, str) and len(url) <= 512)
+    match = re.fullmatch(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})"
+                         r"/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.json", url)
+    if not match or len(match[1]) > 253:
+        raise ValueError("仅接受公开 HTTPS JSON 报价路径")
+    host = match[1]
+    return {
+        "source": {"kind": "rest", "seeds": [url]},
+        "session": {"bridge_to_http": False},
+        "http": {"engine": "urllib", "auto_browser_fallback": False, "max_redirects": 0, "retries": 0,
+                 "robots_require_verified_response": True, "max_response_bytes": 65536},
+        "egress": {"enabled": True, "allowed_schemes": ["https"], "allowed_ports": [443],
+                   "allowed_domains": [host], "maximum_requests": 2},
+        "crawl": {"max_depth": 0, "max_pages": 1, "concurrency": 1, "allow_domains": [host]},
+    }
+
+
+def _task(path: Path, *, public_https: bool = False) -> tuple[dict[str, Any], str]:
     """Check the literal profile before expanding any application config."""
     raw = _read(str(path), 16384)
     data = load_unique_json(raw)
@@ -54,26 +73,29 @@ def _task(path: Path) -> tuple[dict[str, Any], str]:
         "updates": {"identity_fields": _KEYS},
         "outputs": {"jsonl": True, "csv": False, "xlsx": False},
     }
+    if public_https:
+        _require(names == {*_KEYS, "price"})
+        expected.update(_https_profile(data["source"]["seeds"][0]))
     _require(_digest(data) == _digest(expected))
     return data, raw
 
 
-def _catalog_row(source: Path, data: dict[str, Any]) -> tuple[bytes, dict[str, str]]:
-    body = _read(str(source), 65536).encode()
+def _catalog_row(body: bytes, data: dict[str, Any]) -> dict[str, str]:
+    _require(0 < len(body) <= 65536)
     values, = load_unique_json(body)
     _require(isinstance(values, dict) and values.keys() == data["extract"]["fields"].keys())
     _require(all(isinstance(v, str) and 0 < len(v) <= 128 and v.isprintable() and v.strip() == v
                  for v in values.values()) and _PRIVACY.sanitize(values) == values)
-    return body, values
+    return values
 
 
-def _verified(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
-    data, raw = _task(path)
+def _verified(path: Path, *, public_https: bool = False) -> tuple[dict[str, Any], dict[str, str]]:
+    data, raw = _task(path, public_https=public_https)
     config = load_config(path, yaml_text=raw)
     work = path.parent / "work"
     _require(config.path == path and config.workspace == work and work.resolve(strict=True) == work)
     source = path.parent / "catalog.json"
-    body, values = _catalog_row(source, data)
+    url = data["source"]["seeds"][0] if public_https else source.as_uri()
     with _column_snapshot(config) as db:
         run = db.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
         _require(run["status"] == "succeeded" and run["config_path"] == str(path))
@@ -95,8 +117,14 @@ def _verified(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
         payload = load_unique_json(line)
         record_id = record["record_id"]
         fp, archive, observations, _, _ = _source(db, config, rid, record_id)
-        _require(archive.body == body and record["request_fingerprint"] == fp == response["request_fingerprint"])
-        _require(source.as_uri() == response["url"] == response["final_url"] == record["source_url"])
+        body = archive.body
+        if public_https:
+            _require(response["status_code"] == 200)
+        else:
+            _require(body == _read(str(source), 65536).encode())
+        values = _catalog_row(body, data)
+        _require(record["request_fingerprint"] == fp == response["request_fingerprint"])
+        _require(url == response["url"] == response["final_url"] == record["source_url"])
         _require(payload["run_id"] == rid and payload["record_id"] == record_id and payload["request_fingerprint"] == fp)
         _require(values == load_unique_json(record["data_json"]) == payload["data"]
                  and len(observations) == 1 and observations[0]["data"] == values)
@@ -114,9 +142,10 @@ def _verified(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
     return binding, values
 
 
-def _plan(source: Path, target: Path, ttl: dict[str, int]) -> tuple[dict[str, Any], dict[str, str]]:
+def _plan(source: Path, target: Path, ttl: dict[str, int], *,
+          public_https: bool = False) -> tuple[dict[str, Any], dict[str, str]]:
     _require(bool(ttl) and all(k in _LIMITS and type(v) is int and 0 < v <= _LIMITS[k] for k, v in ttl.items()))
-    a, row = _verified(source)
+    a, row = _verified(source, public_https=public_https)
     b, other = _verified(target)
     _require(a["task"] != b["task"] and source.parent != target.parent)
     _require(all(row[k] == other[k] for k in _KEYS))
