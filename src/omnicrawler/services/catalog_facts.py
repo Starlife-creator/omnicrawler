@@ -58,17 +58,22 @@ def _task(path: Path) -> tuple[dict[str, Any], str]:
     return data, raw
 
 
+def _catalog_row(source: Path, data: dict[str, Any]) -> tuple[bytes, dict[str, str]]:
+    body = _read(str(source), 65536).encode()
+    values, = load_unique_json(body)
+    _require(isinstance(values, dict) and values.keys() == data["extract"]["fields"].keys())
+    _require(all(isinstance(v, str) and 0 < len(v) <= 128 and v.isprintable() and v.strip() == v
+                 for v in values.values()) and _PRIVACY.sanitize(values) == values)
+    return body, values
+
+
 def _verified(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
     data, raw = _task(path)
     config = load_config(path, yaml_text=raw)
     work = path.parent / "work"
     _require(config.path == path and config.workspace == work and work.resolve(strict=True) == work)
     source = path.parent / "catalog.json"
-    body = _read(str(source), 65536).encode()
-    values, = load_unique_json(body)
-    _require(isinstance(values, dict) and values.keys() == data["extract"]["fields"].keys())
-    _require(all(isinstance(v, str) and 0 < len(v) <= 128 and v.isprintable() and v.strip() == v
-                 for v in values.values()) and _PRIVACY.sanitize(values) == values)
+    body, values = _catalog_row(source, data)
     with _column_snapshot(config) as db:
         run = db.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
         _require(run["status"] == "succeeded" and run["config_path"] == str(path))

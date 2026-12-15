@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -13,11 +14,12 @@ import pytest
 from omnicrawler.cli import main
 from omnicrawler.services import catalog_facts as facts
 from omnicrawler.services.application_service import ApplicationService
+from omnicrawler.services.catalog_refresh import refresh
 
 KEYS = ["namespace", "sku", "variant", "region", "currency", "tax", "unit"]
 
 
-def task(root, name, extra):
+def task(root, name, extra, *, run=True):
     root.mkdir()
     row = dict(zip(KEYS, ["tools", "sku-58", "green", "CN", "CNY", "included", "box"], strict=True), **extra)
     (root / "catalog.json").write_text(json.dumps([row]), encoding="utf8")
@@ -29,8 +31,9 @@ def task(root, name, extra):
         "updates": {"identity_fields": KEYS},
         "outputs": {"jsonl": True, "csv": False, "xlsx": False},
     }), encoding="utf8")
-    result = ApplicationService(path).run()
-    assert result["status"] == "succeeded"
+    if run:
+        result = ApplicationService(path).run()
+        assert result["status"] == "succeeded"
     return path
 
 
@@ -271,3 +274,102 @@ def test_price_supplement_fails_closed(pair, failure, monkeypatch, tmp_path):
         monkeypatch.setattr(facts, "_checked", revoke_after_read)
     assert facts.use(a, b, gid, supplement=(c, other)) == {"status": "unavailable"}
     assert not list((b.parent / "work").glob("fact-reference-*"))
+
+
+def test_refresh_cli_only_runs_once_when_expired(pair, monkeypatch, capsys):
+    a, b = pair
+    gid = _grant(a, b)
+    c = b.parent.parent / "new/task.json"
+
+    def cli(*extra):
+        main(["delivery", "fact-refresh", "-c", str(a), "--target", str(b), "--grant", gid,
+              "--quote", str(c), "--price-ttl", "300", *extra])
+        return json.loads(capsys.readouterr().out)
+
+    assert cli() == {"status": "current"}
+    assert not c.parent.exists()
+    task(c.parent, "new", {"price": "125"}, run=False)
+    now = facts._now()
+    monkeypatch.setattr(facts, "_now", lambda: now + timedelta(seconds=61))
+    preview = cli()
+    assert preview["status"] == "preview" and not (c.parent / "work").exists()
+    confirm = ["--confirm-public", preview["confirm_sha256"]]
+    result = cli(*confirm)
+    assert result["values"] == {"model": "E3", "maker": "Arc", "price": "125"}
+    assert result["needs_collection"] == []
+    receipt = json.loads((b.parent / "work" / result["receipt"]).read_bytes())
+    assert receipt["refresh_sha256"] == confirm[1] and "values" not in receipt
+    assert receipt["quote"]["observed_at"] == result["observed_at_by_field"]["price"]
+    assert not list((c.parent / "work").glob("fact-grant-*"))
+    assert cli(*confirm) == {"status": "unavailable"}
+    assert len(list((b.parent / "work").glob("fact-reference-*"))) == 1
+
+
+@pytest.mark.parametrize("failure", ["input", "config", "revoke", "ttl", "occupied", "stale", "bad_digest"])
+def test_refresh_preflight_never_launches_after_change(pair, monkeypatch, failure):
+    a, b = pair
+    gid = _grant(a, b)
+    c = task(b.parent.parent / "new", "new", {"price": "125"}, run=False)
+    now = facts._now()
+    monkeypatch.setattr(facts, "_now", lambda: now + timedelta(seconds=61))
+    monkeypatch.setattr(ApplicationService, "run", lambda *_: pytest.fail("unexpected run"))
+    confirm = refresh(a, b, gid, c, 300)["confirm_sha256"]
+    item = c.parent / "catalog.json"
+    work = c.parent / "work"
+    if failure == "input":
+        item.write_bytes(item.read_bytes().replace(b"125", b"126"))
+    elif failure == "config":
+        c.write_text(json.dumps({**json.loads(c.read_bytes()), "auth": {"type": "basic"}}), encoding="utf8")
+    elif failure == "revoke":
+        facts.revoke(a, gid)
+    elif failure == "occupied":
+        work.mkdir()
+        (work / "keep").write_bytes(b"previous")
+    elif failure == "stale":
+        os.utime(item, (1000000000, 1000000000))
+        assert refresh(a, b, gid, c, 300) == {"status": "unavailable"}
+    elif failure == "bad_digest":
+        confirm = "a" * 64
+    assert refresh(a, b, gid, c, 301 if failure == "ttl" else 300, confirm=confirm) == {"status": "unavailable"}
+    if failure == "occupied":
+        assert (work / "keep").read_bytes() == b"previous"
+    else:
+        assert not work.exists()
+    assert not list((b.parent / "work").glob("fact-reference-*"))
+
+
+@pytest.mark.parametrize("change", ["revoke", "evidence", "primary", "target"])
+def test_refresh_rechecks_after_run(pair, monkeypatch, change):
+    a, b = pair
+    gid = _grant(a, b)
+    c = task(b.parent.parent / "new", "new", {"price": "125"}, run=False)
+    now = facts._now()
+    monkeypatch.setattr(facts, "_now", lambda: now + timedelta(seconds=61))
+    confirm = refresh(a, b, gid, c, 300)["confirm_sha256"]
+    original = ApplicationService.run
+
+    def run_and_change(self):
+        result = original(self)
+        if change == "revoke":
+            facts.revoke(a, gid)
+        elif change == "evidence":
+            (c.parent / "work/output/records.jsonl").write_bytes(b"{}")
+        else:
+            (a if change == "primary" else b).write_bytes(b"{}")
+        return result
+
+    monkeypatch.setattr(ApplicationService, "run", run_and_change)
+    assert refresh(a, b, gid, c, 300, confirm=confirm) == {"status": "unavailable"}
+    assert (c.parent / "work/state.sqlite3").is_file()
+    assert not list((b.parent / "work").glob("fact-reference-*"))
+
+
+@pytest.mark.parametrize("override", [{"unit": "kg"}, {"currency": "USD"}, {"maker": "Extra"}])
+def test_refresh_requires_matching_price_only_profile(pair, monkeypatch, override):
+    a, b = pair
+    gid = _grant(a, b)
+    c = task(b.parent.parent / "new", "new", {"price": "125", **override}, run=False)
+    now = facts._now()
+    monkeypatch.setattr(facts, "_now", lambda: now + timedelta(seconds=61))
+    assert refresh(a, b, gid, c, 300) == {"status": "unavailable"}
+    assert not (c.parent / "work").exists()

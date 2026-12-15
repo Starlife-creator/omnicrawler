@@ -58,6 +58,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     commands = delivery.add_subparsers(dest="delivery_action", required=True)
     for action, help_text in (("fact-grant", "预览或明确授权公开目录跨任务引用"),
                               ("fact-use", "核对授权并记录目标任务的字段引用"),
+                              ("fact-refresh", "价格过期时预览或确认一次本地公开报价补采"),
                               ("fact-revoke", "撤销本机目录引用授权")):
         facts = commands.add_parser(action, help=help_text)
         facts.add_argument("-c", "--config", required=True, action=_FixtureArgument, help="来源目录任务 JSON")
@@ -71,6 +72,11 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         if action == "fact-use":
             facts.add_argument("--supplement", nargs=2, metavar=("CONFIG", "GRANT"), action=_FixtureArgument,
                                help="用另一已完成目录任务的独立价格授权核对或补充价格")
+        if action == "fact-refresh":
+            facts.add_argument("--quote", required=True, action=_FixtureArgument, help="尚未运行的本地报价任务 JSON")
+            facts.add_argument("--price-ttl", required=True, type=int, action=_FixtureArgument,
+                               help="补采价格有效秒数，范围 1 到 3600")
+            facts.add_argument("--confirm-public", action=_FixtureArgument, help="确认本次公开报价补采的预览摘要")
     create = commands.add_parser("create", help="从指定运行生成选定字段的离线交付包")
     create.add_argument("--config", "-c", required=True, help="已运行任务的 YAML 配置路径")
     create.add_argument("--run-id", required=True, help="要交付的已结束运行 ID")

@@ -1397,13 +1397,18 @@ def _run_delivery(args: argparse.Namespace) -> None:
     from ..services.delivery_bundle import create_bundle, preview_bundle, verify_bundle
     from ..services.delivery_views import load_unique_json, load_view, save_view
 
-    if args.delivery_action in {"fact-grant", "fact-use", "fact-revoke"}:
+    if args.delivery_action in {"fact-grant", "fact-use", "fact-refresh", "fact-revoke"}:
         from ..services import catalog_facts
 
         if getattr(args, "_ambiguous_fixture", False):
             raise ValueError("目录任务、授权编号和确认摘要均只能指定一次")
         if args.delivery_action == "fact-grant":
             _json(catalog_facts.grant(Path(args.config), Path(args.target), args.field, confirm=args.confirm_public))
+        elif args.delivery_action == "fact-refresh":
+            from ..services.catalog_refresh import refresh
+
+            _json(refresh(Path(args.config), Path(args.target), args.grant, Path(args.quote),
+                          args.price_ttl, confirm=args.confirm_public))
         elif args.delivery_action == "fact-use":
             supplement = (Path(args.supplement[0]), args.supplement[1]) if args.supplement else None
             _json(catalog_facts.use(Path(args.config), Path(args.target), args.grant, supplement=supplement))

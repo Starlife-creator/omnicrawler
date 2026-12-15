@@ -192,6 +192,21 @@ omnicrawler delivery fact-use -c source/task.json --target target/task.json --gr
 - 两份价格均有效时按原字符串比较。完全相同则沿用主价格和原时间。不同则返回 `status=conflict`，在 `conflicts` 和 `needs_collection` 列出 price，保留其他有效字段。若采集时原值 100.00 被清洗为 100，因原值与交付值不一致，授权预览就会拒绝该任务。
 - 双来源结果用 `observed_at_by_field` 标明各字段观察时间。回执中的 `sources` 保留两方证据索引，`fields_by_grant` 列出实际采用的字段。任一授权被撤销、补充价格过期或证据校验失败，整次调用返回 `unavailable`。单来源调用格式保持不变。
 
+### 价格过期时按需运行一次本地报价任务
+
+如果报价还没有运行过，可以使用 `fact-refresh`。主授权必须包含 price。在与 source 和 target 并列的新目录 fresh 中准备 task.json 和 catalog.json，采用上面的 quote 字段定义，将 name 和 task_id 改为 fresh。只提供七个身份和口径字段及 price。不要预先运行 fresh 或创建它的 work 目录。
+
+```bash
+omnicrawler delivery fact-refresh -c source/task.json --target target/task.json --grant "<主授权编号>" --quote fresh/task.json --price-ttl 300
+omnicrawler delivery fact-refresh -c source/task.json --target target/task.json --grant "<主授权编号>" --quote fresh/task.json --price-ttl 300 --confirm-public "<本次预览的confirm_sha256>"
+```
+
+主价格仍有效时返回 `current`，跳过报价文件读取和任务运行。过期后第一次调用只预览。报价文件的修改时间须晚于主来源的观察时间，不能是未来时间或硬链接。修改时间不能证明供应商的报价日期，请先确认资料确实更新且可以公开共享。确认摘要绑定主授权、目标运行、报价路径、配置、文件内容、修改时间和期限。期限为 1 至 3600 秒，从本次读取报价文件起算。
+
+确认后程序创建独立的 work 目录，运行一次本地文件采集并复核交付证据。成功时返回 `referenced`、可用值和逐字段观察时间。其他过期字段仍列在 `needs_collection`。目标只写引用回执，报价任务保留本次采集的原件和交付文件，不产生可重复使用的报价授权。此命令不会联网获取报价。
+
+确认内容变化、已有 work、授权被撤销或交付核验失败时返回 `unavailable`。如果已启动采集，独立工作目录将保留以便检查。请勿删除旧目录来重复使用确认摘要。已完成的报价任务可按上一节单独授权并用 `fact-use --supplement` 核对。
+
 ## 只跟踪法语采购公告的收件截止时间
 
 使用 `delivery tender-review` 可以按项目和标段核对连续的法语 eForms 公告。准备同一项目的 2–32 份按时间排列的 UTF-8 文本或 HTML。每份不超过 2 MiB，总计不超过 16 MiB。已授权的公开 HTML 可使用 [采集示例](../examples/announcement_changes/collect_tenders.py)，按顺序传入一个新目录和同站的公告地址。它使用普通任务的 robots、域名和预算限制，核对本次运行的归档摘要后生成 notices.json。动态页面、扫描件及原始 PDF 需先在适用的工具中转换并核对文本层。
