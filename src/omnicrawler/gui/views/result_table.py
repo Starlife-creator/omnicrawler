@@ -51,11 +51,13 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.utils import excel_safe
+from ...services.guided_repair import Lesson
 from ..core.csv_review import CsvGaps, GapExportWorker
 from ..core.worker_owned_widget import WorkerOwnedWidget
 from ..core.workers import ROWS_PER_PAGE, CsvIndexWorker, JsonlSearchWorker, RecordSearchWorker
 from ..design_system import repolish_widget
 from ..i18n import _
+from .guided_repair import GuidedRepair
 from .result_facets_dialog import ResultFacetsDialog
 
 #: 证据缓存上限。每条是一整条记录的证据 JSON（含字段来源与质量分），
@@ -738,6 +740,15 @@ class ResultTable(WorkerOwnedWidget):
         self._save_gap_button.setEnabled(False)
         self._save_gap_button.clicked.connect(lambda: self._save_gaps())
         view_switch.addWidget(self._save_gap_button)
+        self._lesson: GuidedRepair | None = None
+        self._review_evidence: dict[str, tuple[str, str, str]] = {}
+        self._review_field = ""
+        self._original: tuple[CsvGaps, tuple[str, Path | None]] | None = None
+        self._undo_review = QPushButton(_("复核版 · 撤销并返回原交付"))
+        self._undo_review.setToolTip(_("保留已另存的版本和规则，恢复查看原始交付。"))
+        self._undo_review.hide()
+        self._undo_review.clicked.connect(self._restore_original)
+        view_switch.addWidget(self._undo_review)
         layout.addLayout(view_switch)
 
         # 信息栏
@@ -850,6 +861,11 @@ class ResultTable(WorkerOwnedWidget):
         evidence_container_layout.setContentsMargins(0, 0, 0, 0)
         evidence_container_layout.setSpacing(6)
         evidence_container_layout.addWidget(self._evidence, 1)
+        self._teach = QPushButton(_("用这条记录教会补采"))
+        self._teach.setToolTip(_("在正式交付中点击空白单元格，用原网页上的正确值示范。"))
+        self._teach.setEnabled(False)
+        self._teach.clicked.connect(self._start_lesson)
+        evidence_container_layout.addWidget(self._teach)
 
         copy_actions_layout = QHBoxLayout()
         self._copy_row_json_btn = QPushButton(_("复制当前行 JSON"))
@@ -996,6 +1012,7 @@ class ResultTable(WorkerOwnedWidget):
         valid = current.isValid()
         self._copy_cell_btn.setEnabled(valid)
         self._copy_row_json_btn.setEnabled(valid)
+        self._teach.setEnabled(valid and self._can_teach(current))
         if valid and self._model.headers and 0 <= current.column() < len(self._model.headers):
             col_idx = current.column()
             col_name = self._model.headers[col_idx]
@@ -1014,6 +1031,65 @@ class ResultTable(WorkerOwnedWidget):
                     col_name, len(vals), total, unique_cnt
                 )
             )
+
+    def _can_teach(self, index: QModelIndex) -> bool:
+        if not index.isValid() or not self._delivery_evidence or not self._filepath or not self._model.gaps:
+            return False
+        owner, log = self._delivery_evidence
+        return bool(owner and self._filepath.name == "records.csv" and self._filepath.parent.name == "output"
+                    and log == self._filepath.with_name("records.jsonl")
+                    and "record_id" in self._model.headers and not str(index.data() or "").strip())
+
+    def _start_lesson(self) -> None:
+        current = self._table.currentIndex()
+        if not self._can_teach(current) or not self._filepath or not self._delivery_evidence:
+            return
+        assert self._model.gaps is not None
+        try:
+            self._model.gaps.verify()
+        except (OSError, ValueError) as exc:
+            self._gap_error(str(exc))
+            return
+        row = self._row_dict_for_source_row(self._proxy.mapToSource(current).row())
+        if not row or not row.get("record_id"):
+            return
+        field = self._model.headers[current.column()]
+        lesson = Lesson(self._filepath, self._delivery_evidence[0], field, row["record_id"])
+        context = "\n".join(f"{k}  {v}" for k, v in row.items() if v)
+        self._lesson = GuidedRepair(self, lesson, context)
+        self._lesson.published.connect(self._show_reviewed)
+        panel = self._lesson
+        panel.destroyed.connect(lambda: self._lesson_closed(panel))
+        self._lesson.show()
+
+    def _lesson_closed(self, panel: GuidedRepair) -> None:
+        if self._lesson is panel:
+            self._lesson = None
+
+    def _show_reviewed(self, path: Path) -> None:
+        if not self._lesson or self.sender() is not self._lesson or not self._model.gaps or not self._delivery_evidence:
+            return
+        evidence = self._lesson.approved_evidence()
+        field = self._lesson.lesson.field
+        original = self._model.gaps, self._delivery_evidence
+        self._lesson = None
+        self._search.clear()
+        if self.load_csv(path):
+            self._original = original
+            self._review_evidence = evidence
+            self._review_field = field
+            self._undo_review.show()
+
+    def _restore_original(self) -> None:
+        if self._original:
+            gaps, binding = self._original
+            try:
+                gaps.verify()
+            except (OSError, ValueError) as exc:
+                self._gap_error(str(exc))
+                return
+            self._search.clear()
+            self.load_csv(gaps.path, delivery_evidence=binding)
 
     def set_column_hidden(self, column: int, hidden: bool) -> bool:
         """切换单列显隐（至少保留 1 列可见，避免整表被隐藏成空白）。"""
@@ -1118,6 +1194,10 @@ class ResultTable(WorkerOwnedWidget):
         """Forget all rows, derived data and actions from the previous result."""
         self._filepath = None
         self._delivery_evidence = None
+        self._original = None
+        self._review_evidence.clear()
+        self._review_field = ""
+        self._undo_review.hide()
         self._scope_database, self._scope_run_id = database, run_id
         self._model.clear()
         self._clear_page_context()
@@ -1126,6 +1206,10 @@ class ResultTable(WorkerOwnedWidget):
 
     def _clear_page_context(self) -> None:
         """Drop row-derived actions even on same-path reload, failure or cancellation."""
+        if self._lesson:
+            self._lesson.close()
+            self._lesson = None
+        self._teach.setEnabled(False)
         self._cancel_fulltext_search()
         if self._gap_worker is not None:
             self._gap_worker.requestInterruption()
@@ -1145,6 +1229,7 @@ class ResultTable(WorkerOwnedWidget):
             self._evidence_worker = None
         self._selected_row_dict = self._current_evidence_record = None
         self._selected_evidence_field = None
+        self._teach.setEnabled(False)
         self._open_evidence_btn.setEnabled(False)
         self._copy_row_json_btn.setEnabled(False)
         self._copy_cell_btn.setEnabled(False)
@@ -1190,6 +1275,7 @@ class ResultTable(WorkerOwnedWidget):
 
     def _on_indexing_finished(self, _total_rows: int) -> None:
         """索引任务完成：更新信息栏与分页控件。"""
+        self._teach.setEnabled(self._can_teach(self._table.currentIndex()))
         gaps = self._model.gaps
         if gaps is not None:
             if gaps.overflow:
@@ -1316,6 +1402,7 @@ class ResultTable(WorkerOwnedWidget):
 
     def _show_evidence(self, proxy_index: QModelIndex, _previous: QModelIndex) -> None:
         self._clear_row_inspector()  # Includes cache hits, rows without an ID, and empty filters.
+        self._teach.setEnabled(self._can_teach(proxy_index))
         if not proxy_index.isValid():
             return
         source_index = self._proxy.mapToSource(proxy_index)
@@ -1338,6 +1425,19 @@ class ResultTable(WorkerOwnedWidget):
             self._render_inspector()
             return
 
+        if self._original is not None:
+            receipt = self._review_evidence.get(record_id)
+            if receipt is None:
+                self._render_inspector(_("这条记录未改动。返回原交付可查看采集证据。"))
+                return
+            url, value, text = receipt
+            shown = self._selected_row_dict or {}
+            if (shown.get("source_url") != url
+                    or shown.get(self._review_field) != excel_safe(value, max_length=len(value))):
+                self._render_inspector(_("当前行与补采回执不一致，无法关联。"))
+                return
+            self._render_inspector(text)
+            return
         if self._delivery_evidence is not None:
             owner, jsonl = self._delivery_evidence
             if not owner.strip():
