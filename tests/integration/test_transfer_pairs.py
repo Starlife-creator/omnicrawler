@@ -37,10 +37,12 @@ def _offline(monkeypatch):
     monkeypatch.setattr("socket.getaddrinfo", fail)
 
 
-def _invoke(tmp_path, capsys, calibration, holdout, *, corrupt="", lesson=None, auto=False):
+def _invoke(tmp_path, capsys, calibration, holdout, *, corrupt="", lesson=None, auto=False, nested=False):
     cmd = ["delivery", "transfer-pairs"]
     if auto:
         cmd.append("--auto-pair")
+    if nested:
+        cmd.append("--nested")
     snapshots = {}
     for name, doc in [("examples", lesson or _lesson()), ("calibration", calibration), ("holdout", holdout)]:
         path = tmp_path / (name + ".json")

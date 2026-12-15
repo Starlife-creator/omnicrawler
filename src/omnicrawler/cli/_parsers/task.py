@@ -167,6 +167,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
                               help=f"本地{label} work-list 响应及其核准摘要，可重复")
     pairs = commands.add_parser("transfer-pairs", help="用已标注目标站样例识别更正字段，再检查独立的未标注事件对")
     pairs.add_argument("--auto-pair", action="store_true", help="按明确前件编号及作用范围配对待核文件中的 originals 和 updates")
+    pairs.add_argument("--nested", action="store_true", help="从嵌套 JSON 学习编号与更正字段路径，自动配对原件和后件")
     for flag, label in (("examples", "源站教学样例"), ("calibration", "目标站标注材料"), ("holdout", "独立待核材料")):
         pairs.add_argument("--" + flag, required=True, action=_FixtureArgument, help=label + "的本地 JSON 路径")
         pairs.add_argument("--" + flag + "-sha256", required=True, action=_FixtureArgument, help=label + "的核准摘要")

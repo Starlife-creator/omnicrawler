@@ -29,8 +29,7 @@ def _document(path: str, digest: str, *, separate: bool = False) -> _Row:
     return dict(doc)
 
 
-def _material(path: str, digest: str, *, labeled: bool) -> _Row:
-    doc = _document(path, digest)
+def _validate_pairs(doc: _Row, *, labeled: bool, nested: bool = False) -> None:
     rows = doc["pairs"]
     _require(isinstance(rows, list) and 1 <= len(rows) <= 128)
     originals: dict[str, Any] = {}
@@ -44,6 +43,8 @@ def _material(path: str, digest: str, *, labeled: bool) -> _Row:
         _require(_token(a) and _token(b) and b not in later)
         _require(originals.setdefault(a, row["original"]) == row["original"])
         later.add(b)
+        if nested:
+            continue
         for side in ("original", "later"):
             fields = row[side]
             _require(isinstance(fields, dict) and 1 <= len(fields) <= 12 and fields.keys() == rows[0][side].keys())
@@ -52,7 +53,12 @@ def _material(path: str, digest: str, *, labeled: bool) -> _Row:
                 _require(name.casefold() not in {"label", "applies", "ground_truth", "expected"})
                 _require(value is None or isinstance(value, str) and len(value) <= 128)
     _require(later.isdisjoint(originals))
-    return dict(doc)
+
+
+def _material(path: str, digest: str, *, labeled: bool) -> _Row:
+    doc = _document(path, digest)
+    _validate_pairs(doc, labeled=labeled)
+    return doc
 
 
 def _later(a: Any, b: Any) -> bool | None:

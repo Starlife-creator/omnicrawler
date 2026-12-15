@@ -1482,8 +1482,14 @@ def _run_delivery(args: argparse.Namespace) -> None:
 
         if getattr(args, "_ambiguous_fixture", False):
             raise ValueError("每项材料和摘要只能指定一次")
-        _json(transfer_pairs(args.examples, args.examples_sha256, args.calibration, args.calibration_sha256,
-                             args.holdout, args.holdout_sha256, auto_pair=args.auto_pair))
+        if args.nested:
+            from ..services.transfer_nested import transfer_nested
+
+            _json(transfer_nested(args.examples, args.examples_sha256, args.calibration, args.calibration_sha256,
+                                  args.holdout, args.holdout_sha256))
+        else:
+            _json(transfer_pairs(args.examples, args.examples_sha256, args.calibration, args.calibration_sha256,
+                                 args.holdout, args.holdout_sha256, auto_pair=args.auto_pair))
         return
     if args.delivery_action == "transfer-reference":
         from ..services.reference_transfer import transfer_reference

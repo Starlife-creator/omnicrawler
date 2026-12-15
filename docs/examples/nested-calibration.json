@@ -1,0 +1,12 @@
+{
+  "site": "archive.example",
+  "family": "notice-v1",
+  "pairs": [
+    {"original_id":"doc-1","later_id":"change-1","original":{"meta":{"code":"doc-1","issued":[[2025,1,3]]},"areas":["CN","LOT-1"]},"later":{"ident":{"number":"change-1"},"events":[{"parent":"doc-1","kind":"更正"}],"section":["LOT-1","CN"],"time":"2025-02-08","related":"doc-1"},"label":"match"},
+    {"original_id":"doc-2","later_id":"change-2","original":{"meta":{"code":"doc-2","issued":[[2025,1,3]]},"areas":["CN","LOT-2"]},"later":{"ident":{"number":"change-2"},"events":[{"parent":"doc-2","kind":"更正"}],"section":["LOT-2","CN"],"time":"2025-02-08","related":"doc-2"},"label":"match"},
+    {"original_id":"doc-3","later_id":"change-3","original":{"meta":{"code":"doc-3","issued":[[2025,1,3]]},"areas":["CN","LOT-3"]},"later":{"ident":{"number":"change-3"},"events":[{"parent":"elsewhere-3","kind":"更正"}],"section":["LOT-3","CN"],"time":"2025-02-08","related":"doc-3"},"label":"direct"},
+    {"original_id":"doc-4","later_id":"change-4","original":{"meta":{"code":"doc-4","issued":[[2025,1,3]]},"areas":["CN","LOT-4"]},"later":{"ident":{"number":"change-4"},"events":[{"parent":"doc-4","kind":"更正"}],"section":["LOT-other","CN"],"time":"2025-02-08","related":"doc-4"},"label":"scope"},
+    {"original_id":"doc-5","later_id":"change-5","original":{"meta":{"code":"doc-5","issued":[[2025,1,3]]},"areas":["CN","LOT-5"]},"later":{"ident":{"number":"change-5"},"events":[{"parent":"doc-5","kind":"引用"}],"section":["LOT-5","CN"],"time":"2025-02-08","related":"doc-5"},"label":"correction"},
+    {"original_id":"doc-6","later_id":"change-6","original":{"meta":{"code":"doc-6","issued":[[2025,1,3]]},"areas":["CN","LOT-6"]},"later":{"ident":{"number":"change-6"},"events":[{"parent":"doc-6","kind":"更正"}],"section":["LOT-6","CN"],"time":"2025-01-03","related":"doc-6"},"label":"later"}
+  ]
+}

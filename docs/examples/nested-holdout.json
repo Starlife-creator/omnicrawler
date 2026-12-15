@@ -1,0 +1,16 @@
+{
+  "site": "archive.example",
+  "family": "notice-v1",
+  "originals": [
+    {"meta":{"code":"doc-104","issued":[[2025,1,3]]},"areas":["CN","LOT-104"]},
+    {"meta":{"code":"doc-103","issued":[[2025,1,3]]},"areas":["CN","LOT-103"]},
+    {"meta":{"code":"doc-102","issued":[[2025,1,3]]},"areas":["CN","LOT-102"]},
+    {"meta":{"code":"doc-101","issued":[[2025,1,3]]},"areas":["CN","LOT-101"]}
+  ],
+  "updates": [
+    {"ident":{"number":"change-101"},"events":[{"parent":"doc-101","kind":"更正"}],"section":["LOT-101","CN"],"time":"2025-02-08","related":"doc-101"},
+    {"ident":{"number":"change-102"},"events":[{"parent":"doc-102","kind":"引用"}],"section":["LOT-102","CN"],"time":"2025-02-08","related":"doc-102"},
+    {"ident":{"number":"change-103"},"events":[{"parent":"doc-103","kind":"撤销"}],"section":["LOT-103","CN"],"time":"2025-02-08","related":"doc-103"},
+    {"ident":{"number":"change-104"},"events":[{"parent":"elsewhere-104","kind":"更正"}],"section":["LOT-104","CN"],"time":"2025-02-08","related":"doc-104"}
+  ]
+}

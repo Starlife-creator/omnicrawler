@@ -358,6 +358,23 @@ omnicrawler delivery transfer-pairs --auto-pair --examples $lesson --examples-sh
 
 事项必须来自该行标段自己的证据。如果只有整份公告的更正类型，无法确定适用标段，请将对应行的事项留为 null，避免把一次延期算给所有标段。自动配对只检查已提供的结构化字段。对原始 DILA XML 的更正声明和截止时间核验请使用下节的专用入口。
 
+### 直接从嵌套 JSON 学习字段路径
+
+如果原件和后件本身就包含稳定编号，可以用 `--nested` 省去手工展开字段、填写待核编号和逐对配对。使用[嵌套标注样例](examples/nested-calibration.json)和[未配对的待核记录](examples/nested-holdout.json)体验这一模式。两份材料均为合成数据。从主仓根目录运行以下 PowerShell 命令。
+
+```powershell
+$lesson = "docs/examples/paper-reference.json"
+$cal = "docs/examples/nested-calibration.json"
+$test = "docs/examples/nested-holdout.json"
+omnicrawler delivery transfer-pairs --nested --examples $lesson --examples-sha256 (Get-FileHash $lesson).Hash.ToLowerInvariant() --calibration $cal --calibration-sha256 (Get-FileHash $cal).Hash.ToLowerInvariant() --holdout $test --holdout-sha256 (Get-FileHash $test).Hash.ToLowerInvariant()
+```
+
+仍需指定 site、family 和两组材料。标注集采用上面的 pairs 结构，保留 original_id、later_id 和 label，将 original、later 换成相应记录对象。两个编号必须各自与记录中唯一一条稳定的字符串路径相符。若候选路径重复，按 ambiguous 提供能区分它们的标注样例。待核集的 originals、updates 直接填写原始记录对象数组。程序从标注集学到的 paths 用于精确配对，reviews 中的 locators 直接指向待核文件。
+
+示例中 /events/0/parent 才是前件编号，related 只是关联编号。第一条指向第四行原件，第二条是普通引用，第三条的撤销类型没教过，第四条找不到原件。预期 1 个候选、1 个排除、2 个未知。未教过的事件显示 unseen_event。无法解析的字段列在 unresolved_roles 中，不生成虚假的字段定位。
+
+本模式仅处理受限 JSON，沿用每份 256 KiB、每组 128 行的上限。每条记录最多遍历 256 个节点、8 层，每侧最多 32 个共同候选路径。对象键由字母、数字、下划线、点、连字符组成，最多 48 字符。label 作为说明忽略，不要附带答案列。日期接受标准年月日字符串或三整数年月日数组。作用范围可用短字符串或最多 8 项的字符串数组，数组去重后要求集合完全相同。只沿单元素数组进入子对象。多条声明、缺失或不完整的日期都可能使判断保留为未知。编号路径缺失会阻止整批处理。涉及出版方、期刊号校验或多条声明一致性时，请用上面的 Crossref 专用入口。
+
 ## 从已有 DILA 归档反查直接更正
 
 只知道原始公告号和技术标段时，可在事先核准的一批本地回执中反查，不必先选出更正件或按日期排列。此命令不联网、不载入任务、不查看索引之外的文件，也不改写成品。
