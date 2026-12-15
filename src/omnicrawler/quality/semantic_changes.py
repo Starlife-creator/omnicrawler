@@ -284,7 +284,7 @@ def compare_record_data(
     added, removed, modified = _field_changes(before, after, ignored_fields)
     left = json.dumps(normalize_value(before), ensure_ascii=False, sort_keys=True, default=str)
     right = json.dumps(normalize_value(after), ensure_ascii=False, sort_keys=True, default=str)
-    similarity = round(SequenceMatcher(None, left, right).ratio(), 4)
+    similarity = 1.0 if left == right else round(SequenceMatcher(None, left, right).ratio(), 4)
     change_type = "unchanged" if not (added or removed or modified) else "modified"
     return SemanticChange(change_type, identity, similarity, added, removed, modified, before, after)
 
