@@ -23,7 +23,6 @@ from ..quality.auto_apply import (
     AutomationTier,
     classify_tier,
     observed_auto_apply,
-    step_observe,
 )
 from ..quality.comparison_evidence import ComparisonSample, compare_snapshots
 from ..quality.llm_candidate_generator import LLMCandidateGenerator
@@ -372,7 +371,12 @@ def execute(
                 comparison = compare_snapshots(active, candidate, current, historical)
                 if not comparison.evidence_sha256:
                     return {"status": "evidence_rejected", "comparison": asdict(comparison)}
-                directive = step_observe(candidate, replace(comparison, evidence_sha256=_observation_identity(current, historical)), store)
+                # Do not resume an interrupted rollback by consuming more evidence.
+                # Its existing explicit entry still checks the bound config and history.
+                directive = store.record_observation(
+                    candidate, replace(comparison, evidence_sha256=_observation_identity(current, historical)),
+                    reject_pending_rollback=True,
+                )
                 if directive is not None:
                     atomic_write(config.path, Path(state["history"]).read_bytes())
                     store.mark_rolled_back(candidate.candidate_id)

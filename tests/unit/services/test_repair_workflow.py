@@ -552,3 +552,86 @@ def test_observe_database_failure_does_not_commit_first_seen_candidate(tmp_path,
     main(["repair", "observe", *args])
     assert json.loads(capsys.readouterr().out) == successful
     assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in readback_paths} == prior
+
+
+def test_observe_refuses_new_evidence_after_interrupted_auto_rollback(tmp_path, monkeypatch, capsys):
+    import sqlite3
+    from contextlib import closing
+
+    from omnicrawler.cli import main
+
+    config, _, evidence, bundle = _fixture(tmp_path, count=14)
+    original = config.read_bytes()
+    _fixture_provider(monkeypatch)
+    args = ["-c", str(config), "--evidence", str(evidence)]
+    main(["repair", "apply", *args, "--generate"])
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["status"] == "applied" and applied["tier"] == 2
+    work = tmp_path / "work"
+    state = work / ".repair-active.json"
+    preview = work / "repair-preview.json"
+    history = tmp_path / json.loads(state.read_bytes())["history"]
+    old_delivery = work / "prior-delivery.jsonl"
+    old_delivery.write_text('{"value":"already delivered"}\n', encoding="utf-8")
+    protected = (config, state, preview, history, old_delivery)
+
+    def stamps():
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in protected}
+
+    def evidence_round(number):
+        original_html = bundle["current"][0]["html"]
+        bundle["current"][0]["html"] = original_html.replace('class="new"', 'class="missing"') + f"<!--{number}-->"
+        evidence.write_text(json.dumps(bundle), encoding="utf-8")
+        bundle["current"][0]["html"] = original_html
+
+    evidence_round(1)
+    main(["repair", "observe", *args])
+    assert json.loads(capsys.readouterr().out)["status"] == "observing"
+    active = stamps()
+    writer = workflow.atomic_write
+
+    def interrupted(path, data):
+        if path == config:
+            raise OSError("synthetic interrupted config replacement")
+        writer(path, data)
+
+    evidence_round(2)
+    with monkeypatch.context() as patch:
+        patch.setattr(workflow, "atomic_write", interrupted)
+        with pytest.raises(SystemExit) as stopped:
+            main(["repair", "observe", *args])
+    failure = capsys.readouterr()
+    assert stopped.value.code == 1 and "synthetic interrupted config replacement" in failure.err
+    assert stamps() == active
+
+    def durable_rows():
+        with closing(sqlite3.connect(work / "observation.sqlite3")) as connection:
+            flags = connection.execute(
+                "SELECT rollback_required, regression_count FROM obs_candidates WHERE candidate_id=?",
+                (applied["candidate_id"],),
+            ).fetchone()
+            tables = (connection.execute("SELECT * FROM obs_candidates ORDER BY candidate_id").fetchall(),
+                      connection.execute("SELECT * FROM obs_evidence ORDER BY candidate_id,evidence_sha256").fetchall())
+        return flags, tables
+
+    flags, durable = durable_rows()
+    assert flags == (1, 2)
+    for number in (2, 3):
+        evidence_round(number)  # exact replay and previously unseen evidence
+        with pytest.raises(SystemExit) as pending:
+            main(["repair", "observe", *args])
+        refused = capsys.readouterr()
+        assert pending.value.code == 1 and "已有待完成的回滚，未记录新的观察；请执行 repair rollback" in refused.err
+        assert refused.out == ""
+        assert durable_rows() == (flags, durable)
+        assert stamps() == active
+
+    main(["repair", "rollback", "-c", str(config)])
+    assert json.loads(capsys.readouterr().out) == {"status": "rolled_back", "candidate_id": applied["candidate_id"]}
+    assert config.read_bytes() == original
+    assert durable_rows()[0] == (0, 0)
+    assert durable_rows()[1][1] == durable[1]
+    for artifact in (preview, history, old_delivery):
+        assert (artifact.read_bytes(), artifact.stat().st_mtime_ns) == active[artifact]
+    main(["repair", "rollback", "-c", str(config)])
+    assert json.loads(capsys.readouterr().out) == {"status": "no_active_repair"}

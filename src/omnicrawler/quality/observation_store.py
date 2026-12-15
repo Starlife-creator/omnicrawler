@@ -240,6 +240,7 @@ class ObservationStore:
         comparison: ShadowComparison,
         *,
         l2_regression_threshold: int = 2,
+        reject_pending_rollback: bool = False,
     ) -> RollbackDirective | None:
         """新一轮 shadow_compare 完成后，更新计数。
 
@@ -276,6 +277,8 @@ class ObservationStore:
                 (candidate.candidate_id,),
             ).fetchone()
             assert row is not None
+            if reject_pending_rollback and row["rollback_required"]:
+                raise ValueError("已有待完成的回滚，未记录新的观察；请执行 repair rollback")
             fresh = False
             if comparison.evidence_sha256:
                 # 判重放要看两件事：证据哈希相同 **且** 比较结果与上一轮逐字相同。
