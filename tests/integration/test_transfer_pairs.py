@@ -37,8 +37,10 @@ def _offline(monkeypatch):
     monkeypatch.setattr("socket.getaddrinfo", fail)
 
 
-def _invoke(tmp_path, capsys, calibration, holdout, *, corrupt="", lesson=None):
+def _invoke(tmp_path, capsys, calibration, holdout, *, corrupt="", lesson=None, auto=False):
     cmd = ["delivery", "transfer-pairs"]
+    if auto:
+        cmd.append("--auto-pair")
     snapshots = {}
     for name, doc in [("examples", lesson or _lesson()), ("calibration", calibration), ("holdout", holdout)]:
         path = tmp_path / (name + ".json")
@@ -134,3 +136,83 @@ def test_cross_domain_renaming_and_negative_transfer(tmp_path, capsys):
     for pair in cal["pairs"]:
         pair["later"]["类别"] = "引用"
     assert _invoke(tmp_path, capsys, cal, hold)["missing"] == ["correction"]
+
+
+def _unpaired():
+    cal, hold = _inputs()
+    rows = hold.pop("pairs")
+    hold["originals"] = [{"id": r["original_id"], "fields": r["original"]} for r in reversed(rows)]
+    hold["updates"] = [{"id": r["later_id"], "fields": r["later"]} for r in rows]
+    return cal, hold
+
+
+def test_join_uses_exact_reference_and_scope_with_original_locators(tmp_path, capsys):
+    cal, hold = _unpaired()
+    hold["originals"].append({"id": "doc-20", "fields": {"section": "other", "issued": "2025-03-01"}})
+    result = _invoke(tmp_path, capsys, cal, hold, auto=True)
+    assert result["counts"] == {"candidate": 2, "excluded": 2, "unknown": 2}
+    first, _, missing, wrong_scope, same_day, ordinary = result["reviews"]
+    assert first["locators"]["original_id"] == "/originals/5/id"
+    assert first["locators"]["direct"] == "/updates/0/fields/ref"
+    assert missing["reason"] == "original_not_found" and wrong_scope["reason"] == "scope_not_found"
+    assert "original_id" not in missing["locators"] and "pair_sha256" not in wrong_scope
+    assert same_day["failed"] == ["later"] and ordinary["failed"] == ["correction"]
+    hold["originals"].reverse()
+    second = _invoke(tmp_path, capsys, cal, hold, auto=True)
+    assert second["reviews"][0]["pair_sha256"] == first["pair_sha256"]
+    assert second["reviews"][0]["locators"]["original_scope"] == "/originals/1/fields/section"
+    assert second["binding_sha256"] == result["binding_sha256"]
+    assert result["published"] is result["applied"] is False
+
+
+@pytest.mark.parametrize("case", ["duplicate", "duplicate_update", "ambiguous_date", "label", "overlap",
+                                  "unused_overlap", "source", "family", "schema", "digest", "too_many"])
+def test_join_rejects_ambiguous_or_contaminated_material(tmp_path, capsys, case):
+    cal, hold = _unpaired()
+    docs, updates = hold["originals"], hold["updates"]
+    if case == "duplicate":
+        docs.append(docs[0])
+    elif case == "duplicate_update":
+        updates.append(updates[0])
+    elif case == "ambiguous_date":
+        docs.append({"id": "doc-20", "fields": {"section": "other", "issued": "2025-02-01"}})
+    elif case == "label":
+        updates[0]["label"] = "match"
+    elif case == "overlap":
+        updates[0]["fields"]["ref"] = "DOC-1"
+    elif case == "unused_overlap":
+        docs.append({"id": "doc-2", "fields": docs[0]["fields"]})
+    elif case == "source":
+        updates[0]["id"] = "10.1234/base"
+    elif case == "family":
+        hold["family"] = "other"
+    elif case == "schema":
+        docs[0]["fields"].pop("section")
+    elif case == "too_many":
+        docs.extend([{"id": f"extra-{i}", "fields": docs[0]["fields"]} for i in range(129)])
+    result = _invoke(tmp_path, capsys, cal, hold, auto=True, corrupt="holdout" if case == "digest" else "")
+    assert result["status"] == "unverified" and "reviews" not in result
+
+
+def test_join_is_opt_in_and_never_uses_a_similar_id(tmp_path, capsys):
+    cal, hold = _unpaired()
+    assert _invoke(tmp_path, capsys, cal, hold)["status"] == "unverified"
+    for row, ref in zip(hold["updates"], ["DOC-20", None, "update-22", "update-20"], strict=False):
+        row["fields"]["ref"] = ref
+    result = _invoke(tmp_path, capsys, cal, hold, auto=True)
+    assert [r["status"] for r in result["reviews"][:4]] == ["unknown"] * 4
+    assert result["counts"]["candidate"] == 0
+
+
+def test_multi_lot_update_uses_each_rows_own_explicit_scope_and_type(tmp_path, capsys):
+    cal, hold = _unpaired()
+    hold["originals"] = [{"id": "source", "fields": {"section": k, "issued": "2025-03-01"}}
+                         for k in ("A", "B", "C")]
+    hold["updates"] = [{"id": "update", "fields": {"prior": "unused", "ref": "source", "part": k,
+                                                  "date": "2025-03-04", "event": kind}}
+                       for k, kind in [("C", None), ("B", "fix"), ("A", "cites")]]
+    result = _invoke(tmp_path, capsys, cal, hold, auto=True)
+    assert [r["status"] for r in result["reviews"]] == ["unknown", "candidate", "excluded"]
+    assert [r["locators"]["original_id"] for r in result["reviews"]] == [
+        "/originals/2/id", "/originals/1/id", "/originals/0/id"]
+    assert "source" not in json.dumps(result["reviews"])

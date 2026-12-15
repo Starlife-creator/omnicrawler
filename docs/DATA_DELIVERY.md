@@ -320,6 +320,23 @@ omnicrawler delivery transfer-pairs --examples $lesson --examples-sha256 (Get-Fi
 
 示例中只有“前件”能排除指向别人的反例。7 对待核材料应返回 2 个 candidate、4 个 excluded 和 1 个 unknown。新类型“撤销”没有标注，留待人工判断。按 reviews 中的 locators 回到待核 JSON 核实证据，路径里的数组下标从 0 开始。被排除只表示不满足这组直接更正条件。
 
+### 从两组独立记录自动配对
+
+待核材料还没配对时，可使用 `--auto-pair`。沿用上面的教学文件和标注集，改用[分开的原件和后件示例](examples/transfer-unpaired.json)。确认材料后从仓库根目录运行下面的 PowerShell 命令。
+
+```powershell
+$lesson = "docs/examples/paper-reference.json"
+$cal = "docs/examples/transfer-calibration.json"
+$test = "docs/examples/transfer-unpaired.json"
+omnicrawler delivery transfer-pairs --auto-pair --examples $lesson --examples-sha256 (Get-FileHash $lesson).Hash.ToLowerInvariant() --calibration $cal --calibration-sha256 (Get-FileHash $cal).Hash.ToLowerInvariant() --holdout $test --holdout-sha256 (Get-FileHash $test).Hash.ToLowerInvariant()
+```
+
+待核文件中 originals 和 updates 各提供 1 至 128 行，每行只有 id 和 fields。列集合分别与标注集的 original 和 later 相同。同一文档可以按标段拆成多行，发布日期必须一致，文档编号与标段的组合不能重复。原件与后件编号不能重叠。任一输入行与标注材料共享文档编号时，整批停止。
+
+程序用识别出的前件列和作用范围精确查找原件，不按名称或行序猜测。结果依照 updates 顺序排列，locators 指向两组记录各自的实际下标。示例的第一个后件对应第三行原件，第二标延期进入候选，第一标普通引用被排除。另外两行分别缺原件和对应标段，均为 unknown。指向其他后件的引用也保留为未知，不递归追踪。
+
+事项必须来自该行标段自己的证据。如果只有整份公告的更正类型，无法确定适用标段，请将对应行的事项留为 null，避免把一次延期算给所有标段。自动配对只检查已提供的结构化字段。对原始 DILA XML 的更正声明和截止时间核验请使用下节的专用入口。
+
 ## 从已有 DILA 归档反查直接更正
 
 只知道原始公告号和技术标段时，可在事先核准的一批本地回执中反查，不必先选出更正件或按日期排列。此命令不联网、不载入任务、不查看索引之外的文件，也不改写成品。

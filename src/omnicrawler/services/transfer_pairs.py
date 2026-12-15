@@ -19,12 +19,18 @@ def _token(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"\w[\w.:/-]{0,95}", value) is not None
 
 
-def _material(path: str, digest: str, *, labeled: bool) -> _Row:
+def _document(path: str, digest: str, *, separate: bool = False) -> _Row:
     raw = _read(path, 256 * 1024)
     _require(hashlib.sha256(raw.encode()).hexdigest() == digest)
     doc = load_unique_json(raw)
-    _require(isinstance(doc, dict) and set(doc) == {"site", "family", "pairs"})
+    sections = {"originals", "updates"} if separate else {"pairs"}
+    _require(isinstance(doc, dict) and set(doc) == {"site", "family"} | sections)
     _require(_token(doc["site"]) and _token(doc["family"]))
+    return dict(doc)
+
+
+def _material(path: str, digest: str, *, labeled: bool) -> _Row:
+    doc = _document(path, digest)
     rows = doc["pairs"]
     _require(isinstance(rows, list) and 1 <= len(rows) <= 128)
     originals: dict[str, Any] = {}
@@ -94,16 +100,21 @@ def _infer(rows: list[_Row], required: set[str]) -> _Row:
     return {"binding": binding}
 
 
-def _review(row: _Row, position: int, binding: dict[str, str], codes: dict[str, bool], required: set[str]) -> _Row:
+def _review(row: _Row, position: int, binding: dict[str, str], codes: dict[str, bool], required: set[str],
+            *, original_position: int | None = None) -> _Row:
     a, b = row["original"], row["later"]
     scope, part = binding["scope"].split("/")
     start, end = binding["later"].split("/")
     ref, event = binding["direct"], binding["correction"]
     prefix = f"/pairs/{position}/"
-    evidence = {"original_id": prefix + "original_id", "later_id": prefix + "later_id",
-                "direct": prefix + "later/" + ref, "correction": prefix + "later/" + event,
-                "original_scope": prefix + "original/" + scope, "later_scope": prefix + "later/" + part,
-                "original_date": prefix + "original/" + start, "later_date": prefix + "later/" + end}
+    if original_position is None:
+        left, right = prefix + "original/", prefix + "later/"
+        evidence = {"original_id": prefix + "original_id", "later_id": prefix + "later_id"}
+    else:
+        left, right = f"/originals/{original_position}/fields/", f"/updates/{position}/fields/"
+        evidence = {"original_id": f"/originals/{original_position}/id", "later_id": f"/updates/{position}/id"}
+    evidence.update(direct=right + ref, correction=right + event, original_scope=left + scope,
+                    later_scope=right + part, original_date=left + start, later_date=right + end)
     result = {"slot": position + 1, "pair_sha256": _digest(row), "locators": evidence}
     if (not all(_token(v) for v in (a[scope], b[part], b[ref])) or b[event] not in codes
             or _later(a[start], b[end]) is None or b[ref] == row["later_id"]):
@@ -117,8 +128,61 @@ def _identities(rows: list[_Row], direct: str) -> set[str]:
     return {v.casefold() for row in rows for v in (row["original_id"], row["later_id"], row["later"][direct]) if v}
 
 
+def _index(items: list[_Row], schema: _Row, scope: str, issued: str,
+           forbidden: set[str]) -> dict[tuple[str, str | None], int]:
+    _require(isinstance(items, list) and 1 <= len(items) <= 128)
+    index: dict[tuple[str, str | None], int] = {}
+    dates: dict[str, str | None] = {}
+    for pos, item in enumerate(items):
+        _require(isinstance(item, dict) and set(item) == {"id", "fields"})
+        key, fields = item["id"], item["fields"]
+        _require(_token(key) and key.casefold() not in forbidden)
+        _require(isinstance(fields, dict) and fields.keys() == schema.keys())
+        _require(all(v is None or isinstance(v, str) and len(v) <= 128 for v in fields.values()))
+        _require(dates.setdefault(key, fields[issued]) == fields[issued])
+        identity = (key, fields[scope])
+        _require(identity not in index)
+        index[identity] = pos
+    return index
+
+
+def _join(batch: _Row, schema: _Row, forbidden: set[str], binding: dict[str, str],
+          codes: dict[str, bool], required: set[str]) -> list[_Row]:
+    scope, part = binding["scope"].split("/")
+    start, end = binding["later"].split("/")
+    ref = binding["direct"]
+    originals, updates = batch["originals"], batch["updates"]
+    index = _index(originals, schema["original"], scope, start, forbidden)
+    _index(updates, schema["later"], part, end, forbidden)
+    known = {item["id"] for item in originals}
+    successors = {item["id"] for item in updates}
+    _require(known.isdisjoint(successors))
+    reviews = []
+    for pos, item in enumerate(updates):
+        fields = item["fields"]
+        parent, section = fields[ref], fields[part]
+        _require(not parent or parent.casefold() not in forbidden)
+        found = index.get((parent, section))
+        if not _token(parent) or not _token(section):
+            reason = "unverified_value"
+        elif parent in successors:
+            reason = "not_a_direct_original"
+        elif found is None:
+            reason = "scope_not_found" if parent in known else "original_not_found"
+        else:
+            row = {"original_id": parent, "later_id": item["id"],
+                   "original": originals[found]["fields"], "later": fields}
+            reviews.append(_review(row, pos, binding, codes, required, original_position=found))
+            continue
+        prefix = f"/updates/{pos}/"
+        reviews.append({"slot": pos + 1, "status": "unknown", "reason": reason, "update_sha256": _digest(item),
+                        "locators": {"later_id": prefix + "id", "direct": prefix + "fields/" + ref,
+                                     "later_scope": prefix + "fields/" + part}})
+    return reviews
+
+
 def transfer_pairs(examples: str, examples_sha256: str, calibration: str, calibration_sha256: str,
-                   holdout: str, holdout_sha256: str) -> _Row:
+                   holdout: str, holdout_sha256: str, *, auto_pair: bool = False) -> _Row:
     source_ids: set[str] = set()
     lesson = teach_reference(examples, examples_sha256, source_ids=source_ids)
     if "method" not in lesson:
@@ -140,14 +204,19 @@ def transfer_pairs(examples: str, examples_sha256: str, calibration: str, calibr
     except _ERRORS:
         return {**base, "status": "unverified", "reason": "calibration_unverified"}
     try:
-        batch = _material(holdout, holdout_sha256, labeled=False)
+        batch = (_document(holdout, holdout_sha256, separate=True) if auto_pair
+                 else _material(holdout, holdout_sha256, labeled=False))
         _require(all(training[k] == batch[k] for k in ("site", "family")))
-        pending = batch["pairs"]
-        _require(all(rows[0][k].keys() == pending[0][k].keys() for k in ("original", "later")))
-        _require((ids | source_ids).isdisjoint(_identities(pending, binding["direct"])))
+        if auto_pair:
+            reviews = _join(batch, rows[0], ids | source_ids, binding, codes, required)
+            base["pairing"] = "exact-reference-scope-v1"
+        else:
+            pending = batch["pairs"]
+            _require(all(rows[0][k].keys() == pending[0][k].keys() for k in ("original", "later")))
+            _require((ids | source_ids).isdisjoint(_identities(pending, binding["direct"])))
+            reviews = [_review(r, i, binding, codes, required) for i, r in enumerate(pending)]
     except _ERRORS:
         return {**base, "status": "unverified", "reason": "holdout_unverified_or_overlapping"}
-    reviews = [_review(r, i, binding, codes, required) for i, r in enumerate(pending)]
     counts = {kind: sum(r["status"] == kind for r in reviews) for kind in ("candidate", "excluded", "unknown")}
     return {**base, **frozen, "binding_sha256": stamp, "holdout_sha256": holdout_sha256,
             "status": "review", "counts": counts, "reviews": reviews}
