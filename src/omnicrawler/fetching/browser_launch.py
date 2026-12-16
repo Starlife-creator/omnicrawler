@@ -92,6 +92,7 @@ class BrowserRuntimeSpec:
     verify_tls: bool
     headless: bool = True
     firefox_user_prefs: dict[str, Any] = field(default_factory=dict)
+    chromium_sandbox: bool = False
 
 
 def launch_channel() -> str:
@@ -186,7 +187,18 @@ def resolve_browser_runtime(
     is_headless = bool(browser_sec.get("headless", True)) if headless is None else bool(headless)
     verify_tls = bool(http_sec.get("verify_tls", True))
 
-    raw_args = list(custom_args) if custom_args is not None else list(browser_sec.get("launch_args") or [])
+    sandbox = browser_sec.get("chromium_sandbox", False)
+    if type(sandbox) is not bool:
+        raise ValueError("browser.chromium_sandbox 必须是布尔值")
+    if sandbox and (driver_kind, engine_family) != ("playwright", "chromium"):
+        raise ValueError("browser.chromium_sandbox 仅支持 Playwright Chromium")
+
+    configured_args = browser_sec.get("launch_args")
+    if sandbox and configured_args:
+        raise ValueError("browser.chromium_sandbox 不接受自定义启动参数")
+    raw_args = list(custom_args) if custom_args is not None else list(configured_args or ())
+    if sandbox and raw_args:
+        raise ValueError("browser.chromium_sandbox 不接受自定义启动参数")
     for item in raw_args:
         arg = str(item)
         if arg == _IGNORE_CERT_PREFIX or arg.startswith(_IGNORE_CERT_PREFIX + "="):
@@ -213,6 +225,7 @@ def resolve_browser_runtime(
         verify_tls=verify_tls,
         headless=is_headless,
         firefox_user_prefs=user_prefs,
+        chromium_sandbox=sandbox,
     )
 
 
@@ -229,6 +242,8 @@ def launch_kwargs(spec: BrowserRuntimeSpec, *, headless: bool | None = None) -> 
         kwargs["executable_path"] = spec.executable_path
     if spec.firefox_user_prefs:
         kwargs["firefox_user_prefs"] = dict(spec.firefox_user_prefs)
+    if spec.chromium_sandbox:
+        kwargs["chromium_sandbox"] = True
     return kwargs
 
 

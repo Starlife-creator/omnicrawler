@@ -123,3 +123,53 @@ def test_both_browser_paths_use_the_shared_helper() -> None:
         assert "禁止关闭 TLS 校验（--ignore-certificate-errors）" not in source, (
             f"{name} 又重新内联了 TLS 规则文本"
         )
+
+
+def test_chromium_sandbox_is_enable_only_and_keeps_default_channel():
+    from omnicrawler.fetching.browser_launch import launch_kwargs, resolve_browser_runtime
+
+    from omnicrawler.core.config import DEFAULTS
+
+    assert "chromium_sandbox" not in DEFAULTS["browser"]
+    default = launch_kwargs(resolve_browser_runtime())
+    assert default["channel"] == "chrome-for-testing"
+    assert "chromium_sandbox" not in default
+    assert launch_kwargs(resolve_browser_runtime({"browser": {"chromium_sandbox": False}})) == default
+    strict = {"browser": {"chromium_sandbox": True, "executable_path": "/owned/verified-chromium"}}
+    opts = launch_kwargs(resolve_browser_runtime(strict))
+    assert opts["chromium_sandbox"] is True and opts["executable_path"] == "/owned/verified-chromium"
+    assert "channel" not in opts
+
+
+@pytest.mark.parametrize("browser", [
+    {"chromium_sandbox": "false"},
+    {"chromium_sandbox": None},
+    {"chromium_sandbox": True, "engine": "selenium"},
+    {"chromium_sandbox": True, "kernel_family": "firefox"},
+    {"chromium_sandbox": True, "launch_args": ["--no-sandbox=false"]},
+    {"chromium_sandbox": True, "launch_args": ["-disable-seccomp-filter-sandbox"]},
+    {"chromium_sandbox": True, "launch_args": ["--window-size=800,600"]},
+])
+def test_chromium_sandbox_refuses_contradictions(browser):
+    from omnicrawler.fetching.browser_launch import resolve_browser_runtime
+
+    with pytest.raises(ValueError, match="browser.chromium_sandbox"):
+        resolve_browser_runtime({"browser": browser})
+
+
+def test_chromium_sandbox_does_not_follow_a_slot_override_to_another_engine():
+    from omnicrawler.fetching.browser_launch import resolve_browser_runtime
+
+    with pytest.raises(ValueError, match="browser.chromium_sandbox"):
+        resolve_browser_runtime({"browser": {"chromium_sandbox": True}}, preferred_id="selenium")
+
+
+def test_chromium_sandbox_refuses_both_sources_of_custom_launch_parameters():
+    from omnicrawler.fetching.browser_launch import resolve_browser_runtime
+
+    strict = {"browser": {"chromium_sandbox": True}}
+    with pytest.raises(ValueError, match="browser.chromium_sandbox"):
+        resolve_browser_runtime(strict, custom_args=["--window-size=800,600"])
+    strict["browser"]["launch_args"] = ["--window-size=800,600"]
+    with pytest.raises(ValueError, match="browser.chromium_sandbox"):
+        resolve_browser_runtime(strict, custom_args=[])

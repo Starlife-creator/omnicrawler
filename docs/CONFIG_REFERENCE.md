@@ -179,6 +179,7 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 
 ## browser
 
+- `chromium_sandbox: true`（可选）：要求 Playwright Chromium 启用自身进程沙箱。不允许自定义 `launch_args`；若内核或本机环境不支持，不降级到无沙箱启动。除非显式配置已有的可信 `executable_path`，仍用原来的 Chrome for Testing 通道。没有设置时保持原有计划和启动行为；不改变现有出网/TLS 控制，也不代表其他插件或浏览器入口已启用沙箱。
 - `engine`：`playwright` 或 `selenium`。
 - `headless/pool_size/wait_until`。
   - 普通只读 `source.kind: browser` 的 Playwright 任务，在明确配置 `wait_until: load` 与正数 `egress.maximum_runtime_seconds` 时，

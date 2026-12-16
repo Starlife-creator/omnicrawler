@@ -28,6 +28,7 @@ def test_browser_navigation_incomplete_does_not_replace_verified_delivery(tmp_pa
     executable = Path(chrome).resolve()
     if not executable.is_file():
         pytest.skip("this test requires an installed local Chromium")
+    sandbox = os.environ.get("OMNICRAWL_TEST_CHROMIUM_SANDBOX") == "1"
     source = Path(__file__).resolve().parents[3] / "src"
     task = tmp_path / "task.json"
     work = tmp_path / "work"
@@ -97,7 +98,8 @@ def test_browser_navigation_incomplete_does_not_replace_verified_delivery(tmp_pa
             cwd=tmp_path, capture_output=True, encoding="utf-8", timeout=22,
             env={**os.environ, "PYTHONPATH": str(source), "PYTHONIOENCODING": "utf-8",
                  "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1", "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
-                 "LOCALAPPDATA": str(tmp_path / "local"), "TEMP": str(temp), "TMP": str(temp)},
+                 "LOCALAPPDATA": str(tmp_path / "local"), "TEMP": str(temp), "TMP": str(temp),
+                 **({"DEBUG": "pw:browser"} if sandbox else {})},
         )
 
     def state():
@@ -136,12 +138,17 @@ def test_browser_navigation_incomplete_does_not_replace_verified_delivery(tmp_pa
         }
         if mode == "default-wait":
             del config["browser"]["wait_until"]
+        if sandbox:
+            config["browser"]["chromium_sandbox"] = True
         task.write_text(json.dumps(config), encoding="utf-8")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             initial = cli("run")
             assert initial.returncode == 0, (initial.stdout, initial.stderr)
+            if sandbox:
+                launches = [line for line in initial.stderr.splitlines() if "<launching>" in line]
+                assert launches and all("--no-sandbox" not in line for line in launches), initial.stderr
             old = state()
             initial_marks = {"shell-before", "ready-before"}
             if two_pages:
