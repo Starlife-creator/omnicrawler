@@ -20,14 +20,21 @@ from typing import Any, cast
 from ..security.egress import _RuntimeExpiredError
 
 
+class SourceReadWindowExpired(RuntimeError):
+    """The selected observation window expired during the pinned HTTP read."""
+
+
 @dataclass(frozen=True, slots=True)
 class ReadDeadline:
     end: float
     idle_timeout: float
+    source_window: bool = False
 
     def remaining(self) -> float:
         seconds = self.end - time.monotonic()
         if seconds <= 0:
+            if self.source_window:
+                raise SourceReadWindowExpired()
             raise TimeoutError("HTTP 读取超过网络预算截止时间")
         return min(seconds, self.idle_timeout)
 
@@ -58,7 +65,8 @@ def classify_deadline() -> Iterator[None]:
     except (TimeoutError, urllib.error.URLError) as error:
         active = _active.get()
         cause = error.reason if isinstance(error, urllib.error.URLError) else error
-        if active is not None and isinstance(cause, TimeoutError) and time.monotonic() >= active.end:
+        if (active is not None and not active.source_window
+                and isinstance(cause, TimeoutError) and time.monotonic() >= active.end):
             raise _RuntimeExpiredError() from None
         raise
 
@@ -86,8 +94,17 @@ class _DeadlineRaw(io.RawIOBase):
     def readinto(self, buffer: Any) -> int | None:
         # SocketIO performs one recv and owns a socket reference even after
         # urllib closes the connection object while transferring the response.
-        self._sock.settimeout(self._deadline.remaining())
-        return self._raw.readinto(buffer)
+        timeout = self._deadline.remaining()
+        self._sock.settimeout(timeout)
+        try:
+            return self._raw.readinto(buffer)
+        except TimeoutError:
+            # Classify the timeout according to the limit actually applied to
+            # this recv, before grant settlement or response cleanup can wait.
+            if (self._deadline.source_window and timeout < self._deadline.idle_timeout
+                    and time.monotonic() >= self._deadline.end):
+                raise SourceReadWindowExpired() from None
+            raise
 
     def fileno(self) -> int:
         return self._raw.fileno()

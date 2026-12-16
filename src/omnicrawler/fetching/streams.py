@@ -14,7 +14,13 @@ from ..core.safe_data import safe_float, safe_int, safe_json_loads
 from ..core.utils import human_bytes
 from ..security.egress import EgressBroker
 from .http_client import build_safe_opener
-from .sync_deadline import ReadDeadline, check_read_deadline, classify_deadline, use_read_deadline
+from .sync_deadline import (
+    ReadDeadline,
+    SourceReadWindowExpired,
+    check_read_deadline,
+    classify_deadline,
+    use_read_deadline,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -47,62 +53,73 @@ def collect_sse(
     read_only = request.method.upper() == "GET" and request.body is None
     idle_timeout = float(config.section("http").get("timeout_seconds", 25))
     end = broker.runtime_deadline if read_only else None
-    deadline = ReadDeadline(end, idle_timeout) if end is not None else None
-    # Bound the existing pinned transport, including every underlying recv in
-    # a buffered readline(). Do not reinterpret the stream's event window.
-    with broker.request(
-        request.url, purpose="stream", headers=headers, read_only=read_only,
-    ), use_read_deadline(deadline), classify_deadline():
-        check_read_deadline()
-        with opener.open(raw, timeout=idle_timeout) as response:
-            event: dict[str, list[str]] = {}
-            eof_streak = 0
-            while len(records) < maximum and time.monotonic() < window_end:
-                if should_continue is not None and not should_continue():
-                    break
-                if broker.maximum_bytes:
-                    line_bytes = broker.read_body(response, maximum_bytes - consumed, url=request.url, line=True)
-                else:
-                    try:
-                        line_bytes = response.readline()
-                    except TimeoutError:
-                        # The uncapped reader has no reservation to settle.
-                        # Account for completed lines, not an unknown partial one.
-                        if consumed and end is not None and time.monotonic() >= end:
-                            broker.record_response(consumed, url=request.url)
-                        raise
-                # A line that arrives after the source window is still
-                # received bytes, but cannot complete a business event.
-                in_window = time.monotonic() < window_end
-                consumed += len(line_bytes)
-                if consumed > maximum_bytes:
-                    raise ResponseTooLargeError(f"SSE数据超过大小限制: > {human_bytes(maximum_bytes)}")
-                if not in_window:
-                    break
-                if not line_bytes:
-                    # EOF：服务端断开连接。连续多次空读判定为断开，避免忙循环占 CPU；
-                    # 正常 SSE 的事件分隔空行会返回 b"\n"，不会被误判。
-                    eof_streak += 1
-                    if eof_streak >= 3:
+    # Only the explicitly declared pipeline observation window is a new
+    # transport bound; direct calls and omitted defaults keep existing behavior.
+    source_first = (read_only and source_deadline is not None and "duration_seconds" in source
+                    and idle_timeout > 0 and (end is None or window_end < end))
+    transport_end = window_end if source_first else end
+    deadline = (ReadDeadline(transport_end, idle_timeout, source_window=source_first)
+                if transport_end is not None else None)
+    try:
+        with broker.request(
+            request.url, purpose="stream", headers=headers, read_only=read_only,
+        ), use_read_deadline(deadline), classify_deadline():
+            check_read_deadline()
+            with opener.open(raw, timeout=idle_timeout) as response:
+                event: dict[str, list[str]] = {}
+                eof_streak = 0
+                while len(records) < maximum and time.monotonic() < window_end:
+                    if should_continue is not None and not should_continue():
+                        break
+                    if broker.maximum_bytes:
+                        line_bytes = broker.read_body(response, maximum_bytes - consumed, url=request.url, line=True)
+                    else:
+                        try:
+                            line_bytes = response.readline()
+                        except TimeoutError:
+                            # The uncapped reader has no reservation to settle.
+                            # Account for completed lines, not an unknown partial one.
+                            if consumed and not source_first and end is not None and time.monotonic() >= end:
+                                broker.record_response(consumed, url=request.url)
+                            raise
+                    # A line that arrives after the source window is still
+                    # received bytes, but cannot complete a business event.
+                    in_window = time.monotonic() < window_end
+                    consumed += len(line_bytes)
+                    if consumed > maximum_bytes:
+                        raise ResponseTooLargeError(f"SSE数据超过大小限制: > {human_bytes(maximum_bytes)}")
+                    if not in_window:
+                        break
+                    if not line_bytes:
+                        # EOF：服务端断开连接。连续多次空读判定为断开，避免忙循环占 CPU；
+                        # 正常 SSE 的事件分隔空行会返回 b"\n"，不会被误判。
+                        eof_streak += 1
+                        if eof_streak >= 3:
+                            if event:
+                                data = {key: "\n".join(values) for key, values in event.items()}
+                                records.append(ExtractedRecord(request.url, "sse_event", data))
+                                event = {}
+                            break
+                        continue
+                    eof_streak = 0
+                    line = line_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if not line:
                         if event:
                             data = {key: "\n".join(values) for key, values in event.items()}
                             records.append(ExtractedRecord(request.url, "sse_event", data))
                             event = {}
-                        break
-                    continue
-                eof_streak = 0
-                line = line_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
-                if not line:
-                    if event:
-                        data = {key: "\n".join(values) for key, values in event.items()}
-                        records.append(ExtractedRecord(request.url, "sse_event", data))
-                        event = {}
-                    continue
-                if line.startswith(":") or ":" not in line:
-                    continue
-                key, value = line.split(":", 1)
-                event.setdefault(key, []).append(value.lstrip())
-        if not broker.maximum_bytes:
+                        continue
+                    if line.startswith(":") or ":" not in line:
+                        continue
+                    key, value = line.split(":", 1)
+                    event.setdefault(key, []).append(value.lstrip())
+            if not broker.maximum_bytes:
+                broker.record_response(consumed, url=request.url)
+    except SourceReadWindowExpired:
+        # Leave the broker context as an interrupted read, not a late
+        # successful egress result. A capped in-flight line already kept its
+        # grant; uncapped reads know only the length of completed lines.
+        if not broker.maximum_bytes and consumed:
             broker.record_response(consumed, url=request.url)
     return records
 

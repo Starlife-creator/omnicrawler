@@ -74,6 +74,8 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `query/query_file/variables`：GraphQL。
 - `login`：`url/method/content_type/fields/headers`，先登录再复用 Cookie。
 - `max_messages/duration_seconds/subscribe`：流式来源的硬边界。
+  SSE 的只读任务显式设置 `duration_seconds` 时，HTTP 响应头和事件读取按更早的观察窗口或出网时限停止。
+  观察窗口先到时只保留已完成事件，不视作采集完整，也不视作出网额度耗尽；不保证 DNS 或整个进程的硬退出时间。
 - `local_files`：**本地文件入口**。`kind: file` 的真正入口，必须明确列出
   1–1000 个文件（相对于 `local_root` 或配置文件目录）。
   ★ **`seeds` 可以为空**：为空时回归全部 `local_files`（`sources/local_files.py` 的 `seed()`）。
