@@ -117,6 +117,11 @@ class BrowserFetcher:
                                           or request.method != "GET" or request.body):
                     raise PermissionError("浏览器试跑仅允许由任务管线授权的 Playwright GET 页面")
                 if engine == "playwright":
+                    if (self.egress.maximum_requests and browser_read_only_navigation(self.config, request)
+                            and urlsplit(request.url).scheme in {"http", "https"}):
+                        # No slot can be restored by launching a renderer. This
+                        # deliberately leaves all admission to the eventual routes.
+                        self.egress.require_request_headroom(request.url, purpose="browser")
                     result = self._playwright(request)
                 elif engine == "selenium":
                     try:

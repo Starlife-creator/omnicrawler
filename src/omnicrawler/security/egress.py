@@ -559,6 +559,14 @@ class EgressBroker:
             self._audit("request_withdrawn", url=url, purpose=purpose, refunded=charged, reason=exc.code)
             raise
 
+    def require_request_headroom(self, url: str, *, purpose: str) -> None:
+        """Cheap rejection only; a successful check neither authorizes nor reserves a request."""
+        with self._lock:
+            self._check_switches()
+            if self.maximum_requests and self._requests >= self.maximum_requests:
+                self._audit("blocked", url=url, purpose=purpose, reason="网络请求预算已用尽")
+                raise TaskQuotaExhaustedError("网络请求预算已用尽")
+
     @contextmanager
     def request(
         self,
