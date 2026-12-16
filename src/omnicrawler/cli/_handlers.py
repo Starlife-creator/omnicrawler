@@ -426,6 +426,18 @@ def _run_templates(args: argparse.Namespace) -> None:
         _json(install_template(args.template_id, config_path=args.config or "",
                                catalog=args.catalog, version=args.expect_version))
         return
+    if args.templates_command == "run-local-verified":
+        from ..core.utils import parse_key_values
+        from ..services.verified_template_launch import run_local_verified_template
+
+        result = run_local_verified_template(
+            args.template_id, catalog_dir=Path(args.catalog), version=args.expect_version,
+            parameters=parse_key_values(args.set, "="), target=Path(args.output),
+        )
+        _json(result)
+        if result.get("status") not in {"succeeded", "success"}:
+            raise SystemExit(1)
+        return
     examples = getattr(args, "example_rows", None)
     held = getattr(args, "holdout_rows", None)
     if examples is not None or held is not None:

@@ -76,6 +76,13 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     template_install.add_argument("--catalog", default="", help="已配置的市场地址，或本地签名目录；多源时必填")
     template_install.add_argument("--expect-version", default="", help="可选：版本须与当前签名目录条目相同")
 
+    template_launch = templates_sub.add_parser("run-local-verified", help="验签已安装的本地文件模板并启动一轮")
+    template_launch.add_argument("template_id", help="市场模板的完整 ID")
+    template_launch.add_argument("--catalog", required=True, help="本地官方签名目录")
+    template_launch.add_argument("--expect-version", required=True, help="所选已安装模板的确切版本")
+    template_launch.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
+    template_launch.add_argument("--output", "-o", required=True, help="在当前项目新建任务 YAML，不覆盖")
+
     template_render = templates_sub.add_parser("render", help="填充模板变量并生成可运行配置")
     template_render.add_argument("template_id", help="模板 id（见 templates list）")
     template_render.add_argument(

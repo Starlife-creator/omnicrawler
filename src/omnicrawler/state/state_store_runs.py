@@ -48,6 +48,7 @@ class RunsMixin:
     def start_run(
         self, project_name: str, config_path: str, *, task_id: str = "", resume: bool = False,
         initial_egress_budget: dict[str, Any] | None = None,
+        _template_launch_details: dict[str, Any] | None = None,
     ) -> str:
         run_id = uuid.uuid4().hex
         with self._lock, self.conn:
@@ -60,10 +61,12 @@ class RunsMixin:
                     "INSERT INTO working_record_streams(run_id,stream_id) VALUES(?,?)",
                     (run_id, uuid.uuid4().hex),
                 )
+            # The host launch observation accompanies creation, not a later callback or summary.
+            details = json_text({"verified_template_launch": _template_launch_details}) if _template_launch_details else "{}"
             self.conn.execute(
                 "INSERT INTO run_state_events(run_id, from_state, to_state, reason, details_json, created_at) "
                 "VALUES(?,?,?,?,?,?)",
-                (run_id, "pending", "running", "start", "{}", utcnow()),
+                (run_id, "pending", "running", "start", details, utcnow()),
             )
             self.conn.execute("UPDATE runs SET status='running' WHERE run_id=?", (run_id,))
             self.conn.execute(

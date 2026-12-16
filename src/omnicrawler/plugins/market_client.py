@@ -328,6 +328,7 @@ def fetch_catalog_verified(
     timeout: float = DEFAULT_TIMEOUT,
     egress: EgressBroker | None = None,
     _record_content_sha256: Callable[[str], None] | None = None,
+    _unique_cache_temporary: bool = False,
 ) -> dict[str, Any]:
     """Fetch a catalog only after signature and anti-replay verification.
 
@@ -364,7 +365,10 @@ def fetch_catalog_verified(
     if not accepted:
         raise PermissionError(reason)
     if resolved_cache is not None:
-        save_cached_catalog(resolved_cache, catalog)
+        if _unique_cache_temporary:
+            save_cached_catalog(resolved_cache, catalog, _unique_temporary=True)
+        else:
+            save_cached_catalog(resolved_cache, catalog)
     if _record_content_sha256 is not None:
         # The install receipt records these verified bytes, not reserialized JSON or a later fetch.
         _record_content_sha256(_sha256(raw))

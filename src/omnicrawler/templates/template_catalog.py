@@ -438,9 +438,10 @@ class TemplateCatalog:
             self.discover()
         return self._records or {}
 
-    def _read_record(self, root: Path, path: Path, builtin: bool) -> TemplateRecord | None:
+    def _read_record(self, root: Path, path: Path, builtin: bool, *,
+                     yaml_text: str | None = None) -> TemplateRecord | None:
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            raw = yaml.safe_load(path.read_text(encoding="utf-8") if yaml_text is None else yaml_text) or {}
         except yaml.YAMLError as exc:
             raise TemplateParseError(f"模板 YAML 解析失败: {path}（{exc}）") from exc
         except (OSError, UnicodeError) as exc:

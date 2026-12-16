@@ -13,7 +13,7 @@ from collections.abc import Callable
 from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, CancelledError, Future, wait
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..core.browser_capture import api_capture_origins
 from ..core.builtin_alias import AliasRejectedError, BuiltinAlias
@@ -100,6 +100,10 @@ _PIPELINE_STAGES = (
     StageSpec(name="extract", weight=3.0, display_name="结构化提取（Extract）", has_items=True),
     StageSpec(name="export",  weight=2.0, display_name="结果导出（Export）",  has_items=False),
 )
+
+
+if TYPE_CHECKING:
+    from ..templates.launch_receipt import VerifiedLocalTemplateLaunch
 
 
 class _PipelineRun(_PipelineBase):
@@ -219,6 +223,7 @@ class _PipelineRun(_PipelineBase):
         callback: Callable[[str, dict[str, Any]], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
         on_progress: Callable[[TaskProgressEvent], None] | None = None,
+        _template_launch: VerifiedLocalTemplateLaunch | None = None,
     ) -> dict[str, Any]:
         """Execute the full crawl pipeline and return the export summary.
 
@@ -236,6 +241,11 @@ class _PipelineRun(_PipelineBase):
         Returns:
             The assembled run summary dict, including export results.
         """
+        if _template_launch is not None and (
+            resume or retry_failed or retry_batch_from is not None or max_pages is not None
+            or run_pdf is not None or self.config.trial or self.config.source_kind != "file"
+        ):
+            raise ValueError("已验模板启动仅支持新建本地文件任务")
         native_alias = next((item for item in self._transformers if isinstance(item, BuiltinAlias)), None)
         if native_alias and (resume or retry_failed or retry_batch_from is not None or run_pdf is True
                              or max_pages not in (None, 1)):
@@ -336,11 +346,15 @@ class _PipelineRun(_PipelineBase):
         task_budget = self._scoped_request_budget(previous_budget)
         if task_budget is not None:
             previous_budget = task_budget
+        start_details = _template_launch.start_details(self.config) if _template_launch is not None else None
         self.resource_guard.check(force=True)
         control = self.run_control.reset()
         self.egress.reconnect_task()
         with self.state.record_stage_transaction() if required_batch or local_admission is not None else nullcontext():
-            run_id = self._start_budgeted_run(resume=resume, task_budget=task_budget)
+            run_id = (
+                self._start_budgeted_run(resume=resume, task_budget=task_budget, _template_launch_details=start_details)
+                if start_details is not None else self._start_budgeted_run(resume=resume, task_budget=task_budget)
+            )
             if required_batch:
                 self.state.save_checkpoint(run_id, "plugin_batch_delivery", "required",
                                            {"reason": "awaiting_acceptance"}, status="pending")
@@ -1233,8 +1247,10 @@ class _PipelineRun(_PipelineBase):
             callback("reprocess_completed", summary)
         return summary
 
-    def _start_budgeted_run(self, *, resume: bool, task_budget: dict[str, Any] | None) -> str:
+    def _start_budgeted_run(self, *, resume: bool, task_budget: dict[str, Any] | None,
+                            _template_launch_details: dict[str, Any] | None = None) -> str:
         task_id = str(self.config.section("project").get("task_id", ""))
+        evidence = {"_template_launch_details": _template_launch_details} if _template_launch_details is not None else {}
         if task_budget is not None:
             # The workspace/DB lease excludes another Pipeline for the entire
             # lifetime. Compare again in the same transaction as run creation.
@@ -1246,11 +1262,12 @@ class _PipelineRun(_PipelineBase):
                 actual = self.state.task_request_usage(task_id, path, cap)
                 if actual != task_budget["requests"]:
                     raise ValueError("任务级请求额度回执已变更，未开始采集")
-                run_id = self.state.start_run(self.config.project_name, path,
-                                              task_id=task_id, resume=resume, initial_egress_budget=task_budget)
+                run_id = self.state.start_run(self.config.project_name, path, task_id=task_id, resume=resume,
+                                              initial_egress_budget=task_budget, **evidence)
                 self.state.advance_task_request_head(run_id)
                 return run_id
-        return self.state.start_run(self.config.project_name, str(self.config.path), task_id=task_id, resume=resume)
+        return self.state.start_run(self.config.project_name, str(self.config.path),
+                                    task_id=task_id, resume=resume, **evidence)
 
     def _scoped_request_budget(
         self, prior: dict[str, Any] | None, *, stream_scope: str = "",

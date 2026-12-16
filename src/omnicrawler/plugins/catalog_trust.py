@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..core.utils import atomic_write_text
 from .signing import verify_bytes
 
 LOGGER = logging.getLogger(__name__)
@@ -162,8 +163,11 @@ def load_cached_catalog(cache_path: Path) -> dict[str, Any] | None:
         return None
 
 
-def save_cached_catalog(cache_path: Path, catalog: dict[str, Any]) -> None:
+def save_cached_catalog(cache_path: Path, catalog: dict[str, Any], *, _unique_temporary: bool = False) -> None:
     """Atomically persist the last trusted catalog used for replay checks."""
+    if _unique_temporary:
+        atomic_write_text(cache_path, json.dumps(catalog, ensure_ascii=False, indent=2))
+        return
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = cache_path.with_name(cache_path.name + ".tmp")
     temporary.write_text(json.dumps(catalog, ensure_ascii=False, indent=2), encoding="utf-8")

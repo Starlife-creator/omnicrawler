@@ -29,7 +29,7 @@ from ..pipeline_ops.task_ir import TaskIR
 from ..state import StateStore
 
 if TYPE_CHECKING:  # 仅类型标注；运行时由下面的 __getattr__ 按需加载
-    pass
+    from ..templates.launch_receipt import VerifiedLocalTemplateLaunch
 
 
 #: 惰性模块属性表：名字 -> (模块路径, 属性名)。
@@ -166,8 +166,24 @@ class ApplicationService:
             max_pages: int | None = None, callback: Callable[[str, dict[str, Any]], None] | None = None,
             lifecycle_callback: Callable[[str, dict[str, Any]], None] | None = None,
             retry_batch_from: str | None = None) -> dict[str, Any]:
-        # E9：max_pages 与 callback 透传 Pipeline.run，保证任意调用方（CLI/GUI）行为一致
-        config = self._ensure_config()
+        return self._run_loaded_config(
+            self._ensure_config(), resume=resume, retry_failed=retry_failed,
+            require_sample_match=require_sample_match, max_pages=max_pages, callback=callback,
+            lifecycle_callback=lifecycle_callback, retry_batch_from=retry_batch_from,
+        )
+
+    def _run_loaded_config(
+        self, config: AppConfig, *, resume: bool = False, retry_failed: bool = False,
+        require_sample_match: bool = False, max_pages: int | None = None,
+        callback: Callable[[str, dict[str, Any]], None] | None = None,
+        lifecycle_callback: Callable[[str, dict[str, Any]], None] | None = None,
+        retry_batch_from: str | None = None, _template_launch: VerifiedLocalTemplateLaunch | None = None,
+    ) -> dict[str, Any]:
+        if _template_launch is not None:
+            _template_launch.start_details(config)
+            if any((resume, retry_failed, max_pages is not None, callback is not None,
+                    lifecycle_callback is not None, retry_batch_from is not None, self.event_sink is not None)):
+                raise ValueError("已验模板启动仅支持新任务")
         plan = compile_task_plan(TaskIR.from_config(config.raw))
         self._require_runnable(plan)
         from ..templates.evidence import requires_formal_trial
@@ -218,7 +234,9 @@ class ApplicationService:
                         target("after_extract", {"count": context.get("count", 0), "output_quality": counts})
                     pipeline.registry.register_hook("after_fetch", fetched)
                     pipeline.registry.register_hook("after_extract", extracted)
-                if retry_batch_from is None:
+                if _template_launch is not None:
+                    result = pipeline.run(_template_launch=_template_launch)
+                elif retry_batch_from is None:
                     result = pipeline.run(resume=resume, retry_failed=retry_failed, max_pages=max_pages, callback=callback)
                 else:
                     result = pipeline.run(resume=resume, retry_failed=retry_failed, max_pages=max_pages,
