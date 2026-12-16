@@ -24,7 +24,7 @@ from ..core.errors import (
     TaskStoppedError,
     describe_error,
 )
-from ..core.export_policy import configured_exporters
+from ..core.export_policy import configured_exporters, retain_verified_previous_requested
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
 from ..extraction import extractors
 from ..fetching.domain_semaphore import _resolve_scope
@@ -887,6 +887,9 @@ class _PipelineRun(_PipelineBase):
                 if cutoff.stopped():
                     status = "cancelled"
                     self.egress.disconnect_task()
+            if (status in {"succeeded", "partial_success"} and not self.config.trial and cutoff is None
+                    and retain_verified_previous_requested(outputs)):
+                raise ValueError("无法为 outputs.retain_verified_previous 启用内置交付确认，未发布")
 
             # A final page can fill the workspace without another admission
             # poll. Check an enabled quota before starting any new output.

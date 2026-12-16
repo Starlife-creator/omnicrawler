@@ -617,7 +617,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         # Keep the absent opt-in out of legacy plan/delivery fingerprints.
         "outputs": set(DEFAULTS["outputs"]) | {
             "exporter_options", "page_markdown", "verify_jsonl", "verify_records_csv",
-            "verify_records_xlsx", "verify_records_parquet", "verify_artifact_report",
+            "verify_records_xlsx", "verify_records_parquet", "verify_artifact_report", "retain_verified_previous",
         },
         "plugins": set(DEFAULTS["plugins"]) | {
             # ★ 2026-12-03：**多索引配置**。`AppConfig.plugin_catalogs`（同文件）专门读它，
@@ -1063,6 +1063,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         errors.append("outputs.plugin_exporters必须是数组")
     from .export_policy import (
         optional_exporters,
+        retain_verified_previous_requested,
         verify_artifact_report_requested,
         verify_jsonl_requested,
         verify_records_csv_requested,
@@ -1084,7 +1085,15 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         errors.append(str(exc))
     try:
         optional_exporters(outputs)
-    except ValueError as exc:
+        retention_notice = config.section("updates").get("notifications", {})
+        if retain_verified_previous_requested(outputs) and (
+            config.source_kind not in {"file", "rest", "static_html"}
+            or "plugin_batch" in config.section("extract")
+            or config.section("download").get("verified_pdf_manifest")
+            or (isinstance(retention_notice, dict) and retention_notice.get("include_removed") is True)
+        ):
+            errors.append("outputs.retain_verified_previous 仅支持普通内置自动交付，不支持批次、流式、清单和删除通知")
+    except (ValueError, TypeError) as exc:
         errors.append(str(exc))
     # E15：至少启用一种导出格式，否则 run 结束只产出辅助文件——以 warning 提示，
     # 不阻止加载（分析类任务可能有意只留 state.sqlite3）

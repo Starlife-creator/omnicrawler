@@ -45,6 +45,14 @@ def verify_records_parquet_requested(outputs: dict[str, Any]) -> bool:
     return enabled
 
 
+def retain_verified_previous_requested(outputs: dict[str, Any]) -> bool:
+    enabled = _readback(outputs, "retain_verified_previous", None)
+    if enabled and (configured_exporters(outputs) != ["default"]
+                    or not any(outputs.get(fmt, True) is True for fmt in ("jsonl", "csv"))):
+        raise ValueError("outputs.retain_verified_previous 需要单一内置导出器及 CSV 或 JSONL")
+    return enabled
+
+
 def verify_artifact_report_requested(outputs: dict[str, Any]) -> bool:
     # The built-in report is unconditional, even without table exports.
     return _readback(outputs, "verify_artifact_report", None)

@@ -340,6 +340,13 @@ PDF 子项目的 parser、OCR、retrieval、extraction、normalization、validat
 可能累计整个工作区中的历史记录，包括中断前保存的记录，不只包含这次续跑。记录批次与扩展路径另有
 封存和运行选择限制。重导前请保留所需的旧文件，分享前核对记录范围。
 
+可为普通本机 file/static_html/rest 任务显式开启 outputs.retain_verified_previous（默认关闭）。
+要求单一内置默认导出器且启用 CSV 或 JSONL；不适用于手动重导、批次、流式、PDF 清单或删除通知。
+上一轮是同任务、原路径且能由完整本机回执复读时，新一轮会保留本次已有的回滚副本，直到新运行成功终结且
+新产物也能按同一规则核验。可用 delivery read-verified 按运行 ID 查本机交付。不会自动回滚或切换活动历史，
+也不改变普通读者看到的滚动路径。终态后清理失败只记警告、保留目录；不改变已经提交的成功终态。中断、
+竞争或无法核验新件时可能留下回滚材料；它不是永久版本存档，也不自动移除先前的不明目录。
+
 ```yaml
 outputs:
   jsonl: true
@@ -350,6 +357,7 @@ outputs:
   verify_records_xlsx: false
   verify_records_parquet: false
   verify_artifact_report: false
+  retain_verified_previous: false
   parquet: false
   duckdb: false
   exporter: default

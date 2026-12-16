@@ -68,6 +68,18 @@ class DeliveryCutoff:
     should_stop: Callable[[], bool] | None
     confirmed: ConfirmedDelivery | None = field(default=None, init=False, repr=False)
     _active: bool = field(default=False, init=False)
+    _release_stage: Callable[[], None] | None = field(default=None, init=False, repr=False)
+
+    def retain_until_terminal(self, cleanup: Callable[[], None]) -> None:
+        """Retain one known stage owned by this ordinary export invocation."""
+        if self._release_stage is not None:
+            raise RuntimeError("本次默认交付已有待释放的回滚目录")
+        self._release_stage = cleanup
+
+    def finish_terminal_export(self) -> None:
+        cleanup, self._release_stage = self._release_stage, None
+        if cleanup is not None:
+            cleanup()
 
     def current_owner(self) -> bool | None:
         owner = self.state.interrupted_run_owner(self.run_id)

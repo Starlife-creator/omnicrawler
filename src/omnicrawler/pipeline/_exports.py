@@ -545,6 +545,10 @@ class _PipelineExports(_PipelineBase):
         if not held and not egress_limited:
             self._write_pipeline_summary(summary)
         self.state.finish_run(run_id, status, summary)
+        if status == "succeeded":
+            cutoff = DeliveryCutoff.for_run(self.state, run_id)
+            if cutoff is not None:
+                cutoff.finish_terminal_export()
         if requested:
             # Archive delivery requires a committed terminal snapshot. Never let an
             # optional output error invalidate the already-committed primary run.

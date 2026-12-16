@@ -243,6 +243,32 @@ def _preview(data: bytes, fmt: str, run_id: str, count: int, limit: int) -> tupl
     return tuple(result)
 
 
+def verified_rolling_delivery(workspace: Path, run_id: str) -> bool:
+    """Match the same strict terminal receipt, only against rolling files.
+
+    Writers may use this under their existing lease as a conservative
+    cleanup condition. A rollback candidate never counts as a released new
+    generation, and a missing or unreadable receipt is not positive proof.
+    """
+    directory = workspace.resolve()
+    output = directory / "output"
+    try:
+        _clean_path(output, directory=True)
+        delivery = _load_delivery(directory, output, run_id, None)
+        selected = _FORMATS[delivery.fmt]
+        data = b""
+        for name, receipt in delivery.receipt.items():
+            matched = _read_matching(output / name, receipt, capture=name == selected)
+            if matched is None:
+                return False
+            if name == selected:
+                data = matched
+        _preview(data, delivery.fmt, run_id, delivery.records, 1)
+        return True
+    except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
+        return False
+
+
 def read_verified_delivery(
     workspace: str | Path, run_id: str, *, fmt: str | None = None, limit: int = 20,
 ) -> VerifiedDeliveryPreview:

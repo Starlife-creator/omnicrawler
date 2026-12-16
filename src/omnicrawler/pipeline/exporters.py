@@ -19,6 +19,7 @@ from typing import Any, NamedTuple
 
 from ..core.config import AppConfig
 from ..core.export_policy import (
+    retain_verified_previous_requested,
     verify_artifact_report_requested,
     verify_jsonl_requested,
     verify_records_csv_requested,
@@ -513,6 +514,46 @@ def _remove_delivery_stage(final: Path, stage: Path, original: os.stat_result) -
             sleep(_STAGE_CLEANUP_DELAYS[attempt])
 
 
+def _verified_prior_run(state: StateStore, workspace: Path, run_id: str) -> str | None:
+    from ..services.verified_delivery import verified_rolling_delivery
+
+    # Only the most recent successful predecessor of this task is a valid
+    # reason to prolong the life of our already-created rollback material.
+    # No selection from mutable summary names or another task's work.
+    rows = state.rows("""
+        SELECT p.run_id
+          FROM runs p JOIN run_identities pi ON p.run_id=pi.run_id
+          JOIN run_identities ci ON ci.task_key=pi.task_key
+          JOIN runs c ON ci.run_id=c.run_id
+         WHERE c.run_id=? AND p.rowid<c.rowid AND p.config_path=c.config_path
+           AND p.status='succeeded'
+         ORDER BY p.rowid DESC LIMIT 1
+    """, (run_id,))
+    if not rows:
+        return None
+    previous = rows[0]["run_id"]
+    return previous if verified_rolling_delivery(workspace, previous) else None
+
+
+def _release_terminal_stage(
+    workspace: Path, final: Path, stage: Path, identity: os.stat_result, lock: Path, run_id: str,
+) -> None:
+    from ..services.verified_delivery import verified_rolling_delivery
+
+    try:
+        if require_workspace_path(lock, root=workspace) != lock:
+            raise ValueError("终态交付锁路径已变化")
+        with file_lock(lock, timeout=0.0, busy_message="同一工作区正在交付，保留上一次回滚材料"):
+            if verified_rolling_delivery(workspace, run_id):
+                _remove_delivery_stage(final, stage, identity)
+            else:
+                LOGGER.warning("终态的交付文件未能按回执核验；保留上一份交付的回滚材料")
+    except (OSError, RuntimeError, ValueError) as problem:
+        # This is after finish_run. A cleanup diagnostic cannot turn a
+        # committed terminal receipt into a failed or retryable delivery.
+        LOGGER.warning("终态后的回滚目录未清理（%s）", type(problem).__name__)
+
+
 def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = None,
                      *, destination: Path | None = None,
                      confirm: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
@@ -530,16 +571,32 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
         stage = Path(tempfile.mkdtemp(prefix=".delivery-", dir=final))
         identity = stage.lstat()
         primary: BaseException | None = None
+        deferred = False
         try:
             if confirm is not None:
-                return _stage_delivery(config, state, run_id, final, stage, confirm=confirm)
+                cutoff = DeliveryCutoff.for_run(state, run_id)
+                prior = _verified_prior_run(state, config.workspace, run_id) if (
+                    destination is None and cutoff is not None and run_id is not None
+                    and retain_verified_previous_requested(config.section("outputs"))
+                ) else None
+                result = _stage_delivery(config, state, run_id, final, stage, confirm=confirm)
+                if prior is not None and cutoff is not None and run_id is not None:
+                    # Commit of export_input alone is not a finished run.
+                    # The ordinary run still owns this path; use its existing
+                    # terminal handoff, never a second durable owner file.
+                    cutoff.retain_until_terminal(
+                        lambda: _release_terminal_stage(config.workspace, final, stage, identity, lock, run_id),
+                    )
+                    deferred = True
+                    LOGGER.info("终态前保留已核验的上一份交付回滚材料")
+                return result
             return _stage_delivery(config, state, run_id, final, stage)
         except BaseException as exc:
             primary = exc
             raise
         finally:
             # A failed rollback leaves the only recoverable originals here.
-            if not isinstance(primary, _DeliveryRecoveryError):
+            if not deferred and not isinstance(primary, _DeliveryRecoveryError):
                 try:
                     _remove_delivery_stage(final, stage, identity)
                 except OSError as cleanup:
