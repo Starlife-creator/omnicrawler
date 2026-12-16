@@ -10,11 +10,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..core.config import AppConfig
-from ..core.errors import ResponseTooLargeError
+from ..core.errors import ResponseTooLargeError, TaskQuotaExhaustedError
 from ..core.models import CrawlRequest, FetchResult
 from ..core.utils import human_bytes
 from ..runtime.resource_profiles import effective_browser_pool
-from ..security.egress import EgressBroker
+from ..security.egress import EgressBroker, _RuntimeExpiredError
 from ..security.policy import HostRateLimiter, NetworkTargetPolicy
 from .browser_data import collect_virtual_items, remaining_ms, render_deadline, render_stop
 from .browser_engines import (
@@ -37,7 +37,7 @@ from .browser_guards import (
     strip_cross_origin_credentials as strip_cross_origin_credentials,
 )
 from .browser_launch import resolve_browser_runtime
-from .browser_pool import PlaywrightPool
+from .browser_pool import PlaywrightPool, browser_read_only_navigation
 from .browser_pool import (
     _PoolTask as _PoolTask,
 )
@@ -132,6 +132,11 @@ class BrowserFetcher:
                     raise ValueError("browser.engine只能是playwright或selenium")
             self.egress.record_success(result.final_url)
             return result
+        except _RuntimeExpiredError as exc:
+            if (browser_read_only_navigation(self.config, request)
+                    and resolve_browser_runtime(self.config).driver_kind == "playwright"):
+                raise TaskQuotaExhaustedError(str(exc)) from exc
+            raise
         except PermissionError:
             raise
         except Exception as exc:

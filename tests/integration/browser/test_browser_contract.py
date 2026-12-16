@@ -379,7 +379,7 @@ def test_browser_budget_diagnostic_lives_for_one_render_in_reused_context(tmp_pa
     # Simulate the three policy outcomes with no network or Windows driver dependency.
     denied_budget = EgressBudgetExceededError("budget")
     denied_policy = PolicyBlockedError("not in scope")
-    pool.egress = SimpleNamespace(authorize=MagicMock(), record_response=MagicMock())
+    pool.egress = SimpleNamespace(authorize=MagicMock(), record_response=MagicMock(), runtime_deadline=None)
     request = CrawlRequest("https://example.invalid/fixture", render=True)
     pages = []
     for refusal in (denied_budget, denied_policy, None):

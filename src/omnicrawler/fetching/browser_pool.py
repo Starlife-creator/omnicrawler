@@ -21,12 +21,17 @@ from typing import Any
 
 from ..core.browser_capture import api_capture_origins, capture_origin
 from ..core.config import AppConfig
-from ..core.errors import EgressBudgetExceededError, ResponseTooLargeError, TaskStoppedError
+from ..core.errors import (
+    EgressBudgetExceededError,
+    ResponseTooLargeError,
+    TaskQuotaExhaustedError,
+    TaskStoppedError,
+)
 from ..core.models import CrawlRequest, FetchResult
 from ..core.proxy_config import parse_proxy_endpoint
 from ..core.safe_data import safe_json_loads
 from ..core.utils import canonicalize_url, human_bytes
-from ..security.egress import EgressBroker
+from ..security.egress import EgressBroker, _RuntimeExpiredError
 from ..security.policy import NetworkTargetPolicy
 from . import session_crypto, session_state
 from .browser_data import collect_virtual_items, remaining_ms, render_deadline, render_stop
@@ -39,6 +44,14 @@ from .browser_launch import (
 from .browser_trial import FieldRenderRequest, TrialResources
 
 LOGGER = logging.getLogger(__name__)
+
+
+def browser_read_only_navigation(config: AppConfig, request: CrawlRequest) -> bool:
+    """Scope the transport deadline to ordinary GET navigation without actions."""
+    return (not config.trial and not isinstance(request, FieldRenderRequest)
+            and request.method == "GET" and not request.body
+            and not config.section("browser").get("actions"))
+
 
 @dataclass(slots=True)
 class _PoolTask:
@@ -198,11 +211,31 @@ class PlaywrightPool:
     def _render(self, browser: Any, contexts: dict[str, Any], request: CrawlRequest, *, should_stop: Any = None) -> FetchResult:
         context_key = self._context_key(request)
         deadline = render_deadline(self.config.section("browser"), self._fetch_timeout())
+        runtime_end = (self.egress.runtime_deadline
+                       if browser_read_only_navigation(self.config, request) else None)
+        runtime_is_first = runtime_end is not None and runtime_end <= deadline
+        if runtime_end is not None and runtime_is_first:
+            deadline = runtime_end
+
+        def check_runtime() -> None:
+            if runtime_end is not None and time.monotonic() >= runtime_end:
+                raise TaskQuotaExhaustedError("网络运行时间预算已用尽")
+
+        def navigation_remaining_ms() -> int:
+            if not runtime_is_first:
+                return remaining_ms(deadline)
+            # A zero driver timeout means unlimited. Use one time snapshot
+            # and refuse when no whole millisecond remains for navigation.
+            remaining = int((deadline - time.monotonic()) * 1000)
+            if remaining <= 0:
+                raise TaskQuotaExhaustedError("网络运行时间预算已用尽")
+            return remaining
+
         should_stop = render_stop(self.config.workspace, should_stop)
         for attempt in range(2):
-            remaining_ms(deadline)
             if should_stop and should_stop():
                 raise InterruptedError("browser render cancelled")
+            navigation_remaining_ms()
             context = contexts.get(context_key)
             if context is None:
                 context = contexts[context_key] = self._new_context(browser, context_key, request)
@@ -237,11 +270,16 @@ class PlaywrightPool:
                 browser_config = self.config.section("browser")
                 wait_until = str(browser_config.get("wait_until", "networkidle"))
                 navigation_timed_out = False
+                browser_timeout = navigation_remaining_ms()
+                http_timeout = int(float(self.config.section("http").get("timeout_seconds", 25)) * 1000)
+                if runtime_end is not None and http_timeout == 0:
+                    # Playwright interprets zero as unlimited; keep the active
+                    # deadline instead without changing uncapped navigation.
+                    http_timeout = browser_timeout
+                runtime_capped_navigation = runtime_is_first and browser_timeout <= http_timeout
                 try:
                     response = page.goto(
-                        request.url,
-                        wait_until=wait_until,
-                        timeout=min(remaining_ms(deadline), int(float(self.config.section("http").get("timeout_seconds", 25)) * 1000)),
+                        request.url, wait_until=wait_until, timeout=min(browser_timeout, http_timeout),
                     )
                 except Exception as exc:  # noqa: BLE001 —— 只吞「等待条件超时」，其余原样抛出
                     # wait_until 超时**不等于**导航失败：页面通常已加载完，只是
@@ -250,8 +288,17 @@ class PlaywrightPool:
                     # Page.goto: Timeout 25000ms exceeded, waiting until "networkidle"）。
                     # 仅超时类异常降级为"用已加载的 DOM 继续"；DNS / 证书 / 被拦截等
                     # 真实失败照旧上抛，不掩盖。
+                    if should_stop and should_stop():
+                        raise InterruptedError("browser render cancelled") from exc
                     if "timeout" not in type(exc).__name__.lower():
+                        if egress_budget_blocked:
+                            check_runtime()
                         raise
+                    check_runtime()
+                    if runtime_capped_navigation:
+                        # Playwright's millisecond timeout is rounded down, so
+                        # the callback may return just before the absolute stop.
+                        raise TaskQuotaExhaustedError("网络运行时间预算已用尽") from exc
                     # 只有浏览器已经提交到一个 HTTP(S) 文档，才能使用当前 DOM。
                     # about:blank / chrome-error:// 等表示导航尚未成功，必须保留原超时。
                     if canonicalize_url(request.url, str(page.url)) is None:
@@ -294,7 +341,7 @@ class PlaywrightPool:
                     raise ResponseTooLargeError(f"浏览器页面超过大小限制: {human_bytes(len(body))} > {human_bytes(maximum)}")
                 if should_stop and should_stop():
                     raise InterruptedError("browser render cancelled")
-                remaining_ms(deadline)
+                navigation_remaining_ms()
                 if not self.config.trial and not isinstance(request, FieldRenderRequest):
                     self.egress.record_response(len(body), url=final_url)
                     self._save_context(context, context_key)
@@ -331,9 +378,15 @@ class PlaywrightPool:
                         **({"browser_egress_budget_blocked": True} if egress_budget_blocked else {}),
                     },
                 )
-            except (TaskStoppedError, InterruptedError):
+            except (TaskQuotaExhaustedError, TaskStoppedError, InterruptedError):
+                raise
+            except _RuntimeExpiredError as exc:
+                if runtime_end is not None:
+                    raise TaskQuotaExhaustedError(str(exc)) from exc
                 raise
             except Exception as exc:
+                if isinstance(exc, TimeoutError) and runtime_is_first:
+                    navigation_remaining_ms()
                 if (attempt == 0 and not self.config.trial and not isinstance(request, FieldRenderRequest)
                         and deadline - time.monotonic() >= 0.001 and not should_stop()):
                     LOGGER.warning("浏览器渲染第 1 次尝试失败: %s", exc)

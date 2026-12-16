@@ -198,6 +198,8 @@ class _FakeBrowser:
 
 
 class _FakeEgress:
+    runtime_deadline: float | None = None
+
     def authorize(self, *_a, **_k) -> None:
         return None
 
@@ -258,3 +260,53 @@ def test_timeout_before_http_navigation_commit_still_fails(
 
     with pytest.raises(TimeoutError):
         pool._render(_FakeBrowser(page), contexts, request)
+
+@pytest.mark.parametrize("http_timeout", [25, 0, 0.0009])
+def test_read_only_runtime_deadline_caps_navigation_without_dom_fallback(
+    tmp_path: Path, monkeypatch, http_timeout: float,
+) -> None:
+    import time
+
+    from omnicrawler.core.errors import TaskQuotaExhaustedError
+
+    page = _FakePage(goto_error=TimeoutError("waiting until networkidle"))
+    pool, request, contexts, saved = _renderable_pool(tmp_path, monkeypatch, page)
+    monkeypatch.setattr(pool, "_fetch_timeout", lambda: 6)
+    pool.egress.runtime_deadline = time.monotonic() + 0.5
+    pool.config.section("http")["timeout_seconds"] = http_timeout
+
+    with pytest.raises(TaskQuotaExhaustedError):
+        pool._render(object(), contexts, request)
+
+    assert len(page.waits) == 1 and 0 < page.waits[0][1] <= 500
+    assert page.closed and not saved
+
+
+def test_earlier_http_timeout_still_allows_dom_recovery(tmp_path: Path, monkeypatch) -> None:
+    import time
+
+    page = _FakePage(goto_error=TimeoutError("waiting until networkidle"))
+    pool, request, contexts, saved = _renderable_pool(tmp_path, monkeypatch, page)
+    monkeypatch.setattr(pool, "_fetch_timeout", lambda: 60)
+    pool.egress.runtime_deadline = time.monotonic() + 45
+
+    result = pool._render(object(), contexts, request)
+
+    assert result.meta["navigation_timed_out"] is True
+    assert result.status == 0 and saved
+
+
+def test_submillisecond_runtime_budget_does_not_start_navigation(tmp_path: Path, monkeypatch) -> None:
+    import time
+
+    from omnicrawler.core.errors import TaskQuotaExhaustedError
+
+    page = _FakePage()
+    pool, request, contexts, saved = _renderable_pool(tmp_path, monkeypatch, page)
+    monkeypatch.setattr(time, "monotonic", lambda: 120.0)
+    pool.egress.runtime_deadline = 120.0005
+
+    with pytest.raises(TaskQuotaExhaustedError):
+        pool._render(object(), contexts, request)
+
+    assert not page.waits and not saved

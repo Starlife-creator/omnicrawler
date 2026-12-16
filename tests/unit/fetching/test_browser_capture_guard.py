@@ -216,7 +216,7 @@ def test_unrelated_origin_is_filtered_before_any_headers(tmp_path: Path):
 @pytest.mark.parametrize("redirect", [False, True])
 def test_render_scopes_initial_and_final_document_evidence(tmp_path: Path, redirect: bool):
     pool = _pool(tmp_path)
-    pool.egress = MagicMock()
+    pool.egress = MagicMock(runtime_deadline=None)
     page = MagicMock()
     page.url = "about:blank"
     page.content.return_value = "<html>new</html>"

@@ -14,6 +14,7 @@ from ..core.safe_data import safe_float, safe_int, safe_json_loads
 from ..core.utils import human_bytes
 from ..security.egress import EgressBroker
 from .http_client import build_safe_opener
+from .sync_deadline import ReadDeadline, check_read_deadline, classify_deadline, use_read_deadline
 
 LOGGER = logging.getLogger(__name__)
 
@@ -41,8 +42,17 @@ def collect_sse(
     started = time.monotonic()
     consumed = 0
     opener = build_safe_opener(config, target_policy=broker.policy, include_cookies=False, egress=broker)
-    with broker.request(request.url, purpose="stream", headers=headers):
-        with opener.open(raw, timeout=float(config.section("http").get("timeout_seconds", 25))) as response:
+    read_only = request.method.upper() == "GET" and request.body is None
+    idle_timeout = float(config.section("http").get("timeout_seconds", 25))
+    end = broker.runtime_deadline if read_only else None
+    deadline = ReadDeadline(end, idle_timeout) if end is not None else None
+    # Bound the existing pinned transport, including every underlying recv in
+    # a buffered readline(). Do not reinterpret the stream's event window.
+    with broker.request(
+        request.url, purpose="stream", headers=headers, read_only=read_only,
+    ), use_read_deadline(deadline), classify_deadline():
+        check_read_deadline()
+        with opener.open(raw, timeout=idle_timeout) as response:
             event: dict[str, list[str]] = {}
             eof_streak = 0
             while len(records) < maximum and time.monotonic() - started < timeout:
@@ -51,7 +61,14 @@ def collect_sse(
                 if broker.maximum_bytes:
                     line_bytes = broker.read_body(response, maximum_bytes - consumed, url=request.url, line=True)
                 else:
-                    line_bytes = response.readline()
+                    try:
+                        line_bytes = response.readline()
+                    except TimeoutError:
+                        # The uncapped reader has no reservation to settle.
+                        # Account for completed lines, not an unknown partial one.
+                        if consumed and end is not None and time.monotonic() >= end:
+                            broker.record_response(consumed, url=request.url)
+                        raise
                 if not line_bytes:
                     # EOF：服务端断开连接。连续多次空读判定为断开，避免忙循环占 CPU；
                     # 正常 SSE 的事件分隔空行会返回 b"\n"，不会被误判。
