@@ -126,6 +126,10 @@ class EgressSnapshot:
     elapsed_seconds: float
 
 
+class _RuntimeExpiredError(EgressBudgetExceededError):
+    """A network time limit, not a socket error or a retry instruction."""
+
+
 @dataclass(slots=True)
 class _BodyGrant:
     limit: int
@@ -384,10 +388,12 @@ class EgressBroker:
         if self._task_disabled.is_set():
             raise TaskStoppedError("网络出口已关闭")
 
+    def _check_runtime(self) -> None:
+        if self.maximum_runtime and time.monotonic() - self._started >= self.maximum_runtime:
+            raise _RuntimeExpiredError("网络运行时间预算已用尽")
+
     def _check_time_and_cost(self) -> None:
-        elapsed = time.monotonic() - self._started
-        if self.maximum_runtime and elapsed >= self.maximum_runtime:
-            raise EgressBudgetExceededError("网络运行时间预算已用尽")
+        self._check_runtime()
         if self.maximum_cost and self._cost >= self.maximum_cost:
             raise EgressBudgetExceededError("网络费用预算已用尽")
 
@@ -553,6 +559,7 @@ class EgressBroker:
         headers: Mapping[str, str] | None = None,
         capability: NetworkCapability | None = None,
         count_request: bool = True,
+        read_only: bool = False,
     ) -> Iterator[None]:
         """Context manager that enforces concurrency budget around ``authorize``.
 
@@ -565,6 +572,8 @@ class EgressBroker:
             headers: Request headers forwarded to :meth:`authorize`.
             capability: Optional capability token forwarded to :meth:`authorize`.
             count_request: Whether to increment the request counter.
+            read_only: Reject late read results as resumable quota stops. Never
+                opt side-effecting calls into replay after an uncertain response.
 
         Yields:
             ``None`` — control returns to the caller inside the policy boundary.
@@ -583,6 +592,16 @@ class EgressBroker:
                 count_request=count_request,
             )
             yield
+            if read_only:
+                # The broker has already accounted for any body consumed. This
+                # is an acceptance deadline, not interruption of a blocked read.
+                self._check_runtime()
+        except _RuntimeExpiredError as exc:
+            if not read_only:
+                raise
+            self._check_switches()
+            self._audit("read_deadline_exceeded", url=url, purpose=purpose)
+            raise TaskQuotaExhaustedError(str(exc)) from exc
         finally:
             with self._lock:
                 self._active = max(0, self._active - 1)

@@ -460,6 +460,7 @@ class HTTPFetcher:
                     purpose=self.purpose,
                     headers=headers,
                     capability=self.capability,
+                    read_only=self.purpose == "fetch" and request.method.upper() in {"GET", "HEAD"} and request.body is None,
                 ):
                     with self.opener.open(raw_request, timeout=timeout) as response:
                         # S4.5 P3#132：重复响应头不再丢失（get_all 逗号合并，Set-Cookie 亦保留）
@@ -636,6 +637,7 @@ class HTTPFetcher:
         started = time.perf_counter()
         with self.egress.request(
             request.url, purpose=self.purpose, headers=send_headers, capability=self.capability,
+            read_only=self.purpose == "fetch" and request.body is None,
         ):
             # ★ 2026-11-27 修（CI 上真实红过）：**复用的连接可能已经死了**。
             #

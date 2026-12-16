@@ -445,7 +445,10 @@ class HTTPXAsyncFetcher:
                 content = request.body
                 for redirect_count in range(max_redirects + 1):
                     purpose = "fetch" if redirect_count == 0 else "redirect"
-                    with self.egress.request(current_url, purpose=purpose, headers=request.headers):
+                    with self.egress.request(
+                        current_url, purpose=purpose, headers=request.headers,
+                        read_only=request.method.upper() in {"GET", "HEAD"} and request.body is None,
+                    ):
                         async with client.stream(
                             method, current_url, headers=request.headers, content=content,
                         ) as response:

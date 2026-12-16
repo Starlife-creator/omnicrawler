@@ -753,6 +753,7 @@ class RobotsPolicy:
                 request.full_url,
                 purpose="robots",
                 headers={str(key): str(value) for key, value in request.header_items()},
+                read_only=True,
             ):
                 with opener.open(request, timeout=self.timeout) as response:
                     body = read_bounded(response, self.max_bytes, egress=self._egress, label="robots.txt")
