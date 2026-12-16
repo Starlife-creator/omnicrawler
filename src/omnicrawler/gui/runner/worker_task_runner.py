@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
+import uuid
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,6 +19,30 @@ from ..core.validator import check_task_destination, plugin_source_kinds, valida
 from ..i18n import _
 from .log_parser import LogParser
 from .run_summary import build_run_summary_card, load_pipeline_summary
+
+
+def _save_snapshot(config: CrawlConfig, target: Path) -> tuple[Path, str]:
+    """Publish the complete YAML without clobbering a prior or competing snapshot."""
+    if target.is_symlink():
+        raise ValueError(_("不能使用符号链接作为任务快照"))
+    check_task_destination(config, target)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".snapshot-") as scratch:
+        stage = Path(scratch) / "task.yaml"
+        digest = save_yaml(config, stage)
+        for index in range(2):
+            candidate = target if index == 0 else target.with_name(f"{target.stem}_{uuid.uuid4().hex}.yaml")
+            try:
+                # Both operations fail if another file arrived while serializing.
+                if os.name == "nt":
+                    stage.rename(candidate)
+                else:
+                    os.link(stage, candidate)
+            except FileExistsError:
+                if index:
+                    raise
+                continue
+            return candidate, digest
+    raise FileExistsError(target)
 
 
 def _with_control(state: str, control: object) -> str:
@@ -152,23 +179,21 @@ class WorkerTaskRunner(QObject):
         timestamp = (config.created_at or utcnow()).replace(":", "-").replace("T", "_")[:19]
         self._yaml_path = configs / f"{config.project_name}_{timestamp}.yaml"
         self.delivery_run_id = ""
-        created = False
+        published = False
         try:
-            check_task_destination(config, self._yaml_path)
-            new_snapshot = not self._yaml_path.exists() and not self._yaml_path.is_symlink()
-            saved = save_yaml(config, self._yaml_path)
-            created = new_snapshot
+            if self._yaml_path.parent != configs:
+                raise ValueError(_("任务快照名称不能包含路径"))
+            self._yaml_path, saved = _save_snapshot(config, self._yaml_path)
+            published = True
             if desktop_trial is not None:
                 result = self._backend.start(self._yaml_path, desktop_trial=replace(desktop_trial, snapshot_sha256=saved))
             else:
                 result = self._backend.start(self._yaml_path, resume=True) if resume else self._backend.start(self._yaml_path)
         except Exception as exc:
-            # S3.1.8：启动失败清理残留配置（backend.start 失败不留孤 YAML）
-            if created and self._yaml_path is not None:
-                try:
-                    self._yaml_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            # A raised start can follow Popen. Even on preflight failure the public
+            # name can already refer to another file; never unlink it by pathname.
+            if published:
+                self.log_line.emit(_("启动未确认，已保留本次任务快照，请先核对工作区。"), "warn")
             self._yaml_path = None
             self.log_line.emit(_(f"本地Worker启动失败: {type(exc).__name__}: {exc}"), "error")
             self._set_state("failed")
