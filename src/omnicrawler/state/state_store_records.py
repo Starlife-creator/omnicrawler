@@ -214,7 +214,15 @@ class RecordsMixin:
         self, run_id: str, result: FetchResult, raw_path: str | None,
         *, detect_same_url_changes: bool = True, keep_versions: bool = True,
     ) -> bool:
-        """Persist one response; return whether its content changed.
+        return self.save_response_occurrence(
+            run_id, result, raw_path, detect_same_url_changes=detect_same_url_changes, keep_versions=keep_versions,
+        )[0]
+
+    def save_response_occurrence(
+        self, run_id: str, result: FetchResult, raw_path: str | None,
+        *, detect_same_url_changes: bool = True, keep_versions: bool = True,
+    ) -> tuple[bool, int]:
+        """Persist and return this INSERT's own response ID, never a latest-row guess.
 
         ``detect_same_url_changes``（默认 True）：是否与**同 URL 的上一条**响应比对内容。
 
@@ -254,7 +262,7 @@ class RecordsMixin:
                 latest["last_modified"] if not_modified and latest else None
             )
             changed = False if not_modified else latest is None or latest["content_sha256"] != digest
-            self.conn.execute(
+            cursor = self.conn.execute(
                 """
                 INSERT INTO responses(
                     run_id, request_fingerprint, url, final_url, status_code, content_type,
@@ -284,7 +292,20 @@ class RecordsMixin:
                         "INSERT INTO content_versions(url, content_sha256, first_seen_at, last_seen_at) VALUES(?,?,?,?)",
                         (result.final_url, digest, now, now),
                     )
-        return changed
+            response_id = cursor.lastrowid
+            if response_id is None:
+                raise RuntimeError("response was not inserted")
+        return changed, response_id
+
+    def local_response_archive(self, run_id: str, response_id: int, result: FetchResult) -> sqlite3.Row | None:
+        """Look up the supplied occurrence, without creating a query audit event."""
+        with self._lock:
+            return self.conn.execute(
+                "SELECT id,url,final_url,request_fingerprint,status_code,content_type,charset,"
+                "content_sha256,size_bytes,raw_path FROM responses "
+                "WHERE id=? AND run_id=? AND status_code=200 AND request_fingerprint=? AND url=? AND final_url=?",
+                (response_id, run_id, result.request.fingerprint, result.request.url, result.final_url),
+            ).fetchone()
 
     def save_records(
         self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],

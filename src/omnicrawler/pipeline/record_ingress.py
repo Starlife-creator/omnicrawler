@@ -6,6 +6,8 @@ response and never cause to notify an external target about entity changes.
 """
 from __future__ import annotations
 
+import logging
+import sqlite3
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
@@ -18,12 +20,16 @@ from ..core.models import (
 )
 from ..core.plugin_record_batch import IDENTITY_FIELD
 from ..core.record_storage_identity import ProjectionConflictError
+from .response_occurrence import STAGE, LocalOccurrence, build_receipt
 
 if TYPE_CHECKING:
     from ..core.config import AppConfig
     from ..services.metrics import RunMetrics
     from ..services.record_sinks import RecordSinkManager
     from ..state import StateStore
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class _RecordHost(Protocol):
@@ -61,6 +67,7 @@ def accept_main_records(
     host: _RecordHost, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],
     *, processor: str, deduplicate_by: tuple[str, ...], response: FetchResult | None = None,
     mirror_projected: bool = False, producer_digest: str | None = None,
+    occurrence: LocalOccurrence | None = None,
     write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
 ) -> int:
     """Commit the local batch and its observation together, then deliver to configured sinks."""
@@ -69,6 +76,14 @@ def accept_main_records(
         raise ValueError("主记录批次必须绑定唯一的响应或宿主投影来源")
     state = host.state
     changes = 0
+    occurrence_receipt = None
+    if occurrence is not None and records:
+        try:
+            occurrence_receipt = build_receipt(
+                state, host.config.workspace, run_id, request, records, occurrence, deduplicate_by, producer_digest,
+            )
+        except (ValueError, sqlite3.Error, UnicodeError):
+            LOGGER.warning("已省略无法验证的本地响应观测")
     with state.record_stage_transaction():
         if isinstance(request, ProjectedRecordRequest):
             # An identical retry is idempotent. A retry may fill a previously
@@ -118,6 +133,18 @@ def accept_main_records(
             ))
             inserted = state.save_records(run_id, request, records, deduplicate_by=deduplicate_by)
             state.save_record_observation(run_id, response, records)
+        if occurrence is not None and occurrence_receipt is not None:
+            status, payload = occurrence_receipt
+            key = str(occurrence.response_id)
+            try:
+                with state.page_transaction():
+                    prior = state.checkpoint(run_id, STAGE, key)
+                    if prior is None:
+                        state.save_checkpoint(run_id, STAGE, key, payload, status=status)
+                    elif prior["status"] != status or prior["payload"] != payload:
+                        LOGGER.warning("已保留既有本地响应观测，没有重写")
+            except sqlite3.Error:
+                LOGGER.warning("本地响应观测写入未完成；原记录接收流程不变")
     if not projected:
         host.metrics.increment("omnicrawler_semantic_changes_total", changes)
     # External stores cannot participate in SQLite's transaction. Reprocessing

@@ -27,6 +27,8 @@ from ..quality.quality import assess_records
 from ..state.page_commit import PageCommit
 from ._mixin_base import _PipelineBase
 from .record_ingress import accept_main_records
+from .response_occurrence import LocalOccurrence
+from .response_occurrence import enabled as occurrence_enabled
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -230,15 +232,27 @@ class _PipelineExtract(_PipelineBase):
         # ★ 配置只在**真的要落盘**时才读：``persist_response=False`` 的路径
         #   （以及只做质量评估的轻量调用方）没有 ``self.config``，
         #   无条件读配置会 AttributeError —— 测试当场抓到过一次。
-        if persist_response:
+        occurrence_id = None
+        changed = True
+        if (persist_response and result.status == 200 and result.meta.get("local_import") is True
+                and not result.meta.get("not_modified") and occurrence_enabled(self.config)):
+            from ..services.storage_backends import LocalObjectStore
+            from ..sources.sources import GenericSource
+
+            if type(self.source) is GenericSource and type(self.object_store) is LocalObjectStore:
+                _updates = self.config.section("updates")
+                changed, occurrence_id = self.state.save_response_occurrence(
+                    run_id, result, str(raw_path) if raw_path else None,
+                    detect_same_url_changes=bool(_updates.get("detect_same_url_changes", True)),
+                    keep_versions=bool(_updates.get("keep_versions", True)),
+                )
+        if occurrence_id is None and persist_response:
             _updates = self.config.section("updates")
             changed = self.state.save_response(
                 run_id, result, str(raw_path) if raw_path else None,
                 detect_same_url_changes=bool(_updates.get("detect_same_url_changes", True)),
                 keep_versions=bool(_updates.get("keep_versions", True)),
             )
-        else:
-            changed = True
 
         if result.status == 304:
             # A 304 only validates bytes, not extraction rules or quality settings.
@@ -531,9 +545,21 @@ class _PipelineExtract(_PipelineBase):
                 deduplicate_by = tuple(str(name) for name in extract_config.get("deduplicate_by", []))
                 if batch is None:
                     self._capture_capsules(run_id, result, outcome.records, extract_sec)
+                    native_occurrence = None
+                    if (occurrence_id is not None and type(processor) is extractors.JSONProcessor
+                            and not parser_name and not extractor_name and per_url_extract is None
+                            and not self._transformers and not scene_name and not extract_sec.get("json_columnar")
+                            and isinstance(fields, dict) and fields):
+                        from ..core.collection_contract import collection_reference
+                        from ..core.utils import json_text
+
+                        rule_sha = hashlib.sha256(json_text(extract_sec).encode()).hexdigest()
+                        item_path = collection_reference(extract_sec) or str(extract_sec.get("item_path", "$"))
+                        native_occurrence = LocalOccurrence(occurrence_id, result, item_path, tuple(fields), rule_sha)
                     inserted = accept_main_records(
                         self, run_id, result.request, outcome.records, processor=processor_name,
-                        deduplicate_by=deduplicate_by, response=result, write_records=write_records,
+                        deduplicate_by=deduplicate_by, response=result, occurrence=native_occurrence,
+                        write_records=write_records,
                     )
                     if feedback is not None and seen_keys is not None and persist_response and discover:
                         from ..sources.sources import GenericSource
@@ -554,7 +580,9 @@ class _PipelineExtract(_PipelineBase):
                         if isinstance(fields, dict) and fields:
                             self._stage_quality(run_id, outcome.records, fields, extract_config)
                         accept_main_records(self, run_id, request, outcome.records, processor=processor_name,
-                                            deduplicate_by=(IDENTITY_FIELD,), producer_digest=batch.proof["entry_sha256"])
+                                            deduplicate_by=(IDENTITY_FIELD,), producer_digest=batch.proof["entry_sha256"],
+                                            occurrence=(LocalOccurrence(occurrence_id, result)
+                                                        if occurrence_id is not None else None))
                 self._emit(
                     "after_extract",
                     run_id=run_id,
