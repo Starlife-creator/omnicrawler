@@ -24,6 +24,7 @@ from ..core.errors import WorkspaceCreateDeniedError
 from ..core.utils import atomic_write, utcnow
 from ..pipeline_ops.desktop_trial import DesktopTrial
 from ..pipeline_ops.plan_compiler import TaskPlan, compile_task_plan, diff_plans
+from ..pipeline_ops.run_limits import STREAM_SOURCE_KINDS, page_limit, stream_event_capacity, stream_limits
 from ..pipeline_ops.task_ir import TaskIR
 from ..state import StateStore
 
@@ -188,6 +189,16 @@ class ApplicationService:
         pipeline_cls = _lazy("Pipeline")
         terminal = {"plan_hash": plan.plan_hash, "status": "unknown"}
         try:
+            if (not (resume or retry_failed or config.trial or require_sample_match)
+                    and self._desktop_trial is None and retry_batch_from is None
+                    and "plugin_batch" not in config.section("extract")
+                    and not config.raw.get("transformers") and config.source_kind not in {"redis", "scrapy"}):
+                # Reject known-invalid fresh input before construction can
+                # open a configured sink. Stateful/derived gates stay in run().
+                limit = page_limit(config.section("crawl"), max_pages)
+                if config.source_kind in STREAM_SOURCE_KINDS:
+                    messages, _ = stream_limits(config.section("source"))
+                    stream_event_capacity(messages, limit)
             try:
                 pending_pipeline = pipeline_cls(config)
             except WorkspaceCreateDeniedError as exc:

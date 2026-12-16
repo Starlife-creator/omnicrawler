@@ -37,6 +37,7 @@ from ..pipeline_ops.local_seed_admission import STAGE as LOCAL_ADMISSION_STAGE
 from ..pipeline_ops.local_seed_admission import require_complete_local_admission
 from ..pipeline_ops.pdf_stage import after_pdf_stage, run_pdf_stage
 from ..pipeline_ops.record_batch_delivery import batch_input_manifest
+from ..pipeline_ops.run_limits import STREAM_SOURCE_KINDS, page_limit, stream_event_capacity, stream_limits
 from ..plugins.plugin_runtime import prepare_request, transform_record
 from ..runtime.live_concurrency import MACHINE_SAMPLE_SECONDS, admission_from_tuning, local_resource_pressure
 from ..runtime.resource_profiles import effective_concurrency
@@ -259,12 +260,10 @@ class _PipelineRun(_PipelineBase):
 
             require_partial_recovery_allowed(self.config, self.state)
         crawl = self.config.section("crawl")
-        limit = crawl.get("max_pages", 100) if max_pages is None else max_pages
-        if type(limit) is not int or limit < 0:
-            raise ValueError(f"max_pages 必须是非负整数: {limit}")
+        limit = page_limit(crawl, max_pages)
         if self._drain_retired or getattr(self, "_close_requested", False):
             raise RuntimeError("上一轮超时请求仍由该管线隔离收尾；请关闭管线后重新打开工作区")
-        if self.config.source_kind in {"websocket", "sse", "long_poll"}:
+        if self.config.source_kind in STREAM_SOURCE_KINDS:
             return self._run_stream(
                 max_pages=limit,
                 resume=resume or retry_failed,
@@ -1254,19 +1253,7 @@ class _PipelineRun(_PipelineBase):
         # A stream event is one poll response or SSE/WS message, not an output
         # row. All seeds share one window; EgressBroker still owns network caps.
         source = self.config.section("source")
-        messages = source.get("max_messages", 100)
-        duration = source.get("duration_seconds", 60)
-        # Preserve positive integer / numeric strings accepted by legacy YAML.
-        if isinstance(messages, str) and messages.strip().isdecimal():
-            messages = int(messages)
-        if type(messages) is not int or messages <= 0:
-            raise ValueError("source.max_messages 必须为正整数")
-        try:
-            duration = float(duration) if type(duration) in (float, int, str) else 0.0
-        except (ValueError, OverflowError):
-            duration = 0.0
-        if duration <= 0 or not math.isfinite(duration):
-            raise ValueError("source.duration_seconds 必须为有限正数")
+        messages, duration = stream_limits(source)
         scope = _comparison_scope(self.config)
         prior = self._prior_budget(scope) if resume else None
         consumed = 0
@@ -1283,10 +1270,7 @@ class _PipelineRun(_PipelineBase):
                     or previous_seconds < 0):
                 raise ValueError("上次流式窗口的预算回执无效")
             consumed, elapsed = previous_events, previous_seconds
-        maximum = min(messages - consumed, max_pages)
-        if not maximum:
-            # Do not publish an empty replacement or trigger removal/notification hooks.
-            raise ValueError("流式任务的事件预算为零，未开始采集")
+        maximum = stream_event_capacity(messages - consumed, max_pages)
         if elapsed >= duration:
             raise ValueError("流式任务的时间预算已用尽，未开始采集")
         if prior is not None:
