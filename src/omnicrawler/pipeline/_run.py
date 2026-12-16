@@ -1294,6 +1294,11 @@ class _PipelineRun(_PipelineBase):
                                 raise
                             status = "cancelled"
                             break
+                        # Successful network I/O can still return too late
+                        # for this source window. Do not stage that observation.
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            break
                         _updates_stream = self.config.section("updates")
                         self.state.save_response(
                             run_id, result, None,
@@ -1327,12 +1332,17 @@ class _PipelineRun(_PipelineBase):
                 else:
                     if not continuing():  # Scope and robots checks can consume the window.
                         break
-                    collect = collect_sse if self.config.source_kind == "sse" else collect_websocket
                     try:
-                        stream_results = collect(
-                            self.config, request, should_continue=continuing,
-                            egress=self.egress, max_messages=maximum - completed,
-                        )
+                        if self.config.source_kind == "sse":
+                            stream_results = collect_sse(
+                                self.config, request, should_continue=continuing,
+                                egress=self.egress, max_messages=maximum - completed, source_deadline=deadline,
+                            )
+                        else:
+                            stream_results = collect_websocket(
+                                self.config, request, should_continue=continuing,
+                                egress=self.egress, max_messages=maximum - completed,
+                            )
                     except TaskStoppedError:
                         if not self.run_control.read().get("stop_requested"):
                             raise

@@ -25,6 +25,8 @@ def collect_sse(
     should_continue: Callable[[], bool] | None = None,
     egress: EgressBroker | None = None,
     max_messages: int | None = None,
+    *,
+    source_deadline: float | None = None,
 ) -> list[ExtractedRecord]:
     source = config.section("source")
     maximum = max_messages if max_messages is not None else (safe_int(source.get("max_messages"), default=100) or 100)
@@ -39,7 +41,7 @@ def collect_sse(
     broker = egress or EgressBroker(config)
     raw = urllib.request.Request(request.url, headers=headers)
     records: list[ExtractedRecord] = []
-    started = time.monotonic()
+    window_end = time.monotonic() + timeout if source_deadline is None else source_deadline
     consumed = 0
     opener = build_safe_opener(config, target_policy=broker.policy, include_cookies=False, egress=broker)
     read_only = request.method.upper() == "GET" and request.body is None
@@ -55,7 +57,7 @@ def collect_sse(
         with opener.open(raw, timeout=idle_timeout) as response:
             event: dict[str, list[str]] = {}
             eof_streak = 0
-            while len(records) < maximum and time.monotonic() - started < timeout:
+            while len(records) < maximum and time.monotonic() < window_end:
                 if should_continue is not None and not should_continue():
                     break
                 if broker.maximum_bytes:
@@ -69,6 +71,14 @@ def collect_sse(
                         if consumed and end is not None and time.monotonic() >= end:
                             broker.record_response(consumed, url=request.url)
                         raise
+                # A line that arrives after the source window is still
+                # received bytes, but cannot complete a business event.
+                in_window = time.monotonic() < window_end
+                consumed += len(line_bytes)
+                if consumed > maximum_bytes:
+                    raise ResponseTooLargeError(f"SSE数据超过大小限制: > {human_bytes(maximum_bytes)}")
+                if not in_window:
+                    break
                 if not line_bytes:
                     # EOF：服务端断开连接。连续多次空读判定为断开，避免忙循环占 CPU；
                     # 正常 SSE 的事件分隔空行会返回 b"\n"，不会被误判。
@@ -82,9 +92,6 @@ def collect_sse(
                     continue
                 eof_streak = 0
                 line = line_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
-                consumed += len(line_bytes)
-                if consumed > maximum_bytes:
-                    raise ResponseTooLargeError(f"SSE数据超过大小限制: > {human_bytes(maximum_bytes)}")
                 if not line:
                     if event:
                         data = {key: "\n".join(values) for key, values in event.items()}
@@ -107,6 +114,11 @@ async def _websocket_collect(
     egress: EgressBroker | None = None,
     max_messages: int | None = None,
 ) -> list[ExtractedRecord]:
+    from collections.abc import AsyncIterator
+    from contextlib import AsyncExitStack, asynccontextmanager
+
+    from ..security.egress import _RuntimeExpiredError
+
     try:
         import websockets
     except ImportError as exc:
@@ -131,34 +143,75 @@ async def _websocket_collect(
             ssl_context.check_hostname = False
             ssl_context.verify_mode = ssl.CERT_NONE
             LOGGER.warning("WebSocket 路径 verify_tls=false：TLS 校验已关闭（仅限受控内网站点）")
-    with broker.request(request.url, purpose="stream", headers=headers):
-        # B03-003：补 open_timeout，避免握手阶段无限挂起（recv 已有 wait_for 兜底）。
-        async with websockets.connect(
-            request.url,
-            additional_headers=headers or None,
-            ssl=ssl_context,
-            open_timeout=max(0.1, min(30.0, safe_float(source.get("open_timeout_seconds"), default=30.0) or 30.0)),
-        ) as socket:
-            subscribe = source.get("subscribe")
-            if subscribe is not None:
-                await socket.send(json.dumps(subscribe, ensure_ascii=False) if isinstance(subscribe, (dict, list)) else str(subscribe))
-            while len(records) < maximum and time.monotonic() - started < duration:
-                if should_continue is not None and not should_continue():
-                    break
-                remaining = max(0.1, duration - (time.monotonic() - started))
-                try:
-                    message = await asyncio.wait_for(socket.recv(), timeout=remaining)
-                except TimeoutError:
-                    break
-                consumed += len(message) if isinstance(message, bytes) else len(message.encode("utf-8"))
-                if consumed > maximum_bytes:
-                    raise ResponseTooLargeError(f"WebSocket数据超过大小限制: > {human_bytes(maximum_bytes)}")
-                if isinstance(message, bytes):
-                    data: Any = {"binary_hex": message.hex(), "size": len(message)}
-                else:
-                    parsed = safe_json_loads(message)
-                    data = parsed if parsed is not None else {"text": message}
-                records.append(ExtractedRecord(request.url, "websocket_message", data if isinstance(data, dict) else {"value": data}))
+    subscribe = source.get("subscribe")
+    read_only = subscribe is None and request.method.upper() == "GET" and request.body is None
+    end = broker.runtime_deadline if read_only else None
+    open_timeout = max(0.1, min(30.0, safe_float(source.get("open_timeout_seconds"), default=30.0) or 30.0))
+    # A broker deadline limits read-only opening and delivery of messages;
+    # protocol teardown has its own short, bounded allowance when opted in.
+    close_options: dict[str, Any] = {"close_timeout": 0.25} if end is not None else {}
+
+    def task_time_left() -> float | None:
+        if end is None:
+            return None
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise _RuntimeExpiredError()
+        return remaining
+
+    @asynccontextmanager
+    async def within_task_time() -> AsyncIterator[None]:
+        timer = asyncio.timeout(task_time_left())
+        try:
+            async with timer:
+                yield
+        except TimeoutError as exc:
+            if timer.expired():
+                raise _RuntimeExpiredError() from exc
+            raise
+
+    with broker.request(request.url, purpose="stream", headers=headers, read_only=end is not None):
+        try:
+            async with AsyncExitStack() as resources:
+                # Opening and each receive use the same absolute egress time.
+                # The library's own opening timeout and the source receive
+                # window remain distinct and can still expire first.
+                async with within_task_time():
+                    socket = await resources.enter_async_context(websockets.connect(
+                        request.url, additional_headers=headers or None, ssl=ssl_context,
+                        open_timeout=open_timeout, **close_options,
+                    ))
+                task_time_left()
+                if subscribe is not None:
+                    await socket.send(json.dumps(subscribe, ensure_ascii=False) if isinstance(subscribe, (dict, list)) else str(subscribe))
+                while len(records) < maximum and time.monotonic() - started < duration:
+                    task_time_left()
+                    if should_continue is not None and not should_continue():
+                        break
+                    remaining = max(0.1, duration - (time.monotonic() - started))
+                    try:
+                        async with within_task_time():
+                            message = await asyncio.wait_for(socket.recv(), timeout=remaining)
+                    except TimeoutError:
+                        break
+                    consumed += len(message) if isinstance(message, bytes) else len(message.encode("utf-8"))
+                    task_time_left()  # Do not accept a frame returned at the deadline.
+                    if consumed > maximum_bytes:
+                        raise ResponseTooLargeError(f"WebSocket数据超过大小限制: > {human_bytes(maximum_bytes)}")
+                    if isinstance(message, bytes):
+                        data: Any = {"binary_hex": message.hex(), "size": len(message)}
+                    else:
+                        parsed = safe_json_loads(message)
+                        data = parsed if parsed is not None else {"text": message}
+                    records.append(ExtractedRecord(request.url, "websocket_message", data if isinstance(data, dict) else {"value": data}))
+        except _RuntimeExpiredError:
+            # Decoded, completed messages already handed to this collector
+            # are not free, even when all staged records are rejected. If
+            # settlement itself hits the byte cap, retain that existing
+            # refusal rather than claiming a debit that did not commit.
+            if consumed:
+                broker.record_response(consumed, url=request.url)
+            raise
         broker.record_response(consumed, url=request.url)
     return records
 

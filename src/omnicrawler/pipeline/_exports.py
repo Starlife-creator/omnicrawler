@@ -433,11 +433,16 @@ class _PipelineExports(_PipelineBase):
                 if callback:
                     callback("completed", cancelled_summary)
                 return cancelled_summary
-        empty_resume = bool(stream_budget and stream_budget.get("resumed") and not self.state.stats(run_id)["records"])
-        if empty_resume and status == "succeeded":
+        empty_stream_hold = ""
+        if stream_budget is not None and not self.state.stats(run_id)["records"]:
+            if stream_budget.get("deadline_reached") and self.config.source_kind in {"sse", "long_poll"}:
+                empty_stream_hold = "stream_window_expired"
+            elif stream_budget.get("resumed"):
+                empty_stream_hold = "empty_stream_resume"
+        if empty_stream_hold and status == "succeeded":
             status = "partial_success"
         delivery = None
-        if (not empty_resume and not resource_limited and not egress_limited and status != "cancelled"
+        if (not empty_stream_hold and not resource_limited and not egress_limited and status != "cancelled"
                 and self.config.section("download").get("verified_pdf_manifest", False)):
             from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
             delivery = write_configured_pdf_source_manifest(self.config, self.state, run_id=run_id)
@@ -453,11 +458,11 @@ class _PipelineExports(_PipelineBase):
             removals = finalize_removed(self.config, self.state, run_id, provisional_collection_status=status)
         held = (not resource_limited and status != "succeeded" and bool(self.config.section("http").get("render_missing_fields"))
                 and self.config.section("http").get("auto_browser_fallback") is True)
-        held = held or empty_resume
+        held = held or bool(empty_stream_hold)
         exported: dict[str, Any]
         if status != "cancelled":
-            if empty_resume:
-                exported = {"delivery_outcome": {"status": "not_published", "reason": "empty_stream_resume"}}
+            if empty_stream_hold:
+                exported = {"delivery_outcome": {"status": "not_published", "reason": empty_stream_hold}}
             elif egress_limited:
                 exported = {"delivery_outcome": {"status": "not_published", "reason": "egress_limit"}}
             elif resource_limited:
