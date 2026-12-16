@@ -75,6 +75,7 @@ def _fetcher(tmp_path: Path, *, cap: float | None = None) -> HTTPXAsyncFetcher:
         config = load_config(path)
     fetcher = HTTPXAsyncFetcher(config)
     fetcher.egress = SimpleNamespace(
+        runtime_deadline=None,
         record_failure=lambda *_a, **_k: None,
         record_success=lambda *_a, **_k: None,
         record_response=lambda *_a, **_k: None,

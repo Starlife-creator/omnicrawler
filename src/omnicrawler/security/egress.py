@@ -129,6 +129,9 @@ class EgressSnapshot:
 class _RuntimeExpiredError(EgressBudgetExceededError):
     """A network time limit, not a socket error or a retry instruction."""
 
+    def __init__(self) -> None:
+        super().__init__("网络运行时间预算已用尽")
+
 
 @dataclass(slots=True)
 class _BodyGrant:
@@ -388,9 +391,15 @@ class EgressBroker:
         if self._task_disabled.is_set():
             raise TaskStoppedError("网络出口已关闭")
 
+    @property
+    def runtime_deadline(self) -> float | None:
+        """Absolute time.monotonic() network deadline; None means no limit."""
+        return self._started + self.maximum_runtime if self.maximum_runtime else None
+
     def _check_runtime(self) -> None:
-        if self.maximum_runtime and time.monotonic() - self._started >= self.maximum_runtime:
-            raise _RuntimeExpiredError("网络运行时间预算已用尽")
+        deadline = self.runtime_deadline
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _RuntimeExpiredError()
 
     def _check_time_and_cost(self) -> None:
         self._check_runtime()

@@ -6,6 +6,8 @@ import os
 import threading
 import time
 import urllib.parse
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -17,7 +19,7 @@ from ..core.errors import PermanentFetchError, ResponseTooLargeError, TaskQuotaE
 from ..core.models import CrawlRequest, FetchResult
 from ..core.proxy_config import parse_proxy_endpoint
 from ..core.utils import human_bytes, user_agent
-from ..security.egress import EgressBroker
+from ..security.egress import EgressBroker, _RuntimeExpiredError
 from ..security.policy import HostRateLimiter, NetworkTargetPolicy
 from .retry import backoff_seconds, parse_retry_config, retry_after_seconds
 
@@ -426,6 +428,35 @@ class HTTPXAsyncFetcher:
                 raise ConnectionError("响应提前结束，正文短于声明长度")
             return b"".join(chunks)
 
+    @asynccontextmanager
+    async def _read_stream(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        content: bytes | None,
+        *,
+        read_only: bool,
+    ) -> AsyncIterator[httpx.Response]:
+        deadline = self.egress.runtime_deadline if read_only else None
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise _RuntimeExpiredError()
+
+        # The HTTPX timeout is per I/O operation. This separate timer covers
+        # headers AND the complete streamed body, even if it never goes idle.
+        timer = asyncio.timeout(remaining)
+        try:
+            async with timer, client.stream(method, url, headers=headers, content=content) as response:
+                yield response
+        except TimeoutError as exc:
+            if not timer.expired():
+                raise
+            # Remain inside the broker boundary: charge the handoff, settle
+            # any reserved body and translate only this timer to a quota stop.
+            raise _RuntimeExpiredError() from exc
+
     async def _request(self, client, request: CrawlRequest) -> FetchResult:
         import httpx
 
@@ -443,14 +474,15 @@ class HTTPXAsyncFetcher:
                 current_url = request.url
                 method = request.method
                 content = request.body
+                read_only = method.upper() in {"GET", "HEAD"} and content is None
                 for redirect_count in range(max_redirects + 1):
                     purpose = "fetch" if redirect_count == 0 else "redirect"
                     with self.egress.request(
                         current_url, purpose=purpose, headers=request.headers,
-                        read_only=request.method.upper() in {"GET", "HEAD"} and request.body is None,
+                        read_only=read_only,
                     ):
-                        async with client.stream(
-                            method, current_url, headers=request.headers, content=content,
+                        async with self._read_stream(
+                            client, method, current_url, request.headers, content, read_only=read_only,
                         ) as response:
                             if response.status_code in {301, 302, 303, 307, 308} and response.headers.get("location"):
                                 if redirect_count >= max_redirects:

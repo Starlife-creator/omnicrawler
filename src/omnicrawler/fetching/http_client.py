@@ -27,6 +27,15 @@ from ..security.policy import HostRateLimiter, NetworkTargetPolicy
 from .keepalive import KeepAlivePool, make_connection, response_is_reusable
 from .retry import backoff_seconds, parse_retry_config, retry_after_seconds
 from .session import get_cookie_session
+from .sync_deadline import (
+    DeadlineHTTPResponse,
+    ReadDeadline,
+    check_read_deadline,
+    classify_deadline,
+    connection_timeout,
+    refresh_socket_timeout,
+    use_read_deadline,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -193,7 +202,14 @@ class _ApprovedConnectionMixin:
             try:
                 # address is a numeric literal returned by the approved DNS lookup;
                 # socket.create_connection therefore cannot switch to a later DNS answer.
-                return socket.create_connection((address, self.port), timeout, source_address)
+                sock = socket.create_connection((address, self.port), connection_timeout(timeout), source_address)
+                try:
+                    # Stdlib HTTPSConnection inherits this timeout for TLS.
+                    refresh_socket_timeout(sock)
+                except BaseException:
+                    sock.close()
+                    raise
+                return sock
             except OSError as exc:
                 last_error = exc
         if last_error is not None:
@@ -202,15 +218,27 @@ class _ApprovedConnectionMixin:
 
 
 class PinnedHTTPConnection(_ApprovedConnectionMixin, http.client.HTTPConnection):
+    response_class = DeadlineHTTPResponse
+
     def __init__(self, host: str, *, target_policy: NetworkTargetPolicy, **kwargs: Any) -> None:
         super().__init__(host, **kwargs)
         self._install_approved_connector(target_policy)
 
 
 class PinnedHTTPSConnection(_ApprovedConnectionMixin, http.client.HTTPSConnection):
+    response_class = DeadlineHTTPResponse
+
     def __init__(self, host: str, *, target_policy: NetworkTargetPolicy, **kwargs: Any) -> None:
         super().__init__(host, **kwargs)
         self._install_approved_connector(target_policy)
+
+    def connect(self) -> None:
+        super().connect()
+        refresh_socket_timeout(self.sock)
+
+    def _tunnel(self) -> None:
+        super()._tunnel()  # type: ignore[misc]  # stdlib's CONNECT method is not in typeshed.
+        refresh_socket_timeout(self.sock)  # TLS must not receive a new full window after CONNECT.
 
 
 class PinnedHTTPHandler(urllib.request.HTTPHandler):
@@ -334,16 +362,21 @@ def _pinned_factory(
 class _PinnedHostHTTP(http.client.HTTPConnection):
     """连到**指定 IP** 的 HTTP 连接（`Host` 头仍是原域名）。"""
 
+    response_class = DeadlineHTTPResponse
+
     def __init__(self, host: str, *, port: int, timeout: float, pinned: str) -> None:
         super().__init__(host, port=port, timeout=timeout)
         self._pinned = pinned
 
     def connect(self) -> None:
-        self.sock = socket.create_connection((self._pinned, self.port), self.timeout)
+        self.sock = socket.create_connection((self._pinned, self.port), connection_timeout(self.timeout))
+        refresh_socket_timeout(self.sock)
 
 
 class _PinnedHostHTTPS(http.client.HTTPSConnection):
     """连到**指定 IP** 的 HTTPS 连接（SNI 与证书校验仍用原域名）。"""
+
+    response_class = DeadlineHTTPResponse
 
     def __init__(
         self, host: str, *, port: int, timeout: float, context: Any, pinned: str
@@ -353,10 +386,13 @@ class _PinnedHostHTTPS(http.client.HTTPSConnection):
         self._tls_context = context
 
     def connect(self) -> None:
-        sock = socket.create_connection((self._pinned, self.port), self.timeout)
+        sock = socket.create_connection((self._pinned, self.port), connection_timeout(self.timeout))
         # ★ `server_hostname` 必须是**原域名**：这样 SNI 与证书校验都对得上，
         #   而 TCP 目标仍是已批准的 IP。两者都是安全必需，少一个就是漏洞。
-        self.sock = self._tls_context.wrap_socket(sock, server_hostname=self.host)
+        with sock:  # wrap_socket transfers ownership to the SSL socket.
+            refresh_socket_timeout(sock)
+            self.sock = self._tls_context.wrap_socket(sock, server_hostname=self.host)
+        refresh_socket_timeout(self.sock)
 
 
 class HTTPFetcher:
@@ -424,15 +460,19 @@ class HTTPFetcher:
             **request.headers,
         }
         last_error: Exception | None = None
+        read_only = self.purpose == "fetch" and request.method.upper() in {"GET", "HEAD"} and request.body is None
         for attempt in range(retries):
             self.limiter.wait(request.url)
+            end = self.egress.runtime_deadline if read_only else None
+            deadline = ReadDeadline(end, timeout) if end is not None else None
             if self._keep_alive and request.method.upper() in {"GET", "HEAD"}:
                 # ★ keep-alive 只用于**幂等的 GET/HEAD**：POST 等带副作用的请求复用连接
                 #   会在服务端"已处理但连接中断"时产生重放风险，收益也不值这个风险。
                 try:
-                    return self._keep_alive_fetch(
-                        request, timeout=timeout, max_bytes=max_bytes, headers=headers
-                    )
+                    with use_read_deadline(deadline):
+                        return self._keep_alive_fetch(
+                            request, timeout=timeout, max_bytes=max_bytes, headers=headers
+                        )
                 except (ResponseTooLargeError, PolicyBlockedError):
                     raise
                 except (urllib.error.URLError, OSError, TimeoutError, ConnectionError) as exc:
@@ -460,9 +500,21 @@ class HTTPFetcher:
                     purpose=self.purpose,
                     headers=headers,
                     capability=self.capability,
-                    read_only=self.purpose == "fetch" and request.method.upper() in {"GET", "HEAD"} and request.body is None,
-                ):
-                    with self.opener.open(raw_request, timeout=timeout) as response:
+                    read_only=read_only,
+                ), use_read_deadline(deadline), classify_deadline():
+                    check_read_deadline()
+                    try:
+                        opened = self.opener.open(raw_request, timeout=timeout)
+                    except urllib.error.HTTPError as error:
+                        # urllib reports even a normal conditional 304 as an exception.
+                        try:
+                            check_read_deadline()
+                        except TimeoutError:
+                            error.close()
+                            raise
+                        raise
+                    with opened as response:
+                        check_read_deadline()
                         # S4.5 P3#132：重复响应头不再丢失（get_all 逗号合并，Set-Cookie 亦保留）
                         response_headers = _flatten_headers(response.headers)
                         declared = response_headers.get("content-length", "")
@@ -470,7 +522,9 @@ class HTTPFetcher:
                             declared = "0"
                         if declared.isdigit() and int(declared) > max_bytes:
                             raise ResponseTooLargeError(f"响应超过大小限制: {human_bytes(int(declared))} > {human_bytes(max_bytes)}")
+                        check_read_deadline()
                         wire_body = self.egress.read_body(response, max_bytes, url=response.geturl(), declared=declared)
+                        check_read_deadline()
                         if len(wire_body) > max_bytes:
                             raise ResponseTooLargeError(f"响应超过大小限制: > {human_bytes(max_bytes)}")
                         self.egress.record_success(response.geturl())
@@ -505,6 +559,8 @@ class HTTPFetcher:
                         self._decode_content(wire_body, response_headers.get("content-encoding", ""), max_bytes),
                         time.perf_counter() - started,
                     ))
+                else:
+                    exc.close()
                 if exc.code == 304:
                     self.egress.record_success(request.url)
                     response_headers = _flatten_headers(exc.headers)
@@ -638,7 +694,8 @@ class HTTPFetcher:
         with self.egress.request(
             request.url, purpose=self.purpose, headers=send_headers, capability=self.capability,
             read_only=self.purpose == "fetch" and request.body is None,
-        ):
+        ), classify_deadline():
+            check_read_deadline()
             # ★ 2026-11-27 修（CI 上真实红过）：**复用的连接可能已经死了**。
             #
             #   连接池只保留一条连接，服务端在空闲超时后通常会静默关闭它。
@@ -660,6 +717,7 @@ class HTTPFetcher:
                     # Losing the reply cannot prove the first request was not sent.
                     # Reuse the concurrency slot, never the request grant.
                     self.limiter.wait(request.url)
+                    check_read_deadline()
                     self.egress.authorize(
                         request.url, purpose=self.purpose, headers=send_headers, capability=self.capability,
                     )
@@ -675,13 +733,17 @@ class HTTPFetcher:
                         ),
                     )
                 try:
+                    refresh_socket_timeout(connection.sock)
                     connection.request(
                         request.method.upper(), target, body=request.body, headers=send_headers,
                     )
                     response = connection.getresponse()
-                except _STALE_CONNECTION_ERRORS:
-                    # 先把死连接清掉（`discard` 会把它关掉），再决定要不要重试。
+                except _STALE_CONNECTION_ERRORS as exc:
+                    # take() already detached the connection from the pool.
+                    connection.close()
                     self._pool.discard()
+                    if isinstance(exc, TimeoutError):
+                        check_read_deadline()
                     if reused and attempt == 0:
                         LOGGER.debug(
                             "keep-alive 复用连接已断（%s），换新连接重试一次: %s",
@@ -694,6 +756,7 @@ class HTTPFetcher:
             # 断言只是为了把类型收窄给 mypy —— 循环结束时它已确定有值。
             assert connection is not None  # noqa: S101 - 类型收窄，不是运行时校验
             try:
+                check_read_deadline()
                 status = int(response.status)
                 response_headers = _flatten_headers(response.headers)
                 # ★ 先把 `Set-Cookie` 收进 jar，再决定后续（含重定向）。
@@ -704,6 +767,8 @@ class HTTPFetcher:
                 if status in _REDIRECT_STATUSES:
                     location = response_headers.get("location", "")
                     # No redirect body is needed. Discard instead of draining an unbounded stream.
+                    response.close()
+                    connection.close()
                     self._pool.discard()
                     next_url = urllib.parse.urljoin(request.url, location) if location else ""
                     return _KeepAliveOutcome(
@@ -723,7 +788,9 @@ class HTTPFetcher:
                     raise ResponseTooLargeError(
                         f"响应超过大小限制: {human_bytes(int(declared))} > {human_bytes(max_bytes)}"
                     )
+                check_read_deadline()
                 wire_body = self.egress.read_body(response, max_bytes, url=request.url, declared=declared)
+                check_read_deadline()
                 if len(wire_body) > max_bytes:
                     self._pool.discard()
                     raise ResponseTooLargeError(
@@ -736,6 +803,8 @@ class HTTPFetcher:
                 if response_is_reusable(response.headers, status=status):
                     self._pool.give_back(key, connection)
                 else:
+                    response.close()
+                    connection.close()
                     self._pool.discard()
                 if not reused:
                     self._pool.created += 1
@@ -754,6 +823,8 @@ class HTTPFetcher:
                 )
             except BaseException:
                 # 连接可能已损坏（半包 / 超时）⇒ 立刻丢弃，下次重新建
+                response.close()
+                connection.close()
                 self._pool.discard()
                 raise
 
