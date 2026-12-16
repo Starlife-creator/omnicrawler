@@ -516,13 +516,16 @@ def main(argv: list[str] | None = None) -> None:
         if not any(a in argv for a in ("-h", "--help")):
             print("\n💡 提示: 运行 omnicrawler wizard 开始交互创建配置，或 omnicrawler --help 查看全部命令", file=sys.stderr)
         raise
-    workspace_preview = args.command == "workspace" and args.action == "preview"
-    if not workspace_preview:
-        # Runtime discovery for operational commands is unchanged. An offline
-        # workspace preview must not create runtime caches (or runtime status).
+    offline_preview = (
+        (args.command == "workspace" and args.action == "preview")
+        or (args.command == "delivery" and args.delivery_action == "read-verified")
+    )
+    if not offline_preview:
+        # Operational commands still discover runtimes. These parsed offline
+        # previews do not need runtime caches or runtime-status files.
         configure_runtime_environment()
     coverage_preview = args.command == "plan" and getattr(args, "coverage_preview", None) is not None
-    if coverage_preview or workspace_preview:
+    if coverage_preview or offline_preview:
         # Read-only previews must not initialize a data directory or a log file.
         configure_logging(args.log_level, args.log_format, file_logging=False)
     else:
@@ -536,7 +539,7 @@ def main(argv: list[str] | None = None) -> None:
     except Exception as exc:  # CLI error boundary.
         # A-P3-8：错误出口统一走脱敏管道；仅调试模式（--log-level DEBUG）保留原始异常文本。
         # Read-only preview errors do not reveal local paths, even in debug mode.
-        debug = not (coverage_preview or workspace_preview) and getattr(args, "log_level", "INFO") == "DEBUG"
+        debug = not (coverage_preview or offline_preview) and getattr(args, "log_level", "INFO") == "DEBUG"
         if debug:
             import traceback
 

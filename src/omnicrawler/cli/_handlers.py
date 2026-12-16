@@ -1399,9 +1399,15 @@ def _run_delivery(args: argparse.Namespace) -> None:
     if args.delivery_action == "read-verified":
         from dataclasses import asdict
 
-        from ..services.verified_delivery import read_verified_delivery
+        from ..services.verified_delivery import VerifiedDeliveryUnavailableError, read_verified_delivery
 
-        _json(asdict(read_verified_delivery(args.workspace, args.run_id, fmt=args.format, limit=args.limit)))
+        try:
+            preview = read_verified_delivery(args.workspace, args.run_id, fmt=args.format, limit=args.limit)
+        except (OSError, RuntimeError):
+            # Path expansion/resolution can fail before the service opens its read-only receipt.
+            # Keep that failure path-free even through the machine-readable CLI envelope.
+            raise VerifiedDeliveryUnavailableError("无法核验指定运行的本机交付：工作区路径不可用") from None
+        _json(asdict(preview))
         return
 
     from ..quality.delivery_privacy import delivery_privacy
