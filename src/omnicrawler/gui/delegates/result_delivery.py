@@ -131,9 +131,10 @@ class ResultDelivery(_WindowDelegate[_DeliveryHost]):
     def run_state_changed(self, state: str) -> None:
         if state == "failed" and self._selection and self._selection.history:
             return
-        if state in {"running", "failed"}:
+        if state in {"running", "unconfirmed", "failed"}:
             self._selection = None
             self._clear(_("任务正在运行，尚未交付本次结果。") if state == "running"
+                        else _("已创建进程，尚未确认本次结果。") if state == "unconfirmed"
                         else _("任务失败，未载入以前的结果。"))
 
     def _navigate(self) -> None:

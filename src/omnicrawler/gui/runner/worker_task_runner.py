@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import sqlite3
 import tempfile
+import time
 import uuid
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,7 +15,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from ...core.utils import utcnow
 from ...pipeline_ops.desktop_trial import DesktopTrial
-from ...runtime.execution_backend import LocalWorkerBackend
+from ...runtime.execution_backend import LocalWorkerBackend, WorkerSession
 from ..core.config_model import CrawlConfig
 from ..core.config_serializer import save_yaml
 from ..core.run_states import is_terminal, normalize_state
@@ -100,6 +104,8 @@ class WorkerTaskRunner(QObject):
         self._project_root = Path(project_root) if project_root else Path.cwd()
         self._backend = LocalWorkerBackend(worker_command=_derive_worker_command(omnicrawler_path))
         self._state = "idle"
+        self._pending_start: WorkerSession | None = None
+        self._reconcile_until = 0.0
         self._current_task_id = ""
         self.delivery_run_id = ""  # Pipeline identity, not the GUI task or worker session ID.
         self.working_run_id = ""  # Separate active view; never used as a delivery receipt.
@@ -123,7 +129,7 @@ class WorkerTaskRunner(QObject):
 
     @property
     def is_running(self) -> bool:
-        return self._state in {"running", "paused", "stopping", "retrying"}
+        return self._state in {"running", "paused", "stopping", "retrying", "unconfirmed"}
 
     @property
     def config_path(self) -> Path | None:
@@ -180,6 +186,7 @@ class WorkerTaskRunner(QObject):
         self._yaml_path = configs / f"{config.project_name}_{timestamp}.yaml"
         self.delivery_run_id = ""
         published = False
+        previous = self._backend.session
         try:
             if self._yaml_path.parent != configs:
                 raise ValueError(_("任务快照名称不能包含路径"))
@@ -190,33 +197,53 @@ class WorkerTaskRunner(QObject):
             else:
                 result = self._backend.start(self._yaml_path, resume=True) if resume else self._backend.start(self._yaml_path)
         except Exception as exc:
-            # A raised start can follow Popen. Even on preflight failure the public
-            # name can already refer to another file; never unlink it by pathname.
-            if published:
-                self.log_line.emit(_("启动未确认，已保留本次任务快照，请先核对工作区。"), "warn")
-            self._yaml_path = None
-            self.log_line.emit(_(f"本地Worker启动失败: {type(exc).__name__}: {exc}"), "error")
-            self._set_state("failed")
-            return False
+            session = self._backend.session
+            if (published and session is not None and session is not previous
+                    and self._yaml_path is not None and session.config_path == str(self._yaml_path.resolve())):
+                # Only our own published process handle can make this an unconfirmed
+                # start. The same state can never authorize starting again.
+                self._pending_start = session
+                self._reconcile_until = time.monotonic() + 30.0
+                result = {"status": "unconfirmed"}
+                self.log_line.emit(_("已创建本地 Worker，尚未确认。已保留快照，请勿重新启动。"), "warn")
+            else:
+                if published:
+                    self.log_line.emit(_("已保留本次启动快照，便于核对。"), "warn")
+                self._yaml_path = None
+                self.log_line.emit(_(f"本地Worker启动失败: {type(exc).__name__}: {exc}"), "error")
+                self._set_state("failed")
+                return False
         self._current_task_id = config.task_id
         active = result.get("working_run_id")
         self.working_run_id = active if isinstance(active, str) else ""
         self._capture_run_id(result)
         self._set_state(_worker_state(result))
-        self.log_line.emit(_("独立本地Worker已启动；关闭或重启GUI不会终止任务。"), "info")
+        if self._pending_start is None:
+            self.log_line.emit(_("独立本地Worker已启动；关闭或重启GUI不会终止任务。"), "info")
         # S3.3.1：接管 LogParser——增量读取 worker 日志（workspace/logs/local-worker.log）。
         # CrawlConfig.workspace 是字符串，须按 AppConfig 规则相对 project_root 解析，与 worker 端落盘路径一致。
         ws = Path(config.workspace)
         if not ws.is_absolute():
             ws = (self._project_root / ws).resolve()
         self._workspace = ws
-        self._log_path = ws / "logs" / "local-worker.log"
+        self._summary_rows = []
+        self._log_path = None if self._pending_start is not None else ws / "logs" / "local-worker.log"
         self._log_offset = 0
         self._parser.reset_stats()
         self._poller.start()
         return True
 
+    def reconcile_start(self, session_file: Path) -> None:
+        # Reopening the original task can retry the *same* authenticated read
+        # after polling stops. No rereading a replacement endpoint from disk.
+        if (self._pending_start is not None and self._backend.session is self._pending_start
+                and session_file == self._backend.session_file and not self._poller.isActive()):
+            self._reconcile_until = time.monotonic() + 30.0
+            self._poller.start()
+
     def attach(self, session_file: Path) -> bool:
+        if self._pending_start is not None:
+            return False
         self.working_run_id = ""
         self.delivery_run_id = ""
         try:
@@ -307,7 +334,9 @@ class WorkerTaskRunner(QObject):
         缺文件 / 坏 JSON **不崩**：`load_pipeline_summary` 返回 None，
         卡片退回 `LogParser.get_stats()`（这就是它的真实消费方）并如实说明读不到。
         """
-        summary = load_pipeline_summary(self._workspace)
+        summary = load_pipeline_summary(self._workspace) if self.delivery_run_id else None
+        if summary is not None and summary.get("run_id") != self.delivery_run_id:
+            summary = None
         self._summary_rows = build_run_summary_card(summary, log_stats=self._parser.get_stats())
 
     @property
@@ -315,19 +344,69 @@ class WorkerTaskRunner(QObject):
         """最近一次终态的摘要卡四行 `(文案, 级别)`；未跑过则为空列表。"""
         return list(self._summary_rows)
 
+    def _start_receipt_matches(self, session: WorkerSession, run_id: str, status: str) -> bool:
+        """Check the current snapshot and task's exact run, not the newest workspace run."""
+        database = Path(session.workspace) / "state.sqlite3"
+        try:
+            if not database.is_file() or database.resolve() != database:
+                return False
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+                row = db.execute(
+                    "SELECT r.status, r.config_path, i.task_key FROM runs r "
+                    "JOIN run_identities i USING(run_id) WHERE r.run_id=?", (run_id,),
+                ).fetchone()
+            return bool(row and row[0] == status and row[1] == session.config_path
+                        and row[2] == "id:" + self._current_task_id)
+        except (sqlite3.Error, OSError, ValueError, RuntimeError):
+            return False
+
+    def _wait_start(self) -> None:
+        self._set_state("unconfirmed")
+        if time.monotonic() >= self._reconcile_until:
+            self._poller.stop()
+            self.log_line.emit(_("尚未确认，已暂停自动检查。可重新打开原任务继续核对，请勿直接重跑。"), "warn")
+
     def _poll(self) -> None:
         # S3.3.1：增量读取 worker 日志，逐行过 LogParser（命中 PROGRESS 行经 on_progress emit progress）
         self._drain_worker_log()
+        pending = self._pending_start
+        if pending is not None and self._backend.session is not pending:
+            self._wait_start()
+            return
         try:
             result = self._backend.status()
         except Exception as exc:
+            if pending is not None:
+                self._wait_start()
+                return
             self._poller.stop()
             self._set_state("failed")
             self.log_line.emit(_(f"Worker连接中断，可从会话文件重新连接: {exc}"), "error")
             return
         active = result.get("working_run_id")
-        self.working_run_id = active if isinstance(active, str) else ""
         status = _worker_state(result)
+        if pending is not None:
+            if (result.get("session_id") != pending.session_id or not isinstance(result.get("status"), str)
+                    or (active is not None and not (isinstance(active, str) and re.fullmatch("[0-9a-f]{32}", active)))
+                    or (self.working_run_id and active and self.working_run_id != active)):
+                self._wait_start()
+                return
+            if status in {"running", "paused", "stopping", "retrying"}:
+                if isinstance(active, str):
+                    self.working_run_id = active
+                # Keep guarding this handoff until the same worker's terminal.
+                self._set_state(status)
+                return
+            run_id = result.get("run_id")
+            if not (status == "failed" and run_id is None) and (
+                not is_terminal(status) or not isinstance(run_id, str) or not re.fullmatch("[0-9a-f]{32}", run_id)
+                or ((self.working_run_id or active) and run_id != (self.working_run_id or active))
+                or not self._start_receipt_matches(pending, run_id, status)
+            ):
+                self._wait_start()
+                return
+            self._pending_start = None
+        self.working_run_id = active if isinstance(active, str) else ""
         if is_terminal(status):
             self._poller.stop()
             self._capture_run_id(result)

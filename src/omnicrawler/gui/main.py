@@ -812,7 +812,7 @@ class MainWindow(QMainWindow):
         self._run_controller = RunController(service)
         self._result_controller = ResultController(service)
         session_file = Path(service.load()["config"]["workspace"]) / "worker-session.json"
-        if session_file.is_file() and not self._task_runner.is_running:
+        if session_file.is_file():
             self._run_delegate.attach(session_file)
 
     # ================================================================

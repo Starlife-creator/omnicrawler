@@ -166,7 +166,7 @@ class WorkerRuntime:
         try:
             if command == "status":
                 with self._lock:
-                    result = dict(self.state)
+                    result = {**self.state, "session_id": self.session.session_id}
             elif command in {"pause", "resume", "stop"}:
                 result = getattr(self.service, command)()
                 with self._lock:

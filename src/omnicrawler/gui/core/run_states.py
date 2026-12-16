@@ -35,13 +35,14 @@ from ..i18n import _
 
 #: GUI 专有的生命周期词（不属于核心运行状态机，但界面状态会用它）。
 #: `idle` = 空闲；`stopping` = 正在安全停止；`starting` = 正在启动。
-GUI_ONLY_STATES = frozenset({"idle", "stopping", "starting"})
+GUI_ONLY_STATES = frozenset({"idle", "stopping", "starting", "unconfirmed"})
 
 #: 状态 → 中文文案。**只在这里定义一次**。
 _STATE_LABELS: dict[str, str] = {
     "idle": _("空闲"),
     "pending": _("等待中"),
     "starting": _("启动中"),
+    "unconfirmed": _("Worker 已创建，正在确认"),
     "running": _("运行中"),
     "paused": _("已暂停"),
     "stopping": _("正在安全停止"),
@@ -57,6 +58,7 @@ _STATE_COLOR_TOKENS: dict[str, str] = {
     "idle": "indicator_idle",
     "pending": "indicator_idle",
     "starting": "indicator_running",
+    "unconfirmed": "indicator_warning",
     "running": "indicator_running",
     "paused": "indicator_paused",
     "stopping": "indicator_paused",
@@ -75,6 +77,7 @@ _STATE_ICONS: dict[str, str] = {
     "running": "⏳",
     "paused": "⏸️",
     "stopping": "⏳",
+    "unconfirmed": "⏳",
     "succeeded": "✅",
     "partial_success": "⚠️",
     "failed": "❌",

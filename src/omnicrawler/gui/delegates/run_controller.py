@@ -56,6 +56,9 @@ class RunController(_BaseDelegate):
         return self._delivery
 
     def attach(self, session_file: Path) -> None:
+        if self._mw._task_runner.is_running:
+            self._mw._task_runner.reconcile_start(session_file)
+            return
         self._capture_delivery(session_file.parent)
         if not self._mw._task_runner.attach(session_file):
             self._mw._running_task_id = None
@@ -192,7 +195,8 @@ class RunController(_BaseDelegate):
             mw._task_history.add_record(
                 task_id=task_id, project_name=project_name,
                 config_path=str(run_config_path),
-                workspace=str(workspace), status="running", **getattr(mw._task_runner, "history_identity", {}))
+                workspace=str(workspace), status="unconfirmed" if mw._task_runner.state == "unconfirmed" else "running",
+                **getattr(mw._task_runner, "history_identity", {}))
             if is_terminal(mw._task_runner.state):
                 mw._task_history.update_record(task_id, mw._task_runner.state,
                                                **getattr(mw._task_runner, "history_identity", {}))
