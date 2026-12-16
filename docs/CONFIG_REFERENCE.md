@@ -735,7 +735,7 @@ mirrors:
 
 ### 本人迁移前的只读预检
 
-先运行 `omnicrawler workspace preview --target "个人迁移.zip" --destination "新目录" --json`。只接受 `full` 或 `complete` 的完整工作区包；不需要原任务配置，不解压、不创建目标或日志目录、不调用插件。预检在本机流式核对清单、成员摘要和包摘要，报告 `config_reference_issues` 中的外部或缺失引用数量，不显示旧路径、字段指针及配置值。`destination` 表示目标是否已占用，`minimum_stage_bytes` 是暂存包加展开内容的空间下限；`minimum_available` 不保证有写权限或有足够的额外空间。`unknown` 表示无法核实空间。
+先运行 `omnicrawler workspace preview --target "个人迁移.zip" --destination "新目录" --json`。只接受 `full` 或 `complete` 的完整工作区包；不需要原任务配置，不解压、不创建目标、日志目录或运行时缓存，不调用插件。预检在本机流式核对清单、成员摘要和包摘要，报告 `config_reference_issues` 中的外部或缺失引用数量，不显示旧路径、字段指针及配置值。`destination` 表示目标是否已占用，`minimum_stage_bytes` 是暂存包加展开内容的空间下限；`minimum_available` 不保证有写权限或有足够的额外空间。`unknown` 表示无法核实空间。
 
 预检成功只表示已生成报告。完整迁移会保留原任务身份及凭据引用，**只适合本人恢复，不适合转发**。报告不验证来源签名、平台、依赖、库内引用或复跑资格，不授予权限。确认来源、可用空间和外部输入后，如需实际恢复，再单独运行 `omnicrawler workspace import --target "个人迁移.zip" --destination "新目录" --expected-sha256 <预检报告的 package_sha256>`。指定的摘要必须与暂存并实际导入的副本一致；不同则不创建目标工作区，需重新预检。如果不指定摘要，仍会重新校验当前包，但不能确认它就是先前预检的那份。
 

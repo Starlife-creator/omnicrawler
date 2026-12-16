@@ -16,10 +16,6 @@ from ..core.logging_utils import configure_logging
 from ..core.runtime_paths import configure_runtime_environment
 from ..core.utils import atomic_write_text, parse_key_values, user_agent
 
-# Source installs discover project-local .runtime assets, while frozen builds
-# discover the browser/OCR runtime beside the companion executable.
-configure_runtime_environment()
-
 
 def _json(value: Any) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
@@ -398,6 +394,8 @@ def _dispatch_internal(argv: list[str]) -> bool:
     if not head or head[0] not in _INTERNAL_COMMANDS:
         return False
     module_name = _INTERNAL_COMMANDS[head[0]]
+    # This entry does not go through the public command parser.
+    configure_runtime_environment()
     import importlib
 
     module = importlib.import_module(module_name)
@@ -450,6 +448,7 @@ def main(argv: list[str] | None = None) -> None:
     # 同类处理）。这里同样要先剥掉前置 flag 再判断。
     _pdf_head = [tok for tok in argv if tok != "--json"]
     if _pdf_head and _pdf_head[0] in {"pdf", "pdf-process", "pdf-extract"}:
+        configure_runtime_environment()
         # W6.7-④：这条**转发路径**此前既不配置日志、也不打启动行 ⇒ 与统一入口行为不一致
         # （同一次运行，走 `omnicrawler pdf …` 与走 `omnicrawler …` 看到的排障信息不一样）。
         # 这里补齐同一套：配置日志（默认级别/格式，别名无顶层开关）+ 打关键路径。
@@ -506,17 +505,24 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(exit_code) from None
         return
     if not argv:
+        configure_runtime_environment()
         _print_welcome()
         return
     try:
         args = build_parser().parse_args(argv)
     except SystemExit:
+        configure_runtime_environment()
         # argparse emits its own usage on --help / invalid args; add a friendly nudge
         if not any(a in argv for a in ("-h", "--help")):
             print("\n💡 提示: 运行 omnicrawler wizard 开始交互创建配置，或 omnicrawler --help 查看全部命令", file=sys.stderr)
         raise
+    workspace_preview = args.command == "workspace" and args.action == "preview"
+    if not workspace_preview:
+        # Runtime discovery for operational commands is unchanged. An offline
+        # workspace preview must not create runtime caches (or runtime status).
+        configure_runtime_environment()
     coverage_preview = args.command == "plan" and getattr(args, "coverage_preview", None) is not None
-    if coverage_preview or (args.command == "workspace" and args.action == "preview"):
+    if coverage_preview or workspace_preview:
         # Read-only previews must not initialize a data directory or a log file.
         configure_logging(args.log_level, args.log_format, file_logging=False)
     else:
@@ -529,8 +535,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(130)
     except Exception as exc:  # CLI error boundary.
         # A-P3-8：错误出口统一走脱敏管道；仅调试模式（--log-level DEBUG）保留原始异常文本。
-        # Coverage preview never prints local source paths, even on malformed input in debug mode.
-        debug = not coverage_preview and getattr(args, "log_level", "INFO") == "DEBUG"
+        # Read-only preview errors do not reveal local paths, even in debug mode.
+        debug = not (coverage_preview or workspace_preview) and getattr(args, "log_level", "INFO") == "DEBUG"
         if debug:
             import traceback
 
