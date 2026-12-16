@@ -156,3 +156,64 @@ def test_metrics_are_optional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         metrics=None,
     )
     assert len(state.checkpoints) == 1
+
+
+def _legacy_pdf_result(*, found=0, selected=0, records=1, **extra):
+    return {
+        "processing": {"ingest": {"found": found, "duplicate": found}},
+        "extract": {"selected": selected},
+        "export": {"records": records},
+        **extra,
+    }
+
+
+@pytest.mark.parametrize(
+    ("result", "outcome"),
+    [
+        (_legacy_pdf_result(found=1), ("succeeded", None)),  # current unchanged input
+        (_legacy_pdf_result(found=1, selected=1), ("succeeded", None)),  # new current output
+        (_legacy_pdf_result(selected=1), ("succeeded", None)),  # not a known re-export shape
+        (_legacy_pdf_result(records=0), ("succeeded", None)),  # no old records were returned
+        (_legacy_pdf_result(found=False), ("succeeded", None)),
+        (_legacy_pdf_result(records="1"), ("succeeded", None)),
+        (_legacy_pdf_result(input_selection="current_verified_batch"), ("succeeded", None)),
+        (_legacy_pdf_result(input_selection="unrecognized"), ("succeeded", None)),
+        (_legacy_pdf_result(stopped=True), ("cancelled", None)),
+        (_legacy_pdf_result(cancelled=True), ("cancelled", None)),
+        (_legacy_pdf_result(failed=True), ("failed", None)),
+        (_legacy_pdf_result(status="partial_success"), ("partial_success", None)),
+        ({"processing": {"ingest": {"found": 1}}, "extract": {"selected": 1, "no_data": 1},
+          "export": {"records": 0}}, ("succeeded", None)),
+        ({"extract": {"selected": 0}, "export": {"records": 1}}, ("succeeded", None)),  # extract-only
+        ({"processing": {"ingest": {"found": 0}}}, ("succeeded", None)),  # process-only
+        ({"result": _legacy_pdf_result(), "stopped": True}, ("cancelled", None)),
+        ({"result": _legacy_pdf_result(), "parse": {"failed": 1}}, ("failed", None)),
+    ],
+)
+def test_pdf_delivery_outcome_preserves_other_contracts(result, outcome) -> None:
+    from omnicrawler.services.pdf_outcomes import pdf_outcome, pdf_outcome_detail
+
+    assert pdf_outcome_detail(result) == outcome
+    assert pdf_outcome(result) == outcome[0]
+
+
+@pytest.mark.parametrize("selection", [None, "legacy_directory_scan"])
+def test_pdf_stage_labels_only_retained_legacy_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection) -> None:
+    result = _legacy_pdf_result(input_selection=selection)
+    monkeypatch.setattr(stage, "run_pdf_pipeline", lambda *a, **k: {"enabled": True, "result": result})
+    state = _State()
+    summary = stage.run_pdf_stage(_config(tmp_path, pdf_enabled=True), state, run_id="pdf-r")
+    assert summary["result"] is result and "delivery_outcome" not in result
+    assert summary["delivery_outcome"] == {"status": "historical_only", "reason": "no_current_pdf_input"}
+    assert stage.after_pdf_stage("succeeded", summary) == "partial_success"
+    assert stage.after_pdf_stage("cancelled", summary) == "cancelled"
+    assert stage.after_pdf_stage("failed", summary) == "failed"
+    assert state.checkpoints == [("pdf-r", "pdf", "pdf", summary)]
+
+
+def test_pdf_stage_does_not_label_unchanged_current_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _legacy_pdf_result(found=1, input_selection="legacy_directory_scan")
+    monkeypatch.setattr(stage, "run_pdf_pipeline", lambda *a, **k: {"enabled": True, "result": result})
+    summary = stage.run_pdf_stage(_config(tmp_path, pdf_enabled=True), _State(), run_id="pdf-r")
+    assert "delivery_outcome" not in summary
+    assert stage.after_pdf_stage("succeeded", summary) == "succeeded"

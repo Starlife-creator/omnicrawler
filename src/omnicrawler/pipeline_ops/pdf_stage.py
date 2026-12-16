@@ -14,7 +14,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core.config import AppConfig
-from ..services.pdf_outcomes import pdf_outcome
+from ..services.pdf_outcomes import pdf_outcome, pdf_outcome_detail
 from ..state import StateStore
 from .pdf_integration import EventCallback, run_pdf_pipeline
 
@@ -92,6 +92,11 @@ def run_pdf_stage(
                 value = result_summary.get(key)
                 if isinstance(value, (int, float)):
                     metrics.gauge(f"omnicrawler_pdf_{key}", float(value))
+    _, reason = pdf_outcome_detail(summary)
+    if reason == "no_current_pdf_input":
+        # This describes the legacy PDF export only, not the crawl's other
+        # products and not an authoritative pointer or a publication operation.
+        summary["delivery_outcome"] = {"status": "historical_only", "reason": reason}
     state.save_checkpoint(run_id, "pdf", "pdf", summary)
     if metrics is not None:
         metrics.record_stage("pdf", time.monotonic() - started)
