@@ -432,8 +432,11 @@ class _PipelineExports(_PipelineBase):
                 if callback:
                     callback("completed", cancelled_summary)
                 return cancelled_summary
+        empty_resume = bool(stream_budget and stream_budget.get("resumed") and not self.state.stats(run_id)["records"])
+        if empty_resume and status == "succeeded":
+            status = "partial_success"
         delivery = None
-        if (not resource_limited and not egress_limited and status != "cancelled"
+        if (not empty_resume and not resource_limited and not egress_limited and status != "cancelled"
                 and self.config.section("download").get("verified_pdf_manifest", False)):
             from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
             delivery = write_configured_pdf_source_manifest(self.config, self.state, run_id=run_id)
@@ -449,9 +452,12 @@ class _PipelineExports(_PipelineBase):
             removals = finalize_removed(self.config, self.state, run_id, provisional_collection_status=status)
         held = (not resource_limited and status != "succeeded" and bool(self.config.section("http").get("render_missing_fields"))
                 and self.config.section("http").get("auto_browser_fallback") is True)
+        held = held or empty_resume
         exported: dict[str, Any]
         if status != "cancelled":
-            if egress_limited:
+            if empty_resume:
+                exported = {"delivery_outcome": {"status": "not_published", "reason": "empty_stream_resume"}}
+            elif egress_limited:
                 exported = {"delivery_outcome": {"status": "not_published", "reason": "egress_limit"}}
             elif resource_limited:
                 exported = {"delivery_outcome": {"status": "not_published", "reason": "resource_limit"}}

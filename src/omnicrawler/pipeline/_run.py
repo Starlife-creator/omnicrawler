@@ -253,6 +253,7 @@ class _PipelineRun(_PipelineBase):
         if self.config.source_kind in {"websocket", "sse", "long_poll"}:
             return self._run_stream(
                 max_pages=limit,
+                resume=resume or retry_failed,
                 callback=callback,
                 should_stop=should_stop,
                 on_progress=on_progress,
@@ -304,18 +305,7 @@ class _PipelineRun(_PipelineBase):
 
         # === Stage: Dispatch ===
         limited = bool(self.egress.maximum_requests or self.egress.maximum_bytes)
-        previous_budget = None
-        if resume or retry_failed:
-            previous_budget = self.state.previous_task_budget(
-                self.config.project_name, str(self.config.path),
-                str(self.config.section("project").get("task_id", "")), required=limited,
-            )
-            if previous_budget is not None:
-                for key in ("maximum_requests", "maximum_bytes"):
-                    if type(previous_budget.get(key)) is not int or previous_budget[key] < 0:
-                        raise ValueError("旧版额度上限不可核验，无法安全续跑")
-                    if previous_budget[key] and not getattr(self.egress, key):
-                        raise ValueError("不能在续跑时清除已有的网络额度")
+        previous_budget = self._prior_budget() if resume or retry_failed else None
         self.resource_guard.check(force=True)
         control = self.run_control.reset()
         self.egress.reconnect_task()
@@ -1157,10 +1147,26 @@ class _PipelineRun(_PipelineBase):
             callback("reprocess_completed", summary)
         return summary
 
+    def _prior_budget(self, stream_scope: str = "") -> dict[str, Any] | None:
+        previous = self.state.previous_task_budget(
+            self.config.project_name, str(self.config.path),
+            str(self.config.section("project").get("task_id", "")),
+            required=bool(stream_scope or self.egress.maximum_requests or self.egress.maximum_bytes),
+            stream_scope=stream_scope,
+        )
+        if previous is not None:
+            for key in ("maximum_requests", "maximum_bytes"):
+                if type(previous.get(key)) is not int or previous[key] < 0:
+                    raise ValueError("旧版额度上限不可核验，无法安全续跑")
+                if previous[key] and not getattr(self.egress, key):
+                    raise ValueError("不能在续跑时清除已有的网络额度")
+        return previous
+
     def _run_stream(
         self,
         *,
         max_pages: int,
+        resume: bool = False,
         callback: Callable[[str, dict[str, Any]], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
         on_progress: Callable[[TaskProgressEvent], None] | None = None,
@@ -1181,14 +1187,39 @@ class _PipelineRun(_PipelineBase):
             duration = 0.0
         if duration <= 0 or not math.isfinite(duration):
             raise ValueError("source.duration_seconds 必须为有限正数")
-        maximum = min(messages, max_pages)
+        scope = _comparison_scope(self.config)
+        prior = self._prior_budget(scope) if resume else None
+        consumed = 0
+        elapsed = 0.0
+        if prior is not None:
+            window = prior.get("window")
+            if not isinstance(window, dict):
+                raise ValueError("上次流式窗口的预算回执无效")
+            previous_events = window.get("cumulative_events")
+            previous_seconds = window.get("cumulative_seconds")
+            if (type(previous_events) is not int or not 0 <= previous_events <= messages
+                    or not isinstance(previous_seconds, (float, int)) or isinstance(previous_seconds, bool)
+                    or not math.isfinite(previous_seconds)
+                    or previous_seconds < 0):
+                raise ValueError("上次流式窗口的预算回执无效")
+            consumed, elapsed = previous_events, previous_seconds
+        maximum = min(messages - consumed, max_pages)
         if not maximum:
             # Do not publish an empty replacement or trigger removal/notification hooks.
             raise ValueError("流式任务的事件预算为零，未开始采集")
+        if elapsed >= duration:
+            raise ValueError("流式任务的时间预算已用尽，未开始采集")
+        if prior is not None:
+            for key, ceiling in (("requests", self.egress.maximum_requests), ("bytes", self.egress.maximum_bytes)):
+                if type(prior.get(key)) is not int or prior[key] < 0:
+                    raise ValueError("上次流式任务的网络额度回执无效")
+                if ceiling and prior[key] >= ceiling:
+                    raise TaskQuotaExhaustedError("流式任务的网络额度已用尽，未开始采集")
         self.resource_guard.check(force=True)
         self.run_control.reset()
         self.egress.reconnect_task()
-        run_id = self.state.start_run(self.config.project_name, str(self.config.path), task_id=str(self.config.section("project").get("task_id", "")))
+        run_id = self.state.start_run(self.config.project_name, str(self.config.path),
+                                      task_id=str(self.config.section("project").get("task_id", "")), resume=resume)
         self.registry.bind_plugin_run(run_id)
 
         stages = (
@@ -1204,7 +1235,8 @@ class _PipelineRun(_PipelineBase):
         total = 0
         completed = 0
         status = "succeeded"
-        deadline = time.monotonic() + duration
+        started = time.monotonic()
+        deadline = started + (duration - elapsed)
         timed_out = False
 
         def continuing() -> bool:
@@ -1220,9 +1252,12 @@ class _PipelineRun(_PipelineBase):
             return True
 
         try:
+            self.egress.bind_budget(prior, lambda payload: self.state.save_checkpoint(
+                run_id, "egress_budget", "task", {**payload, "stream_scope": scope},
+            ))
             if callback and self.state.working_records_enabled:
                 callback("working_run_started", {"run_id": run_id})
-            self._emit("before_run", run_id=run_id, resume=False, retry_failed=False)
+            self._emit("before_run", run_id=run_id, resume=resume, retry_failed=False)
             skipped_seed = False
             for request in self.source.seed():
                 if completed >= maximum or not continuing():
@@ -1336,6 +1371,9 @@ class _PipelineRun(_PipelineBase):
                 status = "partial_success"
             budget = {
                 "maximum_events": maximum, "processed_events": completed,
+                "cumulative_events": consumed + completed,
+                "cumulative_seconds": elapsed + (time.monotonic() - started),
+                "continuity": "unverified", "resumed": resume,
                 "event_limit_reached": completed >= maximum, "deadline_reached": timed_out,
                 "skipped_seed": skipped_seed, "source_coverage": "bounded_observation",
             }
@@ -1367,7 +1405,8 @@ class _PipelineRun(_PipelineBase):
             summary = {"run_id": run_id, "status": status, "processed": completed, "error": str(exc), **self.state.stats(run_id)}
             if self._failed_delivery is not None and self._failed_delivery[0] == run_id:
                 summary["export"] = self._failed_delivery[1]
-            self._write_pipeline_summary(summary)
+            if not resume and not isinstance(exc, TaskQuotaExhaustedError):
+                self._write_pipeline_summary(summary)
             self.state.finish_run(run_id, status, summary)
             if tracker is not None:
                 tracker.fail(str(exc))

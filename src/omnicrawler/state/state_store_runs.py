@@ -210,7 +210,7 @@ class RunsMixin:
         return recovered
 
     def previous_task_budget(
-        self, project_name: str, config_path: str, task_id: str, *, required: bool,
+        self, project_name: str, config_path: str, task_id: str, *, required: bool, stream_scope: str = "",
     ) -> dict[str, Any] | None:
         """Check queue custody before start_run can append a new identity."""
         with self._lock:
@@ -234,7 +234,15 @@ class RunsMixin:
                 "SELECT 1 FROM records WHERE run_id=? LIMIT 1", (row[0],),
             ).fetchone():
                 raise ValueError("上次运行有未交付记录，不能仅交付剩余页。请保留原工作区并在新工作区完整运行。")
-            return dict(receipt["payload"])
+            budget = dict(receipt["payload"])
+            if budget.get("stream_scope", "") != stream_scope:
+                raise ValueError("上次运行的流式来源或提取范围不一致，拒绝续跑")
+            if stream_scope:
+                window = self.checkpoint(row[0], "stream_budget", "stream_budget")
+                if row[3] not in {"succeeded", "partial_success"} or not window or window["status"] != "succeeded":
+                    raise ValueError("上次流式窗口未确认，无法安全恢复事件预算")
+                budget["window"] = window["payload"]
+            return budget
 
     def save_checkpoint(
         self,
