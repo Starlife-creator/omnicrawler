@@ -140,7 +140,7 @@ def _transform_projection(
     """Allow business-field transforms, never silently rewrite or restore verified lineage."""
     kind, source = record.record_type, record.source_url
     evidence_names = tuple(record.evidence)
-    locator_names = tuple(name for name in
+    locator_names: tuple[str, ...] = tuple(name for name in
                           ("pdf_sha256", "page_no", "workbench_record_id", "record_index", "field_pages", "page_group")
                           if name in record.data)
     if kind == "pdf_document":

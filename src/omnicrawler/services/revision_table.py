@@ -99,7 +99,9 @@ def _prepare(recipe: Path):
     versions = cfg["versions"]
     if not isinstance(versions, list) or len(versions) != 2:
         raise ValueError("必须明确声明两个有序版本")
-    files, revisions, keys = {}, [], None
+    files: dict[str, str] = {}
+    revisions: list[dict[str, object]] = []
+    keys = None
     for v in versions:
         v = _object(v, "id file sha256 value_column", "版本")
         vintage = _token(v["id"], "版本标签")

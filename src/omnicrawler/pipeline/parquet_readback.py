@@ -26,7 +26,7 @@ def plan_records_parquet(labels, payloads, check=None):
         raise _reject("超出复核记录数限制")
     if not labels:
         return {"record_id": str}, []
-    schema = dict.fromkeys(_BASE, str)
+    schema: dict[str, type] = dict.fromkeys(_BASE, str)
     projected = []
     text_bytes = 0
     for index, (label, payload) in enumerate(zip(labels, payloads, strict=True)):

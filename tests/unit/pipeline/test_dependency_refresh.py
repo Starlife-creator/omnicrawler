@@ -18,7 +18,7 @@ def test_dependency_refresh_cannot_loop_or_extract_another_304():
         assert refreshed.headers == {"Authorization":"fixture"}
         assert refreshed.meta["_require_extraction_body"] is True
         return FetchResult(refreshed,refreshed.url,304,{},b"",0)
-    pipeline = SimpleNamespace(_reuse_notification_observation=lambda *args:False, _fetch_checked=fetch)
+    pipeline = SimpleNamespace(_transformers=(), _reuse_notification_observation=lambda *args:False, _fetch_checked=fetch)
     with pytest.raises(ExtractionError,match="仍未返回正文"):
         _PipelineExtract._handle_result(pipeline,"run",result,1,persist_response=False)
     assert len(calls) == 1
