@@ -480,7 +480,11 @@ class EgressBroker:
             self._audit("blocked", url=url, purpose=purpose, reason=f"凭据不能发送到{host}用于{purpose}")
             raise CredentialScopeError(f"凭据不能发送到{host}用于{purpose}")
 
+        # Address approval can block or fail. Finish it before charging;
+        # revalidate the stop signal after the lookup, not only before it.
+        addresses = self.policy.approved_addresses(host, port)
         with self._lock:
+            self._check_switches()
             self._check_time_and_cost()
             self._check_circuit(host)
             subject = "core"
@@ -508,17 +512,37 @@ class EgressBroker:
                     raise TaskQuotaExhaustedError("网络请求预算已用尽")
                 self._requests += 1
                 self._persist_budget()
-                if capability is not None:
-                    self._capability_counts[capability.token] = capability_used + 1
-                    _bound_fifo(self._capability_counts, _CAPABILITY_MAX_TOKENS)
-        self._audit(
-            "authorized",
-            url=url,
-            purpose=purpose,
-            subject=subject,
-            credential_headers=credential_headers,
-        )
-        return self.policy.approved_addresses(host, port)
+            self._audit(
+                "authorized",
+                url=url,
+                purpose=purpose,
+                subject=subject,
+                credential_headers=credential_headers,
+            )
+            self._check_handoff(url, purpose, count_request)
+            if count_request and capability is not None:
+                self._capability_counts[capability.token] = capability_used + 1
+                _bound_fifo(self._capability_counts, _CAPABILITY_MAX_TOKENS)
+        return addresses
+
+    def _check_handoff(self, url: str, purpose: str, charged: bool) -> None:
+        """Under the budget lock, undo only an authorization never returned to a caller."""
+        try:
+            # The checkpoint and audit above may both have waited on disk.
+            self._check_switches()
+            self._check_time_and_cost()
+        except (EgressDisabledError, EgressBudgetExceededError) as exc:
+            if charged:
+                self._requests -= 1
+                try:
+                    self._persist_budget()
+                except BaseException:
+                    # Unknown persistence is not a reusable slot.
+                    self._requests += 1
+                    self._audit("request_refund_unknown", url=url, purpose=purpose)
+                    raise
+            self._audit("request_withdrawn", url=url, purpose=purpose, refunded=charged, reason=exc.code)
+            raise
 
     @contextmanager
     def request(

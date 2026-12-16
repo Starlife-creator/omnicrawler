@@ -18,7 +18,7 @@ from functools import lru_cache
 from typing import Any, cast
 
 from ..core.config import AppConfig
-from ..core.errors import LoginFailedError, PermanentFetchError, ResponseTooLargeError
+from ..core.errors import LoginFailedError, PermanentFetchError, PolicyBlockedError, ResponseTooLargeError
 from ..core.models import CrawlRequest, FetchResult
 from ..core.proxy_config import parse_proxy_endpoint
 from ..core.utils import human_bytes, user_agent
@@ -433,7 +433,7 @@ class HTTPFetcher:
                     return self._keep_alive_fetch(
                         request, timeout=timeout, max_bytes=max_bytes, headers=headers
                     )
-                except ResponseTooLargeError:
+                except (ResponseTooLargeError, PolicyBlockedError):
                     raise
                 except (urllib.error.URLError, OSError, TimeoutError, ConnectionError) as exc:
                     last_error = exc
@@ -581,11 +581,8 @@ class HTTPFetcher:
                 )
             remaining -= 1
             next_url = outcome.redirect_to
-            # ★ 安全边界：跳转目标必须重新过一遍出网授权（robots / 范围 / 凭据）。
-            #   `authorize`（不是 `request`）—— 下一跳自己会再取一次并发槽。
-            self.egress.authorize(
-                next_url, purpose=self.purpose, headers=headers, capability=self.capability,
-            )
+            # The next iteration performs full authorization before touching
+            # the pool. A second counted preflight would debit this hop twice.
             if next_url == current.url:
                 current = current
             else:
@@ -638,7 +635,7 @@ class HTTPFetcher:
         self._attach_cookies(request.url, send_headers)
         started = time.perf_counter()
         with self.egress.request(
-            request.url, purpose=self.purpose, headers=headers, capability=self.capability,
+            request.url, purpose=self.purpose, headers=send_headers, capability=self.capability,
         ):
             # ★ 2026-11-27 修（CI 上真实红过）：**复用的连接可能已经死了**。
             #
@@ -657,6 +654,13 @@ class HTTPFetcher:
             #   只重试**复用**的连接，且只重试**一次** —— 新建的连接立刻失败
             #   说明问题不在"陈旧"，重试只是白白多打一次请求。
             for attempt in (0, 1):
+                if attempt:
+                    # Losing the reply cannot prove the first request was not sent.
+                    # Reuse the concurrency slot, never the request grant.
+                    self.limiter.wait(request.url)
+                    self.egress.authorize(
+                        request.url, purpose=self.purpose, headers=send_headers, capability=self.capability,
+                    )
                 connection = self._pool.take(key)
                 reused = connection is not None
                 if connection is None:
