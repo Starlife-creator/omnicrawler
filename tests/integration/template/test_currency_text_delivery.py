@@ -146,3 +146,112 @@ def test_display_column_collision_respects_supplier_type(tmp_path: Path, as_text
     for delivered in (csv_row, excel_row):
         assert {key: delivered[key] for key in expected} == expected
         assert ("price_raw_raw" in delivered) == (not as_text)
+
+
+def test_explicit_money_basis_is_evidence_not_a_business_column(tmp_path: Path) -> None:
+    rows = [
+        {"id": "0017", "amount": "12"},
+        {"id": "1E3", "amount": "$12"},
+        {"id": "pct-code", "amount": "12 CAD"},
+        {"id": "two-markers", "amount": "USD 12 EUR"},
+        {"id": "unparsed", "amount": "1E3"},
+        {"id": "native-bool", "amount": False},
+        {"id": "native-zero", "amount": 0},
+        {"id": "null", "amount": None},
+        {"id": "empty", "amount": ""},
+        {"id": "missing"},
+    ]
+    expected = {r["id"]: dict(r) for r in rows}
+    for key in ("1E3", "pct-code", "two-markers"):
+        expected[key]["amount"] = "12"
+    (tmp_path / "items.json").write_text(json.dumps(rows), encoding="utf8")
+    task = tmp_path / "task.yaml"
+    config = {
+        "project": {"name": "money-evidence", "workspace": "work"},
+        "source": {"kind": "file", "local_files": ["items.json"]},
+        "extract": {"mode": "json", "item_path": "$[*]"},
+        "quality": {"normalize": {"types": {"amount": "money"}}},
+        "outputs": {"csv": True, "jsonl": True, "xlsx": True},
+        "egress": {"enabled": False},
+        "ai": {"mode": "disabled"},
+        "plugins": {"paths": [], "enabled_market_plugins": []},
+    }
+    task.write_text(yaml.safe_dump(config), encoding="utf8")
+    outcome = ApplicationService(task).run()
+    assert (outcome["status"], outcome["records"]) == ("succeeded", len(rows))
+    files = outcome["export"]["files"]
+
+    with StateStore(tmp_path / "work" / "state.sqlite3") as state:
+        db_set = {
+            json.loads(r["data_json"])["id"]: (json.loads(r["data_json"]), json.loads(r["evidence_json"]))
+            for r in state.rows("SELECT data_json,evidence_json FROM records")
+        }
+    jsonl_set = {
+        row["data"]["id"]: (row["data"], row["evidence"])
+        for s in Path(files["jsonl"]).read_text(encoding="utf8").splitlines() if (row := json.loads(s))
+    }
+    assert db_set == jsonl_set
+    assert {identity: data for identity, (data, _) in db_set.items()} == expected
+    assert type(db_set["native-bool"][0]["amount"]) is bool
+    assert type(db_set["native-zero"][0]["amount"]) is int
+    selected = {
+        "0017": ("12", "not_stated", []),
+        "1E3": ("$12", "marker_only", ["$"]),
+        "pct-code": ("12 CAD", "literal_code", ["CAD"]),
+        "two-markers": ("USD 12 EUR", "multiple_markers", ["USD", "EUR"]),
+    }
+    for identity, (_, evidence) in db_set.items():
+        note = evidence.get("_money_source", {}).get("amount")
+        if identity not in selected:
+            assert note is None
+            continue
+        raw, basis, markers = selected[identity]
+        assert note["original"] == raw and note["normalized"] == "12"
+        assert note["currency_basis"] == {"kind": basis, "markers": markers}
+
+    with Path(files["csv"]).open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert reader.fieldnames is not None and not {"amount_raw", "currency_basis", "_normalization"} & set(reader.fieldnames)
+        assert [line["id"] for line in reader] == [r["id"] for r in rows]
+    book = load_workbook(files["xlsx"], read_only=True, data_only=False)
+    try:
+        headers, *values = book.active.values
+        assert not {"amount_raw", "currency_basis", "_normalization"} & set(headers)
+        assert [line[headers.index("id")] for line in values] == [r["id"] for r in rows]
+    finally:
+        book.close()
+
+
+
+def test_explicit_money_source_note_preserves_a_real_field_locator(tmp_path: Path) -> None:
+    from omnicrawler.review.field_trace import inspect_field
+
+    (tmp_path / "trace.json").write_text(
+        json.dumps([{"id": "canonical", "amount": "12"}, {"id": "transformed", "amount": "$12"}]), encoding="utf8",
+    )
+    config = {
+        "project": {"name": "money-trace", "workspace": "work"},
+        "source": {"kind": "file", "local_files": ["trace.json"]},
+        "extract": {"mode": "json", "item_path": "$[*]", "fields": {"id": {"path": "id"}, "amount": {"path": "amount"}}},
+        "quality": {"normalize": {"types": {"amount": "money"}}},
+        "outputs": {"csv": False, "jsonl": True, "xlsx": False},
+        "egress": {"enabled": False},
+        "ai": {"mode": "disabled"},
+        "plugins": {"paths": [], "enabled_market_plugins": []},
+    }
+    task = tmp_path / "task.yaml"
+    task.write_text(yaml.safe_dump(config), encoding="utf8")
+    result = ApplicationService(task).run()
+    assert (result["status"], result["records"]) == ("succeeded", 2)
+    text = Path(result["export"]["files"]["jsonl"]).read_text(encoding="utf8")
+    canonical, transformed = map(json.loads, text.splitlines())
+    assert [row["data"]["amount"] for row in (canonical, transformed)] == ["12", "12"]
+    assert "_normalization" not in canonical["evidence"]
+    assert canonical["evidence"]["_money_source"]["amount"]["currency_basis"]["kind"] == "not_stated"
+    assert transformed["evidence"]["_money_source"]["amount"]["currency_basis"]["kind"] == "marker_only"
+    exact, historical = (inspect_field(row, "amount", "12") for row in (canonical, transformed))
+    assert exact.level == "field" and historical.level == "history"
+    assert exact.locator == historical.locator == "path: amount"
+    assert exact.matches == historical.matches == 1
+    assert exact.raw_value == exact.clean_value == "12" and not exact.normalization
+    assert historical.raw_value == historical.clean_value == "$12" and historical.normalization

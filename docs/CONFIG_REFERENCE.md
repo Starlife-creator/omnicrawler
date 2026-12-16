@@ -859,7 +859,9 @@ quality:
 
 未显式声明清洗类型时，金额保留两种表示。例如采集到 “£51.77”：原有 price 仍为数值字符串 “51.77”，并在记录中附带 `price_raw = “£51.77”`。原样保留币种符号、书写精度和金额单位，不推断 ISO 币种、不进行换汇。若业务数据已有不同的 price_raw，不覆盖它，改用 `price_raw_2` 等名称；证据 `_normalization.price.source_display_field` 指向实际原文列。常规 JSONL、CSV、XLSX 与 SQLite 均可保留；主动限定输出列时请把原文列列入投影。已有旧记录不会被重写，新一次采集可能多报一次原文列的新增；之后符号变化本身也是有意义的记录差异。
 
-明确需要数值而不要伴随列时，用 `quality.normalize.types: {price: money}`；只要显示值时，提取规则可声明 `type: text`。未声明 date 的两位年份（如 31/12/99）没有世纪依据，按原文交付；显式 date 延用既有年份转换约定。
+明确需要数值而不要伴随列时，用 `quality.normalize.types: {price: money}`；只要显示值时，提取规则可声明 `type: text`。显式金额规则成功解析文本时，记录的 `evidence._money_source.<字段名>`（SQLite 和完整 JSONL）同时保留原文、数值字符串和 `currency_basis`。这是来源标记诊断，不改变既有 `_normalization` 转换证据或字段定位的判定。
+裸金额为 `not_stated`；`$` 等非代码标记为 `marker_only`；原文明写一个三字母代码为 `literal_code`；多个标记为 `multiple_markers`（不判定它们一致）。
+万/亿的倍数记为 `magnitude_marker`，只有倍数不表示有币种。标记只是对原文的解析，不推断币种、不做换汇；空值、未解析文本和原生数字/布尔值不添加此诊断。不增加业务字段或 CSV/XLSX 列。未声明 date 的两位年份（如 31/12/99）没有世纪依据，按原文交付；显式 date 延用既有年份转换约定。
 
 所选字段值若是明确的 JSON null，默认交付为 null；路径缺失时不捏造字段。0、false 和空串仍为真实值。使用 `preserve_null: false` 可恢复省略空值的旧字段契约。依赖列结构稳定的旧任务升级前，应按样本核对新旧 JSONL 结构。CSV 的空单元格不能可靠区分 null、缺字段与空串。
 

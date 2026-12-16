@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from omnicrawler.core.models import ExtractedRecord
 from omnicrawler.quality.normalizers import (
     NormalizePolicy,
@@ -399,3 +401,63 @@ def test_public_coalesce_and_concat() -> None:
     assert coalesce(None, "") is None
     assert concat("a", None, "b", sep="-") == "a-b"
     assert concat(1, 2, sep="") == "12"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected", "kind", "markers", "magnitude"),
+    [
+        ("12", "12", "not_stated", [], None),
+        ("0017", "17", "not_stated", [], None),
+        ("$12", "12", "marker_only", ["$"], None),
+        ("¥12", "12", "marker_only", ["¥"], None),
+        ("12 USD", "12", "literal_code", ["USD"], None),
+        ("RMB 12", "12", "literal_code", ["RMB"], None),
+        ("USD 12 EUR", "12", "multiple_markers", ["USD", "EUR"], None),
+        ("1.2万", "12000", "not_stated", [], "万"),
+        ("1.2万元", "12000", "marker_only", ["元"], "万元"),
+    ],
+)
+def test_explicit_money_reports_observed_currency_basis(
+    raw: str, expected: str, kind: str, markers: list[str], magnitude: str | None,
+) -> None:
+    row = ExtractedRecord("https://example.invalid/", "item", {"price": raw})
+    policy = NormalizePolicy(types={"price": "money"})
+    normalize_records([row], policy=policy)
+    assert row.data == {"price": expected}
+    note = row.evidence["_money_source"]["price"]
+    assert note["original"] == raw and note["normalized"] == expected
+    if raw == expected:
+        assert "_normalization" not in row.evidence
+    else:
+        assert row.evidence["_normalization"]["price"]["original"] == raw
+        assert set(row.evidence["_normalization"]["price"]) == {"original", "rule"}
+    assert note["currency_basis"] == {"kind": kind, "markers": markers}
+    assert note.get("magnitude_marker") == magnitude
+    assert "source_display_field" not in note
+    initial = dict(note)
+    normalize_records([row], policy=policy)
+    assert row.evidence["_money_source"]["price"] == initial
+
+
+def test_explicit_money_without_applicable_text_does_not_invent_evidence() -> None:
+    policy = NormalizePolicy(types={"price": "money"})
+    values = [{"id": "1E3"}, {"price": None}, {"price": ""}, {"price": False},
+              {"price": 0}, {"price": "1E3"}, {"price": "12,99"}, {"price": "x" * 4097}]
+    rows = [ExtractedRecord("https://example.invalid/", "item", v.copy()) for v in values]
+    normalize_records(rows, policy=policy)
+    assert [row.data for row in rows] == values
+    assert all(not {"_normalization", "_money_source"} & row.evidence.keys() for row in rows)
+    disabled = ExtractedRecord("https://example.invalid/", "item", {"price": "$2"})
+    normalize_records([disabled], policy=NormalizePolicy(l2_enabled=False, types={"price": "money"}))
+    assert disabled.data == {"price": "$2"}
+    assert not {"_normalization", "_money_source"} & disabled.evidence.keys()
+
+
+def test_inferred_money_retains_existing_business_and_evidence_contract() -> None:
+    row = ExtractedRecord("https://example.invalid/", "item", {"price": "$12", "id": "0017"})
+    normalize_records([row])
+    assert row.data == {"price": "12", "id": "0017", "price_raw": "$12"}
+    assert row.evidence["_normalization"]["price"] == {
+        "original": "$12", "rule": "金额规范化（货币符号 '$'）", "source_display_field": "price_raw",
+    }
+    assert "_money_source" not in row.evidence

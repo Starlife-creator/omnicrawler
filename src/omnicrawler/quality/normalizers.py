@@ -519,6 +519,40 @@ def _protected_display_fields(records: list[Any]) -> dict[int, set[str]]:
     return protected
 
 
+def _explicit_money_evidence(
+    observed: Any, cell: NormalizeCell, policy: NormalizePolicy,
+) -> dict[str, Any] | None:
+    """Describe the notation, not a currency assignment or exchange-rate conversion."""
+    if (not policy.l2_enabled or cell.skipped or not isinstance(observed, str)
+            or not observed.strip() or len(observed) > policy.max_cell_length):
+        return None
+    match = _MONEY_RE.fullmatch(_normalize_ws(observed))
+    if match is None:
+        return None
+    leading, _, trailing = match.groups()
+    # A magnitude on its own says nothing about currency. An observed 元
+    # remains a marker even if it has a scale prefix.
+    scale = trailing if trailing in _MONEY_SCALE else None
+    unit = trailing
+    if scale:
+        unit = "元" if scale.endswith("元") else None
+    markers = [token for token in (leading, unit) if token is not None]
+    if not markers:
+        basis = "not_stated"
+    elif len(markers) > 1:
+        basis = "multiple_markers"
+    elif re.fullmatch(r"[A-Za-z]{3}", markers[0]):
+        basis = "literal_code"
+    else:
+        basis = "marker_only"
+    return {
+        "original": observed,
+        "normalized": cell.value,
+        "currency_basis": {"kind": basis, "markers": markers},
+        **({"magnitude_marker": scale} if scale else {}),
+    }
+
+
 def normalize_records(
     records: list[Any],
     *,
@@ -610,16 +644,31 @@ def normalize_records(
                 data[field_name] = cell.value
                 changed_cells += 1
                 rules[cell.rule] += 1
-                # 证据链：原始值 + 规则，可回滚/复核
-                evidence = getattr(record, "evidence", None)
-                if isinstance(evidence, dict):
-                    normalized_evidence = evidence.setdefault("_normalization", {})
-                    if isinstance(normalized_evidence, dict):
-                        normalized_evidence[field_name] = {
-                            "original": cell.original, "rule": cell.rule,
-                        }
             elif cell.skipped:
                 skipped += 1
+            if not cell.changed and explicit != "money":
+                continue
+            evidence = getattr(record, "evidence", None)
+            if not isinstance(evidence, dict):
+                continue
+            if cell.changed:
+                normalized_evidence = evidence.setdefault("_normalization", {})
+                if isinstance(normalized_evidence, dict):
+                    normalized_evidence[field_name] = {"original": cell.original, "rule": cell.rule}
+            if explicit == "money":
+                money_note = _explicit_money_evidence(observed, cell, policy)
+                if money_note is not None:
+                    # Currency notation is not evidence of a conversion. Keep
+                    # it separate so current field locators retain their trust
+                    # level when normalization did not change the value.
+                    amounts = evidence.setdefault("_money_source", {})
+                    if isinstance(amounts, dict):
+                        if cell.changed:
+                            amounts[field_name] = money_note
+                        else:
+                            # A second pass over a canonical amount must not
+                            # replace the first observation and its markers.
+                            amounts.setdefault(field_name, money_note)
         if changed_cells or skipped or profile.kind != "text":
             stats.append(FieldNormalizeStats(
                 name=field_name,
