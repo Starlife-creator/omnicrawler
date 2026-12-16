@@ -7,7 +7,7 @@ import secrets
 import threading
 import time
 import urllib.parse
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,6 +18,8 @@ from ..core.errors import (
     EgressBudgetExceededError,
     EgressDisabledError,
     PolicyBlockedError,
+    ResponseTooLargeError,
+    TaskQuotaExhaustedError,
     TaskStoppedError,
 )
 from ..core.utils import utcnow
@@ -194,6 +196,8 @@ class EgressBroker:
         self._started = time.monotonic()
         self._requests = 0
         self._response_bytes = 0
+        self._reserved_bytes = 0
+        self._save_budget: Callable[[dict[str, Any]], None] | None = None
         self._cost = 0.0
         self._active = 0
         self._task_disabled = threading.Event()
@@ -212,6 +216,77 @@ class EgressBroker:
     def restore_global_network(cls) -> None:
         """Re-enable global egress after a previous emergency disconnect."""
         cls._global_disabled.clear()
+
+    def bind_budget(
+        self, previous: dict[str, Any] | None, save: Callable[[dict[str, Any]], None],
+    ) -> None:
+        """Carry a task's committed charges, including uncertain reads after a crash."""
+        with self._lock:
+            if self._active or self._reserved_bytes:
+                raise EgressBudgetExceededError("仍有在途请求，无法切换额度")
+            if previous is not None:
+                if previous.get("version") != 1 or any(
+                    type(previous.get(k)) is not int or previous[k] < 0 for k in ("requests", "bytes")
+                ):
+                    raise EgressBudgetExceededError("上次运行额度回执无效")
+                self._requests = previous["requests"]
+                self._response_bytes = previous["bytes"]
+            elif self._save_budget is not None:
+                self._requests = self._response_bytes = 0
+            self._save_budget = save
+            self._persist_budget()
+
+    def _persist_budget(self) -> None:
+        if self._save_budget:
+            self._save_budget({"version": 1, "requests": self._requests,
+                               "maximum_requests": self.maximum_requests, "maximum_bytes": self.maximum_bytes,
+                               "bytes": self._response_bytes + self._reserved_bytes})
+
+    def read_body(
+        self, response: Any, maximum: int, *, url: str, declared: str = "", line: bool = False,
+    ) -> bytes:
+        """Reserve before reading. An unknown-length body cannot probe past the last byte."""
+        if maximum <= 0:
+            raise ResponseTooLargeError("响应读取额度已用尽")
+        read = response.readline if line else response.read
+        # A declared size is trustworthy only for framed, non-chunked responses.
+        length = int(declared) if declared.isdigit() and not getattr(response, "chunked", False) else None
+        if getattr(response, "status", 0) in (204, 304) or getattr(response, "_method", "") == "HEAD":
+            length = 0
+        if length is not None and length > maximum:
+            raise ResponseTooLargeError("响应超过大小限制")
+        with self._lock:
+            self._check_switches()
+            self._check_time_and_cost()
+            left = self.maximum_bytes - self._response_bytes - self._reserved_bytes if self.maximum_bytes else maximum
+            if left <= 0 or (length is not None and length > left):
+                raise TaskQuotaExhaustedError("网络流量预算已用尽")
+            grant = min(left, maximum if length is None else length)
+            self._reserved_bytes += grant
+            try:
+                self._persist_budget()
+            except BaseException:
+                self._reserved_bytes -= grant
+                raise
+        charge = grant
+        try:
+            body = bytes(read(grant))
+            charge = len(body)
+        finally:
+            with self._lock:
+                self._reserved_bytes -= grant
+                self._response_bytes += charge
+                self._persist_budget()
+        self._audit("response", url=url, bytes=charge, cost=0.0)
+        if length is not None and charge < length:
+            raise ConnectionError("响应提前结束，正文短于声明长度")
+        if charge > grant:
+            raise ResponseTooLargeError("响应超过大小限制")
+        if length is None and charge == grant and not (line and body.endswith(b"\n")):
+            if grant < maximum:
+                raise TaskQuotaExhaustedError("网络流量预算已用尽，无法确认响应完整")
+            raise ResponseTooLargeError("响应达到大小限制且无法确认完整性")
+        return body
 
     def disconnect_task(self) -> None:
         """Block new network requests for the current task only."""
@@ -364,6 +439,13 @@ class EgressBroker:
             network_url = urllib.parse.urlunsplit(
                 ("https" if scheme == "wss" else "http" if scheme == "ws" else scheme, parts.netloc, parts.path, parts.query, "")
             )
+            if count_request:
+                with self._lock:
+                    self._check_time_and_cost()
+                    if self.maximum_requests and self._requests >= self.maximum_requests:
+                        raise TaskQuotaExhaustedError("网络请求预算已用尽")
+                    if self.maximum_bytes and self._response_bytes + self._reserved_bytes >= self.maximum_bytes:
+                        raise TaskQuotaExhaustedError("网络流量预算已用尽")
             self.policy.require(network_url)
         except (PermissionError, ValueError) as exc:
             self._audit("blocked", url=url, purpose=purpose, reason=str(exc)[:300])
@@ -398,11 +480,15 @@ class EgressBroker:
                     raise EgressBudgetExceededError("网络能力令牌请求预算已用尽")
                 subject = capability.subject
             if count_request:
+                if self.maximum_bytes and self._response_bytes + self._reserved_bytes >= self.maximum_bytes:
+                    self._audit("blocked", url=url, purpose=purpose, reason="网络流量预算已用尽")
+                    raise TaskQuotaExhaustedError("网络流量预算已用尽")
                 if self.maximum_requests and self._requests >= self.maximum_requests:
                     # B01-012：预算超限补审计
                     self._audit("blocked", url=url, purpose=purpose, reason="网络请求预算已用尽")
-                    raise EgressBudgetExceededError("网络请求预算已用尽")
+                    raise TaskQuotaExhaustedError("网络请求预算已用尽")
                 self._requests += 1
+                self._persist_budget()
                 if capability is not None:
                     self._capability_counts[capability.token] = capability_used + 1
                     _bound_fifo(self._capability_counts, _CAPABILITY_MAX_TOKENS)
@@ -474,11 +560,12 @@ class EgressBroker:
         with self._lock:
             next_bytes = self._response_bytes + size
             next_cost = self._cost + cost
-            if self.maximum_bytes and next_bytes > self.maximum_bytes:
+            if self.maximum_bytes and next_bytes + self._reserved_bytes > self.maximum_bytes:
                 raise EgressBudgetExceededError("网络流量预算已用尽")
             if self.maximum_cost and next_cost > self.maximum_cost:
                 raise EgressBudgetExceededError("网络费用预算已用尽")
             self._response_bytes = next_bytes
+            self._persist_budget()
             self._cost = next_cost
         self._audit("response", url=url, bytes=size, cost=cost)
 

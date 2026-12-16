@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from ..core.bounded_io import read_bounded
 from ..core.config import AppConfig, require_verified_robots
-from ..core.errors import PolicyBlockedError, ResponseTooLargeError
+from ..core.errors import PolicyBlockedError, ResponseTooLargeError, TaskQuotaExhaustedError
 from .robots_signals import (
     RobotsSignals,
     header_items,
@@ -803,6 +803,8 @@ class RobotsPolicy:
             allowed = True if 400 <= exc.code < 500 else not self.fail_closed
             self._record_robots_outcome(origin, "http", f"HTTP {exc.code}", allowed)
             return _RobotsLoad(allowed, self.ttl)
+        except TaskQuotaExhaustedError:
+            raise  # Not a robots decision: never cache it or turn it into permission.
         except Exception as exc:
             # A-P2-7：DNS / 超时 / 解析 / 其它分别分类落诊断日志与审计事件；
             # fail_closed 语义保持不变（拒绝或放行只由 self.fail_closed 决定）。

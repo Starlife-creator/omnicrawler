@@ -400,6 +400,7 @@ class _PipelineExports(_PipelineBase):
         callback: Callable[[str, dict[str, Any]], None] | None,
         *,
         resource_limited: bool = False,
+        egress_limited: bool = False,
         stream_budget: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run exporters, assemble summary, emit lifecycle hooks and persist."""
@@ -432,7 +433,7 @@ class _PipelineExports(_PipelineBase):
                     callback("completed", cancelled_summary)
                 return cancelled_summary
         delivery = None
-        if (not resource_limited and status != "cancelled"
+        if (not resource_limited and not egress_limited and status != "cancelled"
                 and self.config.section("download").get("verified_pdf_manifest", False)):
             from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
             delivery = write_configured_pdf_source_manifest(self.config, self.state, run_id=run_id)
@@ -450,7 +451,9 @@ class _PipelineExports(_PipelineBase):
                 and self.config.section("http").get("auto_browser_fallback") is True)
         exported: dict[str, Any]
         if status != "cancelled":
-            if resource_limited:
+            if egress_limited:
+                exported = {"delivery_outcome": {"status": "not_published", "reason": "egress_limit"}}
+            elif resource_limited:
                 exported = {"delivery_outcome": {"status": "not_published", "reason": "resource_limit"}}
             elif held:
                 exported = {"delivery_outcome": {"status": "not_published", "reason": "incomplete_field_run"}}
@@ -509,7 +512,7 @@ class _PipelineExports(_PipelineBase):
         summary["adaptive"] = adaptive_checkpoint.get("payload", {})
         summary["template_health"] = self.template_monitor.summary()
         summary["resource_profile"] = profile_for(self.config).to_dict()
-        if status != "cancelled" and not held and not resource_limited:
+        if status != "cancelled" and not held and not resource_limited and not egress_limited:
             summary["metrics"] = self.metrics.write(self.workspace / "output", self.workspace)
         summary["plugins"] = self.registry.describe()
         summary["storage"] = self.record_sinks.status()
@@ -527,7 +530,7 @@ class _PipelineExports(_PipelineBase):
         requested = not held and self.config.section("outputs").get("page_markdown") is True and status in SUCCESS_RUN_STATES
         if requested:
             summary["page_markdown"] = {"status": "pending"}
-        if not held:
+        if not held and not egress_limited:
             self._write_pipeline_summary(summary)
         self.state.finish_run(run_id, status, summary)
         if requested:

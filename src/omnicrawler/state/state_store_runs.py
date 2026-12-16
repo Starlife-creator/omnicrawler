@@ -209,6 +209,33 @@ class RunsMixin:
             )
         return recovered
 
+    def previous_task_budget(
+        self, project_name: str, config_path: str, task_id: str, *, required: bool,
+    ) -> dict[str, Any] | None:
+        """Check queue custody before start_run can append a new identity."""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT r.run_id, i.task_key, r.config_path, r.status FROM runs r "
+                "LEFT JOIN run_identities i USING(run_id) ORDER BY r.rowid DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                if required and self.conn.execute("SELECT 1 FROM frontier LIMIT 1").fetchone():
+                    raise ValueError("无法确认旧队列归属，拒绝续跑")
+                return None
+            receipt = self.checkpoint(row[0], "egress_budget", "task")
+            if not required and not receipt:
+                return None
+            expected = "id:" + task_id if task_id else "legacy:" + project_name
+            if row[1] != expected or row[2] != config_path:
+                raise ValueError("无法确认旧队列归属，拒绝续跑")
+            if not receipt or receipt["status"] != "succeeded":
+                raise ValueError("缺少上次运行的额度回执，无法安全续跑")
+            if row[3] not in {"succeeded", "partial_success"} and self.conn.execute(
+                "SELECT 1 FROM records WHERE run_id=? LIMIT 1", (row[0],),
+            ).fetchone():
+                raise ValueError("上次运行有未交付记录，不能仅交付剩余页。请保留原工作区并在新工作区完整运行。")
+            return dict(receipt["payload"])
+
     def save_checkpoint(
         self,
         run_id: str,

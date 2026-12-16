@@ -20,6 +20,7 @@ from ..core.builtin_alias import AliasRejectedError, BuiltinAlias
 from ..core.errors import (
     ExtractionError,
     PolicyBlockedError,
+    TaskQuotaExhaustedError,
     TaskStoppedError,
     describe_error,
 )
@@ -302,6 +303,19 @@ class _PipelineRun(_PipelineBase):
         )
 
         # === Stage: Dispatch ===
+        limited = bool(self.egress.maximum_requests or self.egress.maximum_bytes)
+        previous_budget = None
+        if resume or retry_failed:
+            previous_budget = self.state.previous_task_budget(
+                self.config.project_name, str(self.config.path),
+                str(self.config.section("project").get("task_id", "")), required=limited,
+            )
+            if previous_budget is not None:
+                for key in ("maximum_requests", "maximum_bytes"):
+                    if type(previous_budget.get(key)) is not int or previous_budget[key] < 0:
+                        raise ValueError("旧版额度上限不可核验，无法安全续跑")
+                    if previous_budget[key] and not getattr(self.egress, key):
+                        raise ValueError("不能在续跑时清除已有的网络额度")
         self.resource_guard.check(force=True)
         control = self.run_control.reset()
         self.egress.reconnect_task()
@@ -316,6 +330,10 @@ class _PipelineRun(_PipelineBase):
         tracker.start()
         setup_started = time.monotonic()
         try:
+            if limited:
+                self.egress.bind_budget(
+                    previous_budget, lambda payload: self.state.save_checkpoint(run_id, "egress_budget", "task", payload)
+                )
             if callback and self.state.working_records_enabled:
                 callback("working_run_started", {"run_id": run_id})
             self._emit("before_run", run_id=run_id, resume=resume, retry_failed=retry_failed)
@@ -407,6 +425,7 @@ class _PipelineRun(_PipelineBase):
             return max(0, admission.domain_limit(scope) - domain_active.get(scope, 0))
 
         frontier_exhausted = False
+        quota_stopped = False
         # 出网是否被我们**主动**关停（取消/中断）。用于区分「这个 URL 被策略拒绝」与
         # 「我们正在停，请求没机会发出去」——后者不能记成终态 blocked，否则 resume 不再重试，
         # 用户会静默丢掉一部分待抓页面。
@@ -450,6 +469,7 @@ class _PipelineRun(_PipelineBase):
 
         def consume(future: Future[FetchResult], *, draining: bool) -> None:
             nonlocal processed, frontier_exhausted, extract_processed, status, callback, completion_error
+            nonlocal quota_stopped
             request = inflight.pop(future, None)
             if request is None:
                 return
@@ -565,7 +585,11 @@ class _PipelineRun(_PipelineBase):
                     self.state.mark_done(request.fingerprint, status="pending")
                     LOGGER.info("出网已按请求停用，%s 退回待处理", request.url)
                     return
-                self.state.mark_done(request.fingerprint, status="blocked", error=str(exc))
+                if isinstance(exc, TaskQuotaExhaustedError):
+                    quota_stopped = True
+                    self.state.mark_done(request.fingerprint, status="pending", error=str(exc))
+                else:
+                    self.state.mark_done(request.fingerprint, status="blocked", error=str(exc))
                 self.state.add_error(run_id, request, "policy", exc, retryable=False)
                 self.diagnostics.failure(run_id, "policy", exc, request=request)
                 LOGGER.warning("已拦截 %s: %s", request.url, exc)
@@ -701,6 +725,7 @@ class _PipelineRun(_PipelineBase):
                 self.metrics.gauge("omnicrawler_admission_concurrency", float(admission.current))
                 while (
                     not frontier_exhausted
+                    and not quota_stopped
                     and len(inflight) < admission.current
                     and processed + len(inflight) < limit
                     # attempted includes every submitted future, including those still in flight.
@@ -814,6 +839,9 @@ class _PipelineRun(_PipelineBase):
             from .exporters import export_all
 
             outputs = self.config.section("outputs")
+            if quota_stopped and status != "cancelled" and not required_batch:
+                tracker.fail()
+                return self._stage_exports(run_id, "failed", processed, None, callback, egress_limited=True)
             if (status in {"succeeded", "partial_success"} and not required_batch and not self.config.trial
                     and configured_exporters(outputs) == ["default"]
                     and self.registry.exporters.get("default") is export_all and not self.state.conn.in_transaction

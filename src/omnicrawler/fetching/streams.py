@@ -48,7 +48,10 @@ def collect_sse(
             while len(records) < maximum and time.monotonic() - started < timeout:
                 if should_continue is not None and not should_continue():
                     break
-                line_bytes = response.readline()
+                if broker.maximum_bytes:
+                    line_bytes = broker.read_body(response, maximum_bytes - consumed, url=request.url, line=True)
+                else:
+                    line_bytes = response.readline()
                 if not line_bytes:
                     # EOF：服务端断开连接。连续多次空读判定为断开，避免忙循环占 CPU；
                     # 正常 SSE 的事件分隔空行会返回 b"\n"，不会被误判。
@@ -75,7 +78,8 @@ def collect_sse(
                     continue
                 key, value = line.split(":", 1)
                 event.setdefault(key, []).append(value.lstrip())
-        broker.record_response(consumed, url=request.url)
+        if not broker.maximum_bytes:
+            broker.record_response(consumed, url=request.url)
     return records
 
 

@@ -45,8 +45,15 @@ def read_bounded(
         ResponseTooLargeError: the peer sent more than ``maximum`` bytes.  The
             bytes that were read are still recorded against the egress budget.
     """
-    payload = cast(bytes, response.read(maximum + 1))
-    egress.record_response(len(payload), url=response.geturl())
+    budget_read = getattr(egress, "read_body", None)
+    if callable(budget_read) and hasattr(type(egress), "read_body") and getattr(egress, "maximum_bytes", None):
+        headers = getattr(response, "headers", {})
+        payload = cast(bytes, budget_read(
+            response, maximum, url=response.geturl(), declared=headers.get("Content-Length", "")
+        ))
+    else:
+        payload = cast(bytes, response.read(maximum + 1))
+        egress.record_response(len(payload), url=response.geturl())
     if len(payload) > maximum:
         raise ResponseTooLargeError(f"{label}超过大小限制: > {maximum}")
     return payload

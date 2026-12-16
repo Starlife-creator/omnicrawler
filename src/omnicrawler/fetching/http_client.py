@@ -161,7 +161,11 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             )
         else:
             self.target_policy.require(resolved)
-        return super().redirect_request(req, fp, code, msg, headers, resolved)
+        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if redirected is not None and isinstance(fp, http.client.HTTPResponse):
+            # urllib otherwise drains the entire redirect body via an unbounded read().
+            fp.close()
+        return redirected
 
 
 class _ApprovedConnectionMixin:
@@ -461,12 +465,13 @@ class HTTPFetcher:
                         # S4.5 P3#132：重复响应头不再丢失（get_all 逗号合并，Set-Cookie 亦保留）
                         response_headers = _flatten_headers(response.headers)
                         declared = response_headers.get("content-length", "")
+                        if request.method.upper() == "HEAD" or getattr(response, "status", None) in (204, 304):
+                            declared = "0"
                         if declared.isdigit() and int(declared) > max_bytes:
                             raise ResponseTooLargeError(f"响应超过大小限制: {human_bytes(int(declared))} > {human_bytes(max_bytes)}")
-                        wire_body = response.read(max_bytes + 1)
+                        wire_body = self.egress.read_body(response, max_bytes, url=response.geturl(), declared=declared)
                         if len(wire_body) > max_bytes:
                             raise ResponseTooLargeError(f"响应超过大小限制: > {human_bytes(max_bytes)}")
-                        self.egress.record_response(len(wire_body), url=response.geturl())
                         self.egress.record_success(response.geturl())
                         body = self._decode_content(
                             wire_body, response_headers.get("content-encoding", ""), max_bytes
@@ -487,12 +492,13 @@ class HTTPFetcher:
 
                     response_headers = _flatten_headers(exc.headers)
                     with exc:
-                        wire_body = exc.read(max_bytes + 1)
+                        wire_body = self.egress.read_body(
+                            exc, max_bytes, url=exc.geturl() or request.url, declared=response_headers.get("content-length", "")
+                        )
                     if len(wire_body) > max_bytes:
                         raise ResponseTooLargeError(
                             f"响应超过大小限制: > {human_bytes(max_bytes)}"
                         ) from exc
-                    self.egress.record_response(len(wire_body), url=exc.geturl() or request.url)
                     check_authentication(self.config, FetchResult(
                         request, exc.geturl() or request.url, exc.code, response_headers,
                         self._decode_content(wire_body, response_headers.get("content-encoding", ""), max_bytes),
@@ -691,11 +697,8 @@ class HTTPFetcher:
                 #   交回给调用方循环 —— 不在这里发下一跳，否则会嵌套持有 egress 并发槽。
                 if status in _REDIRECT_STATUSES:
                     location = response_headers.get("location", "")
-                    response.read()  # 读完才能安全复用/关闭这条连接
-                    if response_is_reusable(response.headers, status=status):
-                        self._pool.give_back(key, connection)
-                    else:
-                        self._pool.discard()
+                    # No redirect body is needed. Discard instead of draining an unbounded stream.
+                    self._pool.discard()
                     next_url = urllib.parse.urljoin(request.url, location) if location else ""
                     return _KeepAliveOutcome(
                         result=FetchResult(
@@ -707,18 +710,19 @@ class HTTPFetcher:
                         drop_body=status in {301, 302, 303},
                     )
                 declared = response_headers.get("content-length", "")
+                if request.method.upper() == "HEAD" or status in (204, 304):
+                    declared = "0"
                 if declared.isdigit() and int(declared) > max_bytes:
                     self._pool.discard()
                     raise ResponseTooLargeError(
                         f"响应超过大小限制: {human_bytes(int(declared))} > {human_bytes(max_bytes)}"
                     )
-                wire_body = response.read(max_bytes + 1)
+                wire_body = self.egress.read_body(response, max_bytes, url=request.url, declared=declared)
                 if len(wire_body) > max_bytes:
                     self._pool.discard()
                     raise ResponseTooLargeError(
                         f"响应超过大小限制: > {human_bytes(max_bytes)}"
                     )
-                self.egress.record_response(len(wire_body), url=request.url)
                 self.egress.record_success(request.url)
                 body = self._decode_content(
                     wire_body, response_headers.get("content-encoding", ""), max_bytes
@@ -822,8 +826,7 @@ class HTTPFetcher:
                     exc.close()
                     raise LoginFailedError.for_status(status) from None
                 with opened as response:
-                    response_body = response.read(1024 * 1024)
-                    self.egress.record_response(len(response_body), url=response.geturl())
+                    self.egress.read_body(response, 1024 * 1024, url=response.geturl())
                     status = int(getattr(response, "status", 200))
                     if status >= 400:
                         raise LoginFailedError.for_status(status)

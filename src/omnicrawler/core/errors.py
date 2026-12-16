@@ -80,6 +80,10 @@ class EgressBudgetExceededError(PolicyBlockedError):
     suggestion = "任务已达到网络请求、流量、并发、时长或费用预算；请检查任务范围后调整预算。"
 
 
+class TaskQuotaExhaustedError(EgressBudgetExceededError):
+    """A resumable task-wide request or response budget stopped dispatch."""
+
+
 class CredentialScopeError(PolicyBlockedError):
     code = "credential_scope_blocked"
     suggestion = "凭据只能发送到任务明确批准的域名和用途。"
