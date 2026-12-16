@@ -47,7 +47,7 @@ from ..state.page_commit import PageCommit
 from ..state.state_store_queue import PaginationTurns
 from ._mixin_base import _PipelineBase
 from ._reprocess_source import archived_content_type, latest_source_archives
-from .delivery_cutoff import DeliveryCutoff
+from .delivery_cutoff import DeliveryCutoff, DeliveryWorkspaceLimitError
 from .feedback_rotation import FeedbackRotation
 from .record_ingress import accept_main_records, accept_stream_records
 from .submission_budget import submission_role
@@ -964,8 +964,20 @@ class _PipelineRun(_PipelineBase):
             if cutoff and status in {"succeeded", "partial_success"} and cutoff.stopped():
                 status = "cancelled"
                 self.egress.disconnect_task()
+            if (cutoff is not None and native_local and pdf_summary is None and self.resource_guard.maximum_workspace_bytes
+                    and outputs.get("csv") is True and outputs.get("jsonl") is True and outputs.get("xlsx") is False
+                    and not any(outputs.get(name) for name in ("parquet", "duckdb", "ai_act_summary", "page_markdown"))):
+                cutoff.workspace_bytes_admission = self.resource_guard.check_workspace_bytes
             with cutoff.active() if cutoff and status in {"succeeded", "partial_success"} else nullcontext():
-                exported = self._stage_exports(run_id, status, processed, pdf_summary, callback)
+                try:
+                    exported = self._stage_exports(run_id, status, processed, pdf_summary, callback)
+                except DeliveryWorkspaceLimitError as limit:
+                    if limit.cutoff is not cutoff or self._failed_delivery is not None:
+                        raise
+                    record_limit(limit)
+                    return self._stage_exports(
+                        run_id, status, processed, None, callback, resource_limited=True, workspace_admission_failed=True,
+                    )
             if exported.get("status") == "cancelled":
                 status = "cancelled"
             tracker.end_stage("export")

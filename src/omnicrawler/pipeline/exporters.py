@@ -281,6 +281,10 @@ def _publish_delivery(final: Path, staged: Path, names: list[Path], *,
                       confirm: Callable[[], None] | None = None,
                       cutoff: DeliveryCutoff | None = None) -> None:
     """Commit summary last; if replacing a file fails, roll back already-replaced paths."""
+    if cutoff is not None:
+        # The delivery lock is held and the complete stage exists. Nothing in
+        # the rolling delivery has been touched, not even its rollback links.
+        cutoff.check_staged_workspace()
     backups = staged / ".rollback"
     backups.mkdir()
     replaced: list[tuple[Path, Path | None, os.stat_result | None]] = []

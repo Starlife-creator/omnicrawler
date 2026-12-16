@@ -42,18 +42,23 @@ class ResourceGuard:
                 f"Free disk space {human_bytes(usage.free)} is below safety reserve "
                 f"{human_bytes(self.minimum_free_disk_bytes)}"
             )
-        workspace_bytes = 0
-        if self.maximum_workspace_bytes:
-            workspace_bytes = _directory_size(self.workspace, stop_at=self.maximum_workspace_bytes)
-        if self.maximum_workspace_bytes and workspace_bytes >= self.maximum_workspace_bytes:
-            raise ResourceLimitError(
-                f"Workspace size at least {workspace_bytes} bytes reached limit {self.maximum_workspace_bytes} bytes"
-            )
+        workspace_bytes = self.check_workspace_bytes() if self.maximum_workspace_bytes else 0
         return {
             "elapsed_seconds": elapsed,
             "disk_free_bytes": usage.free,
             "workspace_bytes": workspace_bytes,
         }
+
+    def check_workspace_bytes(self) -> int:
+        """Measure current logical bytes, without checking unrelated resource limits."""
+        if not self.maximum_workspace_bytes:
+            return 0
+        workspace_bytes = _directory_size(self.workspace, stop_at=self.maximum_workspace_bytes)
+        if workspace_bytes >= self.maximum_workspace_bytes:
+            raise ResourceLimitError(
+                f"Workspace size at least {workspace_bytes} bytes reached limit {self.maximum_workspace_bytes} bytes"
+            )
+        return workspace_bytes
 
 
 def _directory_size(root: Path, *, stop_at: int = 0) -> int:

@@ -166,3 +166,94 @@ def test_resource_checks_guard_other_limits_without_new_unconditional_scans(tmp_
             assert result["status"] == "failed"
             assert result["export"]["delivery_outcome"]["reason"] == "resource_limit"
             assert not (cfg.workspace / "output/records.csv").exists()
+
+
+def test_native_workspace_gate_before_replacing_staged_csv_jsonl(tmp_path, monkeypatch):
+    """The contained writer may stage past the sample, but not publish past the admission check."""
+    from omnicrawler.pipeline import exporters
+    from omnicrawler.runtime.resources import ResourceGuard, _directory_size
+
+    observed = []
+    check = ResourceGuard.check
+    publish = exporters._publish_delivery
+
+    def observe_check(guard, *, force=False):
+        result = check(guard, force=force)
+        if force:
+            observed.append(("guard", result["workspace_bytes"]))
+        return result
+
+    def observe_publish(final, stage, *args, **kwargs):
+        observed.append(("publish", _directory_size(final.parent)))
+        return publish(final, stage, *args, **kwargs)
+
+    monkeypatch.setattr(ResourceGuard, "check", observe_check)
+    monkeypatch.setattr(exporters, "_publish_delivery", observe_publish)
+
+    def snapshots(path):
+        return {file.name: (file.read_bytes(), file.stat().st_mtime_ns)
+                for file in path.iterdir() if file.is_file()}
+
+    def cycle(folder, cap, *, held=False):
+        root = tmp_path / folder
+        root.mkdir()
+        config = root / "task.json"
+        config.write_text(json.dumps({
+            "project": {"name": "staged-cap", "workspace": "work", "task_id": "native-one"},
+            "source": {"kind": "file", "local_files": ["input.json"]},
+            "extract": {"mode": "json", "item_path": "$[*]", "fields": {
+                "id": {"path": "id"}, "payload": {"path": "payload"},
+            }},
+            "outputs": {"jsonl": True, "csv": True, "xlsx": False},
+            "updates": {"enabled": True, "revisit_completed": True, "notifications": {"enabled": False}},
+            "plugins": {"paths": [], "enabled_market_plugins": []},
+            "crawl": {"concurrency": 1, "max_requests": 1, "max_pages": 1},
+            "resources": {"maximum_workspace_bytes": cap, "check_interval_seconds": 1800},
+        }), encoding="utf-8")
+        source = root / "input.json"
+        source.write_text('[{"id":"A","payload":"prior"}]', encoding="utf-8")
+        cfg = load_config(config)
+        with Pipeline(cfg) as host:
+            first = host.run()
+            key_a = first["run_id"] + ":export:default"
+            receipt_a = host.state.export_commit(key_a)
+            assert first["status"] == "succeeded" and receipt_a["status"] == "succeeded"
+        output = cfg.workspace / "output"
+        before = snapshots(output)
+        assert {"records.csv", "records.jsonl", "summary.json", "pipeline_summary.json"} <= before.keys()
+        input_rows = [{"id": f"B-{k:02}", "payload": "x" * 4690 + str(k)} for k in range(24)]
+        source.write_text(json.dumps(input_rows), encoding="utf-8")
+        observed.clear()
+        with Pipeline(cfg) as host:
+            second = host.run()
+            run_id = second["run_id"]
+            key_b = run_id + ":export:default"
+            stored = host.state.export_commit(key_b)
+            row = host.state.latest_run()
+            assert row["run_id"] == run_id and row["status"] == second["status"]
+            assert host.state.stats(run_id)["records"] == len(input_rows)
+            assert host.state.export_commit(key_a) == receipt_a
+            if held:
+                expected = {"status": "not_published", "reason": "resource_limit"}
+                assert second["status"] == "failed" and second["failure_reason"] == "resource_limit"
+                assert second["export"]["delivery_outcome"] == expected
+                assert json.loads(row["summary_json"])["export"]["delivery_outcome"] == expected
+                assert stored["status"] == "failed" and host.state.checkpoint(run_id, "export_input", key_b) is None
+            else:
+                assert second["status"] == "succeeded" and stored["status"] == "succeeded"
+        assert not list(output.glob(".delivery-*"))
+        guard, stage = observed[-2:]
+        assert guard[0] == "guard" and stage[0] == "publish"
+        if held:
+            assert guard[1] < cap < stage[1]
+            assert snapshots(output) == before
+        else:
+            assert (output / "records.jsonl").read_bytes() != before["records.jsonl"][0]
+            assert len((output / "records.jsonl").read_bytes().splitlines()) == len(input_rows)
+        return guard[1], stage[1]
+
+    safe = 10_000_000
+    checked, staged = cycle("cal", safe)
+    assert 100_000 < staged - checked < 2_000_000 and staged < safe
+    cycle("cap", (checked + staged) // 2, held=True)
+    cycle("off", 0)

@@ -11,6 +11,7 @@ from typing import Any
 
 from ..core.utils import json_text
 from ..quality.artifact_integrity import verify_artifacts
+from ..runtime.resources import ResourceLimitError
 from ..runtime.run_control import RunControl, generation_stopped
 from ..state import StateStore
 from .export_receipts import export_receipts_match
@@ -56,6 +57,14 @@ class DeliveryStoppedError(RuntimeError):
         self.cutoff = cutoff
 
 
+class DeliveryWorkspaceLimitError(ResourceLimitError):
+    """This invocation's own staged files could not pass the workspace admission check."""
+
+    def __init__(self, cutoff: DeliveryCutoff, message: str):
+        super().__init__(message)
+        self.cutoff = cutoff
+
+
 _current: ContextVar[DeliveryCutoff | None] = ContextVar("delivery_cutoff", default=None)
 
 
@@ -66,6 +75,7 @@ class DeliveryCutoff:
     control: RunControl
     generation: str
     should_stop: Callable[[], bool] | None
+    workspace_bytes_admission: Callable[[], int] | None = field(default=None, kw_only=True, repr=False)
     confirmed: ConfirmedDelivery | None = field(default=None, init=False, repr=False)
     _active: bool = field(default=False, init=False)
     _release_stage: Callable[[], None] | None = field(default=None, init=False, repr=False)
@@ -114,6 +124,16 @@ class DeliveryCutoff:
         if poll and self.should_stop is not None:
             return self.should_stop() or self.stopped(poll=False)
         return False
+
+    def check_staged_workspace(self) -> None:
+        if self.workspace_bytes_admission is None:
+            return
+        self.check()
+        try:
+            self.workspace_bytes_admission()
+        except ResourceLimitError as exc:
+            self.check()
+            raise DeliveryWorkspaceLimitError(self, str(exc)) from exc
 
     def check(self, *, poll: bool = False) -> None:
         if self.stopped(poll=poll):

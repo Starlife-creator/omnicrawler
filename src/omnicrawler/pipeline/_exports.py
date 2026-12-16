@@ -29,7 +29,12 @@ from ..runtime.resource_profiles import profile_for
 from ..runtime.run_control import DeliveryClaim, DeliveryConflictError
 from ..state import StateStore
 from ._mixin_base import _PipelineBase
-from .delivery_cutoff import ConfirmedDelivery, DeliveryCutoff, DeliveryStoppedError
+from .delivery_cutoff import (
+    ConfirmedDelivery,
+    DeliveryCutoff,
+    DeliveryStoppedError,
+    DeliveryWorkspaceLimitError,
+)
 from .export_receipts import capture_export_receipts, export_receipts_match
 from .exporters import _DeliveryReceiptUnknownError, _observed_export, export_all
 from .primary_delivery_custody import guard_configured_primary
@@ -329,6 +334,10 @@ class _PipelineExports(_PipelineBase):
                     if isinstance(exc, DeliveryStoppedError) and exc.cutoff is DeliveryCutoff.for_run(self.state, run_id):
                         self.state.fail_export(idempotency_key, "cancelled")
                         raise
+                    if (isinstance(exc, DeliveryWorkspaceLimitError)
+                            and exc.cutoff is DeliveryCutoff.for_run(self.state, run_id)):
+                        self.state.fail_export(idempotency_key, str(exc))
+                        raise
                     if not isinstance(exc, Exception):
                         self.state.fail_export(idempotency_key, "交付在确认前中断")
                 if not isinstance(exc, Exception):
@@ -401,6 +410,7 @@ class _PipelineExports(_PipelineBase):
         callback: Callable[[str, dict[str, Any]], None] | None,
         *,
         resource_limited: bool = False,
+        workspace_admission_failed: bool = False,
         egress_limited: bool = False,
         browser_navigation_incomplete: bool = False,
         stream_budget: dict[str, Any] | None = None,
@@ -510,6 +520,8 @@ class _PipelineExports(_PipelineBase):
         }
         if browser_navigation_incomplete:
             summary["failure_reason"] = "browser_navigation_incomplete"
+        if workspace_admission_failed:
+            summary["failure_reason"] = "resource_limit"
         if stream_budget is not None:
             summary["stream_budget"] = stream_budget
         summary["coverage"] = self.state.discovery_coverage(run_id, limit=20)
@@ -546,7 +558,7 @@ class _PipelineExports(_PipelineBase):
         requested = not held and self.config.section("outputs").get("page_markdown") is True and status in SUCCESS_RUN_STATES
         if requested:
             summary["page_markdown"] = {"status": "pending"}
-        if not held and not egress_limited:
+        if not held and not egress_limited and not workspace_admission_failed:
             self._write_pipeline_summary(summary)
         self.state.finish_run(run_id, status, summary)
         if status == "succeeded":
