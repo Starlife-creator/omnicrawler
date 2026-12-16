@@ -58,6 +58,67 @@ def _task(tmp_path):
     return load_config(path)
 
 
+def test_browser_budget_diagnostic_is_a_literal_successful_fetch_observation(tmp_path):
+    config = _task(tmp_path)
+    with StateStore(config.workspace / "state.sqlite3") as state:
+        run = state.start_run("test", str(config.path), task_id="stable")
+        with state.observed_step(run, "fetch", "browser") as step:
+            step.update(browser_egress_budget_blocked=True, blocked_url="not a diagnostic field")
+        with state.observed_step(run, "fetch", "malformed") as step:
+            step["browser_egress_budget_blocked"] = 1
+        state.save_checkpoint(run, "fetch", "step:imported", {"browser_egress_budget_blocked": 1})
+        from omnicrawler.core.errors import TaskStoppedError
+
+        for failure in (RuntimeError("body failed"), TaskStoppedError("cancelled"), KeyboardInterrupt()):
+            key = type(failure).__name__
+            with pytest.raises(type(failure)), state.observed_step(run, "fetch", key) as step:
+                step["browser_egress_budget_blocked"] = True
+                raise failure
+            proof = state.checkpoint(run, "fetch", f"step:{key}")
+            assert proof["status"] == "failed"
+            assert "browser_egress_budget_blocked" not in proof["payload"]
+        state.save_checkpoint(run, "fetch", "step:failed", {"browser_egress_budget_blocked": True}, status="failed")
+        state.save_checkpoint(run, "extract", "step:not-fetch", {"browser_egress_budget_blocked": True})
+    report = read_runtime(config, run_id=run)
+    positives = [step["step_id"] for step in report["steps"] if "browser_egress_budget_blocked" in step]
+    assert positives == ["fetch:browser"]
+    assert "not a diagnostic field" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("control", ["same", "stop", "retired", "missing", "invalid_utf8", "drain_retired"])
+def test_browser_budget_marker_is_not_committed_for_old_or_stopped_fetch(tmp_path, monkeypatch, control):
+    from omnicrawler.core.models import CrawlRequest, FetchResult
+    from omnicrawler.pipeline import Pipeline
+
+    config = _task(tmp_path)
+    with Pipeline(config) as pipe:
+        run = pipe.state.start_run("test", str(config.path), task_id="stable")
+        generation = pipe.run_control.reset()["generation"]
+        if control != "missing":
+            pipe.state.save_checkpoint(run, "setup", "setup", {"control_generation": generation})
+
+        def fetch(_run_id, request, observation):
+            observation["browser_egress_budget_blocked"] = True
+            if control == "stop":
+                pipe.run_control.request_stop()
+            elif control == "retired":
+                pipe.run_control.reset()
+            elif control == "invalid_utf8":
+                pipe.run_control.path.write_bytes(bytes([255]))
+            elif control == "drain_retired":
+                assert pipe.run_control.read()["generation"] == generation
+                pipe._drain_retired = True
+            return FetchResult(request, request.url, 200, {"content-type": "text/html"}, b"<p>Local</p>", 0)
+
+        monkeypatch.setattr(pipe, "_fetch_checked_impl", fetch)
+        req = CrawlRequest("https://example.invalid/fixture", render=True)
+        assert pipe._fetch_checked(run, req).body == b"<p>Local</p>"
+        assert pipe.state.browser_budget_blocked(run) is (control == "same")
+        proof = pipe.state.checkpoint(run, "fetch", f"step:{req.fingerprint}")
+        assert proof["status"] == "succeeded"
+        assert ("browser_egress_budget_blocked" in proof["payload"]) == (control == "same")
+
+
 def test_extract_steps_keep_distinct_validated_empty_evidence(tmp_path):
     config = _task(tmp_path)
     diagnostic = {"reason": "below_density_threshold", "candidate_blocks": 4, "accepted_blocks": 0}

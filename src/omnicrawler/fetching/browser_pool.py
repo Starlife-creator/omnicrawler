@@ -209,11 +209,17 @@ class PlaywrightPool:
             page = context.new_page()
             api_candidates: list[dict[str, Any]] = []
             readiness_signal: list[dict[str, Any]] = []
+            egress_budget_blocked = False
             try:
                 if isinstance(request, FieldRenderRequest):
                     page.route("**/*", lambda route: request.guard(route))
                 else:
-                    page.route("**/*", lambda route, req=request: self._guard_route(route, target_url=req.url))
+                    def observe_route(route: Any) -> None:
+                        nonlocal egress_budget_blocked
+                        if self._guard_route(route, target_url=request.url):
+                            egress_budget_blocked = True
+
+                    page.route("**/*", observe_route)
                 # A navigation response may arrive before Playwright commits the first URL.
                 # Use the requested page (never the response itself) until that commit.
                 def capture(
@@ -322,6 +328,7 @@ class PlaywrightPool:
                         "navigation_timed_out": navigation_timed_out,
                         "data_readiness": readiness,
                         "collection": collection_status,
+                        **({"browser_egress_budget_blocked": True} if egress_budget_blocked else {}),
                     },
                 )
             except (TaskStoppedError, InterruptedError):
@@ -461,7 +468,8 @@ class PlaywrightPool:
         # U5（§11.8）：storage_state() 取 dict → 信封原子写（0600）。明文不落盘。
         session_crypto.save_storage_state(context.storage_state(), state_path)
 
-    def _guard_route(self, route: Any, *, target_url: str = "") -> None:
+    def _guard_route(self, route: Any, *, target_url: str = "") -> bool:
+        """Return whether the online route was refused by the egress budget."""
         if self.config.trial:
             try:
                 if route.request.method not in {"GET", "HEAD"} or self.trial_resources is None:
@@ -472,7 +480,7 @@ class PlaywrightPool:
                     self.egress.disconnect_task()
                 LOGGER.debug("试跑浏览器请求未放行 (%s)", type(exc).__name__)
                 route.abort("blockedbyclient")
-            return
+            return False
         try:
             headers = getattr(route.request, "headers", {}) or {}
             headers = headers if isinstance(headers, dict) else {}
@@ -489,11 +497,15 @@ class PlaywrightPool:
             stripped = strip_cross_origin_credentials(headers, target_url, route.request.url)
             if stripped is not None:
                 route.continue_(headers=stripped)
-                return
+                return False
+        except EgressBudgetExceededError:
+            route.abort("blockedbyclient")
+            return True
         except PermissionError:
             route.abort("blockedbyclient")
         else:
             route.continue_()
+        return False
 
     def _capture_allowed(self, url: str, document_url: str) -> bool:
         origin = capture_origin(url)

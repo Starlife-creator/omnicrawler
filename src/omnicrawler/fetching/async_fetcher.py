@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 from ..core.auth_policy import login_transport_error
 from ..core.config import AppConfig
-from ..core.errors import PermanentFetchError, ResponseTooLargeError
+from ..core.errors import PermanentFetchError, ResponseTooLargeError, TaskQuotaExhaustedError
 from ..core.models import CrawlRequest, FetchResult
 from ..core.proxy_config import parse_proxy_endpoint
 from ..core.utils import human_bytes, user_agent
@@ -273,6 +273,15 @@ class HTTPXAsyncFetcher:
             self._loop_clients.clear()
             self._client = None
             if self._loop is not None and not self._loop.is_closed():
+                # A quota stop can leave nested HTTPX body generators pending
+                # finalization. Only drain the loop owned by this fetcher.
+                try:
+                    self._loop.run_until_complete(self._loop.shutdown_asyncgens())
+                except Exception as exc:
+                    self.close_diagnostics.append({
+                        "stage": "loop.shutdown_asyncgens",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
                 try:
                     self._loop.close()
                 except Exception as exc:  # noqa: BLE001
@@ -386,6 +395,37 @@ class HTTPXAsyncFetcher:
             raise result
         return result
 
+    async def _limited_body(self, response: httpx.Response, maximum: int, method: str) -> bytes:
+        # HTTPX yields decoded application bytes. Content-Length alone cannot
+        # establish their size for compressed responses or transfer coding.
+        declared = response.headers.get("content-length", "")
+        length = None
+        if method.upper() == "HEAD" or response.status_code in (204, 304):
+            length = 0
+        elif (declared.isdigit() and "transfer-encoding" not in response.headers
+              and response.headers.get("content-encoding", "identity").lower() == "identity"):
+            length = int(declared)
+        with self.egress.body_grant(maximum, length=length, url=str(response.url)) as ticket:
+            if length == 0:
+                ticket.consumed = 0
+                return b""
+            # Never request an extra decoded chunk to probe EOF at the boundary.
+            chunks = []
+            size = 0
+            chunk_size = ticket.limit if length is None else min(65536, ticket.limit)
+            async for body in response.aiter_bytes(chunk_size=chunk_size):
+                size += len(body)
+                if size > ticket.limit or (length is None and size == ticket.limit):
+                    ticket.consumed = size
+                    if ticket.limit < maximum:
+                        raise TaskQuotaExhaustedError("网络流量预算已用尽，无法确认响应完整")
+                    raise ResponseTooLargeError("响应达到大小限制且无法确认完整性")
+                chunks.append(body)
+            ticket.consumed = size
+            if length is not None and size != length:
+                raise ConnectionError("响应提前结束，正文短于声明长度")
+            return b"".join(chunks)
+
     async def _request(self, client, request: CrawlRequest) -> FetchResult:
         import httpx
 
@@ -428,28 +468,21 @@ class HTTPXAsyncFetcher:
                                 raise ResponseTooLargeError(
                                         f"响应超过大小限制: {human_bytes(int(declared))} > {human_bytes(maximum)}"
                                     )
-                            chunks: list[bytes] = []
-                            size = 0
-                            async for chunk in response.aiter_bytes():
-                                size += len(chunk)
-                                if size > maximum:
-                                    raise ResponseTooLargeError(f"响应超过大小限制: > {human_bytes(maximum)}")
-                                chunks.append(chunk)
-                            self.egress.record_response(size, url=str(response.url))
+                            body = await self._limited_body(response, maximum, method)
                             if auth_error:
                                 from .authentication import check_authentication
 
                                 check_authentication(self.config, FetchResult(
                                     request, str(response.url), response.status_code,
                                     {key.lower(): value for key, value in response.headers.items()},
-                                    b"".join(chunks), time.perf_counter() - started,
+                                    body, time.perf_counter() - started,
                                 ))
                                 response.raise_for_status()
                             self.egress.record_success(str(response.url))
                             return FetchResult(
                                 request, str(response.url), response.status_code,
                                 {key.lower(): value for key, value in response.headers.items()},
-                                b"".join(chunks), time.perf_counter() - started,
+                                body, time.perf_counter() - started,
                             )
                 raise PermanentFetchError("重定向处理未得到最终响应")
             except (ResponseTooLargeError, PermanentFetchError):

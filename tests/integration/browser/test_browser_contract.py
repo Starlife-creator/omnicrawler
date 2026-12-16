@@ -230,10 +230,12 @@ def test_selenium_action_contract_all_actions(monkeypatch) -> None:
 
 
 def test_stalled_playwright_scroll_returns_to_top_before_retry() -> None:
-    page = _Page()
-    page.evaluate = lambda script: (
-        page.calls.append(("evaluate", script)) or (False if "return" in script else None)
-    )
+    class StalledPage(_Page):
+        def evaluate(self, script):
+            self.calls.append(("evaluate", script))
+            return False if "return" in script else None
+
+    page = StalledPage()
     BrowserFetcher._run_actions(page, [{"action": "scroll_bottom", "times": 2, "pause_ms": 0}])
     assert [script for name, script in page.calls if name == "evaluate"] == [
         PLAYWRIGHT_SCROLL_POSITION_SCRIPT,
@@ -243,9 +245,14 @@ def test_stalled_playwright_scroll_returns_to_top_before_retry() -> None:
     ]
 
 
+class _StalledDriver(_Driver):
+    def execute_script(self, script):
+        self.scripts.append(script)
+        return False
+
+
 def test_stalled_selenium_scroll_returns_to_top_before_retry() -> None:
-    driver = _Driver()
-    driver.execute_script = lambda script: driver.scripts.append(script) or False
+    driver = _StalledDriver()
     BrowserFetcher._run_selenium_actions(driver, [{"action": "scroll_bottom", "times": 2, "pause_ms": 0}])
     assert driver.scripts == [
         SCROLL_POSITION_SCRIPT,
@@ -256,8 +263,7 @@ def test_stalled_selenium_scroll_returns_to_top_before_retry() -> None:
 
 
 def test_scroll_does_not_import_optional_selenium_package() -> None:
-    driver = _Driver()
-    driver.execute_script = lambda script: driver.scripts.append(script) or False
+    driver = _StalledDriver()
     with patch.dict("sys.modules", {"selenium": None}):
         BrowserFetcher._run_selenium_actions(driver, [{"action": "scroll_bottom", "times": 1}])
     assert driver.scripts == [SCROLL_POSITION_SCRIPT, "window.scrollTo(0,0)"]
@@ -333,6 +339,7 @@ def test_pool_context_state_headers_proxy_and_route_guard(tmp_path: Path) -> Non
     context = pool._new_context(browser, key, request)
     # U5（§11.8）：传入的是**解密后的 dict**（种子为旧明文 ⇒ 读取时迁移为信封），
     # 不再是路径串 —— 明文绝不经 Playwright 的 path 参数二次落盘。
+    assert browser.options is not None
     assert browser.options["storage_state"] == {}
     assert session_crypto.classify_snapshot(state_path.read_bytes()) == "envelope"
     assert browser.options["proxy"] == {"server": "http://proxy.example:8080"}
@@ -365,6 +372,40 @@ def test_pool_context_state_headers_proxy_and_route_guard(tmp_path: Path) -> Non
     blocked.abort.assert_called_once_with("blockedbyclient")
 
 
+def test_browser_budget_diagnostic_lives_for_one_render_in_reused_context(tmp_path):
+    from omnicrawler.core.errors import EgressBudgetExceededError, PolicyBlockedError
+
+    pool = _pool(_config(tmp_path))
+    # Simulate the three policy outcomes with no network or Windows driver dependency.
+    denied_budget = EgressBudgetExceededError("budget")
+    denied_policy = PolicyBlockedError("not in scope")
+    pool.egress = SimpleNamespace(authorize=MagicMock(), record_response=MagicMock())
+    request = CrawlRequest("https://example.invalid/fixture", render=True)
+    pages = []
+    for refusal in (denied_budget, denied_policy, None):
+        route = SimpleNamespace(request=SimpleNamespace(url=request.url), abort=MagicMock(), continue_=MagicMock())
+        page = MagicMock(url=request.url)
+        page.content.return_value = "<p>Verified</p>"
+
+        def goto(*_args, page=page, route=route, refusal=refusal, **_kwargs):
+            pool.egress.authorize.side_effect = refusal
+            page.route.call_args.args[1](route)
+            pool.egress.authorize.side_effect = None
+            return SimpleNamespace(status=200)
+
+        page.goto.side_effect = goto
+        pages.append((page, route))
+    context = SimpleNamespace(new_page=MagicMock(side_effect=[p for p, _ in pages]))
+    contexts = {pool._context_key(request): context}
+    browser = MagicMock()
+    marks = [pool._render(browser, contexts, request).meta.get("browser_egress_budget_blocked") for _ in pages]
+    assert marks == [True, None, None]
+    assert context.new_page.call_count == 3 and not browser.mock_calls
+    pages[0][1].abort.assert_called_once_with("blockedbyclient")
+    pages[1][1].abort.assert_called_once_with("blockedbyclient")
+    pages[2][1].continue_.assert_called_once_with()
+
+
 class _RequestInfo:
     def __init__(self, method="POST", post_data='{"page": 2}', resource_type="xhr"):
         self.method = method
@@ -391,7 +432,7 @@ class _ResponseInfo:
 
 def test_api_capture_json_text_size_limits_and_redaction(tmp_path: Path) -> None:
     pool = _pool(_config(tmp_path, capture_limit=64))
-    output = []
+    output: list[dict] = []
     pool._capture_response(_ResponseInfo(), output, document_url="https://example.org/")
     assert output[0]["json"] == {"items": [1]}
     assert output[0]["request_payload"] == {"page": 2}

@@ -295,6 +295,8 @@ class RunsMixin:
                     payload[name] = value
             if stage == "fetch" and outcome.get("builtin_http_get") is True:
                 payload["builtin_http_get"] = True
+            if stage == "fetch" and status == "succeeded" and outcome.get("browser_egress_budget_blocked") is True:
+                payload["browser_egress_budget_blocked"] = True
             if stage == "extract":
                 digest, retention = outcome.get("input_content_sha256"), outcome.get("input_material")
                 if (isinstance(digest, str) and len(digest) == 64
@@ -319,6 +321,17 @@ class RunsMixin:
                 payload["stop_reason"] = outcome["stop_reason"]
             payload.update(finished_at=utcnow(), duration_seconds=max(0.0, time.monotonic() - clock))
             self.save_checkpoint(run_id, stage, key, payload, status=status)
+
+    def browser_budget_blocked(self, run_id: str) -> bool:
+        """Only confirmed fetch observations for this run affect coverage."""
+        self._require_run_id(run_id)
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT payload_json FROM stage_checkpoints WHERE run_id=? AND stage='fetch' "
+                "AND status='succeeded' AND instr(payload_json, 'browser_egress_budget_blocked') > 0",
+                (run_id,),
+            )
+            return any(json.loads(row[0]).get("browser_egress_budget_blocked") is True for row in rows)
 
     def checkpoint(self, run_id: str, stage: str, idempotency_key: str) -> dict[str, Any] | None:
         self._require_run_id(run_id)

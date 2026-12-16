@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -14,12 +16,15 @@ from ..fetching.authentication import check_authentication
 from ..fetching.routing import BrowserDecision, browser_decision
 from ..plugins.plugin_advice import choose_fetch_advice
 from ..plugins.plugin_runtime import prepare_request
+from ..runtime.run_control import generation_stopped
 from ._mixin_base import _PipelineBase
 
 LOGGER = logging.getLogger("omnicrawler")
 
 
 class _PipelineFetch(_PipelineBase):
+    _drain_retired: bool
+
     def _thread_fetcher(self, name: str):
         built_in = name in {"http", "browser", "httpx_async"}
         if name == "browser":
@@ -72,6 +77,20 @@ class _PipelineFetch(_PipelineBase):
                     payload.update(step_id="browser_action:" + step_id, parent_id="fetch:" + request.fingerprint)
                     self.state.save_checkpoint(run_id, "browser_action", "step:" + step_id,
                                                payload, status=row["status"])
+                if summary.get("browser_egress_budget_blocked") is True and not self._fetch_generation_active(run_id):
+                    summary.pop("browser_egress_budget_blocked", None)
+
+    def _fetch_generation_active(self, run_id: str) -> bool:
+        """Fail closed for this optional signal, not for existing fetched data."""
+        if self._drain_retired:
+            return False
+        try:
+            setup = self.state.checkpoint(run_id, "setup", "setup")
+            proof = setup.get("payload") if setup and setup.get("status") == "succeeded" else None
+            generation = proof.get("control_generation") if isinstance(proof, dict) else None
+            return isinstance(generation, str) and not generation_stopped(self.run_control.read(), generation)
+        except (json.JSONDecodeError, UnicodeError, OSError, RecursionError, RuntimeError, sqlite3.Error):
+            return False
 
     def _fetch_checked_impl(self, run_id: str, request: CrawlRequest, observation: dict) -> FetchResult:
         # === Stage: Fetch ===
@@ -238,7 +257,8 @@ class _PipelineFetch(_PipelineBase):
                     result = render(self, browser_request, result, gap)
                     proof.update(response_bytes=len(result.body), http_status=result.status, records=len(gap))
             else:
-                result = self._thread_fetcher("browser").fetch(browser_request)
+                fetcher = self._thread_fetcher("browser")
+                result = fetcher.fetch(browser_request)
             result = result.with_meta_update(escalation_meta)
             check_authentication(self.config, result)
             name = "browser"
@@ -258,6 +278,11 @@ class _PipelineFetch(_PipelineBase):
             error = PermanentFetchError(f"Browser main document: HTTP {result.status}")
             error.http_status = result.status  # type: ignore[attr-defined]
             raise error
+        if name == "browser" and result.meta.get("browser_egress_budget_blocked") is True:
+            from ..fetching.browser_fetcher import BrowserFetcher
+
+            if type(fetcher) is BrowserFetcher:
+                observation["browser_egress_budget_blocked"] = True
         if (public_get and self.config.source_kind == "rest" and not escalated
                 and result.final_url == request.url and not fetcher.cookie_jar):
             observation["builtin_http_get"] = True

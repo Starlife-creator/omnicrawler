@@ -20,7 +20,7 @@ from omnicrawler.sources.frameworks import run_scrapy
 
 
 def _config(tmp_path: Path, *, source=None, http=None):
-    value = {
+    value: dict[str, dict] = {
         "project": {"name": "protocol-test", "workspace": str(tmp_path / "workspace")},
         "source": {"kind": "static_html", "seeds": ["https://example.org"]},
         "http": {
@@ -363,9 +363,14 @@ class _AsyncResponse:
     def raise_for_status(self):
         return None
 
-    async def aiter_bytes(self):
-        for chunk in self._chunks:
-            yield chunk
+    async def aiter_bytes(self, chunk_size=None):
+        if chunk_size is None:
+            for chunk in self._chunks:
+                yield chunk
+            return
+        data = b"".join(self._chunks)
+        for start in range(0, len(data), chunk_size):
+            yield data[start:start + chunk_size]
 
 
 class _AsyncClient:

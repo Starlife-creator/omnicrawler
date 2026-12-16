@@ -165,6 +165,9 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
                 "pagination_kind", "pages_seen", "cursor_sha256", "next_cursor_sha256",
                 "stop_reason", "enqueued", "duplicates",
             ) if key in payload}
+            if (observed["stage"] == "fetch" and observed["status"] == "succeeded"
+                    and payload.get("browser_egress_budget_blocked") is True):
+                allowed["browser_egress_budget_blocked"] = True
             if observed["stage"] == "extract":
                 if type(allowed.get("records")) is not int or allowed["records"] < 0:
                     allowed.pop("records", None)

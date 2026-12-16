@@ -126,6 +126,12 @@ class EgressSnapshot:
     elapsed_seconds: float
 
 
+@dataclass(slots=True)
+class _BodyGrant:
+    limit: int
+    consumed: int | None = None
+
+
 class EgressBroker:
     """Single policy, budget, kill-switch and audit boundary for task networking."""
 
@@ -255,6 +261,25 @@ class EgressBroker:
             length = 0
         if length is not None and length > maximum:
             raise ResponseTooLargeError("响应超过大小限制")
+        with self.body_grant(maximum, length=length, url=url) as ticket:
+            grant = ticket.limit
+            body = bytes(read(grant))
+            charge = ticket.consumed = len(body)
+        if length is not None and charge < length:
+            raise ConnectionError("响应提前结束，正文短于声明长度")
+        if charge > grant:
+            raise ResponseTooLargeError("响应超过大小限制")
+        if length is None and charge == grant and not (line and body.endswith(b"\n")):
+            if grant < maximum:
+                raise TaskQuotaExhaustedError("网络流量预算已用尽，无法确认响应完整")
+            raise ResponseTooLargeError("响应达到大小限制且无法确认完整性")
+        return body
+
+    @contextmanager
+    def body_grant(self, maximum: int, *, length: int | None, url: str) -> Iterator[_BodyGrant]:
+        """Reserve across blocking reads or awaits. Unknown settlement retains the grant."""
+        if maximum <= 0 or (length is not None and not 0 <= length <= maximum):
+            raise ResponseTooLargeError("响应超过大小限制")
         with self._lock:
             self._check_switches()
             self._check_time_and_cost()
@@ -268,25 +293,19 @@ class EgressBroker:
             except BaseException:
                 self._reserved_bytes -= grant
                 raise
-        charge = grant
+        ticket = _BodyGrant(grant)
         try:
-            body = bytes(read(grant))
-            charge = len(body)
+            yield ticket
         finally:
+            charge = grant if ticket.consumed is None else ticket.consumed
             with self._lock:
                 self._reserved_bytes -= grant
                 self._response_bytes += charge
                 self._persist_budget()
-        self._audit("response", url=url, bytes=charge, cost=0.0)
-        if length is not None and charge < length:
-            raise ConnectionError("响应提前结束，正文短于声明长度")
-        if charge > grant:
-            raise ResponseTooLargeError("响应超过大小限制")
-        if length is None and charge == grant and not (line and body.endswith(b"\n")):
-            if grant < maximum:
-                raise TaskQuotaExhaustedError("网络流量预算已用尽，无法确认响应完整")
-            raise ResponseTooLargeError("响应达到大小限制且无法确认完整性")
-        return body
+            if ticket.consumed is None:
+                self._audit("body_settlement_unknown", url=url, reserved_bytes=grant)
+            else:
+                self._audit("response", url=url, bytes=charge, cost=0.0)
 
     def disconnect_task(self) -> None:
         """Block new network requests for the current task only."""

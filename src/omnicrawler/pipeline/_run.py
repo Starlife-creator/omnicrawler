@@ -803,6 +803,12 @@ class _PipelineRun(_PipelineBase):
                         error_total,
                     )
 
+            browser_limited = self.state.browser_budget_blocked(run_id)
+            if browser_limited and status == "succeeded":
+                # A usable DOM is positive evidence only. A blocked script or
+                # API may account for every row missing from this snapshot.
+                status = "partial_success"
+
             adaptive = {
                 "enabled": admission.enabled, "maximum": admission.maximum, "final": admission.current,
                 "adjustments": admission.audit, "machine_pressure": admission.machine_pressure,
@@ -813,6 +819,8 @@ class _PipelineRun(_PipelineBase):
                                                   "by_role": dict(by_role), "interrupted": interrupted},
                             "page_limit_reached": processed >= limit and status in {"succeeded", "partial_success"},
                             **self.state.stats(run_id)}
+            if browser_limited:
+                crawl_status["browser_egress_budget_blocked"] = True
             if turns is not None:
                 crawl_status["feedback_rotation"] = turns.receipt()
             self.state.save_checkpoint(run_id, "crawl", "crawl", crawl_status)
