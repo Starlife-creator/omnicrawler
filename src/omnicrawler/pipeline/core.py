@@ -120,6 +120,17 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
 
         try:
             self._close_stack.enter_context(session_lease(self.workspace))
+            from ..core.request_budget_scope import task_request_limit
+            from ..state.task_request_head import require_unscoped_workspace
+
+            self._task_request_cap = task_request_limit(config)
+            if self._task_request_cap is None and not config.trial:
+                require_unscoped_workspace(self.workspace / "state.sqlite3")
+            if self._task_request_cap is not None and any(
+                getattr(dependencies, name) is not None
+                for name in ("egress", "state", "object_store", "record_sinks")
+            ):
+                raise ValueError("任务级请求额度不接受注入组件")
             invalidate_cookie_sessions(self.workspace)
             self.egress = (
                 dependencies.egress

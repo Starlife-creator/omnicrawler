@@ -407,7 +407,13 @@ def _validate_policy_sections(config: AppConfig, errors: list[str]) -> None:
     再给 `flag` 用；分页与 body 判据要共享 `_source_section`；路径校验要读 `project.root`。
     把那些也拆开会把「一处判据」变成「三处需要同步的判据」—— 那不是重构，是制造漂移。
     """
+    from .request_budget_scope import task_request_limit
+
     egress = config.section("egress")
+    try:
+        task_request_limit(config)
+    except ValueError as exc:
+        errors.append(str(exc))
     if not isinstance(egress.get("allowed_schemes", []), list):
         errors.append("egress.allowed_schemes必须是数组")
     elif not set(map(str, egress.get("allowed_schemes", []))).issubset({"http", "https", "ws", "wss"}):
@@ -609,7 +615,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             "max_requests", "wait_timeout_seconds", "priority_feedback", "priority_feedback_max_batches",
         },
         "download": set(DEFAULTS["download"]) | {"output_dir"},
-        "egress": set(DEFAULTS["egress"]),
+        "egress": set(DEFAULTS["egress"]) | {"request_budget_scope"},
         "audit": set(DEFAULTS["audit"]),
         "tuning": set(DEFAULTS["tuning"]),
         "extract": set(DEFAULTS["extract"]) | {

@@ -23,6 +23,7 @@ from ..core.errors import (
     ExtractionError,
     PolicyBlockedError,
     TaskQuotaExhaustedError,
+    TaskRequestBudgetExhaustedError,
     TaskStoppedError,
     describe_error,
 )
@@ -239,6 +240,8 @@ class _PipelineRun(_PipelineBase):
         if native_alias and (resume or retry_failed or retry_batch_from is not None or run_pdf is True
                              or max_pages not in (None, 1)):
             raise AliasRejectedError("builtin.copy_missing_alias requires a fresh one-page local run")
+        if self._task_request_cap is not None and (retry_batch_from is not None or run_pdf is True):
+            raise ValueError("任务级请求额度不支持批次补跑或额外文档下载")
         if retry_batch_from is not None:
             require_complete_local_admission(self.state)
             if self._drain_retired or getattr(self, "_close_requested", False):
@@ -330,12 +333,14 @@ class _PipelineRun(_PipelineBase):
         # === Stage: Dispatch ===
         limited = bool(self.egress.maximum_requests or self.egress.maximum_bytes)
         previous_budget = self._prior_budget() if resume or retry_failed else None
+        task_budget = self._scoped_request_budget(previous_budget)
+        if task_budget is not None:
+            previous_budget = task_budget
         self.resource_guard.check(force=True)
         control = self.run_control.reset()
         self.egress.reconnect_task()
         with self.state.record_stage_transaction() if required_batch or local_admission is not None else nullcontext():
-            run_id = self.state.start_run(self.config.project_name, str(self.config.path),
-                                          task_id=str(self.config.section("project").get("task_id", "")), resume=resume)
+            run_id = self._start_budgeted_run(resume=resume, task_budget=task_budget)
             if required_batch:
                 self.state.save_checkpoint(run_id, "plugin_batch_delivery", "required",
                                            {"reason": "awaiting_acceptance"}, status="pending")
@@ -348,9 +353,7 @@ class _PipelineRun(_PipelineBase):
         setup_started = time.monotonic()
         try:
             if limited:
-                self.egress.bind_budget(
-                    previous_budget, lambda payload: self.state.save_checkpoint(run_id, "egress_budget", "task", payload)
-                )
+                self._bind_request_budget(run_id, previous_budget, scoped=task_budget is not None)
             if callback and self.state.working_records_enabled:
                 callback("working_run_started", {"run_id": run_id})
             self._emit("before_run", run_id=run_id, resume=resume, retry_failed=retry_failed)
@@ -1230,6 +1233,55 @@ class _PipelineRun(_PipelineBase):
             callback("reprocess_completed", summary)
         return summary
 
+    def _start_budgeted_run(self, *, resume: bool, task_budget: dict[str, Any] | None) -> str:
+        task_id = str(self.config.section("project").get("task_id", ""))
+        if task_budget is not None:
+            # The workspace/DB lease excludes another Pipeline for the entire
+            # lifetime. Compare again in the same transaction as run creation.
+            path = str(self.config.path)
+            cap = self._task_request_cap
+            if cap is None:
+                raise ValueError("任务级请求额度配置已经改变")
+            with self.state.record_stage_transaction():
+                actual = self.state.task_request_usage(task_id, path, cap)
+                if actual != task_budget["requests"]:
+                    raise ValueError("任务级请求额度回执已变更，未开始采集")
+                run_id = self.state.start_run(self.config.project_name, path,
+                                              task_id=task_id, resume=resume, initial_egress_budget=task_budget)
+                self.state.advance_task_request_head(run_id)
+                return run_id
+        return self.state.start_run(self.config.project_name, str(self.config.path), task_id=task_id, resume=resume)
+
+    def _scoped_request_budget(
+        self, prior: dict[str, Any] | None, *, stream_scope: str = "",
+    ) -> dict[str, Any] | None:
+        cap = self._task_request_cap
+        if cap is None:
+            return None
+        requests = self.state.task_request_usage(
+            str(self.config.section("project").get("task_id", "")), str(self.config.path), cap,
+        )
+        if self.egress.maximum_requests != cap:
+            raise ValueError("任务级请求额度归属或配置已经改变")
+        if requests >= cap:
+            raise TaskRequestBudgetExhaustedError("任务级网络请求额度已用尽，未开始采集")
+        # Preserve bytes only for existing explicit resume; this option changes
+        # only lifetime of request admission, not other allowance units.
+        return {"version": 1, "requests": requests, "maximum_requests": cap,
+                "bytes": prior["bytes"] if prior is not None else 0,
+                "maximum_bytes": self.egress.maximum_bytes,
+                "request_scope": "task", **({"stream_scope": stream_scope} if stream_scope else {})}
+
+    def _bind_request_budget(
+        self, run_id: str, previous: dict[str, Any] | None, *, scoped: bool = False, stream_scope: str = "",
+    ) -> None:
+        fields = {"request_scope": "task"} if scoped else {}
+        if stream_scope:
+            fields["stream_scope"] = stream_scope
+        self.egress.bind_budget(previous, lambda payload: self.state.save_checkpoint(
+            run_id, "egress_budget", "task", {**payload, **fields},
+        ))
+
     def _prior_budget(self, stream_scope: str = "") -> dict[str, Any] | None:
         previous = self.state.previous_task_budget(
             self.config.project_name, str(self.config.path),
@@ -1283,11 +1335,11 @@ class _PipelineRun(_PipelineBase):
                     raise ValueError("上次流式任务的网络额度回执无效")
                 if ceiling and prior[key] >= ceiling:
                     raise TaskQuotaExhaustedError("流式任务的网络额度已用尽，未开始采集")
+        task_budget = self._scoped_request_budget(prior, stream_scope=scope)
         self.resource_guard.check(force=True)
         self.run_control.reset()
         self.egress.reconnect_task()
-        run_id = self.state.start_run(self.config.project_name, str(self.config.path),
-                                      task_id=str(self.config.section("project").get("task_id", "")), resume=resume)
+        run_id = self._start_budgeted_run(resume=resume, task_budget=task_budget)
         self.registry.bind_plugin_run(run_id)
 
         stages = (
@@ -1320,9 +1372,8 @@ class _PipelineRun(_PipelineBase):
             return True
 
         try:
-            self.egress.bind_budget(prior, lambda payload: self.state.save_checkpoint(
-                run_id, "egress_budget", "task", {**payload, "stream_scope": scope},
-            ))
+            self._bind_request_budget(run_id, task_budget if task_budget is not None else prior,
+                                      scoped=task_budget is not None, stream_scope=scope)
             if callback and self.state.working_records_enabled:
                 callback("working_run_started", {"run_id": run_id})
             self._emit("before_run", run_id=run_id, resume=resume, retry_failed=False)

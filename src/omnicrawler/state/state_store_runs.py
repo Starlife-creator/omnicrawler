@@ -26,6 +26,9 @@ from ..core.run_state import (
 )
 from ..core.utils import json_text, utcnow
 from ..runtime.run_control import DeliveryClaim
+from .task_request_head import KEY as REQUEST_SCOPE_KEY
+from .task_request_head import STAGE as REQUEST_SCOPE_STAGE
+from .task_request_head import read_head
 
 if TYPE_CHECKING:
     import sqlite3
@@ -42,7 +45,10 @@ class RunsMixin:
     if TYPE_CHECKING:
         @staticmethod
         def _require_run_id(run_id: str | None) -> str | None: ...
-    def start_run(self, project_name: str, config_path: str, *, task_id: str = "", resume: bool = False) -> str:
+    def start_run(
+        self, project_name: str, config_path: str, *, task_id: str = "", resume: bool = False,
+        initial_egress_budget: dict[str, Any] | None = None,
+    ) -> str:
         run_id = uuid.uuid4().hex
         with self._lock, self.conn:
             self.conn.execute(
@@ -64,6 +70,13 @@ class RunsMixin:
                 "INSERT INTO run_identities(run_id, task_key) VALUES(?,?)",
                 (run_id, "id:" + task_id if task_id else "legacy:" + project_name),
             )
+            if initial_egress_budget is not None:
+                # One commit with the new identity, before any authorization is possible.
+                self.conn.execute(
+                    "INSERT INTO stage_checkpoints(run_id,stage,idempotency_key,status,payload_json,updated_at) "
+                    "VALUES(?,'egress_budget','task','succeeded',?,?)",
+                    (run_id, json_text(initial_egress_budget), utcnow()),
+                )
             if resume:
                 # Only an explicit resume under the pipeline lease takes over
                 # the old queue. Keep the interrupted history, never call it a success.
@@ -225,6 +238,45 @@ class RunsMixin:
                 (utcnow(), stale_cutoff),
             )
         return recovered
+
+    def task_request_usage(self, task_id: str, config_path: str, cap: int) -> int:
+        """Locate exactly the current receipt from an indexed, one-owner workspace head."""
+        with self._lock:
+            head = read_head(self.conn)
+            latest = self.conn.execute("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
+            if head is None:
+                if latest is not None or self.conn.execute("SELECT 1 FROM frontier LIMIT 1").fetchone():
+                    raise ValueError("缺少任务级请求额度位置回执；只能在独立新工作区启用")
+                return 0
+            anchor, run_id = head
+            if latest is None or latest[0] != run_id:
+                raise ValueError("任务级请求额度位置与最新运行不一致")
+            for owner_id in {anchor, run_id}:
+                owner = self.conn.execute(
+                    "SELECT i.task_key,r.config_path FROM run_identities i JOIN runs r USING(run_id) WHERE r.run_id=?",
+                    (owner_id,),
+                ).fetchone()
+                if owner is None or tuple(owner) != ("id:" + task_id, config_path):
+                    raise ValueError("此工作区已绑定其他任务或配置；新任务请使用独立工作区")
+            receipt = self.checkpoint(run_id, "egress_budget", "task")
+            payload = receipt["payload"] if receipt else None
+            if (receipt is None or receipt["status"] != "succeeded" or not isinstance(payload, dict)
+                    or payload.get("request_scope") != "task" or payload.get("version") != 1
+                    or type(payload.get("maximum_requests")) is not int
+                    or type(payload.get("requests")) is not int or not 0 <= payload["requests"] <= cap):
+                raise ValueError("任务级请求额度回执无效")
+            if payload["maximum_requests"] != cap:
+                raise ValueError("不能修改已生效的任务级请求额度上限")
+            return int(payload["requests"])
+
+    def advance_task_request_head(self, run_id: str) -> None:
+        """Point to the new run inside the existing transaction; no duplicate counters."""
+        with self._lock:
+            if not self.conn.in_transaction:
+                raise RuntimeError("任务级请求额度位置必须和运行在同一事务提交")
+            head = read_head(self.conn)
+            anchor = head[0] if head is not None else run_id
+            self.save_checkpoint(anchor, REQUEST_SCOPE_STAGE, REQUEST_SCOPE_KEY, {"run_id": run_id})
 
     def previous_task_budget(
         self, project_name: str, config_path: str, task_id: str, *, required: bool, stream_scope: str = "",

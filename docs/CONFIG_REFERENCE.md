@@ -562,6 +562,7 @@ egress:
   credential_domains: []        # 空时从入口、登录、AI与存储端点推导
   credential_purposes: [fetch, login, redirect, robots, browser, stream, ai, storage, plugin]
   maximum_requests: 0           # 0表示不限
+  request_budget_scope: run      # run (default) or task
   maximum_bytes: 0
   maximum_concurrency: 0
   maximum_runtime_seconds: 0
@@ -572,6 +573,16 @@ egress:
   allow_unintercepted_selenium: false
   experimental_selenium_bidi_guard: true   # 默认开；false = 拒绝 Selenium 导航
 ```
+
+采用任务级请求额度，仅支持原生 urllib REST/长轮询 GET，需要稳定的显式 project.task_id、
+正整数 maximum_requests、http.auto_browser_fallback: false，以及 plugins.paths: []
+和 plugins.enabled_market_plugins: []。暂不适用于登录、外部组件/存储、采样、文件下载
+或其他协议。同一工作区、配置路径和任务身份下，独立进程的新一轮运行也继承此前已持久化的
+broker 请求授权数。并行进程不能重复领用；已交给传输层但未确认的请求不会因取消或崩溃腾出额度。
+额度耗尽后不开始采集，不会重写先前交付。只能在无历史运行、无遗留队列的独立工作区开启。
+工作区与一个任务及其配置路径绑定，不能改回默认、更换任务或修改上限；确属新任务时使用新的显式
+任务身份及独立工作区。旧工作区不迁入，旧配置省略此项保持默认，显式续跑仍按原来规则继承。
+此选项不改变应用字节、物理字节、时间、费用、并发及流事件窗口的独立口径，也不赋予重放权限。
 
 Playwright 和 Selenium 均须对浏览器子请求执行出口检查。Selenium 未能建立 BiDi 拦截时拒绝导航；
 `allow_unintercepted_selenium` 已弃用，不会放行。用 `omnicrawler security-report -c <config>` 查看访问边界。

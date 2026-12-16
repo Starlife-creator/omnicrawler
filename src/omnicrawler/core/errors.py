@@ -84,6 +84,13 @@ class TaskQuotaExhaustedError(EgressBudgetExceededError):
     """A resumable task-wide request or response budget stopped dispatch."""
 
 
+class TaskRequestBudgetExhaustedError(TaskQuotaExhaustedError):
+    """An explicit persistent task has no request admission left."""
+
+    code = "task_request_budget_exhausted"
+    suggestion = "既有任务级上限不可修改；确属新任务时使用新的显式身份和独立工作区。"
+
+
 class BrowserNavigationIncompleteError(OmniCrawlError):
     """A bounded browser task missed its declared document load milestone."""
 

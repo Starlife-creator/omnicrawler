@@ -46,6 +46,7 @@ class _PipelineBase:
 
     # --- Data attributes (assigned in Pipeline.__init__) ---
     config: AppConfig
+    _task_request_cap: int | None = None
     workspace: Path
     egress: EgressBroker
     registry: Registry
