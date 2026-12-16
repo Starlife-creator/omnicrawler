@@ -203,7 +203,9 @@ def _excel_cell(value: Any) -> Any:
     return excel_safe(value, preserve_integer_precision=True)
 
 
-def _xlsx_row_cells(row: dict[str, Any], headers: list[str]) -> tuple[list[Any], int, int]:
+def _xlsx_row_cells(
+    row: dict[str, Any], headers: list[str], *, literal: Callable[[str], Any] | None = None,
+) -> tuple[list[Any], int, int]:
     """Write and account for a row in one pass, using the canonical cell coercion."""
     cells: list[Any] = []
     truncated = text_integers = 0
@@ -214,8 +216,11 @@ def _xlsx_row_cells(row: dict[str, Any], headers: list[str]) -> tuple[list[Any],
         cell = _excel_cell(value)
         # The conversion already tests exact integer precision. Count the
         # observed int-to-text transition, without re-running that predicate.
-        if isinstance(cell, str) and isinstance(value, int):
-            text_integers += 1
+        if isinstance(cell, str):
+            if isinstance(value, int):
+                text_integers += 1
+            elif literal is not None and cell and cell[0] == "#":
+                cell = literal(cell)
         cells.append(cell)
     return cells, truncated, text_integers
 
@@ -818,13 +823,25 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             #   * 表头样式不能用 `sheet[1]` 回读，得先造 `WriteOnlyCell` 再 append；
             #   * `freeze_panes` / 多 sheet / 样式**都保留**（已实测读回验证）。
             from openpyxl.cell import WriteOnlyCell
+            from openpyxl.cell.cell import ERROR_CODES
 
             workbook = Workbook(write_only=True)
             sheet = workbook.create_sheet("结构化记录")
             sheet.freeze_panes = "A2"
+
+            def literal_text(value: str) -> Any:
+                # Only openpyxl's error codes need an explicitly typed cell.
+                if value not in ERROR_CODES:
+                    return value
+                text = WriteOnlyCell(sheet, value=value)
+                text.data_type = "s"
+                return text
+
             header_cells = []
             for name in headers:
                 cell = WriteOnlyCell(sheet, value=name)
+                if cell.data_type == "e":
+                    cell.data_type = "s"
                 cell.font = Font(bold=True, color="FFFFFF")
                 cell.fill = PatternFill("solid", fgColor="1F4E78")
                 header_cells.append(cell)
@@ -847,7 +864,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 )
             text_integer_cells = 0
             for row in islice(records or flat_rows(), XLSX_ROW_LIMIT):
-                cells, truncated, integers = _xlsx_row_cells(row, headers)
+                cells, truncated, integers = _xlsx_row_cells(row, headers, literal=literal_text)
                 xlsx_truncated_cells += truncated
                 text_integer_cells += integers
                 sheet.append(cells)

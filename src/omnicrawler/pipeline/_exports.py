@@ -243,7 +243,8 @@ class _PipelineExports(_PipelineBase):
                      **({"artifact_report_readback_version": 1} if verify_report else {}),
                      **({"jsonl_readback_version": 1} if verify_jsonl else {}),
                      **({"records_csv_readback_version": 1} if verify_csv else {}),
-                     **({"records_xlsx_readback_version": 1} if verify_xlsx else {}),
+                     # v1 accepted Excel error cells in place of literal strings.
+                     **({"records_xlsx_readback_version": 2} if verify_xlsx else {}),
                      **({"records_parquet_readback_version": 1} if verify_parquet else {})},
                     sort_keys=True, ensure_ascii=False, default=str,
                 ).encode("utf-8")).hexdigest()

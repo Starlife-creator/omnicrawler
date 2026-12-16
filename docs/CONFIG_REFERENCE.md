@@ -400,6 +400,9 @@ outputs:
 `outputs.verify_records_xlsx: true`（默认关闭）。要求本机内置主导出器 `default`、`outputs.xlsx: true`
 和已安装的 `openpyxl`；不适用于 Redis、Scrapy 或替代主导出器。直接导出和受保护交付都会在发布前
 多读一遍暂存主表，按同一份脱敏记录核对列名、物理行列顺序、编号、来源、类型和写出值。不计算公式。
+无论是否开启复核，新生成的主表列名和数据中的 `#N/A`、`#REF!` 等字面文本均按字符串写入。
+开启复核时，即使显示文本相同，Excel 错误单元格也不能代替字符串。
+未开启复核时，复用旧回执不会改写已交付的旧文件。
 若当前 Excel 写入环境将单元格的回车换行变成单个换行，读回不一致也会拒绝发布。
 复核失败、缺少 Excel 支持或主表超出行上限而丢行时，保留上一份交付。成功时 `summary.json` 的
 `delivery.records_xlsx_readback` 记下 `status: matched` 和数据行数 `records`。

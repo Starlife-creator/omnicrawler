@@ -132,6 +132,11 @@ def _corrupt(path, fault):
         root.insert(0, ElementTree.Element(ns + "dimension", ref=f"A1:{limit}"))
     elif fault == "header":
         header[0][0][0].text = "private"
+    elif fault == "error-cell":
+        cell = last[[c[0][0].text for c in header].index("code")]
+        cell[:] = []
+        cell.set("t", "e")
+        ElementTree.SubElement(cell, ns + "v").text = "#N/A"
     elif fault == "order":
         first[0][0][0].text = "b"
         last[0][0][0].text = "a"
@@ -438,3 +443,44 @@ def test_empty_sheet_must_still_have_approved_headers(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="第 1 行"):
         service.export(empty)
     assert (prior.read_bytes(), prior.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("verify", [True, False])
+def test_excel_error_literals_are_strings_in_headers_and_data(tmp_path, verify):
+    task, _, current, _ = _task(tmp_path, verify=verify, other_formats=True)
+    labels = ("#N/A", "#DIV/0!", "#REF!", "#VALUE!", "#NAME?", "#NULL!", "#NUM!", "#normal", "0017", "1E3")
+    data = {"#REF!": "label", **{f"v{i}": value for i, value in enumerate(labels)}}
+    with Pipeline(load_config(task)) as pipeline:
+        with pipeline.state.conn:
+            pipeline.state.conn.execute("UPDATE records SET data_json=? WHERE run_id=?", (json.dumps(data), current))
+        result = pipeline._run_exports(current)
+    if verify:
+        assert result["delivery"]["records_xlsx_readback"] == {"status": "matched", "records": 2}
+    else:
+        assert "records_xlsx_readback" not in result["delivery"]
+    with closing(openpyxl.load_workbook(result["files"]["xlsx"], read_only=True, data_only=False)) as book:
+        header, *records = book["结构化记录"].rows
+        names = [c.value for c in header]
+        assert header[names.index("#REF!")].data_type == "s"
+        for row in records:
+            for i, expected in enumerate(labels):
+                cell = row[names.index(f"v{i}")]
+                assert (cell.value, cell.data_type) == (expected, "s")
+
+
+def test_error_cell_with_identical_display_is_rejected_before_publication(tmp_path, monkeypatch):
+    task, old, current, _ = _task(tmp_path, other_formats=True)
+    with Pipeline(load_config(task)) as pipeline:
+        prior = pipeline._run_exports(old)
+        receipt = pipeline.state.export_commit(f"{old}:export:default")
+        before = {Path(p): (Path(p).read_bytes(), Path(p).stat().st_mtime_ns) for p in prior["files"].values()}
+        with pipeline.state.conn:
+            pipeline.state.conn.execute("UPDATE records SET data_json=? WHERE run_id=?",
+                                        (json.dumps({"code": "#N/A"}), current))
+        _edit(monkeypatch, lambda path: _corrupt(path, "error-cell"))
+        with pytest.raises(ValueError, match="第 3 行"):
+            pipeline._run_exports(current)
+        assert pipeline.state.export_commit(f"{old}:export:default") == receipt
+        assert pipeline.state.export_receipt_status(f"{current}:export:default") == "failed"
+        assert all((p.read_bytes(), p.stat().st_mtime_ns) == pin for p, pin in before.items())
+        assert not list((tmp_path / "work/output").glob(".delivery-*"))

@@ -69,10 +69,6 @@ def _matches(cell: Any, value: Any, ns: str) -> bool:
         # Match openpyxl's 16 significant digits, not a tolerance that would
         # accept a different number. Booleans and long integer text stay distinct.
         return type(value) in (int, float) and math.isfinite(value) and text == format(value, ".16g")
-    if kind == "e":
-        from openpyxl.cell.cell import ERROR_CODES
-
-        return value in ERROR_CODES and value == text
     return False
 
 
