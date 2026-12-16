@@ -181,6 +181,10 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 
 - `engine`：`playwright` 或 `selenium`。
 - `headless/pool_size/wait_until`。
+  - 普通只读 `source.kind: browser` 的 Playwright 任务，在明确配置 `wait_until: load` 与正数 `egress.maximum_runtime_seconds` 时，
+    如果更短的导航时限到期且只得到部分 DOM，该页保持待处理，本轮不发布（`browser_navigation_incomplete`）；已有正式交付不变。
+    可用 status 查看不发布原因。续跑仍受未交付记录检查保护；若被拒绝，保留原工作区，另开工作区做完整运行。
+    未启用上述组合、带浏览器动作、试跑或插件批次不改变原路径。实际任务网络时限耗尽仍按网络预算另行报告。
 - `selenium_fallback_engine`：默认 `none`；显式 `playwright` 允许 Selenium 受保护运行时不可用时使用相同出口策略的 Playwright，并保存 `renderer_fallback` 原因。只适用于公开任务；持久会话、浏览器持久配置或 `source.auth_check` 存在时拒绝回退，避免丢失登录状态。
 - `actions`：`wait_for`、`click`、`fill`、`press`、`scroll_bottom`、`wait_ms`。 Playwright 的 `wait_for` 在选择器命中的任一元素可见时完成，适用于等待列表；`click`、`fill` 等仍需要明确的操作目标。
 - `readiness.scroll_progress: true`：若最后一步是未指定 `pause_ms` 的 `scroll_bottom` / `scroll`，滚动前先核对 `readiness.selector`、`min_count`、`stable_ms` 和加载信号 `hidden_selector`。每步等待新 `identity_attribute` 值或新 `cursor_selector` 文本；未声明身份时只比较匹配元素的文本，不能证明已抓全。`required_selector` 要求每行有非空子字段且不等于 `text_not`。`end_selector` 可见且字段就绪才结束；若已到终点不再滚动。每步无变化窗口 `progress_timeout_ms` 默认 1000，整个就绪过程受 `timeout_ms` 限制。显式 `pause_ms`、`wait_ms` 不被自适应替换。

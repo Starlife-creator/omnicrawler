@@ -402,6 +402,7 @@ class _PipelineExports(_PipelineBase):
         *,
         resource_limited: bool = False,
         egress_limited: bool = False,
+        browser_navigation_incomplete: bool = False,
         stream_budget: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run exporters, assemble summary, emit lifecycle hooks and persist."""
@@ -441,8 +442,9 @@ class _PipelineExports(_PipelineBase):
                 empty_stream_hold = "empty_stream_resume"
         if empty_stream_hold and status == "succeeded":
             status = "partial_success"
+        publication_hold = "browser_navigation_incomplete" if browser_navigation_incomplete else empty_stream_hold
         delivery = None
-        if (not empty_stream_hold and not resource_limited and not egress_limited and status != "cancelled"
+        if (not publication_hold and not resource_limited and not egress_limited and status != "cancelled"
                 and self.config.section("download").get("verified_pdf_manifest", False)):
             from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
             delivery = write_configured_pdf_source_manifest(self.config, self.state, run_id=run_id)
@@ -458,11 +460,11 @@ class _PipelineExports(_PipelineBase):
             removals = finalize_removed(self.config, self.state, run_id, provisional_collection_status=status)
         held = (not resource_limited and status != "succeeded" and bool(self.config.section("http").get("render_missing_fields"))
                 and self.config.section("http").get("auto_browser_fallback") is True)
-        held = held or bool(empty_stream_hold)
+        held = held or bool(publication_hold)
         exported: dict[str, Any]
         if status != "cancelled":
-            if empty_stream_hold:
-                exported = {"delivery_outcome": {"status": "not_published", "reason": empty_stream_hold}}
+            if publication_hold:
+                exported = {"delivery_outcome": {"status": "not_published", "reason": publication_hold}}
             elif egress_limited:
                 exported = {"delivery_outcome": {"status": "not_published", "reason": "egress_limit"}}
             elif resource_limited:
@@ -506,6 +508,8 @@ class _PipelineExports(_PipelineBase):
             "run_id": run_id, "status": status, "processed": processed,
             **self.state.stats(run_id), "export": exported, "pdf": pdf_summary,
         }
+        if browser_navigation_incomplete:
+            summary["failure_reason"] = "browser_navigation_incomplete"
         if stream_budget is not None:
             summary["stream_budget"] = stream_budget
         summary["coverage"] = self.state.discovery_coverage(run_id, limit=20)

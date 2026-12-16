@@ -90,6 +90,10 @@ REASON_TABLE: dict[str, tuple[bool, str]] = {
         "本次运行有地址被安全策略或 robots 拦住；这是配置与范围的结果，"
         "原样重试不会变。运行 omnicrawler security-report 查看拦截明细",
     ),
+    "browser_navigation_incomplete": (
+        False,
+        "浏览器未在导航时限内完成 load；页面仍待处理，未发布部分结果。确认页面可完整加载后，若无未交付的记录可用 resume；若因有未交付记录而拒绝续跑，请保留原工作区，并在新工作区完整运行。",
+    ),
     "budget_exhausted": (
         False,
         "任务已达到网络请求 / 流量 / 并发 / 时长 / 费用预算；"

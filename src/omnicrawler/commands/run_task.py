@@ -133,11 +133,12 @@ def execute(
         frontier = result.get("frontier")
         if status == "cancelled":
             result["failure_reason"] = "cancelled"
-        elif isinstance(frontier, dict) and frontier.get("blocked") and not result.get("processed"):
+        elif (not result.get("failure_reason") and isinstance(frontier, dict)
+              and frontier.get("blocked") and not result.get("processed")):
             result["failure_reason"] = "policy_blocked"
 
     _print_summary(result)
-    if result["effective_records"] == 0:
+    if result["effective_records"] == 0 and result.get("failure_reason") != "browser_navigation_incomplete":
         print(_zero_record_hint(result))
     return result
 
@@ -269,6 +270,8 @@ def _print_summary(result: dict[str, Any]) -> None:
     elapsed = result.get("elapsed_seconds", 0)
 
     lines = [f"\n{status_icon} 任务 {status}"]
+    if result.get("failure_reason") == "browser_navigation_incomplete":
+        lines.append("   浏览器未在导航时限内完成 load；页面仍待处理，本次未发布。")
     if processed:
         lines.append(f"   采集页面: {processed}")
     if records:

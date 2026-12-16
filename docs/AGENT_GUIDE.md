@@ -54,7 +54,8 @@ python tools/gates/check_agent_surface.py --check    # 校验契约完整性（C
 放在顶层 `exit_reason` 对象。原因尚未迁移时，请结合退出码和原始输出判断。
 
 常见稳定原因包括 `policy_blocked`、`budget_exhausted`、`config_invalid`、
-`transient_network`、`component_invalid` 和 `runtime_integrity`。请用
+`transient_network`、`component_invalid`、`runtime_integrity` 和
+`browser_navigation_incomplete`。请用
 `is_retryable` 判断是否原样重试，避免用日志关键词分类。
 
 `workspace_create_denied` 表示创建配置指定的工作区时被本机拒绝，采集未启动；退出码仍为 1，

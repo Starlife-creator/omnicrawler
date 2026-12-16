@@ -84,6 +84,13 @@ class TaskQuotaExhaustedError(EgressBudgetExceededError):
     """A resumable task-wide request or response budget stopped dispatch."""
 
 
+class BrowserNavigationIncompleteError(OmniCrawlError):
+    """A bounded browser task missed its declared document load milestone."""
+
+    code = "browser_navigation_incomplete"
+    suggestion = "浏览器未在配置时限内完成 load。确认页面完整性后，再调整导航等待时限。"
+
+
 class CredentialScopeError(PolicyBlockedError):
     code = "credential_scope_blocked"
     suggestion = "凭据只能发送到任务明确批准的域名和用途。"

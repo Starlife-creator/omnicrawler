@@ -18,6 +18,7 @@ from typing import Any
 from ..core.browser_capture import api_capture_origins
 from ..core.builtin_alias import AliasRejectedError, BuiltinAlias
 from ..core.errors import (
+    BrowserNavigationIncompleteError,
     ExtractionError,
     PolicyBlockedError,
     TaskQuotaExhaustedError,
@@ -453,7 +454,7 @@ class _PipelineRun(_PipelineBase):
             return max(0, admission.domain_limit(scope) - domain_active.get(scope, 0))
 
         frontier_exhausted = False
-        quota_stopped = False
+        delivery_stop_reason: str | None = None
         # 出网是否被我们**主动**关停（取消/中断）。用于区分「这个 URL 被策略拒绝」与
         # 「我们正在停，请求没机会发出去」——后者不能记成终态 blocked，否则 resume 不再重试，
         # 用户会静默丢掉一部分待抓页面。
@@ -497,7 +498,7 @@ class _PipelineRun(_PipelineBase):
 
         def consume(future: Future[FetchResult], *, draining: bool) -> None:
             nonlocal processed, frontier_exhausted, extract_processed, status, callback, completion_error
-            nonlocal quota_stopped
+            nonlocal delivery_stop_reason
             request = inflight.pop(future, None)
             if request is None:
                 return
@@ -602,6 +603,16 @@ class _PipelineRun(_PipelineBase):
                 self.state.mark_done(request.fingerprint, status="pending")
                 LOGGER.info("在途任务被收尾超时取消，退回待处理: %s", request.url)
                 return
+            except BrowserNavigationIncompleteError as exc:
+                if publishing:
+                    raise
+                delivery_stop_reason = delivery_stop_reason or exc.code
+                self.state.mark_done(request.fingerprint, status="pending", error=str(exc))
+                self.state.add_error(run_id, request, "fetch", exc, retryable=False)
+                self.diagnostics.failure(run_id, "fetch", exc, request=request)
+                LOGGER.warning("页面未完成加载，保留待处理状态: %s", request.url)
+                self.metrics.increment("omnicrawler_failures_total", stage="fetch", error=type(exc).__name__)
+                self._emit("on_error", run_id=run_id, stage="fetch", error=exc, request=request)
             except (PermissionError, PolicyBlockedError) as exc:
                 if publishing:
                     raise
@@ -614,7 +625,7 @@ class _PipelineRun(_PipelineBase):
                     LOGGER.info("出网已按请求停用，%s 退回待处理", request.url)
                     return
                 if isinstance(exc, TaskQuotaExhaustedError):
-                    quota_stopped = True
+                    delivery_stop_reason = delivery_stop_reason or "egress_limit"
                     self.state.mark_done(request.fingerprint, status="pending", error=str(exc))
                 else:
                     self.state.mark_done(request.fingerprint, status="blocked", error=str(exc))
@@ -753,7 +764,7 @@ class _PipelineRun(_PipelineBase):
                 self.metrics.gauge("omnicrawler_admission_concurrency", float(admission.current))
                 while (
                     not frontier_exhausted
-                    and not quota_stopped
+                    and delivery_stop_reason is None
                     and len(inflight) < admission.current
                     and processed + len(inflight) < limit
                     # attempted includes every submitted future, including those still in flight.
@@ -875,9 +886,13 @@ class _PipelineRun(_PipelineBase):
             from .exporters import export_all
 
             outputs = self.config.section("outputs")
-            if quota_stopped and status != "cancelled" and not required_batch:
+            if delivery_stop_reason is not None and status != "cancelled" and not required_batch:
                 tracker.fail()
-                return self._stage_exports(run_id, "failed", processed, None, callback, egress_limited=True)
+                return self._stage_exports(
+                    run_id, "failed", processed, None, callback,
+                    egress_limited=delivery_stop_reason == "egress_limit",
+                    browser_navigation_incomplete=delivery_stop_reason == "browser_navigation_incomplete",
+                )
             if (status in {"succeeded", "partial_success"} and not required_batch and not self.config.trial
                     and configured_exporters(outputs) == ["default"]
                     and self.registry.exporters.get("default") is export_all and not self.state.conn.in_transaction

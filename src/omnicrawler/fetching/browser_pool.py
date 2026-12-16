@@ -22,6 +22,7 @@ from typing import Any
 from ..core.browser_capture import api_capture_origins, capture_origin
 from ..core.config import AppConfig
 from ..core.errors import (
+    BrowserNavigationIncompleteError,
     EgressBudgetExceededError,
     ResponseTooLargeError,
     TaskQuotaExhaustedError,
@@ -303,6 +304,12 @@ class PlaywrightPool:
                     # about:blank / chrome-error:// 等表示导航尚未成功，必须保留原超时。
                     if canonicalize_url(request.url, str(page.url)) is None:
                         raise
+                    if (runtime_end is not None and self.config.source_kind == "browser" and wait_until == "load"
+                            and "plugin_batch" not in self.config.section("extract")):
+                        # The earlier navigation timeout is not the task clock expiring,
+                        # but this bounded task explicitly required a complete load.
+                        # Keep this page pending instead of treating the partial DOM as a deliverable.
+                        raise BrowserNavigationIncompleteError("浏览器在导航时限内未完成 load，部分 DOM 未交付") from exc
                     navigation_timed_out = True
                     LOGGER.warning(
                         "等待条件超时，改用已加载 DOM 继续: %s (wait_until=%s)",
@@ -378,7 +385,7 @@ class PlaywrightPool:
                         **({"browser_egress_budget_blocked": True} if egress_budget_blocked else {}),
                     },
                 )
-            except (TaskQuotaExhaustedError, TaskStoppedError, InterruptedError):
+            except (BrowserNavigationIncompleteError, TaskQuotaExhaustedError, TaskStoppedError, InterruptedError):
                 raise
             except _RuntimeExpiredError as exc:
                 if runtime_end is not None:

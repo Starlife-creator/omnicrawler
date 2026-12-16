@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..core.config import AppConfig
-from ..core.errors import ResponseTooLargeError, TaskQuotaExhaustedError
+from ..core.errors import BrowserNavigationIncompleteError, ResponseTooLargeError, TaskQuotaExhaustedError
 from ..core.models import CrawlRequest, FetchResult
 from ..core.utils import human_bytes
 from ..runtime.resource_profiles import effective_browser_pool
@@ -137,7 +137,7 @@ class BrowserFetcher:
                     and resolve_browser_runtime(self.config).driver_kind == "playwright"):
                 raise TaskQuotaExhaustedError(str(exc)) from exc
             raise
-        except PermissionError:
+        except (BrowserNavigationIncompleteError, PermissionError):
             raise
         except Exception as exc:
             self.egress.record_failure(request.url, error=str(exc))
