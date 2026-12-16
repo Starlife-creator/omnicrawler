@@ -85,8 +85,8 @@ def test_stream_progress_callback_receives_events(tmp_path: Path, monkeypatch) -
     with PipelineCls(load_config(_long_poll_config(tmp_path))) as pipeline:
         monkeypatch.setattr(pipeline, "_fetch_checked", _fetch_factory([]))
         result = pipeline.run(max_pages=3, callback=_on_event)
-    assert result["status"] == "succeeded"
-    assert [item["processed"] for item in events] == [1, 2, 3, 4, 5]
+    assert result["status"] == "partial_success"
+    assert [item["processed"] for item in events] == [1, 2, 3]
     assert all(isinstance(item["messages"], int) for item in events)
     assert all(item["limit"] == 3 for item in events)
 
@@ -252,3 +252,101 @@ def test_invalid_stream_cursor_is_not_treated_as_an_empty_history(tmp_path):
         with pytest.raises(ValueError, match="消息序号"):
             accept_stream_records(state, run, req, [ExtractedRecord(req.url, "event", {"v": "new"})])
         assert not state.rows("SELECT 1 FROM records")
+
+
+@pytest.mark.parametrize("kind", ["long_poll", "sse", "websocket"])
+@pytest.mark.parametrize(("pages", "messages", "seconds"), [(0, 2, 5), (2, 0, 5), (2, 2, 0)])
+def test_stream_zero_never_admits_a_seed(tmp_path, monkeypatch, kind, pages, messages, seconds):
+    from omnicrawler.pipeline import Pipeline
+
+    cfg = load_config(_long_poll_config(tmp_path))
+    cfg.raw["source"].update(kind=kind, max_messages=messages, duration_seconds=seconds)
+    with Pipeline(cfg) as pipe:
+        monkeypatch.setattr(pipe.source, "seed", lambda: pytest.fail("zero allowance reached source"))
+        with pytest.raises(ValueError, match="事件预算|max_messages|duration_seconds"):
+            pipe.run(max_pages=pages)
+
+
+@pytest.mark.parametrize("kind", ["long_poll", "sse", "websocket"])
+@pytest.mark.parametrize(("override", "configured", "messages"), [(1, 10, 3), (5, 10, 1), (None, 1, 3)])
+def test_stream_budget_shared_across_seeds(tmp_path, monkeypatch, kind, override, configured, messages):
+    from omnicrawler.pipeline import Pipeline
+
+    cfg = load_config(_long_poll_config(tmp_path))
+    prefix = "wss" if kind == "websocket" else "https"
+    cfg.raw["source"].update(kind=kind, max_messages=messages, seeds=[
+        f"{prefix}://127.0.0.1:1/first", f"{prefix}://127.0.0.1:1/second",
+    ])
+    cfg.raw["crawl"]["max_pages"] = configured
+    calls = []
+
+    def collect(_config, request, *, max_messages, **_kwargs):
+        assert max_messages == 1
+        calls.append(1)
+        return [ExtractedRecord(request.url, kind, {"value": "ok"})]
+
+    with Pipeline(cfg) as pipe:
+        monkeypatch.setattr(pipe, "_fetch_checked", _fetch_factory(calls))
+        monkeypatch.setattr("omnicrawler.pipeline._run.collect_sse", collect)
+        monkeypatch.setattr("omnicrawler.pipeline._run.collect_websocket", collect)
+        result = pipe.run(max_pages=override)
+    assert calls == [1]
+    assert result["processed"] == 1 and result["status"] == "partial_success"
+    assert result["export"]["delivery"]["stream_coverage"] == "bounded_observation"
+    assert result["export"]["delivery"]["budget_exhausted"] is True
+
+
+def test_stream_override_caps_events_not_rows_and_preserves_numeric_strings(tmp_path, monkeypatch):
+    from omnicrawler.pipeline import Pipeline
+
+    cfg = load_config(_long_poll_config(tmp_path))
+    cfg.raw["crawl"]["max_pages"] = 1
+    cfg.raw["source"].update(max_messages="4", duration_seconds="30")
+    cfg.raw["extract"].update(mode="json", item_path="$.rows[*]")
+
+    def poll(_run, request):
+        return FetchResult(request, request.url, 200, {"content-type": "application/json"},
+                           b'{"rows":[{"v":1},{"v":2}]}', 0)
+
+    with Pipeline(cfg) as pipe:
+        monkeypatch.setattr(pipe, "_fetch_checked", poll)
+        result = pipe.run(max_pages=3)
+    assert result["processed"] == 3 and result["records"] == 6
+    assert result["stream_budget"]["maximum_events"] == result["stream_budget"]["processed_events"] == 3
+    assert result["status"] == "partial_success"
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_stream_stop_during_fetch_requires_confirmed_control(tmp_path, monkeypatch, confirmed):
+    from omnicrawler.core.errors import TaskStoppedError
+    from omnicrawler.pipeline import Pipeline
+
+    with Pipeline(load_config(_long_poll_config(tmp_path))) as pipe:
+        def stop(_run, _request):
+            if confirmed:
+                pipe.run_control.request_stop()
+            raise TaskStoppedError("refused")
+
+        monkeypatch.setattr(pipe, "_fetch_checked", stop)
+        if confirmed:
+            result = pipe.run()
+            assert result["status"] == "cancelled" and result["processed"] == 0
+            assert result["export"]["delivery_outcome"]["status"] == "not_published"
+        else:
+            with pytest.raises(TaskStoppedError):
+                pipe.run()
+
+
+def test_stream_single_window_is_not_a_removal_baseline(tmp_path, monkeypatch):
+    from omnicrawler.pipeline import Pipeline
+
+    cfg = load_config(_long_poll_config(tmp_path))
+    cfg.raw["updates"].setdefault("notifications", {})["include_removed"] = True
+    with Pipeline(cfg) as pipe:
+        monkeypatch.setattr(pipe, "_fetch_checked", _fetch_factory([]))
+        monkeypatch.setattr("omnicrawler.services.record_deletions.finalize_removed",
+                            lambda *_a, **_k: pytest.fail("stream cannot prove deletion"))
+        result = pipe.run()
+    assert result["status"] == "succeeded"
+    assert result["stream_budget"]["source_coverage"] == "bounded_observation"
+    assert result["export"]["delivery"]["stream_event_limit"] == result["processed"] == 5

@@ -90,6 +90,7 @@ def test_staged_delivery_reads_records_once_and_resolves_late_names(tmp_path, mo
         report = _export_delivery(config, state, None if all_runs else run)
         state.conn.set_trace_callback(None)
         assert sum("SELECT * FROM RECORDS" in sql.upper() for sql in statements) == 1
+        assert "stream_coverage" not in report["delivery"]
     files = report["files"]
     records = [json.loads(line) for line in Path(files["jsonl"]).read_text(encoding="utf-8").splitlines()]
     keys = ["a", "b", "c", "z"] if all_runs else ["a", "b", "z"]
@@ -121,6 +122,7 @@ def test_late_nonfinite_array_never_replaces_previous_delivery(tmp_path, jsonl):
     with StateStore(tmp_path / "state.sqlite3") as state:
         _, run = _seed(state)
         report = _export_delivery(config, state, run)
+        assert "stream_coverage" not in report["delivery"]
         original = {Path(name): Path(name).read_bytes() for name in report["files"].values()}
         with state.conn:
             state.conn.execute("UPDATE records SET data_json=? WHERE record_id='z'", ('{"bad":[1e309]}',))
@@ -129,3 +131,46 @@ def test_late_nonfinite_array_never_replaces_previous_delivery(tmp_path, jsonl):
         assert not state.conn.in_transaction
         assert all(path.read_bytes() == content for path, content in original.items())
         assert not list((tmp_path / "output").glob(".delivery-*"))
+
+
+@pytest.mark.parametrize("current_source", [None, "sse", {"kind": ["sse"]}, {"kind": "rest"}, {"kind": "sse"}])
+def test_export_stream_coverage_follows_owning_run_not_current_source(tmp_path, current_source):
+    config = AppConfig(tmp_path / "task.yaml", tmp_path, {
+        "project": {"name": "sample", "workspace": str(tmp_path)},
+        "outputs": {"csv": False, "jsonl": True, "xlsx": False},
+    }, tmp_path)
+    if current_source is not None:
+        config.raw["source"] = current_source
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        ordinary, stream = _seed(state)
+        state.save_checkpoint(stream, "stream_budget", "stream_budget", {
+            "source_coverage": "bounded_observation", "maximum_events": 2, "processed_events": 2,
+            "event_limit_reached": True, "deadline_reached": False, "skipped_seed": True,
+        })
+        report = _export_delivery(config, state, stream)["delivery"]
+        assert report["stream_coverage"] == "bounded_observation" and report["budget_exhausted"] is True
+        assert report["stream_events"] == report["stream_event_limit"] == 2
+        for run in (ordinary, None):
+            assert "stream_coverage" not in _export_delivery(config, state, run)["delivery"]
+
+
+@pytest.mark.parametrize("legacy_event", [2, False, "2"])
+def test_legacy_stream_export_uses_receipt_without_inventing_allowance(tmp_path, legacy_event):
+    config = AppConfig(tmp_path / "task.yaml", tmp_path, {
+        "project": {"name": "sample", "workspace": str(tmp_path)},
+        "source": {"kind": "rest"},
+        "outputs": {"csv": False, "jsonl": True, "xlsx": False},
+    }, tmp_path)
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        _, run = _seed(state)
+        state.save_checkpoint(run, "stream_budget", "stream_budget", {
+            "source_coverage": "bounded_observation", "maximum_events": True, "processed_events": 1,
+            "event_limit_reached": True, "deadline_reached": False, "skipped_seed": True,
+        })
+        state.save_checkpoint(run, "stream_event", "fixture-stream", {"event_number": legacy_event})
+        report = _export_delivery(config, state, run)["delivery"]
+    assert "stream_event_limit" not in report and "stream_events" not in report
+    if type(legacy_event) is int:
+        assert report["stream_coverage"] == "bounded_observation" and report["budget_exhausted"] is None
+    else:
+        assert "stream_coverage" not in report

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 import time
 from collections import Counter, deque
@@ -250,7 +251,7 @@ class _PipelineRun(_PipelineBase):
             raise RuntimeError("上一轮超时请求仍由该管线隔离收尾；请关闭管线后重新打开工作区")
         if self.config.source_kind in {"websocket", "sse", "long_poll"}:
             return self._run_stream(
-                max_pages=max_pages,
+                max_pages=limit,
                 callback=callback,
                 should_stop=should_stop,
                 on_progress=on_progress,
@@ -1131,11 +1132,31 @@ class _PipelineRun(_PipelineBase):
     def _run_stream(
         self,
         *,
-        max_pages: int | None = None,
+        max_pages: int,
         callback: Callable[[str, dict[str, Any]], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
         on_progress: Callable[[TaskProgressEvent], None] | None = None,
     ) -> dict[str, Any]:
+        # A stream event is one poll response or SSE/WS message, not an output
+        # row. All seeds share one window; EgressBroker still owns network caps.
+        source = self.config.section("source")
+        messages = source.get("max_messages", 100)
+        duration = source.get("duration_seconds", 60)
+        # Preserve positive integer / numeric strings accepted by legacy YAML.
+        if isinstance(messages, str) and messages.strip().isdecimal():
+            messages = int(messages)
+        if type(messages) is not int or messages <= 0:
+            raise ValueError("source.max_messages 必须为正整数")
+        try:
+            duration = float(duration) if type(duration) in (float, int, str) else 0.0
+        except (ValueError, OverflowError):
+            duration = 0.0
+        if duration <= 0 or not math.isfinite(duration):
+            raise ValueError("source.duration_seconds 必须为有限正数")
+        maximum = min(messages, max_pages)
+        if not maximum:
+            # Do not publish an empty replacement or trigger removal/notification hooks.
+            raise ValueError("流式任务的事件预算为零，未开始采集")
         self.resource_guard.check(force=True)
         self.run_control.reset()
         self.egress.reconnect_task()
@@ -1155,18 +1176,29 @@ class _PipelineRun(_PipelineBase):
         total = 0
         completed = 0
         status = "succeeded"
+        deadline = time.monotonic() + duration
+        timed_out = False
+
+        def continuing() -> bool:
+            nonlocal status, timed_out
+            if status == "cancelled":
+                return False
+            if not self.run_control.wait_if_paused() or (should_stop and should_stop()):
+                status = "cancelled"
+                return False
+            if time.monotonic() >= deadline:
+                timed_out = True
+                return False
+            return True
+
         try:
             if callback and self.state.working_records_enabled:
                 callback("working_run_started", {"run_id": run_id})
             self._emit("before_run", run_id=run_id, resume=False, retry_failed=False)
+            skipped_seed = False
             for request in self.source.seed():
-                if not self.run_control.wait_if_paused():
-                    status = "cancelled"
-                    self.egress.disconnect_task()
-                    break
-                if should_stop and should_stop():
-                    status = "cancelled"
-                    self.egress.disconnect_task()
+                if completed >= maximum or not continuing():
+                    skipped_seed = True
                     break
                 self.resource_guard.check()
                 if self._auth_provider is not None and self.config.source_kind != "long_poll":
@@ -1181,25 +1213,16 @@ class _PipelineRun(_PipelineBase):
                     if self.config.source_kind == "sse" and not self.robots.allowed(policy_url):
                         raise PermissionError("robots.txt不允许SSE地址，或robots检查失败且配置为fail-closed")
                 if self.config.source_kind == "long_poll":
-                    source = self.config.section("source")
-                    maximum = int(source.get("max_messages", 100))
-                    started = time.monotonic()
-                    duration = float(source.get("duration_seconds", 60))
-                    stream_stopped = False
-                    for _ in range(maximum):
-                        if not self.run_control.wait_if_paused():
+                    for _ in range(maximum - completed):
+                        if not continuing():
+                            break
+                        try:
+                            result = self._fetch_checked(run_id, request)
+                        except TaskStoppedError:
+                            if not self.run_control.read().get("stop_requested"):
+                                raise
                             status = "cancelled"
-                            self.egress.disconnect_task()
-                            stream_stopped = True
                             break
-                        if should_stop and should_stop():
-                            status = "cancelled"
-                            self.egress.disconnect_task()
-                            stream_stopped = True
-                            break
-                        if time.monotonic() - started >= duration:
-                            break
-                        result = self._fetch_checked(run_id, request)
                         _updates_stream = self.config.section("updates")
                         self.state.save_response(
                             run_id, result, None,
@@ -1224,39 +1247,34 @@ class _PipelineRun(_PipelineBase):
                         )
                         completed += 1
                         if tracker is not None:
-                            tracker.set_item_progress(completed, max(1, maximum if max_pages is None else max_pages))
+                            tracker.set_item_progress(completed, maximum)
                         if callback:
                             callback(
                                 "stream_progress",
-                                {"processed": completed, "limit": max_pages, "messages": total},
+                                {"processed": completed, "limit": maximum, "messages": total},
                             )
-                        if self.run_control.read().get("stop_requested"):
-                            status = "cancelled"
-                            self.egress.disconnect_task()
-                            stream_stopped = True
-                            break
-                    if stream_stopped:
-                        break
                 else:
-                    if self.config.source_kind == "sse":
-                        stream_results = collect_sse(
-                            self.config,
-                            request,
-                            should_continue=(lambda: not should_stop()) if should_stop else None,
-                            egress=self.egress,
-                            max_messages=max_pages,
+                    if not continuing():  # Scope and robots checks can consume the window.
+                        break
+                    collect = collect_sse if self.config.source_kind == "sse" else collect_websocket
+                    try:
+                        stream_results = collect(
+                            self.config, request, should_continue=continuing,
+                            egress=self.egress, max_messages=maximum - completed,
                         )
-                    elif self.config.source_kind == "websocket":
-                        stream_results = collect_websocket(
-                            self.config,
-                            request,
-                            should_continue=(lambda: not should_stop()) if should_stop else None,
-                            egress=self.egress,
-                            max_messages=max_pages,
-                        )
-                    else:
-                        stream_results = []
+                    except TaskStoppedError:
+                        if not self.run_control.read().get("stop_requested"):
+                            raise
+                        status = "cancelled"
+                        break
                     for item in stream_results:
+                        # Already read from the socket; stop before the next local commit.
+                        if (status == "cancelled" or not self.run_control.wait_if_paused()
+                                or (should_stop and should_stop())):
+                            status = "cancelled"
+                            break
+                        if completed >= maximum:
+                            break
                         # collect_sse/collect_websocket 返回结构化 ExtractedRecord；
                         # 其 data 已是最终记录载荷，序列化为 JSON body 供 processor 处理。
                         result = FetchResult(
@@ -1277,18 +1295,27 @@ class _PipelineRun(_PipelineBase):
                         self.record_sinks.write(run_id, event, collected)
                         completed += 1
                         if tracker is not None:
-                            tracker.set_item_progress(
-                                completed, max(1, max_pages if max_pages is not None else completed)
-                            )
+                            tracker.set_item_progress(completed, maximum)
                         if callback:
                             callback(
                                 "stream_progress",
-                                {"processed": completed, "limit": max_pages, "messages": total},
+                                {"processed": completed, "limit": maximum, "messages": total},
                             )
+            continuing()  # Also check a stop arriving during the final poll/callback.
+            if status == "cancelled":
+                self.egress.disconnect_task()
+            elif skipped_seed or timed_out or (completed == maximum < messages):
+                status = "partial_success"
+            budget = {
+                "maximum_events": maximum, "processed_events": completed,
+                "event_limit_reached": completed >= maximum, "deadline_reached": timed_out,
+                "skipped_seed": skipped_seed, "source_coverage": "bounded_observation",
+            }
+            self.state.save_checkpoint(run_id, "stream_budget", "stream_budget", budget)
             if tracker is not None:
                 tracker.end_stage("stream_ingest")
                 tracker.begin_stage("stream_export")
-            exported = self._stage_exports(run_id, status, completed, None, callback)
+            exported = self._stage_exports(run_id, status, completed, None, callback, stream_budget=budget)
             if tracker is not None:
                 tracker.end_stage("stream_export")
                 if status == "cancelled":

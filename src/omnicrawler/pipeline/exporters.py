@@ -388,6 +388,40 @@ def _delivery_page_bounds(
     return _DeliveryBounds(pending, bool(pending and configured > 0 and pages_visited >= configured), None)
 
 
+def _delivery_stream_bounds(state: StateStore, run_id: str) -> dict[str, Any] | None:
+    """Use only this run's receipts, never the current source settings."""
+    try:
+        checkpoint = state.checkpoint(run_id, "stream_budget", "stream_budget")
+    except (json.JSONDecodeError, RecursionError):
+        checkpoint = None
+    proof = checkpoint.get("payload") if isinstance(checkpoint, dict) and checkpoint.get("status") == "succeeded" else None
+    if isinstance(proof, dict) and proof.get("source_coverage") == "bounded_observation":
+        maximum = proof.get("maximum_events")
+        processed = proof.get("processed_events")
+        deadline = proof.get("deadline_reached")
+        if (type(maximum) is int and type(processed) is int and 0 <= processed <= maximum and maximum > 0
+                and type(deadline) is bool and proof.get("event_limit_reached") is (processed == maximum)
+                and type(proof.get("skipped_seed")) is bool):
+            return {
+                "stream_coverage": "bounded_observation",
+                "stream_event_limit": maximum, "stream_events": processed,
+                "budget_exhausted": deadline or processed == maximum,
+            }
+
+    # Older runs saved arrivals, but never the run-wide allowance. One valid
+    # arrival proves the collection kind, not the number or completeness.
+    rows = state.rows(
+        "SELECT payload_json FROM stage_checkpoints WHERE run_id=? AND stage='stream_event' "
+        "AND status='succeeded' LIMIT 1", (run_id,),
+    )
+    if rows:
+        legacy = safe_json_loads(rows[0]["payload_json"], default={})
+        event = legacy.get("event_number") if isinstance(legacy, dict) else None
+        if type(event) is int and event >= 1:
+            return {"stream_coverage": "bounded_observation", "budget_exhausted": None}
+    return None
+
+
 def export_all(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
     """Record actual delivery boundaries when exporting a specific run."""
     return _observed_export(config, state, run_id)
@@ -1004,6 +1038,11 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     delivery["page_budget_exhausted"] = bounds.page_cut
     delivery["effective_max_pages"] = bounds.max_pages
     delivery["submission_budget"] = bounds.submissions
+    stream = _delivery_stream_bounds(state, run_id) if run_id is not None else None
+    if stream is not None:
+        # A queue with no pending URLs says nothing about completeness of a stream.
+        delivery.update(stream)
+        optional_warnings.append("流式结果仅包含本次观察窗口内的记录，不代表完整数据或可续传记录。")
     pending_label = f"仍有 {bounds.pending} 个 URL 待抓" if bounds.pending is not None else "待抓数未记录"
     if bounds.submissions is not None and bounds.submissions["truncated"]:
         optional_warnings.append(

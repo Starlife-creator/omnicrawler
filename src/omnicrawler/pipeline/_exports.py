@@ -400,6 +400,7 @@ class _PipelineExports(_PipelineBase):
         callback: Callable[[str, dict[str, Any]], None] | None,
         *,
         resource_limited: bool = False,
+        stream_budget: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run exporters, assemble summary, emit lifecycle hooks and persist."""
         export_started = time.monotonic()
@@ -436,7 +437,9 @@ class _PipelineExports(_PipelineBase):
             from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
             delivery = write_configured_pdf_source_manifest(self.config, self.state, run_id=run_id)
         removals = None
-        if status == "succeeded" and self.config.section("updates").get("notifications", {}).get("include_removed") is True:
+        # A successful stream window can prove presence, never absence.
+        if (status == "succeeded" and stream_budget is None
+                and self.config.section("updates").get("notifications", {}).get("include_removed") is True):
             from ..services.record_deletions import finalize_removed
 
             # Collection completion is evidence for deletion comparison, not a
@@ -488,6 +491,8 @@ class _PipelineExports(_PipelineBase):
             "run_id": run_id, "status": status, "processed": processed,
             **self.state.stats(run_id), "export": exported, "pdf": pdf_summary,
         }
+        if stream_budget is not None:
+            summary["stream_budget"] = stream_budget
         summary["coverage"] = self.state.discovery_coverage(run_id, limit=20)
         if self._html_text_cuts is not None and self._html_text_cuts[0] == run_id:
             summary["html_fallback_text_truncations"] = self._html_text_cuts[1]
