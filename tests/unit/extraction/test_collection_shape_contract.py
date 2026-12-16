@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
 
-from omnicrawler.core.collection_contract import collection_reference
+from omnicrawler.core.collection_contract import collection_reference, validate_root_literal_scope
 from omnicrawler.core.models import CrawlRequest, FetchResult
 from omnicrawler.extraction.extractors import HTMLProcessor, JSONProcessor
 
@@ -39,3 +40,59 @@ def test_default_shape_and_verified_empty_have_different_evidence():
                   fields={"title": {"selector": "title", "scope": "document"}},
                   processor_options={"collection_contract": {"empty_selector": ".empty"}})
     assert checked.confirmed_empty and checked.records == []
+
+
+_ROOT_CHECK = {"object_array": True, "root_literal": {"key": "type", "value": "FeatureCollection"}}
+
+
+@pytest.mark.parametrize("payload", [
+    '{"type":"ErrorEnvelope","features":[]}',
+    '{"type":"ErrorEnvelope","features":[{"name":"ordinary wrong message"}]}',
+    '{"features":[]}',
+    '{"type":true,"features":[]}',
+    '{"type":"featurecollection","features":[]}',
+    '{"type":"ErrorEnvelope","type":"FeatureCollection","features":[]}',
+    '{"info":{"type":"FeatureCollection"},"features":[]}',
+    '[{"type":"FeatureCollection","features":[]}]',
+])
+def test_exact_root_contract_refuses_wrong_or_ambiguous_parent(payload):
+    with pytest.raises(ValueError, match="顶层字面标记"):
+        run("json", payload, item_path="$.features[*]", processor_options={"collection_contract": _ROOT_CHECK})
+
+
+def test_root_contract_retains_default_and_legitimate_empty_or_rows():
+    args = {"item_path": "$.features[*]", "processor_options": {"collection_contract": _ROOT_CHECK}}
+    empty = run("json", '{"info":{"type":"unrelated nested value"},"type":"FeatureCollection","features":[]}', **args)
+    assert empty.confirmed_empty and empty.records == []
+    result = run("json", '{"type":"FeatureCollection","features":[{"name":"value"}]}', **args)
+    assert not result.confirmed_empty and [row.data for row in result.records] == [{"name": "value"}]
+    legacy = run("json", '{"type":"unrecognized but not configured","features":[]}', item_path="$.features[*]",
+                 processor_options={"collection_contract": {"object_array": True}})
+    assert legacy.confirmed_empty
+
+
+@pytest.mark.parametrize("bad", [None, {"key": "type"}, {"key": "type", "value": True},
+                                  {"key": "", "value": "X"}, {"key": "X" * 129, "value": "Y"}])
+def test_root_contract_rejects_invalid_literal_configuration(bad):
+    declaration = {"object_array": True, "root_literal": bad}
+    extract = {"mode": "json", "item_path": "$.features[*]", "processor_options": {"collection_contract": declaration}}
+    with pytest.raises(ValueError, match="root_literal"):
+        collection_reference(extract)
+
+
+@pytest.mark.parametrize(("section", "key", "bad"), [
+    ("source", "kind", "rest"),
+    ("source", "local_files", ["a.json", "b.json"]),
+    ("source", "seed_template_overrides", {"x": {}}),
+    ("outputs", "plugin_exporters", ["other"]),
+    ("plugins", "paths", ["plugins/"]),
+    ("download", "enabled", True),
+])
+def test_root_literal_local_source_scope(section, key, bad):
+    config = {"source": {"kind": "file", "local_files": ["a.json"]},
+              "extract": {"mode": "json", "item_path": "$.features[*]",
+                          "processor_options": {"collection_contract": deepcopy(_ROOT_CHECK)}}}
+    validate_root_literal_scope(config)
+    config.setdefault(section, {})[key] = bad
+    with pytest.raises(ValueError, match="root_literal"):
+        validate_root_literal_scope(config)

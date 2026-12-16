@@ -90,6 +90,10 @@ REASON_TABLE: dict[str, tuple[bool, str]] = {
         "本次运行有地址被安全策略或 robots 拦住；这是配置与范围的结果，"
         "原样重试不会变。运行 omnicrawler security-report 查看拦截明细",
     ),
+    "collection_contract_mismatch": (
+        False,
+        "本地 JSON 没有通过任务声明的顶层标记或对象数组校验，本轮未发布。请核对文件或任务规则；上次交付未被替换。",
+    ),
     "resource_limit": (
         False,
         "工作区在发布前未通过空间检查，已保留旧交付。请检查工作区上限和本轮终态，不要覆盖原工作区。",

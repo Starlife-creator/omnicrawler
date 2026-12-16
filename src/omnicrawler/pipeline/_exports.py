@@ -414,6 +414,7 @@ class _PipelineExports(_PipelineBase):
         egress_limited: bool = False,
         browser_navigation_incomplete: bool = False,
         stream_budget: dict[str, Any] | None = None,
+        collection_contract_mismatch: bool = False,
     ) -> dict[str, Any]:
         """Run exporters, assemble summary, emit lifecycle hooks and persist."""
         export_started = time.monotonic()
@@ -453,6 +454,8 @@ class _PipelineExports(_PipelineBase):
         if empty_stream_hold and status == "succeeded":
             status = "partial_success"
         publication_hold = "browser_navigation_incomplete" if browser_navigation_incomplete else empty_stream_hold
+        if collection_contract_mismatch:
+            publication_hold = "collection_contract_mismatch"
         delivery = None
         if (not publication_hold and not resource_limited and not egress_limited and status != "cancelled"
                 and self.config.section("download").get("verified_pdf_manifest", False)):
@@ -522,6 +525,8 @@ class _PipelineExports(_PipelineBase):
             summary["failure_reason"] = "browser_navigation_incomplete"
         if workspace_admission_failed:
             summary["failure_reason"] = "resource_limit"
+        if collection_contract_mismatch:
+            summary["failure_reason"] = "collection_contract_mismatch"
         if stream_budget is not None:
             summary["stream_budget"] = stream_budget
         summary["coverage"] = self.state.discovery_coverage(run_id, limit=20)

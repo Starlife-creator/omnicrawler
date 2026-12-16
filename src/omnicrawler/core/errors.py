@@ -195,6 +195,13 @@ class ExtractionError(OmniCrawlError):
     )
 
 
+class CollectionContractMismatchError(ValueError, ExtractionError):
+    """An explicitly declared local collection failed its admission contract."""
+
+    code = "collection_contract_mismatch"
+    suggestion = "请核对已声明的 JSON 顶层标记和对象数组；上一份交付未被本次失败结果替换。"
+
+
 def _safe_message(exc: BaseException) -> str:
     """空 message 兜底（源B P2#65）：异常无消息时退化为类型名，避免输出空串。"""
     message = str(exc).strip()

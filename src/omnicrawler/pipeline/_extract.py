@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..core.builtin_alias import AliasRejectedError, BuiltinAlias
-from ..core.errors import ExtractionError
+from ..core.errors import CollectionContractMismatchError, ExtractionError
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProcessResult
 from ..core.plugin_record_batch import IDENTITY_FIELD, batch_selection
 from ..extraction import extractors
@@ -615,7 +615,7 @@ class _PipelineExtract(_PipelineBase):
                         self.state.save_checkpoint(run_id, "plugin_batch_delivery", "required",
                                                    {"reason": reason}, status="failed")
                     raise ExtractionError(f"插件记录批次未交付：{reason}") from None
-                if isinstance(exc, AliasRejectedError):
+                if isinstance(exc, (AliasRejectedError, CollectionContractMismatchError)):
                     raise
                 raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
 

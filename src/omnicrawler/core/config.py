@@ -18,7 +18,7 @@ from .builtin_references import (
     LEGACY_DEFAULT_PDF_TEMPLATE,
     resolve_builtin_pdf_reference,
 )
-from .collection_contract import collection_reference, render_fields
+from .collection_contract import collection_reference, render_fields, validate_root_literal_scope
 from .config_defaults import (
     DEFAULTS as DEFAULTS,
 )
@@ -939,6 +939,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     #   ⇒ 不在此处发明前置条件；**真实前置写在 GUI 字段标签与 `docs/CONFIG_REFERENCE.md` 里**。
     try:
         collection_reference(config.section("extract"))
+        validate_root_literal_scope(config.raw)
         render_fields(config.raw)
     except ValueError as exc:
         errors.append(str(exc))

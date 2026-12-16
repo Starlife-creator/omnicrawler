@@ -6,8 +6,9 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
 
-from ..core.collection_contract import collection_reference
+from ..core.collection_contract import checked_collection_root, collection_reference, collection_root_literal
 from ..core.config import AppConfig
+from ..core.errors import CollectionContractMismatchError
 
 #: 引擎**不支持**的 JSONPath 语法 —— 登记表与判定函数都在叶子模块里。
 #:
@@ -884,7 +885,11 @@ class JSONProcessor:
         self.config = config
 
     def process(self, result: FetchResult) -> ProcessResult:
-        payload = safe_json_loads(decode_body(result))
+        extract = self.config.section("extract")
+        array_path = collection_reference(extract)
+        body = decode_body(result)
+        literal = collection_root_literal(extract) if array_path is not None else None
+        payload = safe_json_loads(body) if literal is None else checked_collection_root(body, literal)
         if payload is None:
             # S2.5.14：错误带上 URL 上下文，便于定位具体响应
             raise ValueError(f"响应体不是合法 JSON，无法按 JSON 模式提取（{result.final_url}）")
@@ -895,15 +900,14 @@ class JSONProcessor:
             if (isinstance(error, dict) and error) or (isinstance(errors, list) and errors):
                 # Do not copy server-controlled error text into logs or reports.
                 raise ValueError("MediaWiki API 返回错误，不能当作零条记录或完整结果")
-        extract = self.config.section("extract")
         resolve = partial(_json_path_using, tokenize=_response_path_tokenizer())
-        array_path = collection_reference(extract)
         if array_path is None:
             items = resolve(payload, str(extract.get("item_path", "$")))
         else:
             parents = resolve(payload, array_path)
             if len(parents) != 1 or not isinstance(parents[0], list) or not all(isinstance(item, dict) for item in parents[0]):
-                raise ValueError(f"声明的列表 {array_path} 不存在或不是一个对象数组；不能当作零条记录")
+                error = CollectionContractMismatchError if literal is not None else ValueError
+                raise error(f"声明的列表 {array_path} 不存在或不是一个对象数组；不能当作零条记录")
             items = parents[0]
             if not items:
                 return ProcessResult(confirmed_empty=True)

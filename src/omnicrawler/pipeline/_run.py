@@ -19,6 +19,7 @@ from ..core.browser_capture import api_capture_origins
 from ..core.builtin_alias import AliasRejectedError, BuiltinAlias
 from ..core.errors import (
     BrowserNavigationIncompleteError,
+    CollectionContractMismatchError,
     ExtractionError,
     PolicyBlockedError,
     TaskQuotaExhaustedError,
@@ -637,6 +638,8 @@ class _PipelineRun(_PipelineBase):
             except ExtractionError as exc:
                 if publishing:
                     raise
+                if isinstance(exc, CollectionContractMismatchError):
+                    delivery_stop_reason = delivery_stop_reason or exc.code
                 self.state.add_error(run_id, request, "extract", exc, retryable=False)
                 self.state.mark_done(request.fingerprint, status="failed", error=str(exc))
                 self.diagnostics.failure(run_id, "extract", exc, request=request)
@@ -892,6 +895,7 @@ class _PipelineRun(_PipelineBase):
                     run_id, "failed", processed, None, callback,
                     egress_limited=delivery_stop_reason == "egress_limit",
                     browser_navigation_incomplete=delivery_stop_reason == "browser_navigation_incomplete",
+                    collection_contract_mismatch=delivery_stop_reason == CollectionContractMismatchError.code,
                 )
             if (status in {"succeeded", "partial_success"} and not required_batch and not self.config.trial
                     and configured_exporters(outputs) == ["default"]

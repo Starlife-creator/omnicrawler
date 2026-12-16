@@ -228,6 +228,7 @@ auth:
 - `item_selector`：HTML 重复项 CSS 选择器。
 - `item_path`：JSON 数组路径，支持点号、数字下标和 `[*]`。
 - 内置列表的可选结构契约放在既有的 `extract.processor_options.collection_contract`。JSON 示例：`mode: json`、`item_path: $.products[*]`、`processor_options: {collection_contract: {object_array: true}}`。父路径必须唯一且实际存在；空对象数组交付零行，缺路径、对象代替数组、混入非对象则报提取错误并不交付部分行。HTML 示例：`mode: html`、既有逐行 `item_selector`、`processor_options: {collection_contract: {empty_selector: "#list .empty"}}`。只有页面明确给出空状态且无记录才是合法零条；既无记录又无空标记或两者同时出现均报错。选择器必须与实际网站授权可见的结构对应；协议不判断站点整体为空。未声明者沿用原抽取行为。
+- 对已声明 JSON `object_array: true` 的任务，可额外设置 `root_literal: {key: type, value: FeatureCollection}`，要求实际顶层对象内该键恰好出现一次且值为指定字符串。子对象同名键、缺键或不同字面值不算匹配，匹配后仍需通过对象数组结构检查。它不假定通用的错误字段，不改变未配置的任务。该选项仅适用于一个明确列出的本地 JSON 文件和内置本地交付（设置 plugins.paths: []，不使用插件、外部记录库或附件/PDF 后处理）。未通过声明的根标记或数组检查时，本轮报告 collection_contract_mismatch，不替换上一次交付；真正的空数组仍是正常零行。
 - `quality_threshold/review_low_confidence`。
 - `review_policy`：默认 `recall`，所有配置字段缺失、已提取字段证据未验证或不支持均进入复核；不删除候选记录。`contract` 只按显式必填、证据要求和评分阈值判定，但已有证据冲突、值不匹配或标签不匹配始终要求复核。评分是契约符合程度，不是正确概率。该设置用于通用记录管线及其重提取候选；PDF 工作台使用自身字段校验和 OCR 复核配置。
 
