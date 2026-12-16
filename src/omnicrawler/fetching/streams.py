@@ -144,24 +144,25 @@ async def _websocket_collect(
             ssl_context.verify_mode = ssl.CERT_NONE
             LOGGER.warning("WebSocket 路径 verify_tls=false：TLS 校验已关闭（仅限受控内网站点）")
     subscribe = source.get("subscribe")
-    read_only = subscribe is None and request.method.upper() == "GET" and request.body is None
-    end = broker.runtime_deadline if read_only else None
+    eligible = request.method.upper() == "GET" and request.body is None
+    receive_end = broker.runtime_deadline if eligible else None
+    opening_end = receive_end if subscribe is None else None
     open_timeout = max(0.1, min(30.0, safe_float(source.get("open_timeout_seconds"), default=30.0) or 30.0))
     # A broker deadline limits read-only opening and delivery of messages;
     # protocol teardown has its own short, bounded allowance when opted in.
-    close_options: dict[str, Any] = {"close_timeout": 0.25} if end is not None else {}
+    close_options: dict[str, Any] = {"close_timeout": 0.25} if opening_end is not None else {}
 
-    def task_time_left() -> float | None:
-        if end is None:
+    def task_time_left(deadline: float | None) -> float | None:
+        if deadline is None:
             return None
-        remaining = end - time.monotonic()
+        remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise _RuntimeExpiredError()
         return remaining
 
     @asynccontextmanager
-    async def within_task_time() -> AsyncIterator[None]:
-        timer = asyncio.timeout(task_time_left())
+    async def within_task_time(deadline: float | None) -> AsyncIterator[None]:
+        timer = asyncio.timeout(task_time_left(deadline))
         try:
             async with timer:
                 yield
@@ -170,32 +171,37 @@ async def _websocket_collect(
                 raise _RuntimeExpiredError() from exc
             raise
 
-    with broker.request(request.url, purpose="stream", headers=headers, read_only=end is not None):
+    # A completed subscription send may have side effects. Bound later
+    # receives without classifying this attempt as a resumable read.
+    with broker.request(request.url, purpose="stream", headers=headers, read_only=opening_end is not None):
         try:
             async with AsyncExitStack() as resources:
                 # Opening and each receive use the same absolute egress time.
                 # The library's own opening timeout and the source receive
                 # window remain distinct and can still expire first.
-                async with within_task_time():
+                async with within_task_time(opening_end):
                     socket = await resources.enter_async_context(websockets.connect(
                         request.url, additional_headers=headers or None, ssl=ssl_context,
                         open_timeout=open_timeout, **close_options,
                     ))
-                task_time_left()
+                task_time_left(opening_end)
                 if subscribe is not None:
+                    # Opening is unchanged, but an expired cap cannot start
+                    # an outbound subscription with possible side effects.
+                    task_time_left(receive_end)
                     await socket.send(json.dumps(subscribe, ensure_ascii=False) if isinstance(subscribe, (dict, list)) else str(subscribe))
                 while len(records) < maximum and time.monotonic() - started < duration:
-                    task_time_left()
+                    task_time_left(receive_end)
                     if should_continue is not None and not should_continue():
                         break
                     remaining = max(0.1, duration - (time.monotonic() - started))
                     try:
-                        async with within_task_time():
+                        async with within_task_time(receive_end):
                             message = await asyncio.wait_for(socket.recv(), timeout=remaining)
                     except TimeoutError:
                         break
                     consumed += len(message) if isinstance(message, bytes) else len(message.encode("utf-8"))
-                    task_time_left()  # Do not accept a frame returned at the deadline.
+                    task_time_left(receive_end)  # Do not accept a frame returned at the deadline.
                     if consumed > maximum_bytes:
                         raise ResponseTooLargeError(f"WebSocket数据超过大小限制: > {human_bytes(maximum_bytes)}")
                     if isinstance(message, bytes):
