@@ -25,6 +25,7 @@ from ..pipeline_ops.browser_selection import (
     require_retry_selection,
     selection_binding,
 )
+from ..pipeline_ops.local_seed_admission import INCOMPLETE_ADMISSION, require_complete_local_admission
 from ..pipeline_ops.record_batch_delivery import (
     BATCH_RECOVERY_GUIDANCE,
     batch_needs_fresh_run,
@@ -60,10 +61,13 @@ class RecoveryCenter:
             totals = state.stats()
             previews = self._action_previews(state, totals)
             latest = state.latest_run()
-            fresh_only = batch_needs_fresh_run(self.config, state)
+            admission = state.latest_local_seed_admission()
+            incomplete_admission = admission is not None and admission[0] != "succeeded"
+            fresh_only = incomplete_admission or batch_needs_fresh_run(self.config, state)
             if fresh_only:
+                guidance = INCOMPLETE_ADMISSION if incomplete_admission else BATCH_RECOVERY_GUIDANCE
                 for action in ("continue", "retry-failed"):
-                    previews[action].update(available=False, effect=BATCH_RECOVERY_GUIDANCE)
+                    previews[action].update(available=False, effect=guidance)
             elif previews["continue"]["available"] or previews["retry-failed"]["available"]:
                 # This is advice, never a reusable grant. Mutating paths check
                 # again under the workspace lease, including any narrower retry.
@@ -200,6 +204,7 @@ class RecoveryCenter:
         # Actual resume starts a new run and resets its controls; preparing a
         # queue must never clear a user's pause/stop request.
         with session_lease(self.config.workspace), StateStore(self.database) as state:
+            require_complete_local_admission(state)
             require_partial_recovery_allowed(self.config, state)
             require_resume_selection(state, selection_binding(self.config))
             recovered = state.recover_incomplete_runs()
@@ -213,6 +218,7 @@ class RecoveryCenter:
         # Decide eligibility while holding the same workspace lease as the
         # queue mutation, including bulk (not only explicitly selected) retries.
         with session_lease(self.config.workspace), StateStore(self.database) as state:
+            require_complete_local_admission(state)
             require_partial_recovery_allowed(self.config, state)
             with state.record_stage_transaction():
                 require_retry_selection(state, selection_binding(self.config), limit, fingerprints)

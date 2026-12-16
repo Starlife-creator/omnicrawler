@@ -244,6 +244,17 @@ class RunsMixin:
                 budget["window"] = window["payload"]
             return budget
 
+    def latest_local_seed_admission(self) -> tuple[str, str | None, str | None, str] | None:
+        """Newest explicit native-file admission: status, selection digest, task key and config path."""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT c.status,json_extract(c.payload_json,'$.sha256'),i.task_key,r.config_path "
+                "FROM stage_checkpoints c JOIN runs r USING(run_id) LEFT JOIN run_identities i USING(run_id) "
+                "WHERE c.stage='local_seed_admission' AND c.idempotency_key='selection-v1' "
+                "ORDER BY r.rowid DESC LIMIT 1"
+            ).fetchone()
+            return (str(row[0]), row[1], row[2], str(row[3])) if row is not None else None
+
     def save_checkpoint(
         self,
         run_id: str,

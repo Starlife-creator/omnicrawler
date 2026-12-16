@@ -30,7 +30,11 @@ from ..extraction import extractors
 from ..fetching.domain_semaphore import _resolve_scope
 from ..fetching.streams import collect_sse, collect_websocket
 from ..pipeline_ops.browser_selection import require_resume_selection, selection_binding
+from ..pipeline_ops.local_seed_admission import KEY as LOCAL_ADMISSION_KEY
+from ..pipeline_ops.local_seed_admission import STAGE as LOCAL_ADMISSION_STAGE
+from ..pipeline_ops.local_seed_admission import require_complete_local_admission
 from ..pipeline_ops.pdf_stage import after_pdf_stage, run_pdf_stage
+from ..pipeline_ops.record_batch_delivery import batch_input_manifest
 from ..plugins.plugin_runtime import prepare_request, transform_record
 from ..runtime.live_concurrency import MACHINE_SAMPLE_SECONDS, admission_from_tuning, local_resource_pressure
 from ..runtime.resource_profiles import effective_concurrency
@@ -232,6 +236,7 @@ class _PipelineRun(_PipelineBase):
                              or max_pages not in (None, 1)):
             raise AliasRejectedError("builtin.copy_missing_alias requires a fresh one-page local run")
         if retry_batch_from is not None:
+            require_complete_local_admission(self.state)
             if self._drain_retired or getattr(self, "_close_requested", False):
                 raise RuntimeError("上一轮读取仍在收尾；请关闭管线后重新打开工作区")
             if resume or retry_failed or max_pages is not None or run_pdf is not None:
@@ -240,6 +245,13 @@ class _PipelineRun(_PipelineBase):
 
             return run_failed_inputs(self, retry_batch_from, callback=callback, should_stop=should_stop)
         required_batch = "plugin_batch" in self.config.section("extract")
+        native_local = False
+        if self.config.source_kind == "file" and self.config.section("source").get("local_files") is not None:
+            from ..sources.sources import GenericSource
+
+            native_local = type(self.source) is GenericSource
+        if resume or retry_failed or not native_local:
+            require_complete_local_admission(self.state)
         if resume or retry_failed:
             from ..pipeline_ops.record_batch_delivery import require_partial_recovery_allowed
 
@@ -288,6 +300,13 @@ class _PipelineRun(_PipelineBase):
                 raise AliasRejectedError("builtin.copy_missing_alias refuses source replacement or frontier reset")
             native_alias.require_idle_frontier(self.state)
         selection = selection_binding(self.config)
+        local_seeds: list[CrawlRequest] | None = None
+        local_admission: dict[str, int | str] | None = None
+        if native_local and not resume:
+            local_seeds = self.source.seed()
+            assert local_seeds is not None
+            local_admission = batch_input_manifest(request.fingerprint for request in local_seeds)
+            require_complete_local_admission(self.state, restart=(self.config, str(local_admission["sha256"])))
         if resume or retry_failed:
             require_resume_selection(self.state, selection, retry_failed=retry_failed,
                                      reset_all=reset_all, reset_api_pagination=reset_api_pagination)
@@ -309,12 +328,15 @@ class _PipelineRun(_PipelineBase):
         self.resource_guard.check(force=True)
         control = self.run_control.reset()
         self.egress.reconnect_task()
-        with self.state.record_stage_transaction() if required_batch else nullcontext():
+        with self.state.record_stage_transaction() if required_batch or local_admission is not None else nullcontext():
             run_id = self.state.start_run(self.config.project_name, str(self.config.path),
                                           task_id=str(self.config.section("project").get("task_id", "")), resume=resume)
             if required_batch:
                 self.state.save_checkpoint(run_id, "plugin_batch_delivery", "required",
                                            {"reason": "awaiting_acceptance"}, status="pending")
+            if local_admission is not None:
+                self.state.save_checkpoint(run_id, LOCAL_ADMISSION_STAGE, LOCAL_ADMISSION_KEY,
+                                           local_admission, status="pending")
         self.registry.bind_plugin_run(run_id)
         tracker._task_id = run_id
         tracker.start()
@@ -328,33 +350,49 @@ class _PipelineRun(_PipelineBase):
                 callback("working_run_started", {"run_id": run_id})
             self._emit("before_run", run_id=run_id, resume=resume, retry_failed=retry_failed)
             commit_pages = dependent_pages and self._local_page_commit()
-            self.state.prepare_cycle(
-                reset_all=reset_all,
-                reset_api_pagination=reset_api_pagination,
-                browser_selection=selection,
-            )
-            if retry_failed:
-                self.state.retry_failed()
-            if not resume:
+            if local_seeds is not None:
                 tracker.begin_stage("ingest")
-                seeds_seen = 0
-                selected_inputs: set[str] = set()
-                for request in self.source.seed():
+                # A restart either sees all admissions and their checkpoint, or
+                # neither. Do not call progress/plugin code under the write lock.
+                with self.state.record_stage_transaction():
+                    self.state.prepare_cycle(
+                        reset_all=reset_all,
+                        reset_api_pagination=reset_api_pagination,
+                        browser_selection=selection,
+                    )
+                    if retry_failed:
+                        self.state.retry_failed()
+                    for request in local_seeds:
+                        self.state.enqueue(request, force=True)
+                    assert local_admission is not None
                     if required_batch:
-                        selected_inputs.add(request.fingerprint)
-                    self.state.enqueue(request, force=True)
-                    seeds_seen += 1
-                    tracker.set_item_progress(seeds_seen, max(seeds_seen, 1))
-                if required_batch:
-                    from ..pipeline_ops.record_batch_delivery import batch_input_manifest
-
-                    self.state.save_checkpoint(run_id, "plugin_batch_inputs", "selection",
-                                               batch_input_manifest(selected_inputs))
-                if seeds_seen:
-                    tracker.set_item_progress(seeds_seen, seeds_seen)
-                tracker.end_stage("ingest")
+                        self.state.save_checkpoint(run_id, "plugin_batch_inputs", "selection", local_admission)
+                    self.state.save_checkpoint(run_id, LOCAL_ADMISSION_STAGE, LOCAL_ADMISSION_KEY, local_admission)
+                tracker.set_item_progress(len(local_seeds), len(local_seeds))
             else:
-                tracker.end_stage("ingest")
+                self.state.prepare_cycle(
+                    reset_all=reset_all,
+                    reset_api_pagination=reset_api_pagination,
+                    browser_selection=selection,
+                )
+                if retry_failed:
+                    self.state.retry_failed()
+                if not resume:
+                    tracker.begin_stage("ingest")
+                    seeds_seen = 0
+                    selected_inputs: set[str] = set()
+                    for request in self.source.seed():
+                        if required_batch:
+                            selected_inputs.add(request.fingerprint)
+                        self.state.enqueue(request, force=True)
+                        seeds_seen += 1
+                        tracker.set_item_progress(seeds_seen, max(seeds_seen, 1))
+                    if required_batch:
+                        self.state.save_checkpoint(run_id, "plugin_batch_inputs", "selection",
+                                                   batch_input_manifest(selected_inputs))
+                    if seeds_seen:
+                        tracker.set_item_progress(seeds_seen, seeds_seen)
+            tracker.end_stage("ingest")
             self.state.save_checkpoint(
                 run_id,
                 "setup",
