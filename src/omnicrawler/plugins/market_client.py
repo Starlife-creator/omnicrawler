@@ -21,7 +21,7 @@ import shutil
 import time
 import urllib.request
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -327,6 +327,7 @@ def fetch_catalog_verified(
     cache_path: str | Path | None = None,
     timeout: float = DEFAULT_TIMEOUT,
     egress: EgressBroker | None = None,
+    _record_content_sha256: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Fetch a catalog only after signature and anti-replay verification.
 
@@ -364,6 +365,9 @@ def fetch_catalog_verified(
         raise PermissionError(reason)
     if resolved_cache is not None:
         save_cached_catalog(resolved_cache, catalog)
+    if _record_content_sha256 is not None:
+        # The install receipt records these verified bytes, not reserialized JSON or a later fetch.
+        _record_content_sha256(_sha256(raw))
     return catalog
 
 
@@ -417,6 +421,7 @@ def _write_install_meta(
     sig_bytes: bytes,
     origin: dict[str, str],
     extra_files: dict[str, bytes] | None = None,
+    catalog_content_sha256: str | None = None,
 ) -> None:
     """写安装元数据锁文件（插件/模板通用）。
 
@@ -433,6 +438,8 @@ def _write_install_meta(
         "installed_at": datetime.now(UTC).isoformat(),
         "market_origin": origin,
     }
+    if catalog_content_sha256 is not None:
+        meta["catalog_content_sha256"] = catalog_content_sha256
     if extra_files:
         meta["extra_files"] = {name: _sha256(data) for name, data in extra_files.items()}
     (dest_dir / _INSTALL_META).write_text(
@@ -518,6 +525,7 @@ def _download_manifest_package(
     tombstones: list[dict[str, Any]] | None = None,
     plugin_id: str | None = None,
     origin_catalog_url: str | None = None,
+    catalog_content_sha256: str | None = None,
 ) -> Path:
     """Download and verify every creator-signed payload byte before install."""
     from pathlib import PurePosixPath
@@ -617,6 +625,8 @@ def _download_manifest_package(
                     "installed_at": datetime.now(UTC).isoformat(),
                     "package_manifest_sha256": verified.manifest_sha256,
                     "market_origin": _market_install_origin(origin_catalog_url or catalog_url, trust_source),
+                    **({"catalog_content_sha256": catalog_content_sha256}
+                       if catalog_content_sha256 is not None else {}),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -856,13 +866,17 @@ def download_template_and_verify(
     if not _TEMPLATE_ID_RE.match(template_id) or ".." in template_id:
         raise ValueError(f"非法模板 ID: {template_id}")
     cache = catalog_cache_path(Path(dest_root) / ".catalog-cache", catalog_url)
+    content_digests: list[str] = []
     catalog = fetch_catalog_verified(
         catalog_url,
         trust_source,
         cache_path=cache,
         timeout=timeout,
         egress=egress,
+        _record_content_sha256=content_digests.append,
     )
+    # A bare catalog mapping carries no evidence of prior byte verification.
+    content_sha256 = content_digests[0] if len(content_digests) == 1 else None
     entry = resolve_template_entry(catalog, template_id)
     _check_selected_entry(entry, expected_entry_sha256)
     # G2（P0-2）：模板同样执行吊销/墓碑裁决，与插件路径同口径。
@@ -890,6 +904,7 @@ def download_template_and_verify(
             egress=egress,
             tombstones=tombstones,
             plugin_id=template_id,
+            catalog_content_sha256=content_sha256,
         )
     template_bytes = fetch_resource(catalog_url, entry["template_file"], timeout=timeout, egress=egress)
     sig_bytes = fetch_resource(catalog_url, entry["signature_file"], timeout=timeout, egress=egress)
@@ -914,6 +929,7 @@ def download_template_and_verify(
         main_bytes=template_bytes,
         sig_bytes=sig_bytes,
         origin=origin,
+        catalog_content_sha256=content_sha256,
     )
     listing_rel = entry.get("description_file")
     if listing_rel:

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import socket
 import sys
 from contextlib import redirect_stderr, redirect_stdout
@@ -19,6 +20,7 @@ from packaging.version import Version
 
 from omnicrawler import __version__
 from omnicrawler.cli._main import main
+from omnicrawler.plugins import market_client
 from omnicrawler.plugins.market_client import fetch_catalog_verified, verify_installed_template
 
 HOST = Path(__file__).resolve().parents[3]
@@ -214,6 +216,74 @@ def test_signed_template_cli_delivery(ident, trusted_entries, offline, monkeypat
     assert (binding["template_id"], binding["template_version"]) == (ident, version)
     assert binding["historical_reference_only"] is True
     assert not (root / "plugins_installed").exists()  # discovery isn't auto-install or execution
+
+
+
+def test_template_install_receipt_records_verified_catalog_content(offline):
+    if not (MARKET / "catalog.json.sig").is_file():
+        pytest.skip("requires sibling signed marketplace")
+    ident = "geodata/market/local-geojson"
+    raw = (MARKET / "catalog.json").read_bytes()
+    verified = fetch_catalog_verified(str(MARKET), str(TRUST))
+    assert type(verified) is dict
+    entry, = (item for item in verified["templates"] if item["id"] == ident)
+    # Duplicate only existing public signed bytes into an isolated local catalog location.
+    alias = offline / "local-mirror"
+    alias.mkdir()
+    for name in ("catalog.json", "catalog.json.sig"):
+        shutil.copyfile(MARKET / name, alias / name)
+    package = Path(entry["package_manifest_file"]).parent
+    shutil.copytree(MARKET / package, alias / package)
+    config = offline / "task.yaml"
+    config.write_text(yaml.safe_dump({"project": {"name": "local-provenance"},
+                                     "source": {"kind": "file", "local_files": ["owned.json"]},
+                                     "plugins": {"catalog_url": str(MARKET), "trust_public_key": str(TRUST)}}),
+                      encoding="utf8")
+    (offline / "owned.json").write_text("[]", encoding="utf8")
+    install = cli("install", ident, "-c", str(config), "--expect-version", entry["version"])
+    path = Path(install["installed"]).parent / market_client._INSTALL_META
+    receipt = json.loads(path.read_bytes())
+    duplicate = market_client.download_template_and_verify(ident, str(alias), offline / "mirror-installed", str(TRUST))
+    mirror_meta = duplicate.parent / market_client._INSTALL_META
+    mirror = json.loads(mirror_meta.read_bytes())
+    assert receipt["catalog_content_sha256"] == mirror["catalog_content_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert receipt["market_origin"]["catalog_sha256"] == hashlib.sha256(str(MARKET).encode()).hexdigest()
+    assert mirror["market_origin"]["catalog_sha256"] == hashlib.sha256(str(alias).encode()).hexdigest()
+    assert receipt["market_origin"]["catalog_sha256"] != mirror["market_origin"]["catalog_sha256"]
+    assert mirror["package_manifest_sha256"] == receipt["package_manifest_sha256"] == entry["package_manifest_sha256"]
+    assert verify_installed_template(offline / "mirror-installed", ident, str(TRUST))[0]
+
+    # Historical metadata remains accepted and is not backfilled by ordinary verification.
+    old = {key: value for key, value in mirror.items() if key != "catalog_content_sha256"}
+    mirror_meta.write_text(json.dumps(old), encoding="utf8")
+    historical = mirror_meta.read_bytes()
+    assert verify_installed_template(offline / "mirror-installed", ident, str(TRUST))[0]
+    assert mirror_meta.read_bytes() == historical
+
+    # A catalog change with no matching signature must not create or replace an install receipt.
+    (alias / "catalog.json").write_bytes(raw + b"\n")
+    with pytest.raises(PermissionError):
+        market_client.download_template_and_verify(ident, str(alias), offline / "mirror-installed", str(TRUST))
+    assert mirror_meta.read_bytes() == historical
+
+
+def test_template_install_does_not_trust_content_sha_from_a_catalog_mapping(offline, monkeypatch):
+    if not (MARKET / "catalog.json.sig").is_file():
+        pytest.skip("requires sibling signed marketplace")
+    ident = "geodata/market/local-geojson"
+    existing = fetch_catalog_verified(str(MARKET), str(TRUST))
+    entry, = (item for item in existing["templates"] if item["id"] == ident)
+    # Model a caller with no verified envelope, while preserving real existing payload signature checks.
+    entry = {**entry, "catalog_content_sha256": "a" * 64}
+    monkeypatch.setattr(market_client, "fetch_catalog_verified", lambda *_args, **_kw: {
+        "templates": [entry], "catalog_content_sha256": "b" * 64,
+    })
+    dest = offline / "unbound-installed"
+    template = market_client.download_template_and_verify(ident, str(MARKET), dest, str(TRUST))
+    metadata = json.loads((template.parent / market_client._INSTALL_META).read_bytes())
+    assert "catalog_content_sha256" not in metadata
+    assert metadata["package_manifest_sha256"] == entry["package_manifest_sha256"]
+    assert verify_installed_template(dest, ident, str(TRUST))[0]
 
 
 @pytest.mark.parametrize(
