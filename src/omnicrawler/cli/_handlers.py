@@ -1137,7 +1137,8 @@ def _run_workspace(args: argparse.Namespace) -> None:
             raise ValueError("当前工作区操作必须提供--config")
         load_config(args.config)
     _json(cmd_workspace.execute(args.config or "", args.action, target=args.target or "", kind=args.kind,
-                                destination=getattr(args, "destination", "") or ""))
+                                destination=getattr(args, "destination", "") or "",
+                                expected_sha256=getattr(args, "expected_sha256", None)))
 
 
 @_register("plan")

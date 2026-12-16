@@ -169,3 +169,78 @@ def test_workspace_preview_cli_after_source_moves_is_read_only_and_path_free(tmp
                  "private-project-name", "not-in-full.csv"):
         assert part not in json.dumps(report, ensure_ascii=False) + result.stderr
     assert snapshot() == before
+
+
+def test_workspace_import_cli_can_require_exact_previewed_package(tmp_path):
+    import hashlib
+    import os
+
+    original = tmp_path / "自有项目"
+    source = original / "work" / "input"
+    source.mkdir(parents=True)
+    fixture = source / "items.json"
+    config = original / "task.yaml"
+    config.write_text(yaml.safe_dump({
+        "project": {"name": "owned project", "task_id": "owned-k71-cli", "root": ".", "workspace": "work"},
+        "source": {"kind": "file", "local_root": "work/input", "local_files": [fixture.name]},
+        "extract": {"mode": "json", "item_path": "$[*]"},
+        "crawl": {"max_pages": 1, "max_depth": 0, "concurrency": 1},
+        "outputs": {"csv": True, "jsonl": True, "xlsx": False},
+        "egress": {"enabled": False},
+        "ai": {"mode": "disabled"},
+        "plugins": {"paths": [], "enabled_market_plugins": []},
+    }), encoding="utf8")
+    src = str(Path(__file__).resolve().parents[3] / "src")
+    pythonpath = os.pathsep.join(filter(None, (src, os.environ.get("PYTHONPATH"))))
+    env = utf8_env({
+        "PYTHONPATH": pythonpath,
+        "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "LOCALAPPDATA": str(tmp_path / "app"),
+        "OMNICRAWL_INSTALL_ROOT": str(tmp_path), "OMNICRAWL_AI_PROVIDER": "disabled",
+    })
+
+    def cli(*args, rc=0):
+        done = subprocess.run(
+            [sys.executable, "-B", "-m", "omnicrawler", "--json", *map(str, args)],
+            cwd=tmp_path, env=env, capture_output=True, encoding="utf8", timeout=45,
+        )
+        assert done.returncode == rc, (done.stdout, done.stderr)
+        return json.loads(done.stdout)
+
+    packages = [tmp_path / "已预检 甲.zip", tmp_path / "另一份 乙.zip"]
+    for package, amount in zip(packages, ["29", "31"], strict=True):
+        fixture.write_text(json.dumps([{"id": "0017", "amount": amount}]), encoding="utf8")
+        cli("run", "-c", config)
+        cli("workspace", "package", "--kind", "complete", "-c", config, "--target", package)
+    original_package_bytes = [p.read_bytes() for p in packages]
+    target = tmp_path / "新工作区"
+    arm_a, arm_b = (
+        cli("workspace", "preview", "--target", p, "--destination", target)["package_sha256"]
+        for p in packages
+    )
+    assert [arm_a, arm_b] == [hashlib.sha256(data).hexdigest() for data in original_package_bytes]
+    assert arm_a != arm_b and not target.exists()
+
+    common = ["workspace", "import", "--target", packages[1], "--destination", target]
+    refusal = cli(*common, "--expected-sha256", arm_a, rc=1)
+    assert "工作区包已变化" in refusal["error"]["message"] and not target.exists()
+    assert not list(target.parent.glob(".omnicrawler-import-*"))
+    for malformed in ("", "0" * 63, "g" * 64):
+        bad_format = cli(*common, "--expected-sha256", malformed, rc=1)
+        assert "--expected-sha256" in bad_format["error"]["message"] and not target.exists()
+    wrong_action = cli("workspace", "preview", "--target", packages[1], "--destination", target,
+                       "--expected-sha256", arm_b, rc=1)
+    assert "仅用于 workspace import" in wrong_action["error"]["message"] and not target.exists()
+
+    restored = cli(*common, "--expected-sha256", arm_b.upper())
+    assert restored["package_sha256"] == arm_b and restored["identity"] == "persisted"
+    legacy_target = tmp_path / "原有无摘要导入"
+    legacy = cli("workspace", "import", "--target", packages[0], "--destination", legacy_target)
+    assert legacy["package_sha256"] == arm_a and legacy["identity"] == "persisted"
+    for root, want in ((target, "31"), (legacy_target, "29")):
+        meta = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
+        assert meta["project"]["task_id"] == "owned-k71-cli"
+        delivery = root / "workspace" / "output" / "records.jsonl"
+        assert [json.loads(line)["data"] for line in delivery.read_text(encoding="utf8").splitlines()] == [
+            {"id": "0017", "amount": want},
+        ]
+    assert [p.read_bytes() for p in packages] == original_package_bytes

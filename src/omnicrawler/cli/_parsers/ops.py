@@ -162,6 +162,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     )
     workspace.add_argument("--target", help="目标路径（preview/import 指本人完整迁移包）")
     workspace.add_argument("--destination", help="工作区导入的新目录；不得覆盖已有目录")
+    workspace.add_argument("--expected-sha256", help="仅用于 import：绑定 workspace preview 返回的 package_sha256")
     workspace.add_argument("--kind", choices=["full", "complete", "config", "support"], default="full", help="complete 保留历史导出，适用于搬迁")
     workspace.add_argument("--apply", "--yes", action="store_true", help="执行破坏性操作（rollback 需要）")
     components = sub.add_parser("components", help="查看、验证、离线导入或卸载可选组件")
