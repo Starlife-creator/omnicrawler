@@ -31,6 +31,7 @@ from ..pipeline_ops.record_batch_delivery import (
     batch_needs_fresh_run,
     require_partial_recovery_allowed,
 )
+from ..services.verified_delivery import pending_delivery_custody, require_no_pending_delivery_custody
 from ..state import StateStore
 from ..state.browser_selection import (
     BROWSER_SELECTION_KEY,
@@ -84,6 +85,9 @@ class RecoveryCenter:
                         if str(exc) not in SELECTION_ISSUES:
                             raise
                         previews[action].update(available=False, effect=str(exc))
+            pending = pending_delivery_custody(self.config)
+            if pending is not None:
+                previews["continue"].update(available=False, effect=pending.guidance(), run_id=pending.run_id)
             return {
                 "status": "ready",
                 "database": str(self.database),
@@ -92,7 +96,10 @@ class RecoveryCenter:
                 "coverage": state.discovery_coverage(latest["run_id"], limit=20) if latest else None,
                 "actions": self.actions(),
                 "action_previews": previews,
-                "recommended_action": "start_new" if fresh_only else self._recommended_action(previews),
+                "recommended_action": (
+                    "inspect_logs" if pending is not None
+                    else "start_new" if fresh_only else self._recommended_action(previews)
+                ),
             }
 
     @staticmethod
@@ -207,6 +214,7 @@ class RecoveryCenter:
             require_complete_local_admission(state)
             require_partial_recovery_allowed(self.config, state)
             require_resume_selection(state, selection_binding(self.config))
+            require_no_pending_delivery_custody(self.config)
             recovered = state.recover_incomplete_runs()
         return {"recovered_runs": recovered, "next_command": f"omnicrawler resume -c {self.config.path}"}
 

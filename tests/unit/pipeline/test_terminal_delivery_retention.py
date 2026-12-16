@@ -173,3 +173,74 @@ def test_explicit_false_keeps_ordinary_cleanup_and_receipt_contract(tmp_path, mo
     monkeypatch.setattr(StateStore, "finish_run", checked)
     later = service.run()
     assert called == [later["run_id"]] and _amount(read_verified_delivery(work, later["run_id"])) == "31"
+
+
+@pytest.mark.parametrize("case", ["running", "retrying", "terminal", "no-proof", "not-opted-in"])
+def test_recovery_preserves_only_complete_protected_unfinished_receipt(tmp_path, monkeypatch, case):
+    from omnicrawler.core.config import load_config
+    from omnicrawler.runtime.recovery import RecoveryCenter
+    from omnicrawler.services.verified_delivery import PendingDeliveryCustodyError
+
+    class ProcessCut(BaseException):
+        """Simulate process loss without normal exception-path reconciliation."""
+
+    service, _, work, original = _task(tmp_path, enabled=case != "not-opted-in")
+    finish = StateStore.finish_run
+    lookup = []
+
+    def stop_before_ack(state, run_id, status, summary, **kwargs):
+        if status != "succeeded":
+            finish(state, run_id, status, summary, **kwargs)
+            return
+        lookup.append(run_id)
+        if case == "terminal":
+            finish(state, run_id, status, summary, **kwargs)
+        raise ProcessCut
+
+    with monkeypatch.context() as hooks:
+        hooks.setattr(StateStore, "finish_run", stop_before_ack)
+        with pytest.raises(ProcessCut):
+            service.run()
+
+    run_id, = lookup
+    config = load_config(tmp_path / "task.json")
+    center = RecoveryCenter(config)
+    database = work / "state.sqlite3"
+    output = work / "output"
+    if case == "retrying":
+        # Prepare the same persistent state an earlier recovery would have left.
+        with StateStore(database) as state:
+            assert state.recover_incomplete_runs() == [run_id]
+    elif case == "no-proof":
+        summary = output / "summary.json"
+        summary.write_bytes(summary.read_bytes() + b" ")
+
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in output.rglob("*") if p.is_file()}
+    control = (work / "run_control.json").read_bytes()
+    if case in {"running", "retrying"}:
+        result = center.overview()
+        assert result["recommended_action"] == "inspect_logs"
+        assert result["action_previews"]["continue"]["available"] is False
+        assert run_id in result["action_previews"]["continue"]["effect"]
+        key = f"{run_id}:export:default"
+        with StateStore(database) as state:
+            old = state.latest_run(), state.export_commit(key), state.checkpoint(run_id, "export_input", key)
+        for action in (center.continue_incomplete, lambda: service.run(resume=True), lambda: service.export(run_id)):
+            with pytest.raises(PendingDeliveryCustodyError, match=run_id) as blocked:
+                action()
+            assert blocked.value.retryable is False
+        with StateStore(database) as state:
+            assert (state.latest_run(), state.export_commit(key), state.checkpoint(run_id, "export_input", key)) == old
+            assert len(state.list_runs()) == 2
+        assert (work / "run_control.json").read_bytes() == control
+        assert _amount(read_verified_delivery(work, original)) == "29"
+        with pytest.raises(VerifiedDeliveryUnavailableError):
+            read_verified_delivery(work, run_id)
+    else:
+        result = center.continue_incomplete()
+        if case == "terminal":
+            assert result["recovered_runs"] == []
+            assert _amount(read_verified_delivery(work, run_id)) == "31"
+        else:
+            assert result["recovered_runs"] == [run_id]
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in output.rglob("*") if p.is_file()} == before

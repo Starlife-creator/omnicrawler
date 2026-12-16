@@ -18,7 +18,12 @@ from contextlib import closing
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from ..core.errors import OmniCrawlError
+
+if TYPE_CHECKING:
+    from ..core.config import AppConfig
 
 _MAX_METADATA = 2 * 1024 * 1024
 _MAX_TOTAL = 64 * 1024 * 1024
@@ -105,8 +110,13 @@ def _load_delivery(workspace: Path, output: Path, run_id: str, fmt: str | None) 
     fingerprint = proof.get("fingerprint")
     if terminal_export != commit or not isinstance(fingerprint, str) or not _SHA.fullmatch(fingerprint):
         raise _unavailable("本次终态与默认导出的提交不是同一份")
+    return _parse_receipt_products(output, commit, proof, fmt)
+
+
+def _parse_receipt_products(output: Path, commit: dict[str, Any], proof: dict[str, Any], fmt: str | None) -> _Delivery:
+    """Validate file contracts; the caller decides whether this is terminal authority."""
     files, receipts = commit.get("files"), proof.get("output_receipts")
-    if (not isinstance(files, dict) or exported.get("files") != files or not isinstance(receipts, dict)
+    if (not isinstance(files, dict) or not isinstance(receipts, dict)
             or not 1 <= len(files) == len(receipts) <= _MAX_PRODUCTS):
         raise _unavailable("运行与默认导出回执不一致")
     expected: dict[str, _Receipt] = {}
@@ -255,18 +265,113 @@ def verified_rolling_delivery(workspace: Path, run_id: str) -> bool:
     try:
         _clean_path(output, directory=True)
         delivery = _load_delivery(directory, output, run_id, None)
-        selected = _FORMATS[delivery.fmt]
-        data = b""
-        for name, receipt in delivery.receipt.items():
-            matched = _read_matching(output / name, receipt, capture=name == selected)
-            if matched is None:
-                return False
-            if name == selected:
-                data = matched
-        _preview(data, delivery.fmt, run_id, delivery.records, 1)
-        return True
+        return _rolling_matches(output, delivery, run_id)
     except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
         return False
+
+
+def _rolling_matches(output: Path, delivery: _Delivery, run_id: str) -> bool:
+    selected = _FORMATS[delivery.fmt]
+    data = b""
+    for name, receipt in delivery.receipt.items():
+        matched = _read_matching(output / name, receipt, capture=name == selected)
+        if matched is None:
+            return False
+        if name == selected:
+            data = matched
+    _preview(data, delivery.fmt, run_id, delivery.records, 1)
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class PendingDeliveryCustody:
+    """A reason to preserve an interrupted event, never proof of a terminal."""
+
+    run_id: str
+    previous_run_id: str
+
+    def guidance(self) -> str:
+        return (
+            f"运行 {self.run_id} 的交付回执和原文件仍在，但运行没有确认终态。"
+            "为避免覆盖原事件，未继续或重导。请先保留并归档整个原工作区和回滚材料；"
+            f"在原工作区按运行 ID {self.previous_run_id} 核验上一份交付。"
+            "如需另跑，请使用新工作区，不要覆盖这个工作区。"
+        )
+
+
+def pending_delivery_custody(config: AppConfig) -> PendingDeliveryCustody | None:
+    """Recognize only the original, opt-in, ordinary file task with both generations intact.
+
+    This diagnostic never finalizes the pending run. Writers must call it again
+    under the existing workspace lease before trying to continue or overwrite.
+    """
+    from ..templates.capture import config_digest
+
+    task_id = config.section("project").get("task_id")
+    outputs = config.section("outputs")
+    if (config.trial or config.source_kind != "file" or not config.section("source").get("local_files")
+            or not isinstance(task_id, str) or not task_id or outputs.get("retain_verified_previous") is not True
+            or outputs.get("exporter", "default") != "default" or outputs.get("plugin_exporters")):
+        return None
+    workspace = config.workspace.resolve()
+    output, database = workspace / "output", workspace / "state.sqlite3"
+    try:
+        _clean_path(output, directory=True)
+        _clean_path(database)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1.0)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            row = conn.execute("""
+                SELECT r.run_id,
+                       CASE WHEN length(s.payload_json) <= ? THEN s.payload_json END,
+                       CASE WHEN length(e.result_json) <= ? THEN e.result_json END,
+                       CASE WHEN length(c.payload_json) <= ? THEN c.payload_json END,
+                       (SELECT p.run_id FROM runs AS p
+                         JOIN run_identities AS pi ON pi.run_id=p.run_id
+                        WHERE p.rowid < r.rowid AND pi.task_key = i.task_key
+                          AND p.config_path = r.config_path AND p.status = 'succeeded'
+                        ORDER BY p.rowid DESC LIMIT 1)
+                  FROM runs AS r
+                  JOIN run_identities AS i ON i.run_id = r.run_id
+                  JOIN stage_checkpoints AS s ON s.run_id = r.run_id
+                  JOIN export_commits AS e ON e.run_id = r.run_id
+                  JOIN stage_checkpoints AS c ON c.run_id = r.run_id AND c.idempotency_key = e.idempotency_key
+                 WHERE r.rowid = (SELECT MAX(rowid) FROM runs)
+                   AND i.task_key = ? AND r.config_path = ?
+                   AND r.status IN ('running','retrying') AND r.finished_at IS NULL
+                   AND s.stage = 'setup' AND s.idempotency_key = 'setup' AND s.status = 'succeeded'
+                   AND e.idempotency_key = r.run_id || ':export:default' AND e.exporter = 'default'
+                   AND e.status = 'succeeded' AND c.stage = 'export_input' AND c.status = 'succeeded'
+            """, (_MAX_METADATA, _MAX_METADATA, _MAX_METADATA, "id:" + task_id, str(config.path))).fetchone()
+        if row is None or any(not isinstance(value, str) for value in row):
+            return None
+        run_id, setup_raw, commit_raw, proof_raw, previous_run = row
+        setup, commit, proof = (json.loads(value) for value in (setup_raw, commit_raw, proof_raw))
+        if (not all(isinstance(value, dict) for value in (setup, commit, proof))
+                or setup.get("config_sha256") != config_digest(config)
+                or commit.get("run_id") != run_id or not isinstance(proof.get("fingerprint"), str)
+                or not _SHA.fullmatch(proof["fingerprint"])):
+            return None
+        delivery = _parse_receipt_products(output, commit, proof, None)
+        if not _rolling_matches(output, delivery, run_id):
+            return None
+        if read_verified_delivery(workspace, previous_run, limit=1).placement != "prior_receipt_in_rollback":
+            return None
+        return PendingDeliveryCustody(run_id, previous_run)
+    except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
+        return None
+
+
+class PendingDeliveryCustodyError(OmniCrawlError):
+    """The interrupted event needs preservation, not another try in this workspace."""
+
+    code = "pending_delivery_custody"
+    suggestion = "请先归档整个原工作区和回滚材料；如需另跑，请使用新工作区。"
+
+
+def require_no_pending_delivery_custody(config: AppConfig) -> None:
+    pending = pending_delivery_custody(config)
+    if pending is not None:
+        raise PendingDeliveryCustodyError(pending.guidance())
 
 
 def read_verified_delivery(

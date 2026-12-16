@@ -260,6 +260,9 @@ class _PipelineRun(_PipelineBase):
             from ..pipeline_ops.record_batch_delivery import require_partial_recovery_allowed
 
             require_partial_recovery_allowed(self.config, self.state)
+            from ..services.verified_delivery import require_no_pending_delivery_custody
+
+            require_no_pending_delivery_custody(self.config)
         crawl = self.config.section("crawl")
         limit = page_limit(crawl, max_pages)
         if self._drain_retired or getattr(self, "_close_requested", False):

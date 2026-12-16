@@ -297,6 +297,9 @@ class ApplicationService:
                     result["pdf_delivery"] = delivery
                 return result
         with _lazy("session_lease")(config.workspace), StateStore(database) as state:
+            from .verified_delivery import require_no_pending_delivery_custody
+
+            require_no_pending_delivery_custody(config)
             run_id = checked_batch_export(config, state, run_id)
             delivery = None
             if config.section("download").get("verified_pdf_manifest", False):
