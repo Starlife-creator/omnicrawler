@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from ..core.export_policy import (
     verify_records_parquet_requested,
     verify_records_xlsx_requested,
 )
+from ..core.file_lock import file_lock
 from ..core.run_state import SUCCESS_RUN_STATES
 from ..core.utils import atomic_write, json_text
 from ..plugins.plugin_runtime import run_exporter
@@ -27,6 +29,7 @@ from ..quality.artifact_integrity import verify_artifacts
 from ..quality.delivery_privacy import DeliveryPrivacy, delivery_privacy, delivery_privacy_session
 from ..runtime.resource_profiles import profile_for
 from ..runtime.run_control import DeliveryClaim, DeliveryConflictError
+from ..security.paths import require_workspace_path
 from ..state import StateStore
 from ._mixin_base import _PipelineBase
 from .delivery_cutoff import (
@@ -563,13 +566,19 @@ class _PipelineExports(_PipelineBase):
         requested = not held and self.config.section("outputs").get("page_markdown") is True and status in SUCCESS_RUN_STATES
         if requested:
             summary["page_markdown"] = {"status": "pending"}
+        cutoff = DeliveryCutoff.for_run(self.state, run_id) if status == "succeeded" else None
+        settled = False
         if not held and not egress_limited and not workspace_admission_failed:
-            self._write_pipeline_summary(summary)
-        self.state.finish_run(run_id, status, summary)
-        if status == "succeeded":
-            cutoff = DeliveryCutoff.for_run(self.state, run_id)
-            if cutoff is not None:
-                cutoff.finish_terminal_export()
+            try:
+                self._write_pipeline_summary(summary)
+            except OSError:
+                if requested or cutoff is None or not self._finish_without_legacy_summary(cutoff, summary):
+                    raise
+                settled = True
+        if not settled:
+            self.state.finish_run(run_id, status, summary)
+        if cutoff is not None:
+            cutoff.finish_terminal_export()
         if requested:
             # Archive delivery requires a committed terminal snapshot. Never let an
             # optional output error invalidate the already-committed primary run.
@@ -582,6 +591,33 @@ class _PipelineExports(_PipelineBase):
         if callback:
             callback("completed", summary)
         return summary
+
+    def _finish_without_legacy_summary(self, cutoff: DeliveryCutoff, summary: dict[str, Any]) -> bool:
+        """A legacy summary failure must not erase an otherwise reverified ordinary handoff."""
+        received = cutoff.confirmed
+        export = summary.get("export")
+        if (summary.get("run_id") != cutoff.run_id or summary.get("status") != "succeeded"
+                or not cutoff.preserving_previous or received is None or not isinstance(export, dict)
+                or export.get("plugin_exporters", {}) != {}
+                or {key: value for key, value in export.items() if key != "plugin_exporters"} != received.result):
+            return False
+        lock = require_workspace_path(
+            self.workspace / ".export-delivery.lock", root=self.workspace, what="delivery lock",
+        )
+        with file_lock(lock, timeout=0):
+            if cutoff.stopped(poll=False) or not received.matches(
+                self.state, cutoff.run_id, self.workspace, cutoff.generation,
+            ):
+                return False
+            summary.pop("pipeline_summary", None)
+            summary["pipeline_summary_status"] = "unavailable"
+            claim = DeliveryClaim(cutoff.control.path, cutoff.generation)
+            self.state.finish_run(
+                cutoff.run_id, "succeeded", summary, delivery_claim=claim,
+                verify_delivery_state=lambda: received.matches_state(self.state, cutoff.run_id, cutoff.generation),
+            )
+        logging.getLogger(__name__).warning("已核验交付；未能更新旧格式运行摘要，请按运行回执读取")
+        return True
 
     def _write_pipeline_summary(self, summary: dict[str, Any]) -> dict[str, Any]:
         summary_path = self.workspace / "output" / "pipeline_summary.json"

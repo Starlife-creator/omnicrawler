@@ -27,7 +27,8 @@ class ConfirmedDelivery:
     receipts: dict[str, Any]
     artifacts: dict[str, Any]
 
-    def matches(self, state: StateStore, run_id: str, workspace: Path, generation: str) -> bool:
+    def matches_state(self, state: StateStore, run_id: str, generation: str) -> bool:
+        """Recheck writer identity, source snapshot and its sole receipt in one DB cut."""
         key = f"{run_id}:export:default"
         try:
             commit = state.export_commit(key)
@@ -42,11 +43,19 @@ class ConfirmedDelivery:
                 and json_text(commit.get("result")) == json_text(self.result)
                 and proof and proof.get("status") == "succeeded" and json_text(proof.get("payload")) == json_text(expected)
                 and self.receipts and state.export_input_digest(run_id) == self.digest
+            )
+        except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+            return False  # No positive proof; never publish a list of guessed paths.
+
+    def matches(self, state: StateStore, run_id: str, workspace: Path, generation: str) -> bool:
+        try:
+            return bool(
+                self.matches_state(state, run_id, generation)
                 and verify_artifacts(state, run_id, workspace=workspace) == self.artifacts
                 and export_receipts_match(workspace, self.result, self.receipts)
             )
         except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
-            return False  # No positive proof; never publish a list of guessed paths.
+            return False
 
 
 class DeliveryStoppedError(RuntimeError):
@@ -85,6 +94,11 @@ class DeliveryCutoff:
         if self._release_stage is not None:
             raise RuntimeError("本次默认交付已有待释放的回滚目录")
         self._release_stage = cleanup
+
+    @property
+    def preserving_previous(self) -> bool:
+        """This live ordinary writer still owns a verified previous delivery's rollback."""
+        return self._release_stage is not None
 
     def finish_terminal_export(self) -> None:
         cleanup, self._release_stage = self._release_stage, None

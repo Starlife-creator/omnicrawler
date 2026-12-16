@@ -14,7 +14,7 @@ import hashlib
 import json
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -87,12 +87,29 @@ class RunsMixin:
                     )
         return run_id
 
-    def finish_run(self, run_id: str, status: str, summary: dict[str, Any]) -> None:
+    def finish_run(
+        self, run_id: str, status: str, summary: dict[str, Any], *,
+        delivery_claim: DeliveryClaim | None = None,
+        verify_delivery_state: Callable[[], bool] | None = None,
+    ) -> None:
         self._require_run_id(run_id)
         target = canonical_run_state(status)
         if target not in TERMINAL_RUN_STATES:
             raise ValueError(f"完成任务必须使用终态: {target}")
-        with self._lock, self.conn:
+        if (delivery_claim is None) != (verify_delivery_state is None) or (
+            delivery_claim is not None and target != "succeeded"
+        ):
+            raise ValueError("缺少成功交付的终态复核条件")
+        with self._export_write(delivery_claim):
+            if verify_delivery_state is not None:
+                # The verifier is host-owned and database-only; file proof precedes this transaction.
+                self.conn.execute("BEGIN IMMEDIATE")
+                owner = self.conn.execute(
+                    "SELECT rowid=(SELECT MAX(rowid) FROM runs) FROM runs WHERE run_id=? AND status='running'",
+                    (run_id,),
+                ).fetchone()
+                if not owner or not owner[0] or not verify_delivery_state():
+                    raise ValueError("不能重新确认本次交付，未提交运行终态")
             row = self.conn.execute("SELECT status FROM runs WHERE run_id=?", (run_id,)).fetchone()
             if row is None:
                 raise KeyError(f"运行不存在: {run_id}")

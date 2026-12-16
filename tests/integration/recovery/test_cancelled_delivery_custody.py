@@ -528,3 +528,83 @@ def test_live_receipt_never_commits_a_borrowed_transaction(tmp_path):
                 assert peer.execute("SELECT name FROM sqlite_master WHERE name='outer_test'").fetchone() is None
         finally:
             state.conn.rollback()
+
+
+
+@pytest.mark.parametrize("mode", ["confirmed", "stopped", "terminal_stop", "missing", "wrong_run", "display_partial"])
+def test_retained_delivery_does_not_depend_on_legacy_run_summary(tmp_path, monkeypatch, mode):
+    from omnicrawler.pipeline.delivery_cutoff import ConfirmedDelivery
+    from omnicrawler.services.verified_delivery import (
+        VerifiedDeliveryUnavailableError,
+        read_verified_delivery,
+    )
+
+    cfg, source = _ordinary_task(tmp_path)
+    cfg.section("outputs")["retain_verified_previous"] = True
+    db, output = cfg.workspace / "state.sqlite3", cfg.workspace / "output"
+    with Pipeline(cfg) as pipeline:
+        a = pipeline.run(run_pdf=False)
+    summary_file = output / "pipeline_summary.json"
+    original = summary_file.read_bytes()
+    prior = {Path(p).name: (Path(p).read_bytes(), Path(p).stat().st_mtime_ns) for p in a["export"]["files"].values()}
+    source.write_bytes(b'[{"id":902}]')
+    observed = []
+
+    with Pipeline(cfg) as pipeline:
+        matches_state = ConfirmedDelivery.matches_state
+
+        def compare_snapshot(proof, state, run_id, generation):
+            matched = matches_state(proof, state, run_id, generation)
+            if mode == "terminal_stop" and state.conn.in_transaction:
+                assert matched and state.latest_run()["status"] == "running"
+                pipeline.run_control.request_stop()
+            return matched
+
+        def set_display_values(*, summary, **_):
+            # An ordinary owner hook reuses a view ID or adds a UI-only partial qualifier.
+            if mode == "wrong_run":
+                summary["run_id"] = a["run_id"]
+            elif mode == "display_partial":
+                summary["status"] = "partial_success"
+
+        def fail_summary(_summary):
+            if not observed:
+                run_id = pipeline.state.latest_run()["run_id"]
+                assert run_id != a["run_id"]
+                observed.append(run_id)
+                assert all(len(rows) == 1 for rows in _stored_receipts(db, run_id))
+                assert read_verified_delivery(cfg.workspace, a["run_id"]).placement == "prior_receipt_in_rollback"
+                with pytest.raises(VerifiedDeliveryUnavailableError):
+                    read_verified_delivery(cfg.workspace, run_id)
+                if mode == "stopped":
+                    pipeline.run_control.request_stop()
+                elif mode == "missing":
+                    (output / "records.csv").rename(tmp_path / "owned-postcommit-csv")
+            raise PermissionError("owned legacy summary is held open")
+
+        if mode in {"wrong_run", "display_partial"}:
+            pipeline.registry.register_hook("after_run", set_display_values)
+        monkeypatch.setattr(ConfirmedDelivery, "matches_state", compare_snapshot)
+        monkeypatch.setattr(pipeline, "_write_pipeline_summary", fail_summary)
+        if mode == "confirmed":
+            b = pipeline.run(run_pdf=False)
+            assert b["status"] == "succeeded" and b["pipeline_summary_status"] == "unavailable"
+            assert "pipeline_summary" not in b
+        else:
+            with pytest.raises(PermissionError, match="legacy summary"):
+                pipeline.run(run_pdf=False)
+            assert pipeline.state.latest_run()["status"] != "succeeded"
+        assert not pipeline.state.conn.in_transaction
+
+    assert summary_file.read_bytes() == original
+    run_id, = observed
+    if mode == "confirmed":
+        assert read_verified_delivery(cfg.workspace, run_id).records[0]["data"]["id"] == 902
+        assert read_verified_delivery(cfg.workspace, run_id, fmt="csv").records_total == 1
+        assert not list(output.glob(".delivery-*"))
+    else:
+        with pytest.raises(VerifiedDeliveryUnavailableError):
+            read_verified_delivery(cfg.workspace, run_id)
+        backup, = output.glob(".delivery-*/.rollback")
+        assert all(((backup / n).read_bytes(), (backup / n).stat().st_mtime_ns) == bits for n, bits in prior.items())
+        assert read_verified_delivery(cfg.workspace, a["run_id"]).records[0]["data"]["id"] == 100
