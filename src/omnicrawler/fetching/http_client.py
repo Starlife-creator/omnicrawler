@@ -30,6 +30,7 @@ from .session import get_cookie_session
 from .sync_deadline import (
     DeadlineHTTPResponse,
     ReadDeadline,
+    SourceReadWindowExpired,
     check_read_deadline,
     classify_deadline,
     connection_timeout,
@@ -441,7 +442,7 @@ class HTTPFetcher:
         self._tls_verify = bool(self.http.get("verify_tls", True))
         self._tls_context: ssl.SSLContext | None = None
 
-    def fetch(self, request: CrawlRequest) -> FetchResult:
+    def fetch(self, request: CrawlRequest, *, source_deadline: float | None = None) -> FetchResult:
         self._ensure_login()
         # S2.1.4：retries 为总尝试次数（0 表示不重试，max(1,...) 保证至少一次）；
         # retry_on_status 由配置驱动，默认与 DEFAULTS/RETRYABLE_STATUS 一致
@@ -464,7 +465,15 @@ class HTTPFetcher:
         for attempt in range(retries):
             self.limiter.wait(request.url)
             end = self.egress.runtime_deadline if read_only else None
-            deadline = ReadDeadline(end, timeout) if end is not None else None
+            # The ordinary one-attempt opener can share the source's read
+            # cutoff. Sessions, keep-alive and retry/backoff remain unchanged.
+            source_first = (source_deadline is not None and read_only and retries == 1 and not self._keep_alive
+                            and timeout > 0 and (end is None or source_deadline < end))
+            transport_end = source_deadline if source_first else end
+            deadline = (ReadDeadline(transport_end, timeout, source_window=source_first)
+                        if transport_end is not None else None)
+            if source_first and deadline is not None:
+                deadline.remaining()  # Already out of window: do not admit a request.
             if self._keep_alive and request.method.upper() in {"GET", "HEAD"}:
                 # ★ keep-alive 只用于**幂等的 GET/HEAD**：POST 等带副作用的请求复用连接
                 #   会在服务端"已处理但连接中断"时产生重放风险，收益也不值这个风险。
@@ -509,7 +518,7 @@ class HTTPFetcher:
                         # urllib reports even a normal conditional 304 as an exception.
                         try:
                             check_read_deadline()
-                        except TimeoutError:
+                        except (SourceReadWindowExpired, TimeoutError):
                             error.close()
                             raise
                         raise

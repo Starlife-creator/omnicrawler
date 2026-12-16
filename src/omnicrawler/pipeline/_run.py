@@ -31,6 +31,7 @@ from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
 from ..extraction import extractors
 from ..fetching.domain_semaphore import _resolve_scope
 from ..fetching.streams import collect_sse, collect_websocket
+from ..fetching.sync_deadline import SourceReadWindowExpired
 from ..pipeline_ops.browser_selection import require_resume_selection, selection_binding
 from ..pipeline_ops.local_seed_admission import KEY as LOCAL_ADMISSION_KEY
 from ..pipeline_ops.local_seed_admission import STAGE as LOCAL_ADMISSION_STAGE
@@ -1340,11 +1341,20 @@ class _PipelineRun(_PipelineBase):
                     if self.config.source_kind == "sse" and not self.robots.allowed(policy_url):
                         raise PermissionError("robots.txt不允许SSE地址，或robots检查失败且配置为fail-closed")
                 if self.config.source_kind == "long_poll":
+                    bound_read = ("duration_seconds" in source and self._auth_provider is None and not self.config.trial
+                                  and not source.get("login") and not source.get("auth_check")
+                                  and not self.config.section("session").get("persist_cookies"))
                     for _ in range(maximum - completed):
                         if not continuing():
                             break
                         try:
-                            result = self._fetch_checked(run_id, request)
+                            result = (self._fetch_checked(run_id, request, source_deadline=deadline) if bound_read
+                                      else self._fetch_checked(run_id, request))
+                        except SourceReadWindowExpired:
+                            if not bound_read or time.monotonic() < deadline:
+                                raise
+                            timed_out = True
+                            break
                         except TaskStoppedError:
                             if not self.run_control.read().get("stop_requested"):
                                 raise

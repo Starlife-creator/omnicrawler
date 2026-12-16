@@ -56,12 +56,13 @@ class _PipelineFetch(_PipelineBase):
                 self._all_fetchers.append(instance)
         return fetchers[name]
 
-    def _fetch_checked(self, run_id: str, request: CrawlRequest) -> FetchResult:
+    def _fetch_checked(self, run_id: str, request: CrawlRequest, *, source_deadline: float | None = None) -> FetchResult:
         trace: list[dict] = []
         request.meta["_browser_action_trace"] = trace
         with self.state.observed_step(run_id, "fetch", request.fingerprint) as summary:
             try:
-                result = self._fetch_checked_impl(run_id, request, summary)
+                result = (self._fetch_checked_impl(run_id, request, summary, source_deadline=source_deadline)
+                          if source_deadline is not None else self._fetch_checked_impl(run_id, request, summary))
                 summary.update(response_bytes=len(result.body), http_status=result.status)
                 return result
             finally:
@@ -92,7 +93,8 @@ class _PipelineFetch(_PipelineBase):
         except (json.JSONDecodeError, UnicodeError, OSError, RecursionError, RuntimeError, sqlite3.Error):
             return False
 
-    def _fetch_checked_impl(self, run_id: str, request: CrawlRequest, observation: dict) -> FetchResult:
+    def _fetch_checked_impl(self, run_id: str, request: CrawlRequest, observation: dict,
+                            *, source_deadline: float | None = None) -> FetchResult:
         # === Stage: Fetch ===
         if self.config.trial and (request.method not in {"GET", "HEAD"} or request.body):
             raise PermissionError("只读试跑禁止发送带正文或有写入效果的请求")
@@ -198,7 +200,15 @@ class _PipelineFetch(_PipelineBase):
             public_get = (type(fetcher) is HTTPFetcher and name == "http" and not fetcher.cookie_jar
                           and request.method == "GET" and (not request.headers or field_proof) and request.body is None
                           and self._auth_provider is None)
-        result = fetcher.fetch(request)
+        native_poll_deadline = None
+        if (source_deadline is not None and name == "http" and http_engine == "urllib"
+                and request.method.upper() == "GET" and request.body is None):
+            from ..fetching.http_client import HTTPFetcher
+
+            if type(fetcher) is HTTPFetcher:
+                native_poll_deadline = source_deadline
+        result = (fetcher.fetch(request, source_deadline=native_poll_deadline) if native_poll_deadline is not None
+                  else fetcher.fetch(request))
         check_authentication(self.config, result)
         if result.status == 304:
             if field_proof and public_get and (

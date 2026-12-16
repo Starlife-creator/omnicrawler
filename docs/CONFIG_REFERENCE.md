@@ -74,6 +74,8 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 - `query/query_file/variables`：GraphQL。
 - `login`：`url/method/content_type/fields/headers`，先登录再复用 Cookie。
 - `max_messages/duration_seconds/subscribe`：流式来源的硬边界。
+  显式设置 `duration_seconds` 的内置只读长轮询，在非连接复用、单次尝试的 urllib 入口也限制响应头和正文读取；
+  来源窗口先到按已完成事件结束，不读取迟到事件。浏览器、HTTPX、登录和重试等待不属于该读取保证。
   SSE 的只读任务显式设置 `duration_seconds` 时，HTTP 响应头和事件读取按更早的观察窗口或出网时限停止。
   观察窗口先到时只保留已完成事件，不视作采集完整，也不视作出网额度耗尽；不保证 DNS 或整个进程的硬退出时间。
 - `local_files`：**本地文件入口**。`kind: file` 的真正入口，必须明确列出
