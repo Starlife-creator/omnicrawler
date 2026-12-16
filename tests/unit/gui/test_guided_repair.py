@@ -189,3 +189,92 @@ def test_reload_cancels_pending_lesson(qapp, tmp_path, monkeypatch):
     assert table.current_path == other and table._lesson is None
     assert not (tmp_path / "reviews").exists()
     table.close()
+
+
+@pytest.mark.parametrize("variant", ["missing", "no-host", "wrong-sha", "unbound-quality", "cancel", "no-quality", "other-field", "other-rule", "matches", "wrong-owner"])
+def test_native_html_field_absence_needs_explicit_same_field_evidence(tmp_path, monkeypatch, variant):
+    from omnicrawler.services.guided_repair import Lesson, preview
+
+    path = delivery(tmp_path)
+    jsonl = path.with_suffix(".jsonl")
+    rows = [json.loads(line) for line in jsonl.read_text(encoding="utf-8").splitlines()]
+    selected = rows[1]
+    selected["data"].pop("heading")
+    selected["record_type"] = "html_item"
+    selected["evidence"] = {
+        "heading": {
+            "raw_value": None, "clean_value": None, "matches": 0,
+            "selector": ".legacy", "rule": {"selector": ".legacy"},
+        },
+        "_quality": {
+            "missing_fields": ["heading"],
+            "field_checks": {"heading": {"presence": "missing"}},
+        },
+    }
+    if variant == "no-quality":
+        del selected["evidence"]["_quality"]
+    elif variant == "other-field":
+        selected["evidence"]["_quality"]["missing_fields"] = ["other"]
+    elif variant == "other-rule":
+        selected["evidence"]["heading"]["rule"]["selector"] = ".other"
+    elif variant == "matches":
+        selected["evidence"]["heading"]["matches"] = 1
+    elif variant == "wrong-owner":
+        selected["run_id"] = "other"
+    jsonl.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    lesson = Lesson(path, "first", "heading", "first-1", "Item 1")
+    if variant in {"missing", "wrong-sha", "unbound-quality", "cancel"}:
+        from omnicrawler.state import StateStore
+
+        with StateStore(tmp_path / "state.sqlite3") as state:
+            owner = state.start_run("owned", str(tmp_path / "task.json"))
+            for row in rows:
+                row["run_id"] = owner
+            jsonl.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            with path.with_name("responses.csv").open(encoding="utf-8") as stream:
+                response = next(row for row in csv.DictReader(stream)
+                                if row["final_url"] == selected["source_url"])
+            with state.conn:
+                state.conn.execute(
+                    "INSERT INTO records(record_id,run_id,request_fingerprint,source_url,record_type,"
+                    "data_json,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (selected["record_id"], owner, selected["request_fingerprint"], selected["source_url"],
+                     "html_item", json.dumps(selected["data"]),
+                     json.dumps(selected["evidence"] if variant != "unbound-quality" else {}), "2026-12-16"),
+                )
+            state.save_checkpoint(owner, "extract", "step:" + selected["request_fingerprint"],
+                                  {"builtin_html": True, "input_material": "local_archive_written",
+                                   "input_content_sha256": "0" * 64 if variant == "wrong-sha"
+                                   else response["content_sha256"]})
+            state.finish_run(owner, "succeeded", {"status": "succeeded"})
+        lesson = Lesson(path, owner, "heading", "first-1", "Item 1")
+    if variant == "missing":
+        assert [change.value for change in preview(lesson).changes] == ["Item 1", "Item 2", "Item 3"]
+    elif variant == "cancel":
+        from omnicrawler.services import guided_repair
+
+        plan = preview(lesson)
+        armed = False
+        connect = guided_repair.sqlite3.connect
+
+        def opened(*args, **kwargs):
+            nonlocal armed
+            db = connect(*args, **kwargs)
+            if isinstance(args[0], str) and args[0].endswith("?mode=ro"):
+                armed = True
+            return db
+
+        monkeypatch.setattr(guided_repair.sqlite3, "connect", opened)
+        with pytest.raises(InterruptedError, match="已取消补采"):
+            preview(lesson, lambda: armed)
+        assert armed
+        armed = False
+        with pytest.raises(InterruptedError, match="已取消补采"):
+            guided_repair.merge(plan, {"first-1"}, lambda: armed)
+        assert armed
+    else:
+        rejection = "内置 HTML 回执" if variant in {"no-host", "wrong-sha", "unbound-quality"} else "交付归属或字段值不一致"
+        with pytest.raises(ValueError, match=rejection):
+            preview(lesson)
+    assert not (tmp_path / "reviews").exists()

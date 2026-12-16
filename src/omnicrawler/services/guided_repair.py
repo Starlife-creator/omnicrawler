@@ -5,9 +5,12 @@ import csv
 import hashlib
 import json
 import re
+import sqlite3
+import stat
 import tempfile
 import uuid
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -132,7 +135,31 @@ def _learn(doc: Any, lesson: Lesson, origin: str) -> Rule:
     raise ValueError("原页存在歧义或敏感信息，未生成规则")
 
 
-def _records(lesson: Lesson, log: Path, cancel: Cancel) -> tuple[dict[str, dict[str, str]], int]:
+def _native_selector_missing(record: dict[str, Any], field: str) -> bool:
+    """An empty CSV cell alone cannot prove a declared field was missing."""
+    if record.get("record_type") != "html_item":
+        return False
+    evidence = record.get("evidence")
+    if not isinstance(evidence, dict):
+        return False
+    quality, field_evidence = evidence.get("_quality"), evidence.get(field)
+    if not isinstance(quality, dict) or not isinstance(field_evidence, dict):
+        return False
+    missing, checks = quality.get("missing_fields"), quality.get("field_checks")
+    if not isinstance(missing, list) or field not in missing or not isinstance(checks, dict):
+        return False
+    checked, rule = checks.get(field), field_evidence.get("rule")
+    selector, matches = field_evidence.get("selector"), field_evidence.get("matches")
+    return (
+        isinstance(checked, dict) and checked.get("presence") == "missing"
+        and isinstance(rule, dict) and isinstance(selector, str) and bool(selector.strip())
+        and rule.get("selector") == selector and type(matches) is int and matches == 0
+        and "raw_value" in field_evidence and field_evidence["raw_value"] is None
+        and "clean_value" in field_evidence and field_evidence["clean_value"] is None
+    )
+
+
+def _records(lesson: Lesson, log: Path, cancel: Cancel) -> tuple[dict[str, dict[str, str]], int, dict[str, str]]:
     field = lesson.field
     chosen: dict[str, dict[str, str]] = {}
     missing = controls = 0
@@ -162,6 +189,7 @@ def _records(lesson: Lesson, log: Path, cancel: Cancel) -> tuple[dict[str, dict[
     origin = _origin(sample["source_url"])
     chosen = {k: v for k, v in chosen.items() if _origin(v["source_url"]) == origin}
     seen: set[str] = set()
+    absent: dict[str, str] = {}
     urls = {row["source_url"] for row in chosen.values()}
     if len(urls) != len(chosen):
         raise ValueError("同一网页有多条记录，无法确认字段归属")
@@ -176,14 +204,78 @@ def _records(lesson: Lesson, log: Path, cancel: Cancel) -> tuple[dict[str, dict[
                 continue
             row = chosen[key]
             data = record["data"]
+            if not isinstance(data, dict):
+                raise ValueError("交付归属或字段值不一致，请重新加载")
+            csv_value = row[field].strip()
+            agrees = (str(data[field] if data[field] is not None else "").strip() == csv_value
+                      if field in data else not csv_value and _native_selector_missing(record, field))
             if (key in seen or record["run_id"] != lesson.owner or row["source_url"] != record["source_url"]
-                    or field not in data or str(data[field] if data[field] is not None else "").strip() != row[field].strip()):
+                    or not agrees):
                 raise ValueError("交付归属或字段值不一致，请重新加载")
             seen.add(key)
+            if field not in data:
+                absent[key] = record["evidence"][field]["selector"]
             row["__request__"] = record["request_fingerprint"]
     if seen != chosen.keys():
         raise ValueError("缺少本次交付的原始记录")
-    return chosen, missing
+    return chosen, missing, absent
+
+
+def _require_native_archive(
+    lesson: Lesson,
+    workspace: Path,
+    rows: dict[str, dict[str, str]],
+    absent: dict[str, str],
+    receipts: dict[str, dict[str, Any]],
+    cancel: Cancel,
+) -> None:
+    """Require host evidence for absent JSONL keys, never just exported shape."""
+    if not absent:
+        return
+    failure = "原运行没有这个缺失字段的内置 HTML 回执，请重新运行并复核"
+    database = workspace / "state.sqlite3"
+    try:
+        info = database.lstat()
+        if (not stat.S_ISREG(info.st_mode) or database.resolve() != database
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError(failure)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1.0)) as connection:
+            connection.execute("PRAGMA query_only=ON")
+            connection.execute("BEGIN")
+            for key in absent:
+                _check(cancel)
+                row = rows[key]
+                fingerprint, url = row["__request__"], row["source_url"]
+                receipt = receipts.get(url)
+                if not receipt:
+                    raise ValueError(failure)
+                entry = connection.execute(
+                    """SELECT CASE WHEN length(s.payload_json) <= 32768 THEN s.payload_json END,
+                              CASE WHEN length(r.data_json) <= 1048576 THEN r.data_json END,
+                              CASE WHEN length(r.evidence_json) <= 1048576 THEN r.evidence_json END
+                         FROM records AS r
+                         JOIN runs AS n USING(run_id)
+                         JOIN stage_checkpoints AS s ON s.run_id = r.run_id
+                        WHERE r.run_id = ? AND r.record_id = ? AND r.request_fingerprint = ?
+                          AND r.source_url = ? AND r.record_type = 'html_item'
+                          AND n.status = 'succeeded' AND n.finished_at IS NOT NULL
+                          AND s.stage = 'extract' AND s.idempotency_key = ? AND s.status = 'succeeded'""",
+                    (lesson.owner, key, fingerprint, url, "step:" + fingerprint),
+                ).fetchone()
+                if not entry or any(not isinstance(value, str) for value in entry):
+                    raise ValueError(failure)
+                proof, data, evidence = (json.loads(value) for value in entry)
+                if (not isinstance(proof, dict) or proof.get("builtin_html") is not True
+                        or proof.get("input_material") != "local_archive_written"
+                        or proof.get("input_content_sha256") != receipt["content_sha256"]
+                        or not isinstance(data, dict) or lesson.field in data
+                        or not _native_selector_missing({"record_type": "html_item", "evidence": evidence}, lesson.field)
+                        or evidence[lesson.field]["selector"] != absent[key]):
+                    raise ValueError(failure)
+    except InterruptedError:
+        raise
+    except (OSError, sqlite3.Error, KeyError, ValueError):
+        raise ValueError(failure) from None
 
 
 def preview(lesson: Lesson, cancel: Cancel = lambda: False) -> Plan:
@@ -195,7 +287,7 @@ def preview(lesson: Lesson, cancel: Cancel = lambda: False) -> Plan:
     log, responses = path.with_name("records.jsonl"), path.with_name("responses.csv")
     files = path, log, responses
     hashes = tuple(_digest(p, cancel) for p in files)
-    chosen, missing = _records(lesson, log, cancel)
+    chosen, missing, absent = _records(lesson, log, cancel)
     urls = {r["source_url"] for r in chosen.values()}
     receipts: dict[str, dict[str, Any]] = {}
     with responses.open(encoding="utf-8-sig", newline="") as f:
@@ -207,6 +299,7 @@ def preview(lesson: Lesson, cancel: Cancel = lambda: False) -> Plan:
                     raise ValueError("原页有多个响应版本，无法确认来源")
                 receipts[url] = response
     workspace = path.parent.parent
+    _require_native_archive(lesson, workspace, chosen, absent, receipts, cancel)
     budget = 32 * 1024 * 1024
 
     def document(row: dict[str, str]) -> tuple[Any, str]:

@@ -353,6 +353,20 @@ class _PipelineExtract(_PipelineBase):
                             # even a local archive that was written may be unavailable later.
                             summary["input_material"] = ("local_archive_written" if raw_path is not None
                                                          else "no_local_archive")
+                        if (persist_response and raw_path is not None and type(processor) is extractors.HTMLProcessor
+                                and self.config.source_kind == "static_html" and not self.config.trial
+                                and not (parser_name or extractor_name or per_url_extract is not None
+                                         or self._transformers or extract_sec.get("scene")
+                                         or extract_sec.get("embedded_json") or result.request.render)
+                                and result.status == 200 and result.final_url == result.request.url):
+                            # Producer identity belongs to the host-owned stage receipt, not record evidence.
+                            from ..services.storage_backends import LocalObjectStore
+                            from ..sources.sources import GenericSource
+
+                            if type(self.source) is GenericSource and type(self.object_store) is LocalObjectStore:
+                                summary["builtin_html"] = True
+                                summary["input_content_sha256"] = result.content_hash
+                                summary["input_material"] = "local_archive_written"
                         if (any(isinstance(transformer, BuiltinAlias) for transformer in self._transformers)
                                 and type(processor) is not extractors.HTMLProcessor):
                             raise AliasRejectedError("builtin.copy_missing_alias requires the native HTML processor")

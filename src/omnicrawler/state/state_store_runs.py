@@ -317,6 +317,9 @@ class RunsMixin:
                     payload["input_material"] = retention
             if stage == "extract" and outcome.get("builtin_json") is True:
                 payload["builtin_json"] = True
+            if (stage == "extract" and status == "succeeded" and outcome.get("builtin_html") is True
+                    and payload.get("input_material") == "local_archive_written"):
+                payload["builtin_html"] = True
             if outcome.get("pagination_kind") == "cursor":
                 payload["pagination_kind"] = "cursor"
             if stage == "extract" and outcome.get("collection_state") == "confirmed_empty":
