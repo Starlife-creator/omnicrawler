@@ -1395,6 +1395,14 @@ def _run_export(args: argparse.Namespace) -> None:
 
 @_register("delivery")
 def _run_delivery(args: argparse.Namespace) -> None:
+    if args.delivery_action == "read-verified":
+        from dataclasses import asdict
+
+        from ..services.verified_delivery import read_verified_delivery
+
+        _json(asdict(read_verified_delivery(args.workspace, args.run_id, fmt=args.format, limit=args.limit)))
+        return
+
     from ..quality.delivery_privacy import delivery_privacy
     from ..services.delivery_bundle import create_bundle, preview_bundle, verify_bundle
     from ..services.delivery_views import load_unique_json, load_view, save_view

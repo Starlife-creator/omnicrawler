@@ -10,6 +10,8 @@ from pathlib import Path, PureWindowsPath
 from stat import S_ISREG
 from typing import Any
 
+from ..services.verified_delivery import VerifiedDeliveryPreview, read_verified_delivery
+
 
 @dataclass(frozen=True, slots=True)
 class ArtifactInfo:
@@ -45,6 +47,16 @@ class DatasetReader:
                 that contains ``output/``, ``artifacts/``, ``raw/`` etc.).
         """
         self.workspace = Path(workspace).expanduser().resolve()
+
+    def verified_preview(
+        self, run_id: str, *, fmt: str | None = None, limit: int = 20,
+    ) -> VerifiedDeliveryPreview:
+        """Read an explicit, completed default delivery with all file receipts checked.
+
+        Unlike records(), never uses a mutable summary to select the run.
+        Stability: preview.
+        """
+        return read_verified_delivery(self.workspace, run_id, fmt=fmt, limit=limit)
 
     def _record_file(self) -> Path | None:
         formats = ("jsonl", "csv")

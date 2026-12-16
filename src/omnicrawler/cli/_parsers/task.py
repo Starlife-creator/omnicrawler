@@ -78,6 +78,11 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
             facts.add_argument("--price-ttl", required=True, type=int, action=_FixtureArgument,
                                help="补采价格有效秒数，范围 1 到 3600")
             facts.add_argument("--confirm-public", action=_FixtureArgument, help="确认本次公开报价补采的预览摘要")
+    verified = commands.add_parser("read-verified", help="按 SQLite 回执只读预览一份本机内置交付")
+    verified.add_argument("--workspace", required=True, help="已有任务的工作区目录")
+    verified.add_argument("--run-id", required=True, help="明确指定已成功运行的 ID")
+    verified.add_argument("--format", choices=("jsonl", "csv"), help="选择已交付格式，默认优先 JSONL")
+    verified.add_argument("--limit", type=int, default=20, help="预览条数（1–100），不跳过完整文件校验")
     create = commands.add_parser("create", help="从指定运行生成选定字段的离线交付包")
     create.add_argument("--config", "-c", required=True, help="已运行任务的 YAML 配置路径")
     create.add_argument("--run-id", required=True, help="要交付的已结束运行 ID")
