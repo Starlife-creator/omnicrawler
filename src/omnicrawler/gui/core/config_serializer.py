@@ -182,6 +182,20 @@ def to_yaml(config: CrawlConfig, *, include_generated_header: bool = True) -> st
     topic["filter_records"] = True
     root["selection"] = CommentedMap({"topic": topic})
 
+    pdf_backend = config.pdf_ocr
+    saved_pdf = _passthrough_section(config, "processors").get("pdf")
+    # A valid confirmed PDF uses the UI's "never" selection, but core YAML
+    # expresses that selection as skip_ocr: true and ocr_backend: none.
+    # Do not normalize a previously invalid confirmed declaration into a valid one.
+    if (
+        pdf_backend == "never"
+        and isinstance(saved_pdf, dict)
+        and saved_pdf.get("require_confirmed_generation") is True
+        and saved_pdf.get("skip_ocr") is True
+        and str(saved_pdf.get("ocr_backend", "none")).lower() == "none"
+        and not saved_pdf.get("ocr_component")
+    ):
+        pdf_backend = "none"
     root["processors"] = CommentedMap({
         "pdf": CommentedMap({
             "enabled": config.process_pdf,
@@ -189,7 +203,7 @@ def to_yaml(config: CrawlConfig, *, include_generated_header: bool = True) -> st
             "skip_ocr": config.pdf_ocr == "never",
             # 条目 2：auto 必须原样写出。旧实现把 auto 折叠成 none，等于
             # 「自动」= 「没有 OCR」——扫描页会被静默跳过。auto 由 pdfx 运行期解析。
-            "ocr_backend": config.pdf_ocr,
+            "ocr_backend": pdf_backend,
         })
     })
 
