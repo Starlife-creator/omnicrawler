@@ -88,7 +88,7 @@ class RecoveryCenter:
             pending = pending_delivery_custody(self.config)
             if pending is not None:
                 previews["continue"].update(available=False, effect=pending.guidance(), run_id=pending.run_id)
-            return {
+            result: dict[str, Any] = {
                 "status": "ready",
                 "database": str(self.database),
                 "latest_run": latest,
@@ -101,6 +101,12 @@ class RecoveryCenter:
                     else "start_new" if fresh_only else self._recommended_action(previews)
                 ),
             }
+            # The separate observations can disagree. An absent fact is not clearance.
+            if (pending is not None and latest is not None and latest.get("run_id") == pending.run_id
+                    and latest.get("status") in ("running", "retrying")
+                    and "finished_at" in latest and latest["finished_at"] is None):
+                result["publication_custody"] = "observed_terminal_unconfirmed"
+            return result
 
     @staticmethod
     def actions() -> list[str]:
