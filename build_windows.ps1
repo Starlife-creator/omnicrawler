@@ -34,6 +34,14 @@ $projectRoot = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $M
 # root instead of a stale process CWD.  Without this, relative paths can be
 # resolved against the wrong directory (e.g. the user's home) on some shells.
 [Environment]::CurrentDirectory = $projectRoot
+$sourceError = 'Portable builds require Git and the root of a local Git checkout/worktree (not an extracted source ZIP).'
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw $sourceError }
+$sourcePrefix = git --no-replace-objects -C $projectRoot rev-parse --show-prefix
+if ($LASTEXITCODE -ne 0 -or $sourcePrefix) { throw $sourceError }
+$sourceCommit = git --no-replace-objects -C $projectRoot rev-parse --verify 'HEAD^{commit}'
+if ($LASTEXITCODE -ne 0 -or $sourceCommit -notmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') {
+    throw $sourceError
+}
 $buildRoot = if ($BuildRootPath) {
     [IO.Path]::GetFullPath($BuildRootPath)
 } else {
@@ -318,7 +326,10 @@ foreach ($file in @('packaging\PORTABLE_README.txt', 'packaging\THIRD_PARTY_NOTI
 # ★ 2026-12-04：包名去了 `-Standard`，EDITION.txt 也跟着去掉。
 "OmniCrawler portable edition" |
     ForEach-Object { [IO.File]::WriteAllText((Join-Path $releaseRoot 'EDITION.txt'), $_, (New-Object Text.UTF8Encoding($false))) }
-foreach ($directory in @('configs', 'examples', 'market')) {
+& $builderPython (Join-Path $projectRoot 'tools\builders\stage_portable_configs.py') `
+    --project-root $projectRoot --release-root $releaseRoot --commit $sourceCommit
+Assert-LastExit 'Pinned public config staging failed.'
+foreach ($directory in @('examples', 'market')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $directory) -Destination $releaseRoot -Recurse
 }
 # C-#15：便携包只带现行文档；docs/archive（历史评测/研究记录/旧版兼容）与

@@ -100,6 +100,27 @@ tmp_proj/
 # === Environment & Secrets ===
 .env
 .env.*
+!.env.example
+credentials.json
+secrets.yaml
+secrets.yml
+key_store.yaml
+*.secret
+*.key
+*.p12
+*.pfx
+*.ppk
+.netrc
+id_rsa
+id_ecdsa
+id_ed25519
+
+# Keep local task overrides and private artifacts out of the public repository.
+/.local/
+*.local.yaml
+*.local.yml
+*.local.json
+*.local.toml
 
 # === Plugin signing: private key NEVER commits (cold-storage only) ===
 # 公钥信任根 configs/plugin_trust.pub.pem 必须入库，故不按 *.pem 全忽略，

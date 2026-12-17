@@ -32,7 +32,8 @@ datas = [
     (str(src_root / "omnicrawler" / "gui" / "help"), "omnicrawler/gui/help"),
     (str(src_root / "omnicrawler" / "gui" / "branding"), "omnicrawler/gui/branding"),
     (str(src_root / "omnicrawler" / "fetching" / "stealth.min.js"), "omnicrawler/fetching"),
-    (str(project_root / "plugins"), "plugins"),
+    # 只带公开说明，勿递归收集用户本地插件工作目录。
+    (str(project_root / "plugins" / "README.md"), "plugins"),
     (str(project_root / "locale"), "omnicrawler/locale"),
 ]
 hiddenimports = sorted(set(collect_submodules("omnicrawler") + collect_submodules("keyring.backends")))

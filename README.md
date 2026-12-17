@@ -52,9 +52,8 @@ ChromeDriver / Tesseract / PaddleOCR 等重依赖**按需从市场装组件**（
 | **运行 GUI** | `run_gui_windows.bat` · `run_gui_linux.sh` · `run_gui_macos.command` | 启动桌面界面 |
 | **运行工作台** | `run_workbench_windows.bat` · `run_workbench_linux.sh` | 直接进 PDF 工作台（需 `document-workbench` 插件） |
 
-> ★ 这些脚本**故意保留在仓根**：Windows 用户解压后就是找 `build_windows.ps1`，
-> 收进子目录会降低可用性。它们都用 `$PSScriptRoot` / `$(dirname $0)` 推仓库根，
-> 因此**必须从仓根运行**。
+> 这些脚本位于仓根。**构建便携包**须使用有 Git 的本地检出或 worktree，从固定提交读取公开配置；
+> 直接解压源码 ZIP 不支持构建便携包。解压后普通源码安装、运行 CLI/GUI 不受此限制。
 
 ### 源码安装
 

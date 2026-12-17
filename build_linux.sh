@@ -49,6 +49,14 @@ case "$EDITION" in
 esac
 
 PROJECT_ROOT="$(pwd)"
+
+if [[ "$PREPARE_CACHE_ONLY" -ne 1 ]]; then
+  if ! SOURCE_PREFIX="$(git --no-replace-objects -C "$PROJECT_ROOT" rev-parse --show-prefix)" || [[ -n "$SOURCE_PREFIX" ]] ||
+     ! SOURCE_COMMIT="$(git --no-replace-objects -C "$PROJECT_ROOT" rev-parse --verify 'HEAD^{commit}')"; then
+    echo "Portable builds require Git and the root of a local Git checkout/worktree (not an extracted source ZIP)." >&2
+    exit 1
+  fi
+fi
 if [[ "$OFFLINE" -eq 1 ]]; then
   if [[ -z "$BROWSER_CACHE_PATH" || "$PREPARE_CACHE_ONLY" -eq 1 ]]; then
     echo "--offline requires --browser-cache-path and a previously prepared dependency cache." >&2
@@ -68,7 +76,9 @@ if ! python3 -c 'import sys; sys.exit(0 if sys.version_info>=(3,13) else 1)' 2>/
 fi
 
 if [[ -z "$BUILD_ROOT" ]]; then
-  BUILD_ROOT="${TMPDIR:-/tmp}/OmniCrawler-build-$(echo "$EDITION" | tr '[:upper:]' '[:lower:]')"
+  # The OS temporary directory may be an alias (/var on macOS).
+  BUILD_PARENT="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+  BUILD_ROOT="$BUILD_PARENT/OmniCrawler-build-$(echo "$EDITION" | tr '[:upper:]' '[:lower:]')"
 fi
 BINARY_ROOT="$BUILD_ROOT/bin"
 WORK_ROOT="$BUILD_ROOT/work"
@@ -194,7 +204,9 @@ cp -r "$BROWSERS_ROOT" "$RELEASE_ROOT/browsers"
 cp "$PROJECT_ROOT/README.md" "$PROJECT_ROOT/LICENSE" "$PROJECT_ROOT/packaging/THIRD_PARTY_NOTICES.md" "$RELEASE_ROOT/"
 # ★ 2026-12-04：包名去了 `-Standard`，EDITION.txt 也跟着去掉。
 echo "OmniCrawler portable edition" > "$RELEASE_ROOT/EDITION.txt"
-for directory in configs examples market; do
+"$BUILDER_PYTHON" "$PROJECT_ROOT/tools/builders/stage_portable_configs.py" \
+  --project-root "$PROJECT_ROOT" --release-root "$RELEASE_ROOT" --commit "$SOURCE_COMMIT"
+for directory in examples market; do
   cp -r "$PROJECT_ROOT/$directory" "$RELEASE_ROOT/"
 done
 # C-#15：便携包只带现行文档；docs/archive（历史评测/研究记录/旧版兼容）与

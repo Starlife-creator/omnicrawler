@@ -37,7 +37,9 @@ OmniCrawler-{version}-Windows-Portable.zip
 
 ## 一键构建
 
-在 64 位 Windows、Python 3.12+ 环境运行：
+从本地 Git 检出或 worktree 的根目录，在 64 位 Windows、Python 3.13+ 环境运行。
+包括 `-Offline` 在内，构建都需要 Git 及本地提交来确定公开配置；不能直接从解压的源码 ZIP 执行本脚本。
+解压后的普通源码安装和运行不受影响。若自定义构建暂存目录，请使用本次构建独占的实体路径。
 
 ```powershell
 .\build_windows.ps1
