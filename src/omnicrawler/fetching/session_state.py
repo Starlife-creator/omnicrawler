@@ -54,6 +54,8 @@ __all__ = [
     "SessionSummary",
     "context_key",
     "context_key_for_request",
+    "is_canonical_storage_state_filename",
+    "is_storage_state_transfer_artifact",
     "list_sessions",
     "remove_session",
     "require_session_state_path",
@@ -166,6 +168,39 @@ def session_name(context_key: str) -> str:
 def storage_state_filename(context_key: str) -> str:
     """快照文件名（不含目录）。"""
     return f"{session_name(context_key)}{STORAGE_STATE_SUFFIX}"
+
+
+def is_canonical_storage_state_filename(filename: str) -> bool:
+    """Match names emitted by storage_state_filename, without opening the snapshot."""
+    if not filename.endswith(STORAGE_STATE_SUFFIX):
+        return False
+    prefix, separator, digest = filename[:-len(STORAGE_STATE_SUFFIX)].rpartition("-")
+    return (
+        bool(separator)
+        and 1 <= len(prefix) <= MAX_ACCOUNT_PREFIX_LENGTH
+        and sanitize_name_fragment(prefix) == prefix
+        and not prefix.startswith(_UNSAFE_NAME_FALLBACK)
+        and (len(prefix) == MAX_ACCOUNT_PREFIX_LENGTH or not prefix.endswith(_UNSAFE_NAME_FALLBACK))
+        and len(digest) == SESSION_NAME_DIGEST_LENGTH
+        and all(char in "0123456789abcdef" for char in digest)
+    )
+
+
+def is_storage_state_transfer_artifact(filename: str) -> bool:
+    """Match the canonical state or its writer's known direct atomic staging name."""
+    if is_canonical_storage_state_filename(filename):
+        return True
+    if not filename.startswith("."):
+        return False
+    canonical, separator, token = filename[1:].rpartition(".")
+    # session_crypto._atomic_write uses mkstemp(prefix=f".{path.name}.").
+    # CPython 3.13 uses eight lowercase ASCII letters, digits or underscores for this token.
+    return (
+        bool(separator)
+        and is_canonical_storage_state_filename(canonical)
+        and len(token) == 8
+        and all(char in "abcdefghijklmnopqrstuvwxyz0123456789_" for char in token)
+    )
 
 
 def storage_state_path(workspace: Path, value: str) -> Path:

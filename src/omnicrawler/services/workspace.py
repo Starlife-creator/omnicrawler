@@ -10,7 +10,7 @@ import tempfile
 import time
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
@@ -90,6 +90,29 @@ def _reject_plaintext_config(config_path: Path) -> None:
     )
 
 
+def _reject_browser_login_state(workspace: Path, paths: Iterable[Path] | None = None) -> None:
+    """Do not publish host-bound login state as part of a personal transfer."""
+    from ..fetching.session_state import SESSIONS_DIRNAME, is_storage_state_transfer_artifact
+
+    sessions = workspace / SESSIONS_DIRNAME
+    if paths is None:
+        if sessions.is_symlink() or sessions.is_junction() or not sessions.is_dir():
+            return  # Do not follow an unrelated linked session directory.
+        try:
+            paths = tuple(sessions.iterdir())
+        except FileNotFoundError:
+            return
+    if any(
+        path.parent == sessions
+        and is_storage_state_transfer_artifact(os.path.normcase(path.name))
+        and (path.is_symlink() or path.is_file())
+        for path in paths
+    ):
+        raise ValueError(
+            "工作区含本机浏览器登录会话快照，未生成迁移包。"
+            "请从不含登录会话的工作区副本打包，并在目标上重新登录。"
+        )
+
 class WorkspaceManager:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
@@ -142,6 +165,7 @@ class WorkspaceManager:
         return import_package(package, destination, expected_sha256=expected_sha256)
 
     def _full_package(self, target: Path, *, include_outputs: bool = False) -> dict[str, Any]:
+        _reject_browser_login_state(self.root)
         target = target.resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
@@ -170,6 +194,7 @@ class WorkspaceManager:
         hashes: dict[str, str] = {}
         file_count = 0
         paths = sorted(item for item in self.root.rglob("*") if item.is_file())
+        _reject_browser_login_state(self.root, paths)
         static_locks = _declared_static_locks(self.config, paths)
         for path in paths:
             if path.is_symlink() or any(parent.is_symlink() or parent.is_junction() for parent in path.parents if self.root in parent.parents):
