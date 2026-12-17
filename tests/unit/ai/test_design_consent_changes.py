@@ -76,3 +76,30 @@ def test_design_consent_reloaded_after_edit_before_adapter(tmp_path, monkeypatch
         compile_with_ai(_REQUEST, provider)
     assert provider.calls == 1 and len(audit) == 1
     assert not any(load_ai_privacy(tmp_path).values())
+
+
+def test_design_direct_provider_rechecks_consent_at_dispatch(tmp_path, monkeypatch):
+    def disallow_network(*_args, **_kwargs):
+        pytest.fail("Consent test must not contact any network destination")
+
+    for owner, name in (
+        (socket.socket, "connect"), (socket.socket, "connect_ex"), (socket, "getaddrinfo")
+    ):
+        monkeypatch.setattr(owner, name, disallow_network)
+
+    provider = _InMemoryAdapter(tmp_path)
+    audit = []
+    monkeypatch.setattr(ai_task_designer, "_append_ai_audit", audit.append)
+    save_ai_config_sidecar(tmp_path, {"privacy": {"allow_page_text": True}})
+    build = ai_task_designer.build_task_design_messages
+
+    def assemble_then_revoke(*args, **kwargs):
+        messages = build(*args, **kwargs)
+        save_ai_config_sidecar(tmp_path, {"privacy": {"allow_page_text": False}})
+        return messages
+
+    monkeypatch.setattr(ai_task_designer, "build_task_design_messages", assemble_then_revoke)
+    with pytest.raises(AIPrivacyBlockedError, match=r"privacy\.allow_page_text"):
+        compile_with_ai(_REQUEST, provider)
+    assert provider.calls == 0
+    assert not audit

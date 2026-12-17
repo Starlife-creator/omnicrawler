@@ -631,6 +631,7 @@ def compile_with_ai(
 
     # B05-019：发送任务设计输入前检查许可，不能用主分支许可代替回退分支。
     consent = ("allow_page_text", "AI 任务设计输入")
+    check = None
     if isinstance(provider, FallbackProvider):
         generate = provider.prepare_content_generation(*consent)
     else:
@@ -642,6 +643,9 @@ def compile_with_ai(
     messages = build_task_design_messages(request, available_components, mode)
 
     try:
+        # A direct provider must still have consent after message construction.
+        if callable(check):
+            check(*consent)
         # C27：显式要求 JSON 对象输出，降低模型返回 Markdown 围栏的概率
         result = generate(messages, temperature=0.0, response_format={"type": "json_object"})
     except AIPrivacyBlockedError:
