@@ -179,7 +179,18 @@ class RunController(_BaseDelegate):
             if resume:
                 ok = mw._task_runner.start(mw._config, resume=True)
             elif self._desktop_trial is not None:
-                ok = mw._task_runner.start(mw._config, desktop_trial=self._desktop_trial)
+                from ..runner.worker_task_runner import SavedLocalTrialSelection, _local_trial_source
+
+                if _local_trial_source(mw._config) is None:
+                    ok = mw._task_runner.start(mw._config, desktop_trial=self._desktop_trial)
+                else:
+                    try:
+                        path = mw._config_path
+                        selection = SavedLocalTrialSelection(path, mw._config_delegate.saved_version_for(path))
+                    except (OSError, RuntimeError, ValueError):
+                        selection = None  # The runner will reject before publishing a snapshot.
+                    ok = mw._task_runner.start(mw._config, desktop_trial=self._desktop_trial,
+                                               saved_local_trial=selection)
             else:
                 ok = mw._task_runner.start(mw._config)
         finally:

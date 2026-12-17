@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import time
 import uuid
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -23,6 +25,79 @@ from ..core.validator import check_task_destination, plugin_source_kinds, valida
 from ..i18n import _
 from .log_parser import LogParser
 from .run_summary import build_run_summary_card, load_pipeline_summary
+
+
+_MAX_SAVED_TASK = 16 * 1024 * 1024
+_LOCAL_TRIAL_VERSION = "无法核对已保存的本地任务版本。请保存后重新试跑。"
+_LOCAL_TRIAL_RELOCATION = (
+    "任务快照会改变本地文件的解析目录。"
+    "请在已保存任务的 source.local_root 中明确指定原先已授权的本地输入目录，然后重新试跑。"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SavedLocalTrialSelection:
+    """Native selected document and known post-save version, not fields from a task."""
+    path: Path
+    sha256: str
+
+
+def _local_trial_source(config: CrawlConfig) -> dict | None:
+    source = config.passthrough.get("source")
+    return (source if config.source_kind == "file" and isinstance(source, dict)
+            and source.get("local_files") is not None else None)
+
+
+def _unsafe_local_path(path: Path) -> bool:
+    return (not path.is_absolute() or str(path).startswith(("\\\\", "//"))
+            or any(part.is_symlink() or part.is_junction() for part in (path, *path.parents))
+            or path.resolve() != path)
+
+
+def _verified_saved_trial_selection(selection: SavedLocalTrialSelection) -> None:
+    """Hash only the already selected file; do not reparse or resolve secret references."""
+    path = selection.path
+    if not re.fullmatch(r"[0-9a-f]{64}", selection.sha256) or _unsafe_local_path(path):
+        raise ValueError(_(_LOCAL_TRIAL_VERSION))
+    before = path.stat(follow_symlinks=False)
+    if not stat.S_ISREG(before.st_mode) or before.st_size > _MAX_SAVED_TASK:
+        raise ValueError(_(_LOCAL_TRIAL_VERSION))
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                           | getattr(os, "O_NOFOLLOW", 0)), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(before, opened) or _unsafe_local_path(path):
+            raise ValueError(_(_LOCAL_TRIAL_VERSION))
+        data = stream.read(_MAX_SAVED_TASK + 1)
+    if len(data) > _MAX_SAVED_TASK or hashlib.sha256(data).hexdigest() != selection.sha256:
+        raise ValueError(_(_LOCAL_TRIAL_VERSION))
+
+
+def _literal_local_trial_paths(parent: Path, source: dict) -> frozenset[Path] | None:
+    """Lexical diagnostic only; execution still uses the core file authority and proof."""
+    local_root = source.get("local_root")
+    files = source.get("local_files")
+    if not isinstance(files, list) or not files:
+        return None
+    parts = [local_root] if local_root is not None else []
+    parts.extend(files)
+    if any(not isinstance(value, str) or not value.strip() or "$" in value
+           or value.startswith(("~", "secret://", "\\\\", "//")) for value in parts):
+        return None  # Dynamic/ambiguous declarations remain subject to the existing exact Worker guard.
+    root = Path(os.path.normpath(parent / (local_root or ".")))
+    paths = frozenset(Path(os.path.normpath(root / path)) for path in files)
+    if any(not path.is_relative_to(root) for path in paths):
+        return frozenset()  # No authorized literal set at this location.
+    return paths
+
+
+def _check_local_trial_relocation(source: dict, selection: SavedLocalTrialSelection, target: Path) -> None:
+    _verified_saved_trial_selection(selection)
+    if _unsafe_local_path(target.parent):
+        raise ValueError(_(_LOCAL_TRIAL_VERSION))
+    before = _literal_local_trial_paths(selection.path.parent, source)
+    after = _literal_local_trial_paths(target.parent, source)
+    if before and after is not None and before != after:
+        raise ValueError(_(_LOCAL_TRIAL_RELOCATION))
 
 
 def _save_snapshot(config: CrawlConfig, target: Path) -> tuple[Path, str]:
@@ -157,7 +232,8 @@ class WorkerTaskRunner(QObject):
         self._backend = LocalWorkerBackend(worker_command=_derive_worker_command(command_path))
 
     def start(self, config: CrawlConfig, log_level: str = "INFO", *, resume: bool = False,
-              desktop_trial: DesktopTrial | None = None) -> bool:
+              desktop_trial: DesktopTrial | None = None,
+              saved_local_trial: SavedLocalTrialSelection | None = None) -> bool:
         if resume and desktop_trial is not None:
             self.log_line.emit(_("续跑不能携带新任务的试跑凭据"), "error")
             return False
@@ -181,9 +257,30 @@ class WorkerTaskRunner(QObject):
         if usage.free < 500 * 1024 * 1024:
             self.log_line.emit(_("磁盘剩余空间不足500MB，建议先清理。"), "warn")
         configs = self._project_root / "configs"
-        configs.mkdir(parents=True, exist_ok=True)
         timestamp = (config.created_at or utcnow()).replace(":", "-").replace("T", "_")[:19]
-        self._yaml_path = configs / f"{config.project_name}_{timestamp}.yaml"
+        target = configs / f"{config.project_name}_{timestamp}.yaml"
+        source = _local_trial_source(config) if desktop_trial is not None else None
+        if source is not None:
+            if saved_local_trial is None:
+                self.log_line.emit(_(_LOCAL_TRIAL_VERSION), "error")
+                self._set_state("failed")
+                return False
+            try:
+                if target.parent != configs:
+                    raise ValueError(_(_LOCAL_TRIAL_VERSION))
+                _check_local_trial_relocation(source, saved_local_trial, target)
+            except (OSError, RuntimeError):
+                # Filesystem exception text may contain a private absolute path.
+                self.log_line.emit(_(_LOCAL_TRIAL_VERSION), "error")
+                self._set_state("failed")
+                return False
+            except ValueError as exc:
+                message = _(_LOCAL_TRIAL_RELOCATION) if str(exc) == _(_LOCAL_TRIAL_RELOCATION) else _(_LOCAL_TRIAL_VERSION)
+                self.log_line.emit(message, "error")
+                self._set_state("failed")
+                return False
+        configs.mkdir(parents=True, exist_ok=True)
+        self._yaml_path = target
         self.delivery_run_id = ""
         published = False
         previous = self._backend.session
