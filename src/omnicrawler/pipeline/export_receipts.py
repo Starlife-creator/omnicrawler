@@ -17,11 +17,7 @@ def validate_default_export_directory(workspace: Path) -> Path:
     return root
 
 
-def capture_export_receipts(workspace: Path, result: dict[str, Any]) -> dict[str, Any]:
-    files = result.get("files", {})
-    if not isinstance(files, dict):
-        raise TypeError("Default export files must be a mapping")
-    root = validate_default_export_directory(workspace)
+def _capture_at(root: Path, files: dict[str, Any]) -> dict[str, Any]:
     receipts: dict[str, Any] = {}
     for value in files.values():
         if not isinstance(value, str):
@@ -39,10 +35,47 @@ def capture_export_receipts(workspace: Path, result: dict[str, Any]) -> dict[str
     return receipts
 
 
-def export_receipts_match(workspace: Path, result: dict[str, Any], receipts: object) -> bool:
+def capture_export_receipts(workspace: Path, result: dict[str, Any]) -> dict[str, Any]:
+    files = result.get("files", {})
+    if not isinstance(files, dict):
+        raise TypeError("Default export files must be a mapping")
+    return _capture_at(validate_default_export_directory(workspace), files)
+
+
+def _required_record_readbacks_match(
+    root: Path, result: dict[str, Any], receipts: dict[str, Any], *, verify_jsonl: bool, verify_csv: bool,
+) -> bool:
+    files, delivery, count = result.get("files"), result.get("delivery"), result.get("records")
+    if not isinstance(files, dict) or not isinstance(delivery, dict) or type(count) is not int or count < 0:
+        return False
+    for required, kind, leaf, section in (
+        (verify_jsonl, "jsonl", "records.jsonl", "jsonl_readback"),
+        (verify_csv, "csv", "records.csv", "records_csv_readback"),
+    ):
+        if not required:
+            continue
+        # Compare the declared role to the known writer path, not a resolved stored path.
+        matched = delivery.get(section)
+        if (files.get(kind) != str(root / leaf) or leaf not in receipts
+                or not isinstance(matched, dict) or matched.get("status") != "matched"
+                or type(matched.get("records")) is not int or matched["records"] != count):
+            return False
+    return True
+
+
+def export_receipts_match(
+    workspace: Path, result: dict[str, Any], receipts: object, *, verify_jsonl: bool = False, verify_csv: bool = False,
+) -> bool:
     if not isinstance(receipts, dict):
         return False
     try:
-        return capture_export_receipts(workspace, result) == receipts
+        if not (verify_jsonl or verify_csv):
+            return capture_export_receipts(workspace, result) == receipts
+        root = validate_default_export_directory(workspace)
+        if not isinstance(result, dict) or not _required_record_readbacks_match(
+            root, result, receipts, verify_jsonl=verify_jsonl, verify_csv=verify_csv,
+        ):
+            return False
+        return _capture_at(root, result["files"]) == receipts
     except (OSError, ValueError, TypeError):
         return False

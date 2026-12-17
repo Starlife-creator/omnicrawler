@@ -66,6 +66,23 @@ def _export_error_code(exc: Exception) -> str:
     return "invalid_input" if isinstance(exc, ValueError) else "exporter_failed"
 
 
+def _checked_warm_readback_result(
+    cached: dict[str, Any] | None, commit: dict[str, Any],
+    checkpoint: dict[str, Any] | None, current_checkpoint: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Return only the exact readback result whose file receipts already matched."""
+    if cached is not None and isinstance(cached.get("result"), dict):
+        try:
+            # Dict equality conflates literal False, 0, and 0.0 in nested receipts.
+            unchanged = (json_text(commit) == json_text(cached)
+                         and json_text(current_checkpoint) == json_text(checkpoint))
+        except (TypeError, ValueError, RecursionError):
+            unchanged = False
+        if unchanged:
+            return cached["result"]
+    raise RuntimeError("默认导出回执已变化，请重新核对交付")
+
+
 @dataclass
 class _DefaultReceipt:
     """One key. Hash files outside the write lock; only a bounded control read overlaps commit."""
@@ -236,12 +253,15 @@ class _PipelineExports(_PipelineBase):
                                          retry=retry_exporter is not None, force=force, privacy=privacy)
         sole_default = (names == ["default"] and guard is None and retry_exporter is None
                         and self.registry.exporters.get("default") is export_all and not self.state.conn.in_transaction)
+        guarded_reuse = sole_default and not force and (verify_jsonl or verify_csv)
         results: dict[str, Any] = {}
         for name in selected:
             options = options_by_name.get(name, {})
             idempotency_key = f"{run_id}:export:{name}"
             state_digest = self.state.export_input_digest(run_id) if name == "default" else None
             receipt: _DefaultReceipt | None = None
+            cached: dict[str, Any] | None = None
+            checkpoint: dict[str, Any] | None = None
             refresh = force
             if state_digest is not None:
                 artifact_snapshot = verify_artifacts(self.state, run_id, workspace=self.workspace)
@@ -263,13 +283,30 @@ class _PipelineExports(_PipelineBase):
                 refresh = force or checkpoint is None or checkpoint["payload"].get("fingerprint") != input_fingerprint
                 if not refresh and checkpoint is not None:
                     cached = self.state.export_commit(idempotency_key)
-                    refresh = cached is None or not export_receipts_match(
-                        self.workspace, cached["result"], checkpoint["payload"].get("output_receipts"),
-                    )
+                    receipts = checkpoint["payload"].get("output_receipts")
+                    if guarded_reuse:
+                        refresh = (
+                            checkpoint["status"] != "succeeded" or cached is None
+                            or cached["run_id"] != run_id or cached["exporter"] != "default"
+                            or cached["status"] != "succeeded" or not isinstance(cached["result"], dict)
+                            or cached["result"].get("run_id") != run_id
+                            or not export_receipts_match(self.workspace, cached["result"], receipts,
+                                                         verify_jsonl=verify_jsonl, verify_csv=verify_csv)
+                        )
+                    else:
+                        refresh = cached is None or not export_receipts_match(
+                            self.workspace, cached["result"], receipts,
+                        )
             if not self.state.begin_export(run_id, name, idempotency_key):
                 commit = self.state.export_commit(idempotency_key)
                 if not refresh and commit and commit["status"] == "succeeded":
-                    results[name] = commit["result"]
+                    if guarded_reuse:
+                        results[name] = _checked_warm_readback_result(
+                            cached, commit, checkpoint,
+                            self.state.checkpoint(run_id, "export_input", idempotency_key),
+                        )
+                    else:
+                        results[name] = commit["result"]
                     attempts[name]["status"] = "succeeded"
                     continue
                 # S2.5.2：force（reprocess）路径绕过幂等提交缓存，重新导出刷新输出文件
