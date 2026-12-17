@@ -34,6 +34,22 @@ if TYPE_CHECKING:
     import sqlite3
 
 
+def export_input_snapshot_digest(conn: sqlite3.Connection, run_id: str) -> str:
+    """Hash consumed default-export inputs in the caller's SQLite snapshot."""
+    digest = hashlib.sha256()
+    for table in ("records", "responses", "errors", "artifacts", "quality_stats",
+                  "semantic_changes", "runs"):
+        digest.update(table.encode("ascii"))
+        for row in conn.execute(f"SELECT * FROM {table} WHERE run_id=? ORDER BY rowid", (run_id,)):
+            digest.update(json_text(dict(row)).encode("utf-8"))
+            digest.update(b"\n")
+    for row in conn.execute("SELECT status,COUNT(*) n FROM frontier GROUP BY status ORDER BY status"):
+        digest.update(json_text(dict(row)).encode("utf-8"))
+    count = conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+    digest.update(str(count).encode("ascii"))
+    return digest.hexdigest()
+
+
 class RunsMixin:
     """run 生命周期 + 检查点/导出域。"""
 
@@ -520,23 +536,8 @@ class RunsMixin:
             if started:
                 self.conn.execute("BEGIN")
             try:
-                digest = hashlib.sha256()
-                for table in ("records", "responses", "errors", "artifacts", "quality_stats",
-                              "semantic_changes", "runs"):
-                    digest.update(table.encode("ascii"))
-                    for row in self.conn.execute(
-                        f"SELECT * FROM {table} WHERE run_id=? ORDER BY rowid", (run_id,),
-                    ):
-                        digest.update(json_text(dict(row)).encode("utf-8"))
-                        digest.update(b"\n")
                 # Delivery summaries explicitly describe workspace-wide totals/frontier.
-                for row in self.conn.execute(
-                    "SELECT status,COUNT(*) n FROM frontier GROUP BY status ORDER BY status",
-                ):
-                    digest.update(json_text(dict(row)).encode("utf-8"))
-                count = self.conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]
-                digest.update(str(count).encode("ascii"))
-                return digest.hexdigest()
+                return export_input_snapshot_digest(self.conn, run_id)
             finally:
                 if started:
                     self.conn.rollback()  # End only our own read snapshot.

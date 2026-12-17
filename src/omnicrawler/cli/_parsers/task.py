@@ -301,7 +301,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
             "relogin=重新登录；reprocess=重处理；rollback-config=回滚配置"
         ),
     )
-    recovery.add_argument("--run-id", help="coverage / retry-discovery 的发现记录运行标识；默认最近运行")
+    recovery.add_argument("--run-id", help="coverage / retry-discovery 的运行标识；continue 时仅核对指定原运行，不补跑")
     recovery.add_argument(
         "--independent-lists", action="append", type=int, nargs=2, metavar=("MAIN", "REFERENCE"),
         help="仅 coverage + --run-id：声明两份本地清单来源独立且非镜像，按 local_files 序号指定主清单和旁证（1 2 或 2 1）",

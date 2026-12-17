@@ -203,7 +203,14 @@ class RecoveryCenter:
                 return action
         return "inspect_logs"
 
-    def continue_incomplete(self) -> dict[str, Any]:
+    def continue_incomplete(self, *, run_id: str | None = None) -> dict[str, Any]:
+        if run_id is not None:
+            from ..services.verified_delivery import recover_local_terminal
+
+            root = self.config.workspace.resolve()
+            with session_lease(root):
+                status = recover_local_terminal(self.config, run_id)
+            return {"status": status, "run_id": run_id, "recovered_runs": []}
         if not self.database.is_file():
             return {"recovered_runs": [], "message": "没有可恢复的运行；可直接启动新任务。"}
         # A persisted running/paused row is not evidence of a crash. Take the

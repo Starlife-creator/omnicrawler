@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import threading
@@ -10,7 +11,7 @@ from types import TracebackType
 from typing import Any, Literal, Self, cast
 
 from ..core.database_lease import database_lease
-from .migrations import initialize_schema
+from .migrations import SCHEMA_VERSION, initialize_schema
 from .record_fts import disable_records_fts, ensure_records_fts, records_fts_ready
 from .schema import SCHEMA
 from .state_store_artifacts import ArtifactsMixin
@@ -77,16 +78,33 @@ class StateStore(
     _RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
     def __init__(self, path: Path, *, records_fts_enabled: bool | None = None,
-                 working_records_enabled: bool = False) -> None:
+                 working_records_enabled: bool = False, _existing_snapshot: os.stat_result | None = None) -> None:
         """任务运行者显式应用 FTS 配置，普通调用沿用库的索引状态。"""
         self.path = path
         self.working_records_enabled = working_records_enabled
         self._lock = threading.RLock()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if _existing_snapshot is None:
+            path.parent.mkdir(parents=True, exist_ok=True)
         self._lease = database_lease(path)
         self._lease.__enter__()
         try:
-            self.conn = sqlite3.connect(path, timeout=60, check_same_thread=False, factory=_StateConnection)
+            target: Path | str = path
+            if _existing_snapshot is not None:
+                current = path.lstat()
+                if (not os.path.samestat(current, _existing_snapshot) or path.resolve(strict=True) != path
+                        or (current.st_mtime_ns, current.st_size)
+                        != (_existing_snapshot.st_mtime_ns, _existing_snapshot.st_size)):
+                    raise RuntimeError("原状态库已变化，未按原运行确认")
+                target = path.as_uri() + "?mode=rw"
+            self.conn = sqlite3.connect(
+                target, uri=_existing_snapshot is not None, timeout=60, check_same_thread=False, factory=_StateConnection,
+            )
+            if _existing_snapshot is not None:
+                current = path.lstat()
+                if (not os.path.samestat(current, _existing_snapshot)
+                        or (current.st_mtime_ns, current.st_size)
+                        != (_existing_snapshot.st_mtime_ns, _existing_snapshot.st_size)):
+                    raise RuntimeError("原状态库已变化，未按原运行确认")
             self.conn.row_factory = sqlite3.Row
             self.conn.execute("PRAGMA busy_timeout=60000")
             # ★ B4-1：`records` 的 FTS5 同步触发器要求 recursive_triggers=ON。
@@ -98,20 +116,31 @@ class StateStore(
             # 必须在建表之前打开：它是连接级 PRAGMA，且 `initialize_schema` 里的
             # 触发器创建/重建都要在 ON 的语义下发生。
             self.conn.execute("PRAGMA recursive_triggers=ON")
-            initialize_schema(self.conn, path, SCHEMA)
-            if records_fts_enabled is True:
-                self.fts_enabled = ensure_records_fts(self.conn)
-            elif records_fts_enabled is False:
-                disable_records_fts(self.conn)
-                self.fts_enabled = False
-            else:
+            if _existing_snapshot is not None:
+                self.conn.execute("PRAGMA foreign_keys=ON")
+                if self.conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                    raise RuntimeError("原状态库版本不匹配，未执行升级")
                 self.fts_enabled = records_fts_ready(self.conn)
+            else:
+                initialize_schema(self.conn, path, SCHEMA)
+                if records_fts_enabled is True:
+                    self.fts_enabled = ensure_records_fts(self.conn)
+                elif records_fts_enabled is False:
+                    disable_records_fts(self.conn)
+                    self.fts_enabled = False
+                else:
+                    self.fts_enabled = records_fts_ready(self.conn)
         except BaseException:
             connection = getattr(self, "conn", None)
             if connection is not None:
                 connection.close()
             self._lease.__exit__(None, None, None)
             raise
+
+    @classmethod
+    def open_existing_for_claim(cls, path: Path, snapshot: os.stat_result) -> Self:
+        """Open a file checked by a read-only claimant, without creation or schema writes."""
+        return cls(path, _existing_snapshot=snapshot)
 
     @contextmanager
     def page_transaction(self) -> Iterator[None]:

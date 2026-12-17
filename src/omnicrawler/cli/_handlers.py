@@ -1220,8 +1220,8 @@ def _run_recovery(args: argparse.Namespace) -> None:
         raise ValueError("independent-lists 仅用于显式 --run-id 的 coverage，请指定一次主、旁清单序号 1 2 或 2 1")
     if fingerprints and args.action not in {"retry-failed", "retry-discovery"}:
         raise ValueError("fingerprint 仅用于 retry-failed / retry-discovery")
-    if args.run_id and args.action not in {"coverage", "retry-discovery"}:
-        raise ValueError("run-id 仅用于 coverage / retry-discovery")
+    if args.run_id and args.action not in {"coverage", "retry-discovery", "continue"}:
+        raise ValueError("run-id 仅用于 coverage / retry-discovery / continue")
     if args.offset and args.action not in {"coverage", "failures"}:
         raise ValueError("offset 仅用于 coverage / failures 分页")
     _json(cmd_recovery.execute(args.config, args.action, limit=args.limit, backup=args.backup or "",

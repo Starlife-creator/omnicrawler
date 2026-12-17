@@ -41,7 +41,7 @@ def execute(config: str, action: str, *, limit: int | None = None, backup: str =
     if action == "retry-discovery":
         return center.retry_discovery(fingerprints or [], run_id=run_id)
     if action == "continue":
-        return center.continue_incomplete()
+        return center.continue_incomplete(run_id=run_id)
     if action == "retry-failed":
         return center.retry_failed(limit, fingerprints=fingerprints)
     if action == "relogin":

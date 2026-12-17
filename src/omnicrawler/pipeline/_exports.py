@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -576,6 +577,19 @@ class _PipelineExports(_PipelineBase):
                     raise
                 settled = True
         if not settled:
+            if (cutoff is not None and not requested and not held and not egress_limited
+                    and not workspace_admission_failed and not resource_limited and pdf_summary is None
+                    and self._local_page_resources and not self.record_sinks.sinks
+                    and not self.registry.task_plugins and not self.config.section("plugins").get("hook_fail_open")):
+                from ..services.storage_backends import LocalObjectStore
+                from ..services.verified_delivery import record_terminal_readiness
+
+                if type(self.object_store) is LocalObjectStore:
+                    try:
+                        record_terminal_readiness(self.config, cutoff, summary)
+                    except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError) as exc:
+                        # Failure to record optional readiness never claims a cold success.
+                        logging.getLogger(__name__).warning("未记录原键冷态确认资格（%s）", type(exc).__name__)
             self.state.finish_run(run_id, status, summary)
         if cutoff is not None:
             cutoff.finish_terminal_export()

@@ -14,7 +14,7 @@ import re
 import sqlite3
 import stat
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -24,6 +24,7 @@ from ..core.errors import OmniCrawlError
 
 if TYPE_CHECKING:
     from ..core.config import AppConfig
+    from ..pipeline.delivery_cutoff import DeliveryCutoff
 
 _MAX_METADATA = 2 * 1024 * 1024
 _MAX_TOTAL = 64 * 1024 * 1024
@@ -36,6 +37,8 @@ _MAX_PREVIEW = 100
 _FORMATS = {"jsonl": "records.jsonl", "csv": "records.csv"}
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,120}\Z")
 _SHA = re.compile(r"[a-f0-9]{64}\Z")
+_RUN_ID = re.compile(r"[a-f0-9]{32}\Z")
+_TERMINAL_STAGE = "export_terminal_ready"
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,11 +81,21 @@ class _Delivery:
     fmt: str
 
 
-def _load_delivery(workspace: Path, output: Path, run_id: str, fmt: str | None) -> _Delivery:
-    path = workspace / "state.sqlite3"
+@contextmanager
+def _delivery_reader(path: Path, snapshot: sqlite3.Connection | None) -> Iterator[sqlite3.Connection]:
+    if snapshot is not None:
+        yield snapshot
+        return
     _clean_path(path)
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1.0)) as conn:
         conn.execute("PRAGMA query_only=ON")
+        yield conn
+
+
+def _load_delivery(
+    workspace: Path, output: Path, run_id: str, fmt: str | None, snapshot: sqlite3.Connection | None = None,
+) -> _Delivery:
+    with _delivery_reader(workspace / "state.sqlite3", snapshot) as conn:
         # One SELECT has one SQLite read snapshot. No opening StateStore,
         # migration, queue reconciliation, file output or change to run state.
         data = conn.execute("""
@@ -253,7 +266,7 @@ def _preview(data: bytes, fmt: str, run_id: str, count: int, limit: int) -> tupl
     return tuple(result)
 
 
-def verified_rolling_delivery(workspace: Path, run_id: str) -> bool:
+def verified_rolling_delivery(workspace: Path, run_id: str, *, _snapshot: sqlite3.Connection | None = None) -> bool:
     """Match the same strict terminal receipt, only against rolling files.
 
     Writers may use this under their existing lease as a conservative
@@ -264,7 +277,7 @@ def verified_rolling_delivery(workspace: Path, run_id: str) -> bool:
     output = directory / "output"
     try:
         _clean_path(output, directory=True)
-        delivery = _load_delivery(directory, output, run_id, None)
+        delivery = _load_delivery(directory, output, run_id, None, _snapshot)
         return _rolling_matches(output, delivery, run_id)
     except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
         return False
@@ -299,7 +312,9 @@ class PendingDeliveryCustody:
         )
 
 
-def pending_delivery_custody(config: AppConfig) -> PendingDeliveryCustody | None:
+def pending_delivery_custody(
+    config: AppConfig, *, _snapshot: sqlite3.Connection | None = None,
+) -> PendingDeliveryCustody | None:
     """Recognize only the original, opt-in, ordinary file task with both generations intact.
 
     This diagnostic never finalizes the pending run. Writers must call it again
@@ -318,8 +333,7 @@ def pending_delivery_custody(config: AppConfig) -> PendingDeliveryCustody | None
     try:
         _clean_path(output, directory=True)
         _clean_path(database)
-        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1.0)) as conn:
-            conn.execute("PRAGMA query_only=ON")
+        with _delivery_reader(database, _snapshot) as conn:
             row = conn.execute("""
                 SELECT r.run_id,
                        CASE WHEN length(s.payload_json) <= ? THEN s.payload_json END,
@@ -354,7 +368,7 @@ def pending_delivery_custody(config: AppConfig) -> PendingDeliveryCustody | None
         delivery = _parse_receipt_products(output, commit, proof, None)
         if not _rolling_matches(output, delivery, run_id):
             return None
-        if read_verified_delivery(workspace, previous_run, limit=1).placement != "prior_receipt_in_rollback":
+        if read_verified_delivery(workspace, previous_run, limit=1, _snapshot=_snapshot).placement != "prior_receipt_in_rollback":
             return None
         return PendingDeliveryCustody(run_id, previous_run)
     except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
@@ -374,8 +388,203 @@ def require_no_pending_delivery_custody(config: AppConfig) -> None:
         raise PendingDeliveryCustodyError(pending.guidance())
 
 
+def _terminal_scope(config: AppConfig) -> bool:
+    outputs = config.section("outputs")
+    task_id = config.section("project").get("task_id")
+    notices = config.section("updates").get("notifications", {})
+    return (
+        not config.trial and config.source_kind == "file"
+        and bool(config.section("source").get("local_files"))
+        and isinstance(task_id, str) and bool(task_id)
+        and outputs.get("retain_verified_previous") is True
+        and outputs.get("exporter", "default") == "default" and not outputs.get("plugin_exporters")
+        and outputs.get("page_markdown") is not True
+        and notices.get("enabled") is not True and notices.get("include_removed") is not True
+        and not config.section("download").get("verified_pdf_manifest")
+        and "plugin_batch" not in config.section("extract")
+    )
+
+
+def _terminal_digest(value: object) -> str:
+    from ..core.utils import json_text
+
+    return hashlib.sha256(json_text(value).encode("utf-8")).hexdigest()
+
+
+def _summary_bytes(summary: dict[str, Any]) -> bytes:
+    # Same bytes as the existing compatibility writer, not a second summary.
+    return json.dumps(summary, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+
+
+def record_terminal_readiness(config: AppConfig, cutoff: DeliveryCutoff, summary: dict[str, Any]) -> None:
+    """Called only after required local effects, including the original summary, returned."""
+    from ..templates.capture import config_digest
+
+    received, exported = cutoff.confirmed, summary.get("export")
+    if (not cutoff.preserving_previous or received is None or not _terminal_scope(config)
+            or summary.get("run_id") != cutoff.run_id or summary.get("status") != "succeeded"
+            or not isinstance(exported, dict) or exported.get("plugin_exporters", {}) != {}
+            or {key: val for key, val in exported.items() if key != "plugin_exporters"} != received.result
+            or received.result.get("delivery_outcome") is not None):
+        return
+    data = _summary_bytes(summary)
+    if len(data) > _MAX_METADATA:
+        return  # The cold reader deliberately will not load an unbounded summary.
+    cutoff.state.save_checkpoint(cutoff.run_id, _TERMINAL_STAGE, f"{cutoff.run_id}:export:default", {
+        "format": 1, "generation": cutoff.generation, "config_sha256": config_digest(config),
+        "input_digest": received.digest, "fingerprint": received.fingerprint,
+        "receipts_sha256": _terminal_digest(received.receipts),
+        "summary_sha256": hashlib.sha256(data).hexdigest(), "summary_size": len(data),
+    })
+
+
+@dataclass(frozen=True, slots=True)
+class _TerminalRecord:
+    status: str
+    seal: dict[str, Any]
+    setup: dict[str, Any]
+    result: dict[str, Any]
+    proof: dict[str, Any]
+
+
+def _terminal_record(db: sqlite3.Connection, identity: tuple[str, str, str]) -> _TerminalRecord | None:
+    data = db.execute("""
+        SELECT r.status,
+               CASE WHEN length(t.payload_json)<=4096 THEN t.payload_json END,
+               CASE WHEN length(s.payload_json)<=? THEN s.payload_json END,
+               CASE WHEN length(e.result_json)<=? THEN e.result_json END,
+               CASE WHEN length(p.payload_json)<=? THEN p.payload_json END
+          FROM runs r JOIN run_identities i USING(run_id)
+          JOIN export_commits e ON e.run_id=r.run_id AND e.idempotency_key=r.run_id||':export:default'
+          JOIN stage_checkpoints t ON t.run_id=r.run_id AND t.stage=? AND t.idempotency_key=e.idempotency_key
+          JOIN stage_checkpoints p ON p.run_id=r.run_id AND p.stage='export_input' AND p.idempotency_key=e.idempotency_key
+          JOIN stage_checkpoints s ON s.run_id=r.run_id AND s.stage='setup' AND s.idempotency_key='setup'
+         WHERE r.rowid=(SELECT MAX(rowid) FROM runs) AND r.run_id=? AND r.config_path=? AND i.task_key=?
+           AND ((r.status='running' AND r.finished_at IS NULL)
+                OR (r.status='succeeded' AND r.finished_at IS NOT NULL AND r.finished_at!=''))
+           AND e.exporter='default' AND e.status='succeeded'
+           AND t.status='succeeded' AND s.status='succeeded' AND p.status='succeeded'
+    """, (_MAX_METADATA, _MAX_METADATA, _MAX_METADATA, _TERMINAL_STAGE, *identity)).fetchone()
+    if data is None or any(not isinstance(value, str) for value in data):
+        return None
+    record = [json.loads(value) for value in data[1:]]
+    if not all(isinstance(value, dict) for value in record):
+        return None
+    seal, setup, result, proof = record
+    return _TerminalRecord(data[0], seal, setup, result, proof)
+
+
+def _db_stamp(database: Path) -> tuple[os.stat_result, tuple[int, int, int, int]]:
+    from ..core.database_lease import pending_restore_path
+    from .workspace_databases import sqlite_payload_stamp
+
+    info = _clean_path(database)
+    if not info.st_ino:
+        raise _unavailable("原状态库的文件身份不可核验")
+    for suffix in ("-wal", "-journal", "-shm"):
+        sidecar = database.with_name(database.name + suffix)
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        _clean_path(sidecar)
+    if pending_restore_path(database).exists():
+        raise _unavailable("原状态库还有未完成的回滚操作")
+    stamp = sqlite_payload_stamp(database)
+    if stamp != (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns):
+        raise _unavailable("原状态库已变化")
+    return info, stamp
+
+
+def recover_local_terminal(config: AppConfig, run_id: str) -> str:
+    """Confirm only the explicitly selected original run under the caller's session lease."""
+    from ..core.file_lock import file_lock
+    from ..runtime.run_control import DeliveryClaim, RunControl, generation_stopped
+    from ..security.paths import require_workspace_path
+    from ..state import StateStore
+    from ..state.migrations import SCHEMA_VERSION
+    from ..state.state_store_runs import export_input_snapshot_digest
+    from ..templates.capture import config_digest
+
+    denied = PendingDeliveryCustodyError("未能按原运行确认终态；没有继续采集、重导或覆盖上一份交付。")
+    if not _RUN_ID.fullmatch(run_id) or not _terminal_scope(config):
+        raise denied
+    root = config.workspace.resolve()
+    config_sha = config_digest(config)
+    lock = root / ".export-delivery.lock"
+    database = root / "state.sqlite3"
+    identity = (run_id, str(config.path), "id:" + config.section("project")["task_id"])
+    try:
+        if require_workspace_path(lock, root=root, what="delivery lock") != lock:
+            raise denied
+        with file_lock(lock, timeout=0):
+            info, stamp = _db_stamp(database)
+            # Plain mode=ro may create WAL/SHM files. An immutable snapshot is
+            # safe only when there is no unmerged journal and the stamp stays stable.
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=1.0)) as view:
+                view.row_factory = sqlite3.Row
+                view.execute("BEGIN")
+                if view.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                    raise denied
+                observed = _terminal_record(view, identity)
+                if observed is None or type(observed.seal.get("format")) is not int or observed.seal["format"] != 1:
+                    raise denied
+                val = observed.seal
+                generation = val.get("generation")
+                digest, size = val.get("summary_sha256"), val.get("summary_size")
+                if (val.get("config_sha256") != config_sha or not isinstance(generation, str)
+                        or not _RUN_ID.fullmatch(generation) or not isinstance(digest, str) or not _SHA.fullmatch(digest)
+                        or type(size) is not int or not 1 <= size <= _MAX_METADATA
+                        or observed.setup.get("control_generation") != generation
+                        or observed.setup.get("config_sha256") != config_sha or observed.result.get("run_id") != run_id
+                        or observed.proof.get("fingerprint") != val.get("fingerprint")
+                        or _terminal_digest(observed.proof.get("output_receipts")) != val.get("receipts_sha256")):
+                    raise denied
+                if observed.status == "succeeded":
+                    if verified_rolling_delivery(root, run_id, _snapshot=view) and _db_stamp(database)[1] == stamp:
+                        return "already_confirmed"  # No writer, audit record, or second terminal transition.
+                    raise denied
+                pending = pending_delivery_custody(config, _snapshot=view)
+                if pending is None or pending.run_id != run_id:
+                    raise denied  # B and A are checked independently from this same SQLite view.
+                summary_path = root / "output" / "pipeline_summary.json"
+                data = _read_matching(summary_path, _Receipt(size, digest), capture=True)
+                summary = json.loads(data) if data else None
+                if (not isinstance(summary, dict) or summary.get("run_id") != run_id
+                        or summary.get("status") != "succeeded" or summary.get("pdf_delivery") is not None
+                        or summary.get("pipeline_summary") != str(summary_path)):
+                    raise denied
+                exported = summary.get("export")
+                if (not isinstance(exported, dict) or exported.get("plugin_exporters", {}) != {}
+                        or {name: value for name, value in exported.items() if name != "plugin_exporters"} != observed.result
+                        or export_input_snapshot_digest(view, run_id) != val.get("input_digest")):
+                    raise denied
+                # A newer layout or a broken/partial schema is not repaired here.
+                view.execute("SELECT from_state,to_state,reason,details_json,created_at,run_id FROM run_state_events LIMIT 0")
+            control = RunControl(root)
+            control_lock = control.path.with_suffix(".lock")
+            if _db_stamp(database)[1] != stamp or require_workspace_path(control_lock, root=root) != control_lock:
+                raise denied
+            _clean_path(control.path)
+            if generation_stopped(control.read(), generation):
+                raise denied
+            with StateStore.open_existing_for_claim(database, info) as state:
+                state.finish_run(
+                    run_id, "succeeded", summary, delivery_claim=DeliveryClaim(control.path, generation),
+                    verify_delivery_state=lambda: (
+                        _terminal_record(state.conn, identity) == observed
+                        and state.export_input_digest(run_id) == val["input_digest"]
+                    ),
+                )
+            # No reliable ownership of the prior process' rollback directory. Leave it intact.
+            return "confirmed"
+    except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError):
+        raise denied from None
+
+
 def read_verified_delivery(
     workspace: str | Path, run_id: str, *, fmt: str | None = None, limit: int = 20,
+    _snapshot: sqlite3.Connection | None = None,
 ) -> VerifiedDeliveryPreview:
     """Preview one complete receipt-matched local snapshot; fail closed otherwise.
 
@@ -391,7 +600,7 @@ def read_verified_delivery(
     output = directory / "output"
     try:
         _clean_path(output, directory=True)
-        delivery = _load_delivery(directory, output, run_id, fmt)
+        delivery = _load_delivery(directory, output, run_id, fmt, _snapshot)
         data, placement = _checked_bytes(delivery, output)
         records = _preview(data, delivery.fmt, run_id, delivery.records, limit)
     except (OSError, sqlite3.Error, UnicodeError, json.JSONDecodeError, csv.Error, RecursionError):
