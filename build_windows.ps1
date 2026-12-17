@@ -327,21 +327,8 @@ foreach ($file in @('packaging\PORTABLE_README.txt', 'packaging\THIRD_PARTY_NOTI
 "OmniCrawler portable edition" |
     ForEach-Object { [IO.File]::WriteAllText((Join-Path $releaseRoot 'EDITION.txt'), $_, (New-Object Text.UTF8Encoding($false))) }
 & $builderPython (Join-Path $projectRoot 'tools\builders\stage_portable_configs.py') `
-    --project-root $projectRoot --release-root $releaseRoot --commit $sourceCommit
-Assert-LastExit 'Pinned public config staging failed.'
-foreach ($directory in @('examples', 'market')) {
-    Copy-Item -LiteralPath (Join-Path $projectRoot $directory) -Destination $releaseRoot -Recurse
-}
-# C-#15：便携包只带现行文档；docs/archive（历史评测/研究记录/旧版兼容）与
-# docs/releases（历史发布报告）不随包分发，避免体积膨胀与历史口径误导。
-$docsSrc = Join-Path $projectRoot 'docs'
-$docsDest = Join-Path $releaseRoot 'docs'
-New-Item -ItemType Directory -Force -Path $docsDest | Out-Null
-Get-ChildItem -LiteralPath $docsSrc -Directory |
-    Where-Object { $_.Name -notin @('archive', 'releases') } |
-    Copy-Item -Destination $docsDest -Recurse
-Get-ChildItem -LiteralPath $docsSrc -File -Filter '*.md' |
-    Copy-Item -Destination $docsDest
+    --project-root $projectRoot --release-root $releaseRoot --commit $sourceCommit --public-material
+Assert-LastExit 'Pinned public configs, examples, market and docs staging failed.'
 # C-#15：暂存目录兜底校验——历史文档目录漏排除或必备文件缺失即构建失败。
 & $builderPython (Join-Path $projectRoot 'tools\gates\check_portable_doc_manifest.py') --release-root $releaseRoot
 Assert-LastExit "Portable doc manifest check failed."

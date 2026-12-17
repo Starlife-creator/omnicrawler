@@ -163,10 +163,109 @@ def test_portable_build_uses_the_pin_and_no_recursive_config_copy(filename):
     assert repository_root < pin < stage
     assert "root of a local Git checkout/worktree (not an extracted source ZIP)" in script
     if filename.endswith(".ps1"):
-        assert "--commit $sourceCommit" in script
-        assert "foreach ($directory in @('examples', 'market'))" in script
-        assert "@('configs', 'examples', 'market')" not in script
+        assert "--commit $sourceCommit --public-material" in script
+        assert "$docsSrc" not in script
     else:
-        assert '--commit "$SOURCE_COMMIT"' in script
-        assert "for directory in examples market; do" in script
-        assert "for directory in configs examples market; do" not in script
+        assert '--commit "$SOURCE_COMMIT" --public-material' in script
+        assert 'find "$PROJECT_ROOT/docs"' not in script
+    assert "examples market; do" not in script
+    assert "'examples', 'market'" not in script
+
+
+_COMPONENT = "market/components/ocr/owned"
+_MARKET_FILES = (
+    "creator.identity", "creator.sig", "deps.lock.json", "listing.md", "package.manifest.creator.sig",
+    "package.manifest.json", "package.manifest.maintainer.sig", "recipe.json",
+)
+
+
+@pytest.fixture
+def public_repo(repo):
+    source, release, _, configs = repo
+    paths = (
+        "examples/query_example.graphql", "examples/scrapy_spider.py", "examples/announcement_changes/README.md",
+        "examples/configs/project.yaml", "examples/literature_csl/example.jsonl", "examples/market_validation/review.py",
+        "examples/ocr_data_lease/run.py", "examples/pdf_region_receipt/README.md", "examples/plugins/hello.sig",
+        "examples/quote_bounds/README.md", "examples/revision_links/verify.py", "examples/sec_company_concept/fixture.json",
+        "examples/seed_coverage/README.md", "examples/task_reuse/owned.yaml", "examples/transform_offer/README.md",
+        "docs/README.md", "docs/INSTALLATION.md", "docs/PORTABLE_PACKAGING.md", "docs/WINDOWS_PACKAGING.md",
+        "docs/adr/0001.md", "docs/benchmarks/current/synthetic.json", "docs/examples/fixture.json",
+        "market/catalog.json", "market/catalog.json.sig", "market/authors/owned.yaml",
+        "market/keys/plugin_trust.pub.pem", *[f"{_COMPONENT}/{name}" for name in _MARKET_FILES],
+    )
+    expected = {f"configs/{name}": body for name, body in configs.items()}
+    expected.update({path: f"owned fixture {path}\r\n".encode() for path in paths})
+    expected["market/catalog.json.sig"] = b"synthetic\x00signature\r\n"
+    policy = b'SYNC_ITEMS = ("catalog.json", "catalog.json.sig", "authors", "keys", "components")\n'
+    staged = {
+        **expected,
+        "tools/market/sync_snapshot.py": policy,
+        "docs/archive/old.md": b"owned historical fixture",
+        "docs/releases/old.md": b"owned historical fixture",
+        "docs/auxiliary.json": b"owned top-level non-document fixture",
+    }
+    # Disable any worktree text filter in this byte-preservation fixture.
+    (source / ".gitattributes").write_bytes(b"* -text\n")
+    for path, data in staged.items():
+        file = source / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+    _git(source, "add", ".gitattributes", "examples", "docs", "market", "tools/market/sync_snapshot.py")
+    return source, release, _commit(source, "pinned synthetic public materials"), expected
+
+
+def test_public_material_is_pinned_and_preserves_all_legal_bytes(public_repo):
+    source, release, commit, expected = public_repo
+    for sentinel in ("examples/configs/local-only.yaml", "market/components/ocr/owned/private.ini", "docs/private.md"):
+        (source / sentinel).write_bytes(b"owned untracked sentinel")
+    (source / "market/catalog.json.sig").write_bytes(b"owned dirty worktree")
+    (source / "docs/README.md").write_bytes(b"owned dirty worktree")
+    assert stage_portable_configs(source, release, commit, public_material=True) == len(expected)
+    assert {path.relative_to(release).as_posix(): path.read_bytes()
+            for path in release.rglob("*") if path.is_file()} == expected
+
+
+@pytest.mark.parametrize(("mutation", "match"), [
+    ("unexpected-market-leaf", "unexpected path"),
+    ("missing-component-member", "component metadata is incomplete"),
+    ("current-doc-symlink", "regular Git files"),
+    ("case-alias", "case-insensitive filesystem"),
+    ("changed-sync-policy", "review portable resource policy"),
+])
+def test_public_material_fails_closed_before_creating_release_folders(public_repo, mutation, match):
+    source, release, _, _ = public_repo
+    if mutation == "unexpected-market-leaf":
+        sentinel = f"{_COMPONENT}/owned-test.ini"
+        (source / sentinel).write_bytes(b"owned unsupported metadata file")
+        _git(source, "add", sentinel)
+    elif mutation == "missing-component-member":
+        _git(source, "update-index", "--force-remove", "--", f"{_COMPONENT}/listing.md")
+        assert (source / _COMPONENT / "listing.md").is_file()
+    elif mutation in {"current-doc-symlink", "case-alias"}:
+        oid = _git(source, "hash-object", "-w", "--stdin", data=b"owned synthetic contents").decode()
+        mode, relative = ("120000", "docs/README.md") if mutation == "current-doc-symlink" else (
+            "100644", "docs/readme.md",
+        )
+        _git(source, "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", f"{mode},{oid},{relative}")
+    else:
+        policy = "tools/market/sync_snapshot.py"
+        (source / policy).write_text(
+            'SYNC_ITEMS = ("catalog.json", "catalog.json.sig", "authors", "keys", "components", "extra")\n',
+            encoding="utf-8",
+        )
+        _git(source, "add", policy)
+    commit = _commit(source, "owned invalid public material tree")
+    with pytest.raises(ValueError, match=match):
+        stage_portable_configs(source, release, commit, public_material=True)
+    assert not list(release.iterdir())
+
+
+def test_public_material_never_merges_existing_stage_folder(public_repo):
+    source, release, commit, _ = public_repo
+    (release / "Docs").mkdir()
+    sentinel = release / "Docs" / "owned-test.md"
+    sentinel.write_bytes(b"existing scratch bytes")
+    with pytest.raises(FileExistsError, match="must not merge"):
+        stage_portable_configs(source, release, commit, public_material=True)
+    assert sentinel.read_bytes() == b"existing scratch bytes"
+    assert not (release / "configs").exists()

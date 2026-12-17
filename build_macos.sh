@@ -232,17 +232,7 @@ cp "$PROJECT_ROOT/README.md" "$PROJECT_ROOT/LICENSE" "$PROJECT_ROOT/packaging/TH
 # ★ 2026-12-04：包名去了 `-Standard`，EDITION.txt 也跟着去掉。
 echo "OmniCrawler portable edition" > "$RELEASE_ROOT/EDITION.txt"
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/builders/stage_portable_configs.py" \
-  --project-root "$PROJECT_ROOT" --release-root "$RELEASE_ROOT" --commit "$SOURCE_COMMIT"
-for directory in examples market; do
-  cp -R "$PROJECT_ROOT/$directory" "$RELEASE_ROOT/"
-done
-# C-#15：便携包只带现行文档；docs/archive（历史评测/研究记录/旧版兼容）与
-# docs/releases（历史发布报告）不随包分发，避免体积膨胀与历史口径误导。
-mkdir -p "$RELEASE_ROOT/docs"
-find "$PROJECT_ROOT/docs" -mindepth 1 -maxdepth 1 -type d ! -name archive ! -name releases \
-  -exec cp -R {} "$RELEASE_ROOT/docs/" \;
-find "$PROJECT_ROOT/docs" -maxdepth 1 -type f -name "*.md" \
-  -exec cp {} "$RELEASE_ROOT/docs/" \;
+  --project-root "$PROJECT_ROOT" --release-root "$RELEASE_ROOT" --commit "$SOURCE_COMMIT" --public-material
 # C-#15：暂存目录兜底校验——历史文档目录漏排除或必备文件缺失即构建失败。
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/gates/check_portable_doc_manifest.py" --release-root "$RELEASE_ROOT"
 for relative_dir in data/input data/pdfs work output logs; do
