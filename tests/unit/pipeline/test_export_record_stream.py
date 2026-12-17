@@ -11,7 +11,9 @@ import pytest
 
 from omnicrawler.core.config import AppConfig
 from omnicrawler.pipeline.exporters import _export_delivery
+from omnicrawler.quality.delivery_privacy import DeliveryPrivacy, delivery_privacy_session
 from omnicrawler.state import StateStore
+from omnicrawler.state.state_store import _ordered_delivery_rows
 
 
 def _seed(state: StateStore) -> tuple[str, str]:
@@ -174,3 +176,59 @@ def test_legacy_stream_export_uses_receipt_without_inventing_allowance(tmp_path,
         assert report["stream_coverage"] == "bounded_observation" and report["budget_exhausted"] is None
     else:
         assert "stream_coverage" not in report
+
+
+def test_owned_cursor_and_existing_writer_keep_order_types_and_one_privacy_tally(tmp_path):
+    config = AppConfig(tmp_path / "task.yaml", tmp_path, {
+        "project": {"name": "sample", "workspace": str(tmp_path)},
+        "outputs": {"csv": True, "jsonl": True, "xlsx": False, "verify_jsonl": True, "verify_records_csv": True},
+    }, tmp_path)
+    source = "https://owned.invalid/a?api_key=fixture-not-a-secret&sort_key=name"
+    public_source = "https://owned.invalid/a?api_key=<redacted>&sort_key=name"
+    data = {"sku": "0017", "array": [None, False, 0], "blank": "", "present_null": None, "email": "a@owned.invalid"}
+    evidence = {"note": "b@owned.invalid"}
+    privacy = DeliveryPrivacy(enabled=True, kinds=frozenset({"email"}))
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        _, run = _seed(state)
+        with state.conn:
+            state.conn.execute("UPDATE records SET source_url=?, data_json=?, evidence_json=? WHERE record_id='a'",
+                               (source, json.dumps(data), json.dumps(evidence)))
+        # Exercise the extracted cursor on an already owned and open snapshot.
+        with closing(sqlite3.connect(state.path.as_uri() + "?mode=ro", uri=True)) as snapshot:
+            snapshot.row_factory = sqlite3.Row
+            snapshot.execute("BEGIN")
+            with _ordered_delivery_rows(snapshot, run) as rows:
+                saved = [(ordinal, row["record_id"], row["request_fingerprint"], row["run_id"])
+                         for ordinal, row in enumerate(rows, 1)]
+            assert saved == [(1, "a", "fp-a", run), (2, "b", "fp-b", run), (3, "z", "fp-z", run)]
+            assert snapshot.in_transaction and snapshot.total_changes == 0
+        # The production writer still uses the ordinary guarded StateStore method.
+        with delivery_privacy_session(privacy):
+            exported = _export_delivery(config, state, run)
+        assert not state.conn.in_transaction
+        recorded = state.conn.execute(
+            "SELECT source_url,data_json,evidence_json FROM records WHERE record_id='a'"
+        ).fetchone()
+        assert (recorded[0], json.loads(recorded[1]), json.loads(recorded[2])) == (source, data, evidence)
+
+    files = exported["files"]
+    rows = [json.loads(line) for line in Path(files["jsonl"]).read_text(encoding="utf-8").splitlines()]
+    assert [(r["record_id"], r["request_fingerprint"], r["run_id"]) for r in rows] == [
+        ("a", "fp-a", run), ("b", "fp-b", run), ("z", "fp-z", run),
+    ]
+    first = rows[0]
+    assert set(first) == {"record_id", "run_id", "request_fingerprint", "source_url", "record_type",
+                          "created_at", "data", "evidence"}
+    assert first["data"] == {**data, "email": "[REDACTED:email]"}
+    assert [type(value) for value in first["data"]["array"]] == [type(None), bool, int]
+    assert first["evidence"] == {"note": "[REDACTED:email]"}
+    assert first["source_url"] == public_source
+    with Path(files["csv"]).open(encoding="utf-8-sig", newline="") as stream:
+        csv_rows = list(csv.DictReader(stream))
+    assert [r["record_id"] for r in csv_rows] == ["a", "b", "z"]
+    assert csv_rows[0]["sku"] == "0017" and csv_rows[0]["source_url"] == public_source
+    assert csv_rows[1]["data.a.b"] == "nested" and csv_rows[2]["a.b"] == "literal"
+    assert exported["privacy"]["counts"] == {"email": 2}
+    assert exported["quality"]["pii_candidates"] == {"email": 0, "phone": 0, "id_card_candidate": 0}
+    assert exported["delivery"]["jsonl_readback"] == {"status": "matched", "records": 3}
+    assert exported["delivery"]["records_csv_readback"] == {"status": "matched", "records": 3}

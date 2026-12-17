@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from itertools import islice
 from pathlib import Path
 from time import sleep
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..core.config import AppConfig
 from ..core.export_policy import (
@@ -41,6 +41,9 @@ from .delivery_cutoff import DeliveryCutoff
 from .export_receipts import validate_default_export_directory
 from .record_readback import ReadbackSurface, RecordLabel, verify_records_jsonl
 from .submission_budget import submission_receipt
+
+if TYPE_CHECKING:
+    from ..quality.delivery_privacy import DeliveryPrivacy
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -642,6 +645,17 @@ def _quality_rows(labels: list[RecordLabel], evidence_rows: list[Any]) -> Iterat
         }
 
 
+def _project_delivery_record(
+    row: dict[str, Any], privacy: DeliveryPrivacy, redactions: Counter[str],
+) -> tuple[RecordLabel, Any, Any]:
+    """Project one stored row; the caller owns the only delivery redaction tally."""
+    data, evidence = privacy.record(json.loads(row["data_json"]), json.loads(row["evidence_json"]), redactions)
+    # All formats must use the same sanitized URL and count it only once.
+    source = privacy.sanitize(redact_log_text(str(row["source_url"] or "")), counts=redactions)
+    label = RecordLabel(row["record_id"], row["run_id"], source, row["record_type"], row["created_at"])
+    return label, data, evidence
+
+
 def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                     final: Path, output: Path, *,
                     confirm: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
@@ -675,12 +689,9 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             files["jsonl"] = str(path)
             encode_record = json.JSONEncoder(ensure_ascii=False, allow_nan=False).encode
         for row in resources.enter_context(state.delivery_record_rows(run_id)):
-            data, evidence = privacy.record(
-                json.loads(row.pop("data_json")), json.loads(row.pop("evidence_json")), redactions,
-            )
-            # All formats must use the same sanitized URL and count it only once.
-            source = privacy.sanitize(redact_log_text(str(row["source_url"] or "")), counts=redactions)
-            labels.append(RecordLabel(row["record_id"], row["run_id"], source, row["record_type"], row["created_at"]))
+            label, data, evidence = _project_delivery_record(row, privacy, redactions)
+            del row["data_json"], row["evidence_json"]
+            labels.append(label)
             parsed_data.append(data)
             parsed_evidence.append(evidence)
             if jsonl is not None:
@@ -689,7 +700,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 _flatten_paths((), data, first_paths, names_only=True)
                 if fingerprints is not None:
                     fingerprints.append(row["request_fingerprint"])
-                row.update(source_url=source, data=data, evidence=evidence)
+                row.update(source_url=label.source_url, data=data, evidence=evidence)
                 written = jsonl.write(encode_record(row) + "\n")
                 if fingerprints is not None:
                     longest_jsonl_line = max(longest_jsonl_line, written)

@@ -23,6 +23,20 @@ from .state_store_records import RecordsMixin
 from .state_store_runs import RunsMixin
 
 
+@contextmanager
+def _ordered_delivery_rows(
+    conn: sqlite3.Connection, run_id: str | None,
+) -> Iterator[Iterator[dict[str, Any]]]:
+    """Stream the existing delivery order using the caller's connection and transaction."""
+    query = "SELECT * FROM records ORDER BY created_at, record_id"
+    params: tuple[str, ...] = ()
+    if run_id is not None:
+        query = "SELECT * FROM records WHERE run_id=? ORDER BY created_at, record_id"
+        params = (run_id,)
+    with closing(conn.execute(query, params)) as cursor:
+        yield (dict(row) for row in cursor)
+
+
 class _ClosedConnection:
     """S2.5.42：close() 后 conn 的受控占位——任何访问抛可读错误而非 AttributeError。"""
 
@@ -226,18 +240,13 @@ class StateStore(
         connection while reading. In WAL mode other connections may still write.
         """
         self._require_run_id(run_id)
-        query = "SELECT * FROM records ORDER BY created_at, record_id"
-        params: tuple[str, ...] = ()
-        if run_id is not None:
-            query = "SELECT * FROM records WHERE run_id=? ORDER BY created_at, record_id"
-            params = (run_id,)
         with self._lock:
             started = not self.conn.in_transaction
             if started:
                 self.conn.execute("BEGIN")
             try:
-                with closing(self.conn.execute(query, params)) as cursor:
-                    yield (dict(row) for row in cursor)
+                with _ordered_delivery_rows(self.conn, run_id) as rows:
+                    yield rows
             finally:
                 if started:
                     self.conn.rollback()
