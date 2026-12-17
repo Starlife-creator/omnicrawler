@@ -133,17 +133,34 @@ def test_template_market_reverifies_signed_manifest_and_sample(tmp_path, monkeyp
 
 
 
-def test_template_trial_click_reaches_separate_draft_save(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("success", ["sample", "details", "preview", "parameters", "values", "render", "save", "write", "success"]),
+        ("preview_no", ["sample", "details", "preview"]),
+        ("parameters_cancel", ["sample", "details", "preview", "parameters"]),
+        ("save_cancel", ["sample", "details", "preview", "parameters", "values", "render", "save"]),
+        ("write_error", ["sample", "details", "preview", "parameters", "values", "render", "save", "write", "warning"]),
+    ],
+)
+def test_template_trial_click_reaches_separate_draft_save(tmp_path, monkeypatch, case, expected):
     from types import SimpleNamespace
 
     import yaml
 
     pytest.importorskip("PySide6.QtWidgets")
-    from omnicrawler.gui.views import template_market
+    from omnicrawler.gui.views import template_market, template_parameters
     from omnicrawler.services import market_template_trial
 
+    active = tmp_path / "active.yaml"
+    active_content = b"project: {task_id: existing}"
+    active.write_bytes(active_content)
     draft = tmp_path / "separate.yaml"
     entry = {"id": "demo/item", "version": "1.0.0", "compatible_core": ">=0.0.1"}
+    placeholders = {"query": {"type": "string"}}
+    values = {"query": "owned sample"}
+    record = SimpleNamespace(metadata=SimpleNamespace(placeholders=placeholders))
+    rendered = {"project": {"task_id": "old"}}
     host = SimpleNamespace(
         _app_config=None,
         _catalog={"templates": [entry], "_source": _CUSTOM},
@@ -153,13 +170,18 @@ def test_template_trial_click_reaches_separate_draft_save(tmp_path, monkeypatch)
         _dest_root=tmp_path,
         _entry_of=lambda key: entry if key == entry["id"] else None,
     )
-    calls = []
+    original_state = vars(host).copy()
+    actions = []
 
-    def preview(root, selected, trust):
+    def render(selected_record, supplied_values, *, strict):
+        assert selected_record is record and supplied_values == values and strict is True
+        actions.append("render")
+        return rendered
+
+    def preview_sample(root, selected, trust):
         assert (root, selected, trust) == (tmp_path / entry["id"], entry, "fixture")
-        catalog = SimpleNamespace(render=lambda *args, **kwargs: {"project": {"task_id": "old"}})
-        record = SimpleNamespace(metadata=SimpleNamespace(placeholders={}))
-        return catalog, record, {"ok": True, "actual_records": 1, "preview": "[{}]"}
+        actions.append("sample")
+        return SimpleNamespace(render=render), record, {"ok": True, "actual_records": 1, "preview": "[{}]"}
 
     class PreviewDialog:
         StandardButton = template_market.QMessageBox.StandardButton
@@ -167,24 +189,69 @@ def test_template_trial_click_reaches_separate_draft_save(tmp_path, monkeypatch)
         def __init__(self, parent):
             assert parent is host
 
+        def setDetailedText(self, details):
+            assert details == "[{}]"
+            actions.append("details")
+
         def __getattr__(self, name):
-            return lambda *args: calls.append((name, args))
+            assert name in {
+                "setWindowTitle", "setText", "setInformativeText",
+                "setStandardButtons", "setDefaultButton",
+            }
+            return lambda *_args: None
 
         def exec(self):
-            return self.StandardButton.Yes
+            actions.append("preview")
+            return self.StandardButton.No if case == "preview_no" else self.StandardButton.Yes
 
-    toast = SimpleNamespace(
-        warning=lambda message: pytest.fail(message),
-        success=lambda message: calls.append(("success", message)),
-    )
-    monkeypatch.setattr(market_template_trial, "preview_sample", preview)
+    class ParameterDialog:
+        def __init__(self, specs, initial, parent):
+            assert specs is placeholders and initial == {} and parent is host
+
+        def exec(self):
+            actions.append("parameters")
+            code = template_market.QDialog.DialogCode
+            return code.Rejected if case == "parameters_cancel" else code.Accepted
+
+        def values(self):
+            actions.append("values")
+            return values
+
+    def choose_file(parent, *_args):
+        assert parent is host
+        actions.append("save")
+        return ("" if case == "save_cancel" else str(draft), "YAML (*.yaml *.yml)")
+
+    real_write = market_template_trial.write_new_draft
+
+    def write(target, document):
+        assert target == draft and document is rendered
+        actions.append("write")
+        if case == "write_error":
+            raise OSError("synthetic write error")
+        return real_write(target, document)
+
+    def warning(message):
+        assert "OSError" in message
+        actions.append("warning")
+
+    def success(_message):
+        assert draft.is_file(), "A success toast must follow actual publication"
+        actions.append("success")
+
+    monkeypatch.setattr(market_template_trial, "preview_sample", preview_sample)
+    monkeypatch.setattr(market_template_trial, "write_new_draft", write)
+    monkeypatch.setattr(template_parameters, "TemplateParametersDialog", ParameterDialog)
     monkeypatch.setattr(template_market, "QMessageBox", PreviewDialog)
-    monkeypatch.setattr(
-        template_market, "QFileDialog",
-        SimpleNamespace(getSaveFileName=lambda *args: (str(draft), "YAML (*.yaml *.yml)")),
-    )
-    monkeypatch.setattr(template_market.ToastManager, "instance", lambda: toast)
+    monkeypatch.setattr(template_market, "QFileDialog", SimpleNamespace(getSaveFileName=choose_file))
+    monkeypatch.setattr(template_market.ToastManager, "instance", lambda: SimpleNamespace(warning=warning, success=success))
+
     template_market.TemplateMarketView._preview_sample(host)
-    assert any(name == "setDetailedText" for name, _value in calls)
-    assert calls[-1][0] == "success"
-    assert "task_id" not in yaml.safe_load(draft.read_bytes())["project"]
+
+    assert actions == expected
+    assert vars(host) == original_state
+    assert active.read_bytes() == active_content
+    if case == "success":
+        assert "task_id" not in yaml.safe_load(draft.read_bytes())["project"]
+    else:
+        assert not draft.exists()

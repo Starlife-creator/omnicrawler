@@ -64,3 +64,90 @@ def test_signed_offline_sample_and_independent_draft(tmp_path: Path, monkeypatch
     body.unlink()
     with pytest.raises(FileNotFoundError):
         preview_sample(root, entry, trust)
+
+
+def test_draft_atomic_success(tmp_path):
+    draft = tmp_path / "new.yaml"
+    rendered = {"project": {"task_id": "old"}, "outputs": {"privacy": {"ai": True}}, "name": "示例"}
+    write_new_draft(draft, rendered)
+    contents = draft.read_bytes()
+    result = yaml.safe_load(contents)
+    assert "示例".encode() in contents and b"\r\n" not in contents
+    assert "task_id" not in result["project"]
+    assert result["project"]["workspace"].startswith("work/draft-")
+    assert result["outputs"]["privacy"] == {}
+    assert list(tmp_path.iterdir()) == [draft]
+
+
+@pytest.mark.parametrize("placement", ["before", "late"])
+def test_draft_atomic_collision(tmp_path, monkeypatch, placement):
+    from omnicrawler.services import market_template_trial as trial
+
+    draft = tmp_path / "new.yaml"
+    if placement == "before":
+        draft.write_bytes(b"previous")
+    else:
+        same = trial._same_draft_staging
+
+        def collide(staging, original):
+            if not draft.exists():
+                draft.write_bytes(b"previous")
+            return same(staging, original)
+
+        monkeypatch.setattr(trial, "_same_draft_staging", collide)
+    with pytest.raises(FileExistsError):
+        write_new_draft(draft, {"project": {}})
+    assert draft.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [draft]
+
+
+def test_draft_atomic_write_failure(tmp_path, monkeypatch):
+    import errno
+
+    from omnicrawler.services import market_template_trial as trial
+
+    old = tmp_path / "active.yaml"
+    old.write_bytes(b"previous")
+    draft = tmp_path / "new.yaml"
+    make = trial.NamedTemporaryFile
+
+    def fail_after_partial(*args, **kwargs):
+        stream = make(*args, **kwargs)
+        real_write = stream.write
+
+        def write(data):
+            assert not draft.exists()
+            real_write(data[:8])
+            raise OSError(errno.ENOSPC, "test disk full")
+
+        stream.write = write
+        return stream
+
+    monkeypatch.setattr(trial, "NamedTemporaryFile", fail_after_partial)
+    with pytest.raises(OSError) as raised:
+        write_new_draft(draft, {"project": {}})
+    assert raised.value.errno == errno.ENOSPC
+    assert not draft.exists() and old.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [old]
+
+
+def test_draft_atomic_staging_replaced(tmp_path, monkeypatch):
+    from omnicrawler.services import market_template_trial as trial
+
+    draft = tmp_path / "new.yaml"
+    moved = tmp_path / "moved"
+    staged = None
+    same = trial._same_draft_staging
+
+    def replace(staging, original):
+        nonlocal staged
+        if staged is None:
+            staging.rename(moved)
+            staging.write_bytes(b"replacement")
+            staged = staging
+        return same(staging, original)
+
+    monkeypatch.setattr(trial, "_same_draft_staging", replace)
+    with pytest.raises(ValueError, match="已变化"):
+        write_new_draft(draft, {"project": {}})
+    assert not draft.exists() and staged.read_bytes() == b"replacement"

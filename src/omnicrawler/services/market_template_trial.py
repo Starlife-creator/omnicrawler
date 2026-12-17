@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
+from contextlib import suppress
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 from uuid import uuid4
 
@@ -116,5 +119,41 @@ def write_new_draft(path: Path, rendered: dict[str, Any]) -> None:
     project["workspace"] = f"work/draft-{uuid4().hex[:16]}"
     outputs = {**(rendered.get("outputs") or {}), "privacy": {}}
     output = yaml.safe_dump({**rendered, "project": project, "outputs": outputs}, sort_keys=False, allow_unicode=True)
-    with path.open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write(output)
+    _publish_new_draft(path, output.encode("utf-8"))
+
+
+def _publish_new_draft(path: Path, data: bytes) -> None:
+    """Close an owned sibling before making the final name visible."""
+    directory = path.parent.resolve(strict=True)
+    destination = directory / path.name  # do not resolve the final leaf
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(path)
+    with NamedTemporaryFile(dir=directory, prefix=".draft-", suffix=".tmp", delete=False) as stream:
+        staging = Path(stream.name)
+        identity = None
+        try:
+            identity = os.fstat(stream.fileno())
+            if stream.write(data) != len(data):
+                raise OSError("草稿写入不完整")
+            stream.close()
+            if not _same_draft_staging(staging, identity) or path.parent.resolve(strict=True) != directory:
+                raise ValueError("草稿暂存路径或目标目录已变化")
+            if os.name == "nt":
+                staging.rename(destination)  # Windows rename refuses an existing destination.
+            else:
+                os.link(staging, destination, follow_symlinks=False)
+        finally:
+            # A cleanup failure must not turn a published draft into an apparent save failure.
+            # Never remove the final name or a staging name already taken by another file.
+            with suppress(OSError):
+                stream.close()
+                if identity is not None and _same_draft_staging(staging, identity):
+                    staging.unlink(missing_ok=True)
+
+
+def _same_draft_staging(staging: Path, identity: os.stat_result) -> bool:
+    try:
+        return (staging.parent.resolve(strict=True) == staging.parent
+                and os.path.samestat(identity, staging.stat(follow_symlinks=False)))
+    except OSError:
+        return False
