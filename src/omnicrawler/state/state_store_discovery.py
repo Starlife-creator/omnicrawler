@@ -14,6 +14,9 @@ _RECORDED_INVENTORY = (
     "json_type(i.payload_json, '$.observed_edges')='integer' "
     "AND json_extract(i.payload_json, '$.observed_edges')>=0 ELSE 0 END"
 )
+_KNOWN_INCOMPLETE_COUNTERS = (
+    "known_discovery_gaps", "workspace_unfinished_requests", "historical_gap_paths", "failed_discovery_steps",
+)
 
 
 def run_end_coverage(summary: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -26,11 +29,16 @@ def run_end_coverage(summary: dict[str, Any], run_id: str) -> dict[str, Any]:
     if traversal not in ("partial", "observed_paths_exhausted", "unknown"):
         return facts
     facts["observed_traversal"] = traversal
-    for key in ("known_discovery_gaps", "workspace_unfinished_requests", "historical_gap_paths",
-                "failed_discovery_steps", "unrecorded_discovery_steps"):
+    for key in (*_KNOWN_INCOMPLETE_COUNTERS, "unrecorded_discovery_steps"):
         count = snapshot.get(key)
         if type(count) is int and count >= 0:
             facts[key] = count
+    if traversal == "observed_paths_exhausted":
+        # Match the writer's precedence without filling historical gaps from the live frontier.
+        if any(facts.get(key, 0) > 0 for key in _KNOWN_INCOMPLETE_COUNTERS):
+            facts["observed_traversal"] = "partial"
+        elif facts.get("unrecorded_discovery_steps", 0) > 0:
+            facts["observed_traversal"] = "unknown"
     return facts
 
 
