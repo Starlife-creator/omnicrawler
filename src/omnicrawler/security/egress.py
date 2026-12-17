@@ -22,6 +22,7 @@ from ..core.errors import (
     TaskQuotaExhaustedError,
     TaskStoppedError,
 )
+from ..core.errors import _RuntimeExpiredError as _RuntimeExpiredError
 from ..core.utils import utcnow
 from . import tls_scope
 from .policy import NetworkTargetPolicy, _bound_fifo
@@ -124,13 +125,6 @@ class EgressSnapshot:
     cost: float
     active: int
     elapsed_seconds: float
-
-
-class _RuntimeExpiredError(EgressBudgetExceededError):
-    """A network time limit, not a socket error or a retry instruction."""
-
-    def __init__(self) -> None:
-        super().__init__("网络运行时间预算已用尽")
 
 
 @dataclass(slots=True)

@@ -1,13 +1,23 @@
 """Opt-in task lifetime for broker request admissions; no transport controls here."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from .config import AppConfig
+from typing import Any, Protocol
 
 
-def task_request_limit(config: AppConfig) -> int | None:
+class _BudgetConfig(Protocol):
+    @property
+    def raw(self) -> dict[str, Any]: ...
+
+    @property
+    def trial(self) -> bool: ...
+
+    @property
+    def source_kind(self) -> str: ...
+
+    def section(self, name: str) -> dict[str, Any]: ...
+
+
+def task_request_limit(config: _BudgetConfig) -> int | None:
     settings = config.section("egress")
     scope = settings.get("request_budget_scope", "run")
     if scope == "run":

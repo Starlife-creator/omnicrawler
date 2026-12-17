@@ -80,6 +80,13 @@ class EgressBudgetExceededError(PolicyBlockedError):
     suggestion = "任务已达到网络请求、流量、并发、时长或费用预算；请检查任务范围后调整预算。"
 
 
+class _RuntimeExpiredError(EgressBudgetExceededError):
+    """A network time limit, not a socket error or a retry instruction."""
+
+    def __init__(self) -> None:
+        super().__init__("网络运行时间预算已用尽")
+
+
 class TaskQuotaExhaustedError(EgressBudgetExceededError):
     """A resumable task-wide request or response budget stopped dispatch."""
 

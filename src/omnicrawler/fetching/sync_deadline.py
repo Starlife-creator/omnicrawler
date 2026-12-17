@@ -17,10 +17,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, cast
 
-from ..security.egress import _RuntimeExpiredError
+from ..core.errors import _RuntimeExpiredError
 
 
-class SourceReadWindowExpired(RuntimeError):
+# Fetch checkpoints persist this exception's class name as error_type.
+class SourceReadWindowExpired(RuntimeError):  # noqa: N818
     """The selected observation window expired during the pinned HTTP read."""
 
 
