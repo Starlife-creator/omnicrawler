@@ -254,37 +254,59 @@ def _records(
     return result
 
 
-def _unobserved_pagination_target(state: StateStore, run_id: str) -> bool:
+def _pagination_evidence_gaps(state: StateStore, run_id: str) -> list[str]:
     """A drained workspace queue is not proof that this run reached its declared next page.
 
     Older steps lacked a target fingerprint. Only a single discovered edge identifies it
-    unambiguously; do not turn an unrelated rejected link into a missing page.
+    unambiguously; an explicit invalid target is not a legacy omission.
+    Missing identity evidence is not a known but unobserved page.
     """
-    return bool(state.rows(
+    row, = state.rows(
         """
-        WITH pages AS (
+        WITH declared AS (
             SELECT substr(idempotency_key,6) AS parent,
-                   json_extract(payload_json,'$.next_request_sha256') AS target,
-                   json_extract(payload_json,'$.discovered') AS candidates
+                   CASE WHEN json_valid(payload_json)
+                        THEN json_type(payload_json,'$.next_request_sha256') END AS target_type,
+                   CASE WHEN json_valid(payload_json)
+                        THEN json_extract(payload_json,'$.next_request_sha256') END AS target,
+                   CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.discovered')='integer'
+                        AND json_extract(payload_json,'$.discovered')=1 END AS singleton
             FROM stage_checkpoints WHERE run_id=? AND stage='discover' AND status='succeeded'
-            AND idempotency_key GLOB 'step:?*' AND CASE WHEN json_valid(payload_json)
+            AND idempotency_key GLOB 'step:*' AND CASE WHEN json_valid(payload_json)
                 THEN json_extract(payload_json,'$.stop_reason')='next_request_generated' END
+        ), pages AS (
+            SELECT CASE WHEN length(parent)=64 AND instr(parent,char(0))=0
+                                  AND parent NOT GLOB '*[^0-9a-f]*' THEN parent END AS parent,
+                   target_type, target, singleton
+            FROM declared
+        ), legacy AS (
+            SELECT p.parent, COUNT(*) AS edges,
+                   MIN(CASE WHEN json_valid(e.payload_json) THEN
+                       CASE WHEN json_extract(e.payload_json,'$.parent_fingerprint')=p.parent
+                            AND e.idempotency_key=p.parent||':'||json_extract(e.payload_json,'$.fingerprint')
+                            THEN json_extract(e.payload_json,'$.fingerprint') END END) AS target
+            FROM pages p JOIN stage_checkpoints e ON e.run_id=? AND e.stage='discovery_edge'
+                AND e.idempotency_key>=p.parent||':' AND e.idempotency_key<p.parent||';'
+            WHERE p.parent IS NOT NULL AND p.target_type IS NULL AND p.singleton
+            GROUP BY p.parent
+        ), candidates AS (
+            SELECT CASE WHEN p.parent IS NOT NULL AND p.target_type='text' THEN p.target
+                        WHEN p.target_type IS NULL AND l.edges=1 THEN l.target END AS target
+            FROM pages p LEFT JOIN legacy l ON l.parent=p.parent
         ), targets AS (
-            SELECT target FROM pages WHERE target IS NOT NULL
-            UNION ALL
-            SELECT json_extract(e.payload_json,'$.fingerprint')
-            FROM stage_checkpoints e WHERE e.run_id=? AND e.stage='discovery_edge'
-            AND EXISTS (SELECT 1 FROM pages WHERE target IS NULL AND candidates=1)
-            AND CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.parent_fingerprint') IN (
-                SELECT parent FROM pages WHERE target IS NULL AND candidates=1
-            ) END
+            SELECT CASE WHEN typeof(target)='text' AND length(target)=64 AND instr(target,char(0))=0
+                                  AND target NOT GLOB '*[^0-9a-f]*'
+                        THEN target END AS target FROM candidates
         )
-        SELECT 1 FROM targets t WHERE NOT EXISTS (
-            SELECT 1 FROM stage_checkpoints o WHERE o.run_id=? AND o.stage='record_observation'
-            AND o.idempotency_key=t.target AND o.status='succeeded'
-        ) LIMIT 1
+        SELECT MAX(t.target IS NULL) AS unverified,
+               MAX(t.target IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM stage_checkpoints o WHERE o.run_id=? AND o.stage='record_observation'
+                   AND o.idempotency_key=t.target AND o.status='succeeded'
+               )) AS unobserved
+        FROM targets t
         """, (run_id, run_id, run_id),
-    ))
+    )
+    return [f"pagination_target_{gap}" for gap in ("unobserved", "unverified") if row[gap]]
 
 
 def _deletion_reasons(
@@ -331,8 +353,7 @@ def _deletion_reasons(
         reasons.append("previous_pages_not_revisited")
     if missing_observations:
         reasons.append("observations_unverified")
-    if _unobserved_pagination_target(state, after_run):
-        reasons.append("pagination_target_unobserved")
+    reasons.extend(_pagination_evidence_gaps(state, after_run))
     if state.rows("SELECT 1 FROM responses WHERE run_id=? AND status_code=304 LIMIT 1", (after_run,)):
         # No response body means discovery coverage cannot be inferred from success alone.
         reasons.append("conditional_response_coverage_unverified")
