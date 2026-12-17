@@ -121,7 +121,13 @@ def _load_delivery(
         raise _unavailable("不是单一内置默认交付")
     terminal_export = {key: value for key, value in exported.items() if key != "plugin_exporters"}
     fingerprint = proof.get("fingerprint")
-    if terminal_export != commit or not isinstance(fingerprint, str) or not _SHA.fullmatch(fingerprint):
+    from ..core.utils import json_text
+
+    try:
+        same_export = json_text(terminal_export) == json_text(commit)
+    except (TypeError, ValueError, RecursionError):
+        same_export = False
+    if not same_export or not isinstance(fingerprint, str) or not _SHA.fullmatch(fingerprint):
         raise _unavailable("本次终态与默认导出的提交不是同一份")
     return _parse_receipt_products(output, commit, proof, fmt)
 
