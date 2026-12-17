@@ -230,7 +230,7 @@ class ResultDelivery(_WindowDelegate[_DeliveryHost]):
                             else _(" 未找到可按此 ID 读取记录的状态库。"))
         elif selection.verified:
             if not owner or not files:
-                message = _("没有可核验的正式交付，不会读取暂存记录或无清单文件。")
+                message = _("没有找到可按清单打开的交付文件。不会读取暂存记录或无清单文件。")
         elif mw._task_runner.is_running and mw._task_runner.delivery_workspace == ws:
             message = _("任务正在运行，尚未交付本次结果。")
         elif run_id is not None and (not run_id or owner != run_id):
