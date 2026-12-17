@@ -14,10 +14,12 @@ import logging
 import queue
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..core.browser_capture import api_capture_origins, capture_origin
 from ..core.config import AppConfig
@@ -40,6 +42,7 @@ from .browser_engines import run_actions_for_page
 from .browser_guards import strip_cross_origin_credentials
 from .browser_launch import (
     launch_playwright_browser,
+    require_owned_startup_budget,
     resolve_browser_runtime,
 )
 from .browser_trial import FieldRenderRequest, TrialResources
@@ -96,6 +99,54 @@ class PlaywrightPool:
             )
             thread.start()
             self._threads.append(thread)
+
+    @classmethod
+    def fetch_with_owned_startup(
+        cls, config: AppConfig, target_policy: NetworkTargetPolicy, egress: EgressBroker, request: CrawlRequest,
+    ) -> FetchResult:
+        """One browser for this fetch. No shared/warm worker or queue is touched."""
+        deadline = egress.runtime_deadline
+        url = urlsplit(request.url)
+        if (
+            not require_owned_startup_budget(config) or deadline is None
+            or not browser_read_only_navigation(config, request) or request.body is not None or request.headers
+            or request.meta.get("account") or request.meta.get("proxy")
+            or url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+        ):
+            raise ValueError("该请求不符合单次 Playwright 启动预算的作用域")
+        should_stop = render_stop(config.workspace)
+
+        def remaining_ms() -> int:
+            if should_stop and should_stop():
+                raise TaskStoppedError("任务已停止，禁止启动浏览器")
+            # A prior outer grant may have been revoked while the SDK was starting.
+            # This existing guard neither reserves nor charges a request slot.
+            egress.require_request_headroom(request.url, purpose="browser")
+            # Preserve the regular SDK maximum without allowing its zero (unlimited).
+            remaining = int(min(30.0, deadline - time.monotonic()) * 1000)
+            if remaining <= 0:
+                raise TaskQuotaExhaustedError("网络运行时限不足以启动浏览器")
+            return remaining
+
+        remaining_ms()
+        from playwright.sync_api import sync_playwright
+
+        # This instance owns no workers. It only reuses the guarded render path.
+        renderer = cls(config, target_policy, 0, egress)
+        runtime = resolve_browser_runtime(config)
+        remaining_ms()
+        with sync_playwright() as playwright:
+            browser = launch_playwright_browser(playwright, runtime, timeout_ms=remaining_ms())
+            contexts: dict[str, Any] = {}
+            try:
+                remaining_ms()  # Never create a context from a late launcher result.
+                return renderer._render(browser, contexts, request, should_stop=should_stop)
+            finally:
+                for context in contexts.values():
+                    with suppress(Exception):
+                        context.close()
+                with suppress(Exception):
+                    browser.close()
 
     def _fetch_timeout(self) -> float:
         return float(self.config.section("http").get("timeout_seconds", 25)) + 30

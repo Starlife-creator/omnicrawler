@@ -187,6 +187,7 @@ outputs: {jsonl: true, csv: true, xlsx: true}
 
 ## browser
 
+- `startup_budget: owned-egress-v1`（默认未启用）：仅供无会话的只读 `source.kind: browser` 原生 Playwright Chromium GET，要求 `chromium_sandbox: true`、TLS 验证和明确正数 `egress.maximum_runtime_seconds`。不支持自定义启动参数、任务代理/登录、定制请求头、动作、持久资料或试跑；不改变或证明系统代理设置。每次抓取用专属浏览器，不启动、共用或改变普通浏览器池。启动检查沿用既有出网停机开关且不占用请求名额；交给 SDK 的启动超时不超过剩余运行预算，超时或失去授权后才返回的浏览器不建页面。只读描述主导航的 GET 和无动作，子请求仍沿用既有出网策略。本设置不是驱动进程硬中断、整棵浏览器的出网隔离或线路计量，也不涵盖 Selenium。
 - `chromium_sandbox: true`（可选）：要求 Playwright Chromium 启用自身进程沙箱。不允许自定义 `launch_args`；若内核或本机环境不支持，不降级到无沙箱启动。除非显式配置已有的可信 `executable_path`，仍用原来的 Chrome for Testing 通道。没有设置时保持原有计划和启动行为；不改变现有出网/TLS 控制，也不代表其他插件或浏览器入口已启用沙箱。
 - `engine`：`playwright` 或 `selenium`。
 - `headless/pool_size/wait_until`。

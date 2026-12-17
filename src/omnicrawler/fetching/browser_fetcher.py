@@ -36,7 +36,7 @@ from .browser_guards import _Watchdog
 from .browser_guards import (
     strip_cross_origin_credentials as strip_cross_origin_credentials,
 )
-from .browser_launch import resolve_browser_runtime
+from .browser_launch import require_owned_startup_budget, resolve_browser_runtime
 from .browser_pool import PlaywrightPool, browser_read_only_navigation
 from .browser_pool import (
     _PoolTask as _PoolTask,
@@ -102,6 +102,7 @@ class BrowserFetcher:
         Returns:
             A :class:`FetchResult` containing the rendered page content.
         """
+        require_owned_startup_budget(self.config)
         try:
             with self.egress.request(
                 request.url,
@@ -149,6 +150,8 @@ class BrowserFetcher:
             raise
 
     def _playwright(self, request: CrawlRequest) -> FetchResult:
+        if require_owned_startup_budget(self.config):
+            return PlaywrightPool.fetch_with_owned_startup(self.config, self.target_policy, self.egress, request)
         try:
             import playwright.sync_api  # noqa: F401
         except ImportError as exc:

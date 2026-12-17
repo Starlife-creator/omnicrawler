@@ -41,6 +41,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from math import isfinite
 from typing import Any
 
 #: 无头模式下关闭后台/遮挡抑制，避免渲染帧预算被压低。
@@ -247,17 +248,44 @@ def launch_kwargs(spec: BrowserRuntimeSpec, *, headless: bool | None = None) -> 
     return kwargs
 
 
+def require_owned_startup_budget(config: Any) -> bool:
+    """The explicit single-use launch contract; never inferred or reused."""
+    browser = config.section("browser")
+    if "startup_budget" not in browser:
+        return False
+    http, source = config.section("http"), config.section("source")
+    budget = config.section("egress").get("maximum_runtime_seconds")
+    spec = resolve_browser_runtime(config)
+    if (
+        browser["startup_budget"] != "owned-egress-v1" or config.trial or config.source_kind != "browser"
+        or not spec.chromium_sandbox or not spec.verify_tls
+        or type(budget) not in (float, int) or not 0 < budget <= 2**31 - 1 or not isfinite(budget)
+        or browser.get("actions") or browser.get("persist_profile") or browser.get("stealth_level", "off") != "off"
+        or http.get("headers") or http.get("proxy") or source.get("headers") or source.get("auth_check")
+        or source.get("login") or config.section("auth").get("provider")
+        or config.section("session").get("persist_cookies")
+    ):
+        raise ValueError("browser.startup_budget 只支持有明确运行时限、启用沙箱的无会话原生 Chromium 浏览器任务")
+    return True
+
+
 def launch_playwright_browser(
     playwright: Any,
     spec: BrowserRuntimeSpec,
     *,
     headless: bool | None = None,
+    timeout_ms: int | None = None,
 ) -> Any:
     """按 BrowserRuntimeSpec 拉起对应内核的 Playwright 浏览器实例。"""
     if spec.driver_kind != "playwright":
         raise ValueError(f"此操作使用 Playwright，不能以它替代 {spec.driver_kind}")
     launcher = getattr(playwright, spec.engine_family)
-    return launcher.launch(**launch_kwargs(spec, headless=headless))
+    options = launch_kwargs(spec, headless=headless)
+    if timeout_ms is not None:
+        if type(timeout_ms) is not int or timeout_ms <= 0:
+            raise ValueError("Playwright 启动时限必须为正整数毫秒")
+        options["timeout"] = timeout_ms
+    return launcher.launch(**options)
 
 
 def _merge_disable_features(args: list[str], feature: str) -> None:

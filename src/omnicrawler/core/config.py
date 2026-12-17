@@ -502,6 +502,13 @@ def _validate_policy_sections(config: AppConfig, errors: list[str]) -> None:
             resolve_browser_runtime(config)
         except ValueError as exc:
             errors.append(str(exc))
+    if "startup_budget" in config.section("browser"):
+        from ..fetching.browser_launch import require_owned_startup_budget
+
+        try:
+            require_owned_startup_budget(config)
+        except ValueError as exc:
+            errors.append(str(exc))
     readiness = config.section("browser").get("readiness")
     if isinstance(readiness, dict) and "scroll_progress" in readiness:
         if type(readiness["scroll_progress"]) is not bool:
@@ -615,7 +622,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     # categorizer.py），此前会被误报"未知字段"，稀释拼写检查告警价值。
     section_whitelist = {
         # An omitted cap must not change existing comparison or delivery fingerprints.
-        "browser": set(DEFAULTS["browser"]) | {"render_timeout_ms", "chromium_sandbox"},
+        "browser": set(DEFAULTS["browser"]) | {"render_timeout_ms", "chromium_sandbox", "startup_budget"},
         "crawl": set(DEFAULTS["crawl"]) | {
             "max_requests", "wait_timeout_seconds", "priority_feedback", "priority_feedback_max_batches",
         },

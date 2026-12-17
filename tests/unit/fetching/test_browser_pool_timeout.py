@@ -310,3 +310,136 @@ def test_submillisecond_runtime_budget_does_not_start_navigation(tmp_path: Path,
         pool._render(object(), contexts, request)
 
     assert not page.waits and not saved
+
+
+@pytest.mark.parametrize("case", [
+    "expired", "driver_late", "launch_late", "positive", "default", "account", "global_revoked", "task_revoked",
+])
+def test_task_owned_playwright_startup_only_uses_its_live_budget(tmp_path, monkeypatch, case):
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    from omnicrawler.core.errors import EgressDisabledError, TaskQuotaExhaustedError, TaskStoppedError
+    from omnicrawler.fetching import browser_pool
+    from omnicrawler.fetching.browser_fetcher import BrowserFetcher
+    from omnicrawler.security.egress import EgressBroker
+
+    path = tmp_path / "task.yaml"
+    path.write_text(
+        "project: {name: local, workspace: work}\n"
+        "source: {kind: browser, seeds: [https://owned.invalid/]}\n"
+        "browser: {chromium_sandbox: true, pool_size: 1}\n"
+        "egress: {maximum_runtime_seconds: 10}\n",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    if case != "default":
+        config.section("browser")["startup_budget"] = "owned-egress-v1"
+    monkeypatch.setattr(EgressBroker, "_global_disabled", threading.Event())
+    fetcher = BrowserFetcher(config)
+    absolute = fetcher.egress.runtime_deadline
+    assert absolute is not None
+    now = [absolute + 1 if case == "expired" else absolute - 0.75]
+    monkeypatch.setattr(browser_pool, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    events, options = [], []
+    renderer_result = object()
+
+    def launch(**kwargs):
+        events.append("launch")
+        options.append(kwargs)
+        if case == "launch_late":
+            now[0] = absolute + 1
+        if case == "task_revoked":
+            fetcher.egress.disconnect_task()
+        return SimpleNamespace(close=lambda: events.append("browser_close"))
+
+    class FakePlaywright:
+        def __enter__(self):
+            events.append("driver_enter")
+            if case == "driver_late":
+                now[0] = absolute + 1
+            if case == "global_revoked":
+                EgressBroker.emergency_disconnect_all()
+            return SimpleNamespace(chromium=SimpleNamespace(launch=launch))
+
+        def __exit__(self, *_args):
+            events.append("driver_close")
+
+    def render(*_args, **_kwargs):
+        events.extend(("context", "page"))
+        return renderer_result
+
+    pkg, api = ModuleType("playwright"), ModuleType("playwright.sync_api")
+    api.sync_playwright = FakePlaywright
+    pkg.sync_api = api
+    monkeypatch.setitem(sys.modules, "playwright", pkg)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
+    monkeypatch.setattr(PlaywrightPool, "_render", render)
+    request = CrawlRequest("https://owned.invalid/")
+    incompatible_pool = SimpleNamespace(
+        fetch=lambda *_args: pytest.fail("opt-in touched an existing warm pool"),
+        close=lambda: pytest.fail("opt-in closed an existing warm pool"),
+    )
+    if case == "positive":
+        fetcher._playwright_pool = incompatible_pool
+    if case == "account":
+        request.meta["account"] = "synthetic"
+    if case in {"global_revoked", "task_revoked"}:
+        assert fetcher.egress.maximum_requests == 0
+        fetcher.egress.require_request_headroom(request.url, purpose="browser")
+    try:
+        if case in {"positive", "default"}:
+            assert fetcher._playwright(request) is renderer_result
+        elif case == "account":
+            with pytest.raises(ValueError, match="作用域"):
+                fetcher._playwright(request)
+        elif case in {"global_revoked", "task_revoked"}:
+            with pytest.raises(EgressDisabledError if case == "global_revoked" else TaskStoppedError):
+                fetcher._playwright(request)
+        else:
+            with pytest.raises(TaskQuotaExhaustedError):
+                fetcher._playwright(request)
+        if case != "default":
+            assert fetcher._playwright_pool is (incompatible_pool if case == "positive" else None)
+    finally:
+        if case == "positive":
+            fetcher._playwright_pool = None  # The sentinel is not owned by this fetcher.
+        fetcher.close()
+
+    expected = {
+        "expired": [],
+        "account": [],
+        "driver_late": ["driver_enter", "driver_close"],
+        "global_revoked": ["driver_enter", "driver_close"],
+        "task_revoked": ["driver_enter", "launch", "browser_close", "driver_close"],
+        "launch_late": ["driver_enter", "launch", "browser_close", "driver_close"],
+        "positive": ["driver_enter", "launch", "context", "page", "browser_close", "driver_close"],
+        "default": ["driver_enter", "launch", "context", "page", "browser_close", "driver_close"],
+    }
+    assert events == expected[case]
+    if case in {"positive", "launch_late", "task_revoked"}:
+        assert options[0]["timeout"] == 750
+        assert options[0]["chromium_sandbox"] is True
+    elif case == "default":
+        assert "timeout" not in options[0]
+
+
+@pytest.mark.parametrize("overrides", [None, {"startup_budget": True}, {"chromium_sandbox": False}, {"engine": "selenium"}])
+def test_owned_startup_config_is_explicit_and_cannot_select_other_engine(tmp_path, overrides):
+    import json
+
+    from omnicrawler.fetching.browser_launch import require_owned_startup_budget
+
+    task = tmp_path / "task.json"
+    value = {
+        "project": {"name": "owned", "workspace": "work"},
+        "source": {"kind": "browser", "seeds": ["https://owned.invalid/"]},
+        "browser": {"chromium_sandbox": True, "startup_budget": "owned-egress-v1", **(overrides or {})},
+        "egress": {"maximum_runtime_seconds": 10},
+    }
+    task.write_text(json.dumps(value), encoding="utf-8")
+    if overrides:
+        with pytest.raises(ValueError):
+            require_owned_startup_budget(load_config(task))
+    else:
+        assert require_owned_startup_budget(load_config(task))
