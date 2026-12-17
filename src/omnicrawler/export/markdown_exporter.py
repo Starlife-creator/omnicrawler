@@ -17,6 +17,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from ..core.field_display import descriptor_display_value
 from ..core.safe_data import safe_json_loads
 
 _logger = logging.getLogger(__name__)
@@ -138,10 +139,10 @@ class MarkdownExporter:
         """
         record_id = str(record.get("record_id", "—"))
         source_url = str(record.get("source_url", record.get("url", "—")))
-        field_values = next(
-            (value for key in ("field_values", "fields", "data")
+        namespace, field_values = next(
+            ((key, value) for key in ("field_values", "fields", "data")
              if isinstance(value := record.get(key), (list, dict)) and value),
-            {},
+            ("", {}),
         )
 
         lines: list[str] = []
@@ -154,7 +155,17 @@ class MarkdownExporter:
         if isinstance(field_values, list):
             fields = field_values
         elif isinstance(field_values, dict):
-            fields = [{"field_name": k, "value": v} for k, v in field_values.items()]
+            fields = []
+            for name, value in field_values.items():
+                if namespace == "field_values" and isinstance(value, dict) and "normalized_value" in value:
+                    # This namespace contains display descriptors, not business
+                    # objects. Never render the whole descriptor as the value.
+                    normalized = descriptor_display_value(value)
+                    # Only this new mapping projection distinguishes null from
+                    # the empty string. Existing list styles keep their rendering.
+                    fields.append({"field_name": name, "value": "null" if normalized is None else normalized})
+                else:
+                    fields.append({"field_name": name, "value": value})
         else:
             fields = []
 
@@ -262,7 +273,7 @@ class MarkdownExporter:
         skipped_confidence = 0
         for f in fields:
             name = f.get("field_name", f.get("name", "?"))
-            value = f.get("normalized_value", f.get("value", ""))
+            value = descriptor_display_value(f)
             conf = f.get("confidence")
             lines.append(f"### {_md_escape(name)}")
             lines.append("")
@@ -290,7 +301,7 @@ class MarkdownExporter:
         lines.append("|------|-----|--------|")
         for f in fields:
             name = f.get("field_name", f.get("name", "?"))
-            value = str(f.get("normalized_value", f.get("value", "")))
+            value = str(descriptor_display_value(f))
             conf = f.get("confidence")
             pct = MarkdownExporter._format_confidence(conf) if conf is not None else None
             if conf is not None and pct is None:
@@ -304,7 +315,7 @@ class MarkdownExporter:
         lines: list[str] = []
         for f in fields:
             name = f.get("field_name", f.get("name", "?"))
-            value = f.get("normalized_value", f.get("value", ""))
+            value = descriptor_display_value(f)
             lines.append(f"- **{_md_escape(name)}**: {_md_escape(value)}")
         lines.append("")
         return lines

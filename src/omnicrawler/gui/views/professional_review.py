@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...core.field_display import descriptor_display_value
 from ...review.field_trace import FieldTrace, inspect_field
 from ...review.review_workbench import ReviewField, ReviewItem
 from ...security.redaction import redact_log_text
@@ -95,7 +96,7 @@ def _build_review_item(record: dict[str, Any]) -> ReviewItem:
             if isinstance(fv, dict):
                 fields.append(ReviewField(
                     name=str(fv.get("field_name", fv.get("name", "?"))),
-                    value=fv.get("normalized_value", fv.get("value", "")),
+                    value=descriptor_display_value(fv),
                     origin=fv.get("extraction_method", fv.get("origin", "raw")),  # type: ignore[arg-type]
                     evidence=str(fv.get("evidence", ""))[:300],
                     confidence=_field_confidence(fv.get("confidence")),
@@ -106,7 +107,7 @@ def _build_review_item(record: dict[str, Any]) -> ReviewItem:
             if isinstance(fv, dict):
                 fields.append(ReviewField(
                     name=name,
-                    value=fv.get("normalized_value", fv.get("value", "")),
+                    value=descriptor_display_value(fv),
                     origin=fv.get("extraction_method", fv.get("origin", "raw")),  # type: ignore[arg-type]
                     evidence=str(fv.get("evidence", ""))[:300],
                     confidence=_field_confidence(fv.get("confidence")),
