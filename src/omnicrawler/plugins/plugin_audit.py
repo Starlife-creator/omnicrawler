@@ -244,19 +244,15 @@ def _check_contract_consistency(plugin_dir: Path) -> list[AuditFinding]:
 
 
 def probe_sandbox_backend() -> dict:
-    """沙箱可用性探测（B5：plugins audit 沙箱探测项；E_UNSUPPORTED_ENV 前置）。
-
-    返回 {backend, ok, detail}：
-    - 冻结模式：检查 omnicrawler-sandbox-host.exe 存在性
-    - 源码模式：实际 spawn 子进程跑一次 system.info 往返（最真实的可用性验证）
-    """
+    """Probe the backend transport, not the strict sandbox startup path."""
+    scope = "仅检查后端往返，未验证严格 OS 隔离或真实插件执行"
     from . import plugin_backend
 
     backend = plugin_backend.backend_name()
     try:
         command, _ = plugin_backend.resolve_backend_command()
     except FileNotFoundError as exc:
-        return {"backend": backend, "ok": False, "detail": str(exc)}
+        return {"backend": backend, "ok": False, "detail": f"{exc}；{scope}"}
 
     # 源码模式实测：spawn + 一次最小往返（handle echo）
     import json
@@ -281,7 +277,7 @@ def probe_sandbox_backend() -> dict:
         import shutil
 
         shutil.rmtree(probe_dir, ignore_errors=True)
-    return {"backend": backend, "ok": ok, "detail": detail}
+    return {"backend": backend, "ok": ok, "detail": f"{detail}；{scope}"}
 
 
 def audit_local_directory(base_dir: Path) -> list[AuditResult]:
@@ -803,19 +799,16 @@ def generate_environment_report() -> str:
     # 冻结产物才有伴生宿主 exe；源码模式恒为 False
     host_present = plugin_backend.is_frozen() and plugin_backend.bundled_sandbox_host() is not None
 
-    # ★ 2026-12-05：探测事实（backend/available）如实保留，但**探测 ≠ 已启用**。
-    #   probe 只回答「这个平台理论上支持什么」，而用户读报告时真正需要知道的是
-    #   「这次 spawn 会被裁决成什么档」。把 resolve_sandbox_mode() 的实际裁决折进
-    #   既有 sandbox_detail 字符串 —— 不新增字段，故 REPORT_FIELD_WHITELIST 与
-    #   REPORT_SCHEMA_VERSION 都不动（H7：字段集未变）。
-    #
-    #   这里用默认参数（不给 escape / 不给降级开关）= 「用户什么都不配时会发生什么」，
-    #   正是排查 E_UNSUPPORTED_ENV 时该看到的那个答案。
+    # Default configuration selects a startup path; this report does not start a worker.
+    # Keep the report schema and probe fields unchanged for existing report consumers.
     try:
         verdict_mode, verdict_reason = plugin_os_sandbox.resolve_sandbox_mode(probe=probe)
-        verdict = f"实际裁决: {verdict_mode} — {verdict_reason}"
-    except Exception as exc:  # noqa: BLE001 - 报告生成不得因裁决失败而崩
-        verdict = f"实际裁决: 无法取得（{type(exc).__name__}）"
+        if verdict_mode == "os":
+            # The resolver's runtime-oriented reason can read as "already enabled".
+            verdict_reason = "仅预选 OS 档，实际隔离须在插件导入前成功施加"
+        verdict = f"默认配置启动预判: {verdict_mode} — {verdict_reason}"
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must still report the probe
+        verdict = f"默认配置启动预判: 无法取得（{type(exc).__name__}）"
 
     report: dict[str, object] = {
         "report_schema": REPORT_SCHEMA_VERSION,
@@ -826,7 +819,7 @@ def generate_environment_report() -> str:
         "app_version": __version__,
         "sandbox_backend": probe.backend,
         "sandbox_available": probe.available,
-        "sandbox_detail": f"探测: {probe.detail}；{verdict}",
+        "sandbox_detail": f"探测: {probe.detail}；{verdict}；未启动插件，未验证严格 OS 隔离",
         "sandbox_supported_range": probe.supported_range,
         "host_exe_present": host_present,
     }
