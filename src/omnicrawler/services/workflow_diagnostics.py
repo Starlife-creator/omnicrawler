@@ -72,6 +72,7 @@ _STEP_PAYLOAD = (
     "CASE WHEN stage <> 'extract' OR length(CAST(payload_json AS BLOB)) <= 65536 "
     "THEN CAST(payload_json AS BLOB) END AS payload_json"
 )
+_SETUP_PAYLOAD_LIMIT = 1024**2
 
 
 def _step_payload(raw: bytes | None) -> dict[str, Any]:
@@ -196,9 +197,20 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
         for item in grouped.values():
             item["steps"] = [step for step in steps if step["stage"] == item["stage"]]
             item["steps_truncated"] = len(step_rows) > 500
-        setup = connection.execute("SELECT payload_json FROM stage_checkpoints WHERE run_id=? AND stage='setup' AND idempotency_key='setup'", (identity,)).fetchone()
-        setup_payload = json.loads(setup[0]) if setup else {}
+        # A damaged setup receipt must not hide the observed stages or deny reasons.
+        # Bound bytes in SQLite before handing the payload to the shared decoder.
+        setup = connection.execute(
+            "SELECT CASE WHEN length(CAST(payload_json AS BLOB)) <= ? THEN CAST(payload_json AS BLOB) END "
+            "FROM stage_checkpoints WHERE run_id=? AND stage='setup' AND idempotency_key='setup'",
+            (_SETUP_PAYLOAD_LIMIT, identity),
+        ).fetchone()
+        setup_payload = _step_payload(setup[0]) if setup is not None else {}
         digest = setup_payload.get("config_sha256")
+        setup_evidence = "missing" if setup is None else "unavailable"
+        config_match = "unknown"
+        if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+            setup_evidence = "config_digest_recorded"
+            config_match = "matching" if digest == config_digest(config) else "stale"
         execution = read_execution_plan(setup_payload.get("execution_plan"))
         duration = None
         if row["finished_at"]:
@@ -215,7 +227,8 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
                 duration = (finished - started).total_seconds()
         return {"state": "observed", "run_id": identity, "status": row["status"],
                 "started_at": row["started_at"], "finished_at": row["finished_at"], "duration_seconds": duration,
-                "config_match": "unknown" if not digest else "matching" if digest == config_digest(config) else "stale",
+                "config_match": config_match,
+                "setup_evidence": setup_evidence,
                 "identity_confidence": ("legacy_config_path" if config.section("project").get("identity_origin") == "legacy_config_path"
                                         else "stable" if task_id and has_identity else "legacy_path"),
                 **({"execution_plan": execution} if execution else {}),
