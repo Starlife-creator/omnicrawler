@@ -1231,18 +1231,24 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         errors.append("processors.pdf.require_confirmed_generation 必须是布尔值")
     elif confirmed_generation and (not pdf.get("enabled", False) or pdf.get("main_records", "none") == "none"):
         errors.append("processors.pdf.require_confirmed_generation 须开启 PDF 主记录")
+    elif confirmed_generation and (
+        pdf.get("skip_ocr") is not True
+        or str(pdf.get("ocr_backend", "none")).strip().casefold() not in ("", "none")
+        or pdf.get("ocr_component")
+    ):
+        errors.append("PDF 确认代仅支持本地数字文本，须设置 processors.pdf.skip_ocr: true 且不得配置 OCR 引擎或组件")
     if pdf.get("enabled", False):
         project_value = str(pdf.get("project_config", "")).strip()
         template_value = str(pdf.get("config", "")).strip()
-        template_path = resolve_pdf_template(config, template_value or DEFAULT_PDF_TEMPLATE)
         if project_value:
             if not config.resolve(project_value).is_file():
                 errors.append(f"processors.pdf.project_config不存在: {config.resolve(project_value)}")
-        elif not template_path.is_file():
-            errors.append(
-                f"processors.pdf.config模板不存在: "
-                f"{template_path}"
-            )
+        elif confirmed_generation is True:
+            errors.append("PDF 确认代须显式设置已存在的 processors.pdf.project_config")
+        else:
+            template_path = resolve_pdf_template(config, template_value or DEFAULT_PDF_TEMPLATE)
+            if not template_path.is_file():
+                errors.append(f"processors.pdf.config模板不存在: {template_path}")
         backend = str(pdf.get("ocr_backend", "none")).lower()
         ocr_component = pdf.get("ocr_component", "")
         if ocr_component and (not isinstance(ocr_component, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", ocr_component)):

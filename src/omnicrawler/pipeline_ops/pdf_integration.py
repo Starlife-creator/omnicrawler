@@ -33,7 +33,7 @@ def ensure_pdf_project(config: AppConfig) -> tuple[Path, bool]:
 
 def _resolve_pdf_project(config: AppConfig, *, check_ocr_device: bool = False) -> tuple[Path, bool, Path]:
     # 第 2 批：经由 facade。
-    from ..services.document_facade import create_project_config
+    from ..services.document_facade import ConfirmedConfigUnavailableError, create_project_config
 
     settings = config.section("processors").get("pdf", {})
     configured = str(settings.get("project_config", "")).strip()
@@ -42,6 +42,8 @@ def _resolve_pdf_project(config: AppConfig, *, check_ocr_device: bool = False) -
         if configured
         else (config.workspace / "pdf" / "project.yaml").resolve()
     )
+    if settings.get("require_confirmed_generation") is True and (not configured or not project_path.is_file()):
+        raise ValueError("PDF 确认代须显式设置已存在的 processors.pdf.project_config")
     if project_path.is_file():
         # 审计（W6.4）：此前直接复用已存在的 project.yaml，**不校验内容** ⇒ 文件损坏时
         # PDF 阶段空跑或报晦涩错误。复用 pdfx 自己的加载器做 schema 级校验。
@@ -51,6 +53,8 @@ def _resolve_pdf_project(config: AppConfig, *, check_ocr_device: bool = False) -
 
             project = load_config(project_path)
             project_input = Path(project.input_dir)
+        except ConfirmedConfigUnavailableError:
+            raise
         except Exception as exc:  # noqa: BLE001 —— 任何加载失败都给可执行的提示
             raise ValueError(
                 f"PDF项目配置无法加载（请删除后重新生成）: {project_path}"

@@ -87,12 +87,14 @@ def _output(output, project_id, digest, outcome):
 
 class Producer:
     DOCUMENT_OPERATIONS_VERSION = 3
+    DOCUMENT_CONFIRMED_CONFIG_VERSION = 1
 
     def __init__(self, tmp):
         self.outcome = "success"
         self.generation = None
         self.project_id = uuid4().hex
         self.calls = []
+        self.config_modes = []
         self.__file__ = str(tmp / "non-installed-fixture" / "plugin.py")
 
     def run_operation(self, operation, payload):
@@ -102,6 +104,7 @@ class Producer:
         project = SimpleNamespace(input_dir=Path(opts["input_dir"]), work_dir=work,
                                   output_dir=Path(opts["output_dir"]), database=work / "legacy.sqlite3")
         if operation == "pdf.load_config":
+            self.config_modes.append(payload.get("confirmed", False))
             return project
         assert operation == "pdf.extract"
         kwargs = payload["kwargs"]
@@ -183,7 +186,7 @@ def lane(tmp_path, monkeypatch):
     settings["incremental"] = {"skip_unchanged": False}
     for name in ("sample.pdf", "retry.pdf"):
         _pdf(tmp_path / name, ["Owned report QA-2026-1401 with recognisable digital text for the PDF fixture."])
-    settings["processors"]["pdf"]["require_confirmed_generation"] = True
+    settings["processors"]["pdf"].update(require_confirmed_generation=True, skip_ocr=True)
     task.write_text(yaml.safe_dump(settings), encoding="utf-8")
     return work, task, settings, producer
 
@@ -348,3 +351,186 @@ def test_confirmed_signature_gate_rejects_developer_without_reading_plugin(lane,
     monkeypatch.setenv("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "developer")
     with pytest.raises(RuntimeError, match="不能在开发者模式运行"):
         document_facade._verify_plugin_signature_gate(task.parent / "does-not-exist.py", confirmed=True)
+
+
+def test_confirmed_host_config_reads_never_request_legacy_bridge(lane):
+    _, task, _, producer = lane
+    ApplicationService(task).run()
+    assert producer.config_modes
+    assert all(mode is True for mode in producer.config_modes)
+
+
+def test_confirmed_v3_only_cannot_ignore_config_mode(lane):
+    work, task, _, producer = lane
+    producer.DOCUMENT_CONFIRMED_CONFIG_VERSION = False
+    with pytest.raises(RuntimeError, match="未运行旧版回退"):
+        ApplicationService(task).run()
+    assert producer.config_modes == []
+    assert producer.calls == [] and (not (work / "state.sqlite3").exists() or not _pages(work))
+
+
+@pytest.mark.parametrize("extra", [
+    {"skip_ocr": False},
+    {"ocr_backend": "tesseract"},
+    {"ocr_component": "fixture-ocr"},
+])
+def test_confirmed_conflicting_host_ocr_settings_fail_before_loading(lane, extra):
+    work, task, settings, producer = lane
+    settings["processors"]["pdf"].update(extra)
+    task.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    with pytest.raises(ValueError, match="不得配置 OCR"):
+        ApplicationService(task).run()
+    assert producer.config_modes == []
+    assert producer.calls == [] and not (work / "state.sqlite3").exists()
+
+
+@pytest.mark.parametrize("command", ["status", "export", "apply-review"])
+def test_confirmed_cli_refuses_developer_before_discovery(monkeypatch, command):
+    monkeypatch.setenv("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "developer")
+
+    def no_discovery(*args, **kwargs):
+        pytest.fail("developer mode reached PDF package discovery")
+
+    monkeypatch.setattr(document_facade, "_plugin_dir", no_discovery)
+    with pytest.raises(RuntimeError, match="不能在开发者模式运行"):
+        document_facade.pdf_main(["--config", "not-read.yaml", command, "--confirmed"])
+
+
+def test_cli_config_mode_is_opt_in_and_restored(tmp_path, monkeypatch):
+    producer = Producer(tmp_path)
+    project = tmp_path / "project.yaml"
+    project.write_text("fixture only", encoding="utf-8")
+    payload_path = str(project)
+    loaded = []
+
+    def operation(name, payload):
+        loaded.append((name, payload))
+        if name == "pdf.load_config":
+            return SimpleNamespace(work_dir=tmp_path / "work", output_dir=tmp_path / "output",
+                                   database=tmp_path / "project.sqlite3")
+        return {"ok": True}
+
+    producer.run_operation = operation
+    monkeypatch.setattr(document_facade, "require_document", lambda name: producer)
+    document_facade.pdf_main(["--config", payload_path, "status", "--confirmed"])
+    assert loaded[0] == ("pdf.load_config", {"config_path": payload_path, "confirmed": True})
+    assert loaded[1] == ("pdf.cli", {"argv": ["--config", payload_path, "status", "--confirmed"]})
+    loaded.clear()
+    monkeypatch.setenv("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "developer")
+    document_facade.pdf_main(["--config", payload_path, "status"])
+    assert loaded[0] == ("pdf.load_config", {"config_path": payload_path})
+    assert loaded[1] == ("pdf.cli", {"argv": ["--config", payload_path, "status"]})
+
+
+@pytest.mark.parametrize("cli", [
+    ["--config", "ignored", "status", "--c"],
+    ["status", "--conf", "--config", "ignored"],
+    ["--config=ignored", "export", "--confirme"],
+    ["apply-review", "--confirmed=1", "--config", "ignored"],
+    ["--config", "status", "status", "--confirm", "--file", "ignored"],
+])
+def test_confirmed_cli_requires_exact_option_before_plugin_discovery(cli, monkeypatch):
+    def no_discovery(*args, **kwargs):
+        pytest.fail("noncanonical confirmed CLI token reached a plugin")
+
+    monkeypatch.setattr(document_facade, "_plugin_dir", no_discovery)
+    with pytest.raises(ValueError, match="--confirmed"):
+        document_facade.pdf_main(cli)
+
+
+def test_legacy_config_alias_and_option_like_filename_not_turned_into_confirmed(monkeypatch):
+    observed = []
+
+    def ordinary(values, **kwargs):
+        observed.append((values, kwargs))
+
+    monkeypatch.setattr(document_facade, "_run_pdf_cli", ordinary)
+    for values in (["--conf", "status", "doctor"],
+                   ["--config=--confirmed", "status"],
+                   ["--config", "ordinary", "apply-review", "--file=--confirmed.csv"]):
+        document_facade.pdf_main(values)
+        assert observed[-1] == (values, {})
+
+
+@pytest.mark.parametrize("args", [
+    ["status", "--confirmed"],
+    ["--config=builtin:generic", "status", "--confirmed"],
+    ["--config=does-not-exist.yaml", "export", "--confirmed"],
+    ["--config=a", "export", "--confirmed", "--config=b"],
+    ["pdf-process", "--confirmed", "--config=b"],
+])
+def test_confirmed_cli_requires_one_explicit_existing_project_before_discovery(args, monkeypatch):
+    def no_discovery(*args, **kwargs):
+        pytest.fail("missing explicit confirmed project reached a plugin")
+
+    monkeypatch.setattr(document_facade, "_plugin_dir", no_discovery)
+    with pytest.raises(ValueError, match="(已存在|仅用于)"):
+        document_facade.pdf_main(args)
+
+
+@pytest.mark.parametrize("decision", ["omitted", "missing"])
+def test_confirmed_host_needs_existing_explicit_project_before_creation(lane, decision):
+    work, task, settings, producer = lane
+    pdf = settings["processors"]["pdf"]
+    if decision == "omitted":
+        pdf.pop("project_config")
+    else:
+        pdf["project_config"] = "does-not-exist.yaml"
+    task.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    with pytest.raises(ValueError, match="project_config"):
+        ApplicationService(task).run()
+    assert not work.exists() and producer.config_modes == [] and producer.calls == []
+
+
+def test_confirmed_runtime_direct_entry_cannot_auto_create_project(lane):
+    work, task, _, producer = lane
+    from omnicrawler.core.config import load_config
+    from omnicrawler.pipeline_ops.pdf_integration import ensure_pdf_project
+
+    config = load_config(task)
+    config.section("processors")["pdf"].pop("project_config")
+    with pytest.raises(ValueError, match="project_config"):
+        ensure_pdf_project(config)
+    assert not work.exists() and producer.config_modes == [] and producer.calls == []
+
+
+def test_exact_confirmed_with_top_level_config_alias_refuses_before_loading(tmp_path, monkeypatch):
+    project = tmp_path / "project.yaml"
+    project.write_text("fixture only", encoding="utf-8")
+
+    def no_discovery(*args, **kwargs):
+        pytest.fail("mixed confirmed config arguments reached a plugin")
+
+    monkeypatch.setattr(document_facade, "_plugin_dir", no_discovery)
+    with pytest.raises(ValueError, match="完整写为 --config"):
+        document_facade.pdf_main(["--config", str(project), "--conf=other.yaml", "status", "--confirmed"])
+
+
+@pytest.mark.parametrize("markers", [
+    "",
+    "DOCUMENT_OPERATIONS_VERSION = 3\nDOCUMENT_CONFIRMED_CONFIG_VERSION = True\n",
+    "DOCUMENT_OPERATIONS_VERSION = 3\nDOCUMENT_CONFIRMED_CONFIG_VERSION = get_version()\n",
+    "DOCUMENT_OPERATIONS_VERSION = 3\nDOCUMENT_CONFIRMED_CONFIG_VERSION = 1\n"
+    "DOCUMENT_CONFIRMED_CONFIG_VERSION = 1\n",
+])
+def test_confirmed_requires_literal_protocol_in_verified_bytes_before_import(tmp_path, monkeypatch, markers):
+    entry = tmp_path / "plugin.py"
+    package = tmp_path / "omnicrawler_docs"
+    package.mkdir()
+    (package / "__init__.py").write_text("raise AssertionError('package import reached')\n", encoding="utf-8")
+    entry.write_text("DOCUMENT_OPERATIONS_VERSION = 3\nDOCUMENT_CONFIRMED_CONFIG_VERSION = 1\n",
+                     encoding="utf-8")
+    project = tmp_path / "project.yaml"
+    project.write_text("fixture only", encoding="utf-8")
+    seen = []
+
+    def verified(path, *, confirmed=False):
+        seen.append((path, confirmed))
+        return (markers + "raise AssertionError('entry execution reached')\n").encode()
+
+    monkeypatch.setattr(document_facade, "_plugin_dir", lambda: tmp_path)
+    monkeypatch.setattr(document_facade, "_verify_plugin_signature_gate", verified)
+    monkeypatch.setenv("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "strict")
+    with pytest.raises(document_facade.ConfirmedConfigUnavailableError):
+        document_facade.pdf_main(["--config", str(project), "status", "--confirmed"])
+    assert seen == [(entry, True)]

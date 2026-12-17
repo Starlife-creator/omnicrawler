@@ -66,6 +66,13 @@ OPERATIONS: tuple[str, ...] = (
 _ACTIVE_PROJECT: ContextVar[AppConfig | None] = ContextVar("pdf_host_project", default=None)
 
 
+_EXPLICIT_CONFIRMED_CLI: ContextVar[bool] = ContextVar("pdf_cli_confirmed", default=False)
+
+
+def _confirmed_config_mode() -> bool:
+    return _EXPLICIT_CONFIRMED_CLI.get() or _confirmed_generation_required(_ACTIVE_PROJECT.get())
+
+
 def _developer_mode() -> bool:
     return os.environ.get("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "").strip().lower() == "developer"
 
@@ -405,9 +412,11 @@ def _load_workbench() -> Any:
     # Verify once per invocation, before consulting the cache. Never fall back to
     # re-reading different bytes when the verifier returned no payload.
     active = _ACTIVE_PROJECT.get()
-    confirmed = _confirmed_generation_required(active)
+    confirmed = _confirmed_config_mode()
     verified_bytes = (_verify_plugin_signature_gate(entry, confirmed=True) if confirmed
                       else _verify_plugin_signature_gate(entry))
+    if confirmed:
+        _require_literal_confirmed_config(entry, verified_bytes)
 
     scope = str(active.path) if active is not None else ""
     if confirmed:
@@ -459,7 +468,9 @@ def _load_workbench() -> Any:
         # must not stop digital PDFs or the local system Tesseract backend.
         bind = getattr(module, "bind_document_ocr", None)
         if callable(bind):
-            if not _developer_mode():
+            if confirmed:
+                bind(None)
+            elif not _developer_mode():
                 bridge = importlib.import_module("omnicrawler.plugins.document_ocr_bridge")
                 try:
                     access = bridge.make_ocr_access(
@@ -519,12 +530,65 @@ def migrated_packages_absent() -> dict[str, bool]:
 # 这样挂点代码不用再改一遍（它们已经正确指向 facade）。
 
 
+class ConfirmedConfigUnavailableError(RuntimeError):
+    """The authenticated workbench cannot honor an explicit local config read."""
+
+
+def _require_literal_confirmed_config(entry: Path, source: bytes) -> None:
+    """Refuse the old protocol before importing any code from the signed package."""
+    import ast
+
+    tree = ast.parse(source, filename=str(entry))
+    markers: dict[str, list[object]] = {
+        "DOCUMENT_OPERATIONS_VERSION": [],
+        "DOCUMENT_CONFIRMED_CONFIG_VERSION": [],
+    }
+    for statement in tree.body:
+        targets: list[ast.expr]
+        value: ast.expr | None
+        if isinstance(statement, ast.Assign):
+            targets, value = statement.targets, statement.value
+        elif isinstance(statement, ast.AnnAssign):
+            targets, value = [statement.target], statement.value
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id in markers:
+                literal = value.value if isinstance(value, ast.Constant) else None
+                markers[target.id].append(literal)
+    operations, version = markers.values()
+    if not (len(operations) == len(version) == 1 and _supports_confirmed_config(operations[0], version[0])):
+        _unsupported_confirmed_config()
+
+
+def _supports_confirmed_config(operations: Any, version: Any) -> bool:
+    return type(operations) is int and operations >= 3 and type(version) is int and version == 1
+
+
+def _unsupported_confirmed_config() -> None:
+    raise ConfirmedConfigUnavailableError("文档工作台未支持确认代的本地配置读取；未运行旧版回退")
+
+
+def _require_confirmed_config(module: Any) -> None:
+    operations = getattr(module, "DOCUMENT_OPERATIONS_VERSION", None)
+    version = getattr(module, "DOCUMENT_CONFIRMED_CONFIG_VERSION", None)
+    if not _supports_confirmed_config(operations, version):
+        _unsupported_confirmed_config()
+
+
+def _load_project_config(module: Any, value: str) -> Any:
+    payload: dict[str, Any] = {"config_path": value}
+    if _confirmed_config_mode():
+        _require_confirmed_config(module)
+        payload["confirmed"] = True
+    return checked_reply(module.run_operation("pdf.load_config", payload))
+
 def _check_project_writes(module: Any, config_path: Any) -> None:
     """Templates in an installed plugin are read-only, including the implicit default."""
     value = str(config_path or "").strip()
     if not value or value.casefold().startswith("builtin:"):
         raise ValueError("请先从内置模板创建独立的 PDF 项目，再指定项目配置运行")
-    config = checked_reply(module.run_operation("pdf.load_config", {"config_path": value}))
+    config = _load_project_config(module, value)
     directory = Path(module.__file__).resolve().parent
     if any(Path(path).resolve().is_relative_to(directory)
            for path in (config.database, config.work_dir, config.output_dir)):
@@ -577,7 +641,7 @@ def load_pdf_config(path: Any) -> Any:
     所以可直接传递。这也是契约 1 的一个实际便利。
     """
     module = require_document("pdf.validate")
-    return checked_reply(module.run_operation("pdf.load_config", {"config_path": str(path)}))
+    return _load_project_config(module, str(path))
 
 
 def create_project_config(*args: Any, **kwargs: Any) -> Any:
@@ -609,13 +673,74 @@ def apply_pdf_review(*args: Any, **kwargs: Any) -> Any:
     return result
 
 
+_CONFIRMED_CLI_COMMANDS = frozenset({"status", "export", "apply-review"})
+_CONFIRMED_CLI_OPTION = "--confirmed"
+
+
+def _confirmed_cli_options(values: list[str]) -> str | None:
+    """Fail closed before package discovery; ordinary PDF invocation stays untouched."""
+    index = 0
+    while index < len(values):
+        option, sep, _ = values[index].partition("=")
+        if option in ("-h", "--help"):
+            index += 1
+        elif option.startswith("--") and len(option) > 2 and "--config".startswith(option):
+            # Preserve the top-level argparse --config alias and skip its value.
+            index += 1 if sep else 2
+        else:
+            break
+    if index < len(values) and values[index] in _CONFIRMED_CLI_COMMANDS:
+        for value in values[index + 1:]:
+            option, _, _ = value.partition("=")
+            if 2 < len(option) < len(_CONFIRMED_CLI_OPTION) and _CONFIRMED_CLI_OPTION.startswith(option):
+                raise ValueError("PDF 确认代选项必须完整写为 --confirmed")
+    if not any(arg.partition("=")[0] == _CONFIRMED_CLI_OPTION for arg in values):
+        return None
+    if index >= len(values) or values[index] not in _CONFIRMED_CLI_COMMANDS:
+        raise ValueError("--confirmed 仅用于 PDF status、export 和 apply-review")
+    if _CONFIRMED_CLI_OPTION not in values:
+        raise ValueError("PDF 确认代选项 --confirmed 不接受值")
+    _reject_developer_confirmation()
+    projects = []
+    for i, argument in enumerate(values):
+        option, sep, value = argument.partition("=")
+        if len(option) <= 2 or not "--config".startswith(option):
+            continue
+        if option != "--config":
+            raise ValueError("PDF 确认代项目选项必须完整写为 --config")
+        if not sep:
+            value = values[i + 1] if i + 1 < len(values) else ""
+        projects.append(value)
+    if len(projects) != 1 or not projects[0] or projects[0].casefold().startswith("builtin:"):
+        raise ValueError("PDF 确认代必须用 --config 明确指定已存在的项目文件")
+    project = Path(projects[0])
+    if not project.is_file():
+        raise ValueError("PDF 确认代必须用 --config 明确指定已存在的项目文件")
+    return projects[0]
+
+
 def pdf_main(argv: list[str] | None = None) -> Any:
     """转发到 PDF 子命令（经插件）。"""
-    module = require_document("pdf.cli")
     values = list(argv or [])
+    project = _confirmed_cli_options(values)
+    if project is None:
+        return _run_pdf_cli(values)
+    token = _EXPLICIT_CONFIRMED_CLI.set(True)
+    try:
+        return _run_pdf_cli(values, confirmed_project=project)
+    finally:
+        _EXPLICIT_CONFIRMED_CLI.reset(token)
+
+
+def _run_pdf_cli(values: list[str], *, confirmed_project: str | None = None) -> Any:
+    module = require_document("pdf.cli")
+    if _confirmed_config_mode():
+        _require_confirmed_config(module)
     writing = {"run", "ingest", "parse", "process", "ocr", "extract", "export", "export-text",
                "status", "reset", "apply-review"}
-    if set(values) & writing and not set(values) & {"--help", "-h"}:
+    if confirmed_project is not None:
+        _check_project_writes(module, confirmed_project)
+    elif set(values) & writing and not set(values) & {"--help", "-h"}:
         project = ""
         for index, item in enumerate(values):
             if item == "--config" and index + 1 < len(values):
