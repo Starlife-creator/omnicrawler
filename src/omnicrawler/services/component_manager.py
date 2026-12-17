@@ -3,8 +3,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
+import stat
 import tempfile
 import zipfile
 from dataclasses import asdict, dataclass, field
@@ -17,6 +19,7 @@ from ..core.archive_security import (
     read_zip_member,
     validate_zip_archive,
 )
+from ..core.file_lock import file_lock
 from ..core.utils import atomic_write, utcnow
 from .component_compatibility import check_registry, dependency
 from .component_registry import (
@@ -219,24 +222,39 @@ class ComponentManager:
         return self._public_entry(installed[info.name])
 
     def stage_resumable(self, source: Path, expected_sha256: str, *, chunk_size: int = 1024 * 1024) -> dict[str, Any]:
-        """Resume a previously interrupted package copy into the managed download area."""
-
+        """Stage one SHA-bound file without replacing an earlier, distinct completion."""
         source = source.resolve()
+        expected = expected_sha256.casefold()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected) or chunk_size < 1 or source.name.casefold().endswith(".partial"):
+            raise ValueError("组件暂存需要有效的 SHA-256、分块大小及非保留文件名")
+
+        # A lengthy file copy must not hold the active component registry lock.
+        lock_path = self.root / ".stage-copy.lock"
+        lock_info = _stage_path(lock_path)
+        if lock_info is not None and lock_info.st_nlink != 1:
+            raise ValueError("组件暂存锁不是独立文件")
+        with file_lock(lock_path, busy_message="组件暂存正在使用，请稍后重试"):
+            return self._stage_locked(source, expected, chunk_size)
+
+    def _stage_locked(self, source: Path, expected: str, chunk_size: int) -> dict[str, Any]:
         downloads = self.root / ".downloads"
-        downloads.mkdir(parents=True, exist_ok=True)
+        if _stage_path(downloads, directory=True) is None:
+            downloads.mkdir()
         partial = downloads / f"{source.name}.partial"
         completed = downloads / source.name
-        offset = partial.stat().st_size if partial.is_file() else 0
-        if offset > source.stat().st_size:
-            partial.unlink()
-            offset = 0
-        with source.open("rb") as reader, partial.open("ab") as writer:
-            reader.seek(offset)
-            for block in iter(lambda: reader.read(chunk_size), b""):
-                writer.write(block)
-        if _sha256(partial) != expected_sha256.casefold():
-            raise ValueError("组件暂存完成但SHA-256不匹配")
-        partial.replace(completed)
+        ready = _stage_path(completed)
+        if ready is not None:
+            if _sha256(completed) != expected:
+                raise FileExistsError("同名组件已暂存，摘要不同，不会覆盖")
+            return {"package": str(completed), "resumed_from": ready.st_size, "bytes": ready.st_size}
+
+        staged = _stage_path(partial)
+        offset = staged.st_size if staged is not None else 0
+        if staged is not None and staged.st_nlink != 1:
+            raise ValueError("组件暂存文件不是独立文件")
+        if staged is None or _sha256(partial) != expected:
+            _append_stage(source, partial, expected, staged, chunk_size)
+        _publish_stage(partial, completed)
         return {"package": str(completed), "resumed_from": offset, "bytes": completed.stat().st_size}
 
     def uninstall(self, name: str, *, expected_registry_sha256: str = "") -> dict[str, Any]:
@@ -395,6 +413,50 @@ class ComponentManager:
 
     def _public_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
         return {**entry, "path": str(self._entry_path(entry))}
+
+def _stage_path(path: Path, *, directory: bool = False) -> os.stat_result | None:
+    try:
+        inspected = path.lstat()
+    except FileNotFoundError:
+        return None
+    valid = stat.S_ISDIR if directory else stat.S_ISREG
+    if not valid(inspected.st_mode) or getattr(inspected, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("组件暂存仅支持普通文件与目录")
+    return inspected
+
+
+def _append_stage(source: Path, partial: Path, expected: str, staged: os.stat_result | None,
+                  chunk_size: int) -> None:
+    if not source.is_file() or (staged is not None and source.samefile(partial)):
+        raise ValueError("组件暂存要求独立的本地源文件")
+    digest = hashlib.sha256()
+    offset = staged.st_size if staged is not None else 0
+    with source.open("rb") as reader, partial.open("r+b" if staged is not None else "x+b") as writer:
+        remaining = offset
+        while remaining:
+            block = writer.read(min(chunk_size, remaining))
+            if not block or block != reader.read(len(block)):
+                raise ValueError("组件暂存前缀与源文件不一致，未覆盖")
+            digest.update(block)
+            remaining -= len(block)
+        for block in iter(lambda: reader.read(chunk_size), b""):
+            writer.write(block)
+            digest.update(block)
+        if digest.hexdigest() != expected:
+            writer.truncate(offset)
+            raise ValueError("组件暂存完成但SHA-256不匹配")
+        writer.flush()
+        os.fsync(writer.fileno())
+
+
+def _publish_stage(partial: Path, completed: Path) -> None:
+    # Same no-replace file primitives used by revision and Markdown delivery.
+    if os.name == "nt":
+        partial.rename(completed)
+    else:
+        os.link(partial, completed)
+        partial.unlink()
+
 
 def _safe_component_path(value: str) -> PurePosixPath:
     path = PurePosixPath(value)
