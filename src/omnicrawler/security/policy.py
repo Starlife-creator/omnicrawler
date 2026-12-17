@@ -12,13 +12,20 @@ import time
 import urllib.error
 import urllib.request
 import urllib.robotparser
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
 from ..core.bounded_io import read_bounded
 from ..core.config import AppConfig, require_verified_robots
-from ..core.errors import PolicyBlockedError, ResponseTooLargeError, TaskQuotaExhaustedError
+from ..core.errors import PolicyBlockedError, ResponseTooLargeError, TaskQuotaExhaustedError, TaskStoppedError
+from ..fetching.sync_deadline import (
+    ReadDeadline,
+    check_read_deadline,
+    classify_deadline,
+    use_read_deadline,
+)
 from .robots_signals import (
     RobotsSignals,
     header_items,
@@ -749,20 +756,50 @@ class RobotsPolicy:
                     origin, "policy", "未接入 EgressBroker：拒绝直连抓取 robots.txt（fail-closed）", False,
                 )
                 return _RobotsLoad(False, self.ttl)
+            # The pinned HTTP response wraps recv, so the task's existing
+            # read deadline can end a blocked robots read, not just reject the
+            # finished response. Injected/legacy openers keep their own IO.
+            end = getattr(self._egress, "runtime_deadline", None)
+            deadline = (ReadDeadline(float(end), self.timeout)
+                        if isinstance(end, (int, float)) and not isinstance(end, bool) and self.timeout > 0 else None)
+            scope = use_read_deadline(deadline) if deadline is not None else nullcontext()
             with self._egress.request(
                 request.full_url,
                 purpose="robots",
                 headers={str(key): str(value) for key, value in request.header_items()},
                 read_only=True,
-            ):
-                with opener.open(request, timeout=self.timeout) as response:
-                    body = read_bounded(response, self.max_bytes, egress=self._egress, label="robots.txt")
-                    response_headers = header_items(getattr(response, "headers", None))
-                    rankable = _ranking_response(response, request.full_url, response_headers)
-                    if self.require_verified:
-                        text = _verified_robots_text(response, request.full_url, response_headers, body)
-                    else:
-                        text = body.decode("utf-8", errors="replace")
+            ), scope, classify_deadline():
+                check_read_deadline()
+                try:
+                    with opener.open(request, timeout=self.timeout) as response:
+                        check_read_deadline()
+                        body = read_bounded(response, self.max_bytes, egress=self._egress, label="robots.txt")
+                        check_read_deadline()
+                        response_headers = header_items(getattr(response, "headers", None))
+                        rankable = _ranking_response(response, request.full_url, response_headers)
+                        if self.require_verified:
+                            text = _verified_robots_text(response, request.full_url, response_headers, body)
+                        else:
+                            text = body.decode("utf-8", errors="replace")
+                except OSError as exc:
+                    # Do not turn late transport errors into policy/cache
+                    # decisions. Reuse the same cutoff while the broker owns
+                    # the slot, and let its stop/permission checks take priority.
+                    cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                    if cause is not exc and isinstance(cause, TaskStoppedError):
+                        raise cause from None
+                    if deadline is not None and (
+                        isinstance(exc, urllib.error.HTTPError)
+                        or (isinstance(cause, OSError) and not isinstance(exc, PermissionError)
+                            and not isinstance(cause, PermissionError))
+                    ):
+                        try:
+                            deadline.remaining()
+                        except TimeoutError:
+                            if isinstance(exc, urllib.error.HTTPError):
+                                exc.close()
+                            raise
+                    raise
             parser.parse(text.splitlines())
             self._record_crawl_delay(origin, parser, text)
             self._record_sitemaps(origin, parser, text)
@@ -804,8 +841,8 @@ class RobotsPolicy:
             allowed = True if 400 <= exc.code < 500 else not self.fail_closed
             self._record_robots_outcome(origin, "http", f"HTTP {exc.code}", allowed)
             return _RobotsLoad(allowed, self.ttl)
-        except TaskQuotaExhaustedError:
-            raise  # Not a robots decision: never cache it or turn it into permission.
+        except (TaskQuotaExhaustedError, TaskStoppedError):
+            raise  # The broker decided quota/stop, not site policy. Do not cache either.
         except Exception as exc:
             # A-P2-7：DNS / 超时 / 解析 / 其它分别分类落诊断日志与审计事件；
             # fail_closed 语义保持不变（拒绝或放行只由 self.fail_closed 决定）。
