@@ -207,10 +207,45 @@ def promote_pdf_records(config: AppConfig, state: StateStore, run_id: str, summa
         project = load_pdf_config(summary["project_config"])
     if Path(project.input_dir).resolve() != pdf_input_dir(config).resolve():
         return {**report, "incomplete_sources": len(receipts), "status": "failed", "issues": {"independent_project_input": len(receipts)}}
-    path = require_workspace_path(project.database, root=config.workspace, what="PDF 主记录数据库")
+    settings = config.section("processors")["pdf"]
+    confirmed = settings.get("require_confirmed_generation") is True
+    if confirmed:
+        from ..services.confirmed_pdf_generation import (
+            ConfirmedPDFGenerationError,
+            open_confirmed_pdf_generation,
+        )
+
+        unavailable = "confirmed_generation_unavailable"
+        failed = {**report, "incomplete_sources": len(receipts), "status": "failed",
+                  "issues": {unavailable: len(receipts)}}
+        if (result.get("failed") or result["processing"].get("failed")
+                or result.get("cancelled") or result["processing"].get("cancelled")
+                or result["extract"].get("cancelled") or result["export"].get("cancelled")
+                or result.get("input_selection") != "current_verified_batch"):
+            return failed
+        path = config.resolve(configured) if (configured := str(settings.get("project_config", "")).strip()) else (
+            config.workspace / "pdf" / "project.yaml"
+        )
+        if Path(summary["project_config"]).resolve() != path.resolve():
+            return failed
+        try:
+            expected_sources = {
+                (str(require_workspace_path(r["local_path"], root=config.workspace, what="PDF 文件")),
+                 r["sha256"], r["source_url"]) for r in receipts
+            }
+            connection = open_confirmed_pdf_generation(
+                workspace=config.workspace, work_dir=Path(project.work_dir), project_config=path,
+                expected_generation=result.get("confirmed_generation"), expected_host_run_id=run_id,
+                expected_sources=expected_sources,
+            )
+        except (ConfirmedPDFGenerationError, ValueError, OSError):
+            return failed
+    else:
+        path = require_workspace_path(project.database, root=config.workspace, what="PDF 主记录数据库")
+        connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
     issues: Counter[str] = Counter()
     seen = set()
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(connection) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")

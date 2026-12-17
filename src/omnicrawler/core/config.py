@@ -681,7 +681,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             "records": set(DEFAULTS["storage"]["records"]),
             "retention": set(DEFAULTS["storage"]["retention"]),
         },
-        "processors": {"pdf": set(DEFAULTS["processors"]["pdf"])},
+        "processors": {"pdf": set(DEFAULTS["processors"]["pdf"]) | {"require_confirmed_generation"}},
         "quality": {"normalize": set(DEFAULTS["quality"]["normalize"])},
     }
     for section, nested in nested_whitelist.items():
@@ -1226,6 +1226,11 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         errors.append("processors.pdf.main_records须为none、pages、documents或pages_and_documents")
     elif pdf.get("main_records", "none") != "none" and not pdf.get("enabled", False):
         errors.append("启用PDF主记录前须先开启processors.pdf.enabled")
+    confirmed_generation = pdf.get("require_confirmed_generation", False)
+    if type(confirmed_generation) is not bool:
+        errors.append("processors.pdf.require_confirmed_generation 必须是布尔值")
+    elif confirmed_generation and (not pdf.get("enabled", False) or pdf.get("main_records", "none") == "none"):
+        errors.append("processors.pdf.require_confirmed_generation 须开启 PDF 主记录")
     if pdf.get("enabled", False):
         project_value = str(pdf.get("project_config", "")).strip()
         template_value = str(pdf.get("config", "")).strip()

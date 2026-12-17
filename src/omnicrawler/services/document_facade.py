@@ -29,6 +29,7 @@ PDF 工作台要自由读写用户指定的项目目录（读 PDF、写五表、
 """
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -65,9 +66,24 @@ OPERATIONS: tuple[str, ...] = (
 _ACTIVE_PROJECT: ContextVar[AppConfig | None] = ContextVar("pdf_host_project", default=None)
 
 
+def _developer_mode() -> bool:
+    return os.environ.get("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "").strip().lower() == "developer"
+
+
+def _confirmed_generation_required(config: AppConfig | None) -> bool:
+    return config is not None and config.section("processors").get("pdf", {}).get("require_confirmed_generation") is True
+
+
+def _reject_developer_confirmation() -> None:
+    if _developer_mode():
+        raise RuntimeError("PDF 确认代必须使用正式签名工作台，不能在开发者模式运行")
+
+
 @contextmanager
 def document_project(config: AppConfig) -> Iterator[None]:
     """Make the selected host project available only inside this PDF operation."""
+    if _confirmed_generation_required(config):
+        _reject_developer_confirmation()
     token = _ACTIVE_PROJECT.set(config)
     try:
         yield
@@ -267,7 +283,7 @@ def require_document(operation: str = "") -> Any:
     return _plugin_handle()
 
 
-def _verify_plugin_signature_gate(entry: Any) -> bytes:
+def _verify_plugin_signature_gate(entry: Any, *, confirmed: bool = False) -> bytes:
     """校验插件签名，返回**通过校验的那份字节**（供调用方直接执行）。
 
     使用应用随附的维护者公钥，复核完整工作台包的身份、载荷和入口静态策略。
@@ -291,12 +307,13 @@ def _verify_plugin_signature_gate(entry: Any) -> bytes:
     # 静态写这条 import 会让模块环预算 39 → 45（实测）。
     # 动态导入既避开环，也保持"只在真要验签时才加载"。
     import importlib
-    import os
+
+    if confirmed:
+        _reject_developer_confirmation()
+    elif _developer_mode():
+        return entry.read_bytes()
 
     trust_model = importlib.import_module("omnicrawler.plugins.trust")
-
-    if os.environ.get("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "").strip().lower() == "developer":
-        return entry.read_bytes()
 
     from ..core.runtime_paths import application_dir
 
@@ -371,6 +388,7 @@ def _load_workbench() -> Any:
     同名 `plugin` 模块冲突（多个插件都叫 `plugin.py`）。
     """
     import hashlib
+    import importlib
     import sys
     import types
     import uuid
@@ -386,16 +404,26 @@ def _load_workbench() -> Any:
     entry = directory / "plugin.py"
     # Verify once per invocation, before consulting the cache. Never fall back to
     # re-reading different bytes when the verifier returned no payload.
-    verified_bytes = _verify_plugin_signature_gate(entry)
-
     active = _ACTIVE_PROJECT.get()
+    confirmed = _confirmed_generation_required(active)
+    verified_bytes = (_verify_plugin_signature_gate(entry, confirmed=True) if confirmed
+                      else _verify_plugin_signature_gate(entry))
+
     scope = str(active.path) if active is not None else ""
+    if confirmed:
+        # Never reuse a module reached through the ordinary developer-capable path.
+        scope += "\0confirmed-v1"
     # omnicrawler_docs is an absolute import in native workbench releases. Never
     # bind a verified entry to a previous project's installation or stale payload.
     manifest = directory / "package.manifest.json"
     identity = hashlib.sha256(manifest.read_bytes() if manifest.is_file() else verified_bytes).digest()
     package = sys.modules.get("omnicrawler_docs")
     package_root = directory / "omnicrawler_docs"
+    if confirmed and (
+        not (package_root / "__init__.py").is_file()
+        or (package is not None and getattr(package, "_host_confirmed_generation_digest", None) != identity)
+    ):
+        raise RuntimeError("已加载未经确认代校验的工作台模块，请重启应用后运行 PDF 确认代")
     if package is not None and package_root.is_dir():
         origins = {Path(item).resolve() for item in getattr(package, "__path__", ())}
         if (origins != {package_root}
@@ -418,16 +446,20 @@ def _load_workbench() -> Any:
     sys.path.insert(0, str(directory))
     sys.modules[module_name] = module
     try:
+        if confirmed and package is None:
+            # Native code may otherwise import this package lazily after the
+            # host load returns. Pin its signed package before the first call.
+            package = importlib.import_module("omnicrawler_docs")
+            if {Path(item).resolve() for item in getattr(package, "__path__", ())} != {package_root}:
+                raise RuntimeError("确认代工作台包来源不匹配")
+            package._host_confirmed_generation_digest = identity  # type: ignore[attr-defined]
         code = compile(verified_bytes, str(entry), "exec")
         exec(code, module.__dict__)  # noqa: S102 - 执行的是已验签的字节
         # Optional API for the native PDF workbench. A missing authorization
         # must not stop digital PDFs or the local system Tesseract backend.
         bind = getattr(module, "bind_document_ocr", None)
         if callable(bind):
-            import importlib
-            import os
-
-            if os.environ.get("OMNICRAWL_PLUGIN_SIGNATURE_POLICY", "").strip().lower() != "developer":
+            if not _developer_mode():
                 bridge = importlib.import_module("omnicrawler.plugins.document_ocr_bridge")
                 try:
                     access = bridge.make_ocr_access(
@@ -500,11 +532,19 @@ def _check_project_writes(module: Any, config_path: Any) -> None:
 
 
 def _document_call(operation: str, *args: Any, **kwargs: Any) -> Any:
+    confirmed = operation == "pdf.extract" and kwargs.get("confirm_generation") is True
+    if confirmed and not _confirmed_generation_required(_ACTIVE_PROJECT.get()):
+        raise RuntimeError("PDF 确认代必须由已启用该模式的主仓项目调用")
     module = require_document(operation)
     if operation in {"pdf.process", "pdf.extract"}:
         _check_project_writes(module, args[0] if args else kwargs.get("config_path"))
     version = getattr(module, "DOCUMENT_OPERATIONS_VERSION", 1)
     selected = operation == "pdf.extract" and kwargs.get("selected_sources") is not None
+    if confirmed:
+        host_run = kwargs.get("host_run_id")
+        if (type(version) is not int or version < 3 or not selected
+                or not isinstance(host_run, str) or not host_run):
+            raise RuntimeError("文档工作台未支持本轮确认代；未运行旧版回退")
     if version < 2:
         # 1.0.2 exposes these functions but maps processor.process to *extraction*
         # and decodes the review file as a mapping. Only use its verified package.

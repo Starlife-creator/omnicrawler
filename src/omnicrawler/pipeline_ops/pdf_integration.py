@@ -162,7 +162,11 @@ def _run_project_pipeline(
             f"PDF 项目使用独立输入目录 {project_input}（PDF 文件数：{summary['documents']}）。"
             f"如需处理本次采集的附件及来源清单，请将该项目的 input_dir 设为 {pdf_input}。"
         )
-    selection = {"selected_sources": current_sources} if main_records else {}
+    selection: dict[str, Any] = {"selected_sources": current_sources} if main_records else {}
+    if main_records and settings.get("require_confirmed_generation") is True:
+        if not run_id:
+            raise ValueError("PDF 确认代需要本轮运行 ID")
+        selection.update(confirm_generation=True, host_run_id=run_id)
     # Multiple source receipts may point to one file. Count before handing
     # the selection to the workbench, but only use it for a negotiated batch.
     selected_files = len({Path(item["file_path"]) for item in current_sources})
