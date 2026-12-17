@@ -400,7 +400,8 @@ outputs:
   verify_records_parquet: true
 ```
 
-只支持内置主导出器 `default`，且须有可用的 `pyarrow`。核对行序、字段、值与类型，仅接受平面、无字段名冲突的同类型标量列：字符串、布尔、64 位有符号整数、有限双精度小数和空值；缺值与空值在 Parquet 中均为空。嵌套字段、混合非空类型或超限内容会拒绝本次导出，不覆盖旧交付。上限为 10,000 条、128 列、32 MiB 投影文本、64 MiB 暂存文件及压缩/解压声明总字节，文件尾最多 1 MiB。只核对受控暂存中的本次内置产物，不用于打开任意外部 Parquet。与 `verify_artifact_report` 的报告核对（`scope: report_only`）不同。
+只支持内置主导出器 `default`，且须有可用的 `pyarrow`。核对行序、列模式、值与类型。缺字段和显式 `null` 都写为 Parquet 空值，空字符串仍是字符串。复核采用本格式的列顺序，不要求与 CSV 或 XLSX 一致。
+仅接受平面、无字段名冲突的同类型标量列：字符串、布尔、64 位有符号整数、有限双精度小数和空值。嵌套字段、混合非空类型或超限内容会拒绝本次导出，不覆盖旧交付。上限为 10,000 条、128 列、32 MiB 投影文本、64 MiB 暂存文件及压缩/解压声明总字节，文件尾最多 1 MiB。只核对受控暂存中的本次内置产物，不用于打开任意外部 Parquet。与 `verify_artifact_report` 的报告核对（`scope: report_only`）不同。
 
 如需核对附件核验报告与本次交付摘要是否一致，可设 `outputs.verify_artifact_report: true`（默认关闭）。
 本机内置主导出器 `default` 在发布前多读一遍暂存的 `artifact_integrity.json`，按内置格式对照摘要中
@@ -439,9 +440,9 @@ outputs:
 按内置写入器的长整数文本、数字有效位、安全前缀和截断规则核对；不还原被截断的内容，也不区分同样写成
 空白的值。该结果不证明表格软件的显示效果、辅助工作表、附件、市场插件产物或来源事实正确。
 
-内置主导出在上述任一读回步骤拒绝发布时，运行摘要
+上述四种格式的数据回读之一拒绝发布时，运行摘要
 `export.delivery_outcome.exporters.default` 保留 `reason: invalid_input`，并以 `readback` 标明
-本次拒绝的是 `jsonl`、`csv` 或 `xlsx`。这是当前运行的 `pipeline_summary.json`，不是上一份成功交付的
+本次拒绝的是 `jsonl`、`csv`、`xlsx` 或 `parquet`。这是当前运行的 `pipeline_summary.json`，不是上一份成功交付的
 `summary.json`。它只指出实际失败的一项，不代表其他产物已复核。未开启、成功或其他类别的失败不加该字段。
 `status --format text` 在主交付下展示该原因；`status --json` 的
 `crawl.delivery.exporters.default.readback_at_run_end` 记录同一格式。它描述运行结束时的失败，
