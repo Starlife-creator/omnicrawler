@@ -278,6 +278,11 @@ def _preview_destination(destination: Path, minimum: int) -> tuple[str, str]:
     return "invalid_parent", "not_checked"
 
 
+def _personal_restore_scope() -> dict[str, str]:
+    """Package integrity and relocation do not verify a signer or eligibility to rerun."""
+    return {"purpose": "personal_restore_only", "signature": "not_verified", "rerun": "not_verified"}
+
+
 def _verified_preview(archive: zipfile.ZipFile, destination: Path) -> dict[str, Any]:
     members, manifest, hashes = _package_index(archive)
     if (type(manifest["format"]) is not int or not isinstance(manifest.get("exports_included", False), bool)
@@ -318,7 +323,7 @@ def _verified_preview(archive: zipfile.ZipFile, destination: Path) -> dict[str, 
     # loading the original path, expanding variables or resolving credentials.
     parse_yaml_mapping(Path("config.yaml"), yaml_text=original)
     return {
-        "preview_only": True, "purpose": "personal_restore_only",
+        "preview_only": True, **_personal_restore_scope(),
         "payload_bytes": sum(members[name].file_size for name in hashes),
         "files": len(hashes), "exports_included": manifest.get("exports_included", False),
         "origin_paths": ("windows" if PureWindowsPath(origin).drive else "posix") if origin else "unknown",
@@ -326,7 +331,7 @@ def _verified_preview(archive: zipfile.ZipFile, destination: Path) -> dict[str, 
         "credentials": "original_references_preserved",
         "config_reference_issues": dict(Counter(row["reason"] for row in issues)),
         "database_references": "not_checked", "dependencies": "not_checked", "platform": "not_checked",
-        "signature": "not_verified", "rerun": "not_verified", "review_required": True,
+        "review_required": True,
     }
 
 
@@ -434,4 +439,5 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
         if destination.exists() or destination.is_symlink():
             raise FileExistsError("工作区导入目标已存在，请选择新目录")
         project.rename(destination)
-        return {"imported": str(destination), **report, "review_required": bool(unresolved) or not origin}
+        return {"imported": str(destination), **report, **_personal_restore_scope(),
+                "review_required": bool(unresolved) or not origin}

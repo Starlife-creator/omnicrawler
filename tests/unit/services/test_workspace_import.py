@@ -38,7 +38,15 @@ def test_chinese_spaced_relocation_keeps_task_and_verified_artifact(tmp_path):
     manager, package, run = _package(tmp_path)
     original_db = (manager.root / "state.sqlite3").read_bytes()
     destination = tmp_path / "新 工作区"
-    result = execute("", "import", target=str(package), destination=str(destination))
+    preview = execute("", "preview", target=str(package), destination=str(destination))
+    assert preview["review_required"] and not destination.exists()
+    result = execute("", "import", target=str(package), destination=str(destination),
+                     expected_sha256=preview["package_sha256"])
+    assert result["package_sha256"] == preview["package_sha256"]
+    for key, value in {
+        "purpose": "personal_restore_only", "signature": "not_verified", "rerun": "not_verified",
+    }.items():
+        assert result[key] == preview[key] == value
     assert not result["review_required"] and result["exports_included"]
     config = load_config(destination / "config.yaml")
     assert config.workspace == destination / "workspace"
