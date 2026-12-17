@@ -61,14 +61,19 @@ def _material(path: str, digest: str, *, labeled: bool) -> _Row:
     return doc
 
 
-def _later(a: Any, b: Any) -> bool | None:
+def _calendar_day(value: Any) -> date | None:
+    if not isinstance(value, str):
+        return None
     try:
-        start, end = date.fromisoformat(a), date.fromisoformat(b)
-        if start.isoformat() == a and end.isoformat() == b:
-            return start < end
-    except (ValueError, TypeError):
-        pass
-    return None
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.isoformat() == value else None
+
+
+def _later(a: Any, b: Any) -> bool | None:
+    start, end = _calendar_day(a), _calendar_day(b)
+    return None if start is None or end is None else start < end
 
 
 def _infer(rows: list[_Row], required: set[str]) -> _Row:

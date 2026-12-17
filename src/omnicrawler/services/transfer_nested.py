@@ -7,7 +7,16 @@ from typing import Any
 
 from .column_preview import _digest
 from .reference_transfer import _require, teach_reference
-from .transfer_pairs import _ERRORS, _document, _identities, _infer, _join, _token, _validate_pairs
+from .transfer_pairs import (
+    _ERRORS,
+    _calendar_day,
+    _document,
+    _identities,
+    _infer,
+    _join,
+    _token,
+    _validate_pairs,
+)
 
 _Row = dict[str, Any]
 
@@ -110,6 +119,9 @@ def _locate(review: _Row, projected: _Row, paths: dict[str, str], codes: dict[st
         if value is None:
             unresolved.append(role)
             continue
+        if role in {"original_date", "later_date"} and _calendar_day(value) is None:
+            # The value is unusable as evidence, but its original pointer still helps repair it.
+            unresolved.append(role)
         pointers[role] = "/" + group + "/" + offset + paths[role]
         if role == "correction" and value not in codes:
             review["reason"] = "unseen_event"
