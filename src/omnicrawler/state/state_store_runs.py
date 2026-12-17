@@ -28,7 +28,7 @@ from ..core.utils import json_text, utcnow
 from ..runtime.run_control import DeliveryClaim
 from .task_request_head import KEY as REQUEST_SCOPE_KEY
 from .task_request_head import STAGE as REQUEST_SCOPE_STAGE
-from .task_request_head import read_head
+from .task_request_head import read_head, read_task_body_usage
 
 if TYPE_CHECKING:
     import sqlite3
@@ -242,35 +242,75 @@ class RunsMixin:
             )
         return recovered
 
-    def task_request_usage(self, task_id: str, config_path: str, cap: int) -> int:
-        """Locate exactly the current receipt from an indexed, one-owner workspace head."""
+    def task_egress_usage(
+        self, task_id: str, config_path: str, cap: int, body_cap: int | None,
+    ) -> tuple[int, int | None]:
+        """Return request usage and optional body usage from the authoritative task head."""
         with self._lock:
             head = read_head(self.conn)
-            latest = self.conn.execute("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
+            # SQLite can walk the rowid b-tree backward directly. Only the
+            # opt-in body scope reads a predecessor; do not search for a valid
+            # older receipt when the immediately preceding one is unusable.
+            recent = self.conn.execute(
+                "SELECT run_id FROM runs ORDER BY rowid DESC LIMIT ?",
+                (2 if body_cap is not None else 1,),
+            ).fetchall()
             if head is None:
-                if latest is not None or self.conn.execute("SELECT 1 FROM frontier LIMIT 1").fetchone():
+                if recent or self.conn.execute("SELECT 1 FROM frontier LIMIT 1").fetchone():
                     raise ValueError("缺少任务级请求额度位置回执；只能在独立新工作区启用")
-                return 0
+                return 0, 0 if body_cap is not None else None
             anchor, run_id = head
-            if latest is None or latest[0] != run_id:
+            if not recent or recent[0][0] != run_id:
                 raise ValueError("任务级请求额度位置与最新运行不一致")
-            for owner_id in {anchor, run_id}:
+            predecessor = str(recent[1][0]) if len(recent) == 2 else None
+            if body_cap is not None and ((anchor == run_id) != (predecessor is None)):
+                raise ValueError("任务级响应正文额度锚点与立即上一轮不一致")
+            owners = {anchor, run_id}
+            if predecessor is not None:
+                owners.add(predecessor)
+            for owner_id in owners:
                 owner = self.conn.execute(
                     "SELECT i.task_key,r.config_path FROM run_identities i JOIN runs r USING(run_id) WHERE r.run_id=?",
                     (owner_id,),
                 ).fetchone()
                 if owner is None or tuple(owner) != ("id:" + task_id, config_path):
                     raise ValueError("此工作区已绑定其他任务或配置；新任务请使用独立工作区")
-            receipt = self.checkpoint(run_id, "egress_budget", "task")
-            payload = receipt["payload"] if receipt else None
-            if (receipt is None or receipt["status"] != "succeeded" or not isinstance(payload, dict)
-                    or payload.get("request_scope") != "task" or payload.get("version") != 1
-                    or type(payload.get("maximum_requests")) is not int
-                    or type(payload.get("requests")) is not int or not 0 <= payload["requests"] <= cap):
-                raise ValueError("任务级请求额度回执无效")
-            if payload["maximum_requests"] != cap:
-                raise ValueError("不能修改已生效的任务级请求额度上限")
-            return int(payload["requests"])
+            payload = self._task_egress_receipt(run_id, cap, strict_version=body_cap is not None)
+            body_used = read_task_body_usage(payload, body_cap)
+            if predecessor is not None:
+                previous = self._task_egress_receipt(predecessor, cap, strict_version=True)
+                previous_body = read_task_body_usage(previous, body_cap)
+                if body_used is None or previous_body is None or body_used < previous_body:
+                    raise ValueError("任务级响应正文额度使用量早于立即上一轮")
+                if anchor != predecessor:
+                    first = self._task_egress_receipt(anchor, cap, strict_version=True)
+                    first_body = read_task_body_usage(first, body_cap)
+                    if first_body is None or previous_body < first_body:
+                        raise ValueError("任务级响应正文额度上一轮使用量早于工作区锚点")
+            elif anchor != run_id:
+                # Retain the request-only scope's existing compatibility: it
+                # must not disable a body-scoped anchor, but has no body floor.
+                anchor_receipt = self.checkpoint(anchor, "egress_budget", "task")
+                first_payload = (
+                    anchor_receipt["payload"] if anchor_receipt and anchor_receipt["status"] == "succeeded" else None
+                )
+                if isinstance(first_payload, dict):
+                    read_task_body_usage(first_payload, body_cap)
+            return int(payload["requests"]), body_used
+
+    def _task_egress_receipt(self, run_id: str, cap: int, *, strict_version: bool) -> dict[str, Any]:
+        receipt = self.checkpoint(run_id, "egress_budget", "task")
+        payload = receipt["payload"] if receipt else None
+        if (receipt is None or receipt["status"] != "succeeded" or not isinstance(payload, dict)
+                or payload.get("request_scope") != "task" or payload.get("version") != 1
+                or (strict_version and type(payload.get("version")) is not int)
+                or type(payload.get("maximum_requests")) is not int
+                or type(payload.get("requests")) is not int or not 0 <= payload["requests"] <= cap):
+            raise ValueError("任务级请求额度回执无效")
+        if payload["maximum_requests"] != cap:
+            raise ValueError("不能修改已生效的任务级请求额度上限")
+        return payload
+
 
     def advance_task_request_head(self, run_id: str) -> None:
         """Point to the new run inside the existing transaction; no duplicate counters."""

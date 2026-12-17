@@ -1259,9 +1259,9 @@ class _PipelineRun(_PipelineBase):
             if cap is None:
                 raise ValueError("任务级请求额度配置已经改变")
             with self.state.record_stage_transaction():
-                actual = self.state.task_request_usage(task_id, path, cap)
-                if actual != task_budget["requests"]:
-                    raise ValueError("任务级请求额度回执已变更，未开始采集")
+                requests, body_used = self.state.task_egress_usage(task_id, path, cap, self._task_body_cap)
+                if requests != task_budget["requests"] or (body_used is not None and body_used != task_budget["bytes"]):
+                    raise ValueError("任务级网络额度回执已变更，未开始采集")
                 run_id = self.state.start_run(self.config.project_name, path, task_id=task_id, resume=resume,
                                               initial_egress_budget=task_budget, **evidence)
                 self.state.advance_task_request_head(run_id)
@@ -1275,24 +1275,35 @@ class _PipelineRun(_PipelineBase):
         cap = self._task_request_cap
         if cap is None:
             return None
-        requests = self.state.task_request_usage(
-            str(self.config.section("project").get("task_id", "")), str(self.config.path), cap,
+        body_cap = self._task_body_cap
+        requests, body_used = self.state.task_egress_usage(
+            str(self.config.section("project").get("task_id", "")), str(self.config.path), cap, body_cap,
         )
         if self.egress.maximum_requests != cap:
             raise ValueError("任务级请求额度归属或配置已经改变")
         if requests >= cap:
             raise TaskRequestBudgetExhaustedError("任务级网络请求额度已用尽，未开始采集")
-        # Preserve bytes only for existing explicit resume; this option changes
-        # only lifetime of request admission, not other allowance units.
+        fields = {"request_scope": "task"}
+        if body_cap is not None:
+            if body_cap != self.egress.maximum_bytes or body_used is None:
+                raise ValueError("任务级响应正文额度归属或配置已经改变")
+            if body_used >= body_cap:
+                raise TaskQuotaExhaustedError("任务级响应正文额度已用尽，未开始采集")
+            fields["body_scope"] = "task"
+        if stream_scope:
+            fields["stream_scope"] = stream_scope
+        # With only request scope enabled, body bytes still carry solely on
+        # explicit resume, exactly as before.
+        body_bytes = body_used if body_used is not None else (prior["bytes"] if prior is not None else 0)
         return {"version": 1, "requests": requests, "maximum_requests": cap,
-                "bytes": prior["bytes"] if prior is not None else 0,
-                "maximum_bytes": self.egress.maximum_bytes,
-                "request_scope": "task", **({"stream_scope": stream_scope} if stream_scope else {})}
+                "bytes": body_bytes, "maximum_bytes": self.egress.maximum_bytes, **fields}
 
     def _bind_request_budget(
         self, run_id: str, previous: dict[str, Any] | None, *, scoped: bool = False, stream_scope: str = "",
     ) -> None:
         fields = {"request_scope": "task"} if scoped else {}
+        if scoped and self._task_body_cap is not None:
+            fields["body_scope"] = "task"
         if stream_scope:
             fields["stream_scope"] = stream_scope
         self.egress.bind_budget(previous, lambda payload: self.state.save_checkpoint(

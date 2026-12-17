@@ -1,4 +1,4 @@
-"""Opt-in task lifetime for broker request admissions; no transport controls here."""
+"""Opt-in task lifetime for broker request and response-body allowances."""
 from __future__ import annotations
 
 from typing import Any, Protocol
@@ -55,4 +55,17 @@ def task_request_limit(config: _BudgetConfig) -> int | None:
             or config.section("ai").get("enabled") or "plugin_batch" in extract
             or output.get("exporter", "default") != "default" or output.get("plugin_exporters")):
         raise ValueError("任务级请求额度仅支持无登录、无插件、无外部存储的原生 urllib REST/长轮询读取")
+    return cap
+
+
+def task_body_limit(config: _BudgetConfig, request_cap: int | None) -> int | None:
+    settings = config.section("egress")
+    scope = settings.get("body_budget_scope", "run")
+    if scope == "run":
+        return None
+    if scope != "task":
+        raise ValueError("egress.body_budget_scope 必须为 run 或 task")
+    cap = settings.get("maximum_bytes")
+    if request_cap is None or type(cap) is not int or cap <= 0:
+        raise ValueError("任务级响应正文额度要求 egress.request_budget_scope: task 和正整数 egress.maximum_bytes")
     return cap

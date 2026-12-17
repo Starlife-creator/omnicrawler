@@ -564,6 +564,7 @@ egress:
   maximum_requests: 0           # 0表示不限
   request_budget_scope: run      # run (default) or task
   maximum_bytes: 0
+  body_budget_scope: run         # run (default) or task (requires request scope: task)
   maximum_concurrency: 0
   maximum_runtime_seconds: 0
   maximum_cost: 0
@@ -582,6 +583,14 @@ broker 请求授权数。并行进程不能重复领用；已交给传输层但�
 额度耗尽后不开始采集，不会重写先前交付。只能在无历史运行、无遗留队列的独立工作区开启。
 工作区与一个任务及其配置路径绑定，不能改回默认、更换任务或修改上限；确属新任务时使用新的显式
 任务身份及独立工作区。旧工作区不迁入，旧配置省略此项保持默认，显式续跑仍按原来规则继承。
+
+对同一原生 urllib REST/长轮询合同，可另外在新工作区将 body_budget_scope 设置为 task，
+同时开启 request_budget_scope: task 并给出正整数 maximum_bytes。该额度只持久化应用层
+响应正文读取（包括经 broker 读取的 robots 正文）；并发或进程中断导致用量未知时，
+未结算的预留按已用保留。已用尽时新进程不开始采集，不会改写旧交付。开启后不得在原工作区
+关闭、改变两类上限、切换任务，也不从只启用请求额度的旧工作区补推正文用量。
+省略此项不会改变原有请求作用域或显式续跑语义。它不计量 HTTP 头、协议开销、内核已收
+字节或线路物理流量，不适用于浏览器、其他传输或续跑外部写入。
 此选项不改变应用字节、物理字节、时间、费用、并发及流事件窗口的独立口径，也不赋予重放权限。
 
 当原生只读 Playwright 导航尚未派发且共用请求额度已满，会按额度耗尽停止，不启动或派发浏览器任务。

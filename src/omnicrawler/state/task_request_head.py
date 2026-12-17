@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 STAGE = "egress_request_scope"
 KEY = "workspace-head-v1"
@@ -53,3 +54,16 @@ def require_unscoped_workspace(database: Path) -> None:
                 raise ValueError("工作区请求额度回执无效")
             if payload.get("request_scope") == "task":
                 raise ValueError("任务级请求额度位置缺失，不能继续运行")
+
+
+def read_task_body_usage(payload: dict[str, Any], cap: int | None) -> int | None:
+    """Pin an optional body allowance on the same durable task receipt."""
+    if cap is None:
+        if "body_scope" in payload:
+            raise ValueError("此工作区已绑定任务级响应正文额度；不能取消或更换范围")
+        return None
+    used = payload.get("bytes")
+    if (payload.get("body_scope") != "task" or type(payload.get("maximum_bytes")) is not int
+            or payload["maximum_bytes"] != cap or type(used) is not int or not 0 <= used <= cap):
+        raise ValueError("任务级响应正文额度回执缺失、无效或上限已变化；不能重新领用")
+    return used

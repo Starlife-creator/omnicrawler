@@ -120,10 +120,11 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
 
         try:
             self._close_stack.enter_context(session_lease(self.workspace))
-            from ..core.request_budget_scope import task_request_limit
+            from ..core.request_budget_scope import task_body_limit, task_request_limit
             from ..state.task_request_head import require_unscoped_workspace
 
             self._task_request_cap = task_request_limit(config)
+            self._task_body_cap = task_body_limit(config, self._task_request_cap)
             if self._task_request_cap is None and not config.trial:
                 require_unscoped_workspace(self.workspace / "state.sqlite3")
             if self._task_request_cap is not None and any(
