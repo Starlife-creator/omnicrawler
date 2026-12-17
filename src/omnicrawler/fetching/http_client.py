@@ -163,6 +163,15 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved = urllib.parse.urljoin(req.full_url, newurl)
         if self.egress is not None:
+            # urllib checks this *after* redirect_request. Refuse the same
+            # loop here, before spending a request on a hop it will not open.
+            visited = getattr(req, "redirect_dict", None)
+            if visited is not None and (
+                visited.get(resolved, 0) >= self.max_repeats or len(visited) >= self.max_redirections
+            ):
+                if isinstance(fp, http.client.HTTPResponse):
+                    fp.close()
+                raise urllib.error.HTTPError(req.full_url, code, self.inf_msg + msg, headers, fp)
             self.egress.authorize(
                 resolved,
                 purpose=self.purpose,
