@@ -1078,3 +1078,73 @@ def test_canvas_goal_review_does_not_adopt_another_entry_or_stale_description(mo
     assert canvas._config.seed_urls == ["https://example.org/news"]
     assert not canvas._run_btn.isEnabled()
     canvas.deleteLater()
+
+
+def test_file_round_trip_rejects_pending_ai_plan_for_same_request(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from omnicrawler.gui.views import task_canvas_ai_plan as plans
+    from omnicrawler.gui.views.task_canvas import TaskCanvas
+
+    class Signal:
+        def connect(self, callback):
+            self.callback = callback
+
+    class InertWorker:
+        def __init__(self, request, parent, *, project_root):
+            self.parent = parent
+            self.result_ready, self.ai_unavailable, self.ai_error = Signal(), Signal(), Signal()
+
+        def start(self):
+            pass  # no thread, real provider or network
+
+        def finish(self, draft):
+            self.parent.signal_sender = self
+            try:
+                self.result_ready.callback(draft)
+            finally:
+                self.parent.signal_sender = None
+
+    class Canvas(plans.AiPlanReviewMixin):
+        load_config = TaskCanvas.load_config
+        _uses_loaded_file_source = TaskCanvas._uses_loaded_file_source
+
+        def sender(self):
+            return self.signal_sender
+
+    monkeypatch.setattr(plans, "_PlanReviewWorker", InertWorker)
+    monkeypatch.setattr(plans, "ToastManager", Mock())
+    monkeypatch.setattr(plans, "_", lambda text: text)
+    canvas = Canvas()
+    for name in ("_url_edit", "_desc_edit", "_plan_card", "_plan_title", "_plan_source_label",
+                 "_plan_text", "_draft_section", "_collapse_section", "_clear_dirty",
+                 "_set_trial_state", "_reset_recommendation", "_rebuild_from_config"):
+        setattr(canvas, name, Mock())
+    url = "https://example.invalid/news"
+    canvas._url_edit.text.return_value = url
+    canvas._desc_edit.text.return_value = "headlines"
+    canvas._project_root = None
+    canvas._ai_plan_enabled = True
+    canvas._ai_plan_draft = canvas._plan_worker = None
+    web = SimpleNamespace(source_kind="static_html", passthrough={"source": {"kind": "http"}})
+    local = SimpleNamespace(source_kind="file", passthrough={"source": {"kind": "file"}})
+    canvas.load_config(web)
+    canvas._start_plan_review()
+    old = canvas._plan_worker
+    assert old is not None
+
+    canvas.load_config(local)
+    canvas.load_config(web)  # URL and request match the old one again.
+    canvas._start_plan_review()
+    assert canvas._plan_worker is old  # do not start a concurrent second request
+    draft = _make_ai_draft(url, request=canvas._request_text())
+    old.finish(draft)
+    assert canvas._ai_plan_draft is None
+    assert canvas._plan_worker is None
+
+    canvas._start_plan_review()
+    new = canvas._plan_worker
+    assert new is not None and new is not old
+    new.finish(draft)
+    assert canvas._ai_plan_draft is draft

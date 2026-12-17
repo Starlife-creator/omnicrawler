@@ -41,6 +41,7 @@ class AiPlanReviewMixin(_Base):
     _ai_plan_enabled: bool
     _ai_plan_draft: Any | None
     _plan_worker: _PlanReviewWorker | None
+    _plan_result_current: bool
     _plan_card: QFrame
     _plan_title: QLabel
     _plan_source_label: QLabel
@@ -78,6 +79,7 @@ class AiPlanReviewMixin(_Base):
         worker.ai_unavailable.connect(self._on_ai_plan_unavailable)
         worker.ai_error.connect(self._on_ai_plan_error)
         self._plan_worker = worker
+        self._plan_result_current = True
         worker.start()
 
     def _plan_matches_intent(self, draft: Any) -> bool:
@@ -92,7 +94,7 @@ class AiPlanReviewMixin(_Base):
         if self.sender() is not self._plan_worker:
             return
         self._plan_worker = None
-        if draft is None or not getattr(draft, "ai_enhanced", False):
+        if not self._plan_result_current or draft is None or not getattr(draft, "ai_enhanced", False):
             return
         if not self._plan_matches_intent(draft):
             self._dismiss_plan()
@@ -152,6 +154,11 @@ class AiPlanReviewMixin(_Base):
         self._refresh_recommendation()
         self._collapse_section(self._fields_section, False)
         ToastManager.instance().success(_("已采纳 AI 计划，请复核字段后试跑"))
+
+    def _invalidate_plan_review(self) -> None:
+        """Discard feedback across an explicit source boundary, not the running thread."""
+        self._plan_result_current = False
+        self._dismiss_plan()
 
     def _dismiss_plan(self) -> None:
         """忽略 AI 计划：保留本地草稿，仅收起卡片。"""

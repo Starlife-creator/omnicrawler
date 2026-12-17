@@ -115,6 +115,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._welcome_timer.timeout.connect(self._dismiss_welcome_tip)
         # P4：AI 计划审核（后台 worker 产出；采纳/忽略与 AI 解耦）
         self._plan_worker: _PlanReviewWorker | None = None
+        self._plan_result_current = True
         self._ai_plan_draft: Any | None = None
         # 测试钩子：置 False 可整体停用 AI 计划后台线程（无 AI 时本就不触发）
         self._ai_plan_enabled = True
@@ -827,7 +828,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         """外部配置（YAML 编辑器/打开文件）同步后重载画布；视为确认态，清脏。"""
         self._config = config
         if self._uses_loaded_file_source():
-            self._dismiss_plan()
+            self._invalidate_plan_review()
         self._clear_dirty()
         self._trial_ok = False
         self._set_trial_state(False)
@@ -962,8 +963,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._dismiss_welcome_tip()
         # P4：重启即废弃挂起的 AI 计划（迟到结果经 sender 守卫丢弃）
         self._plan_worker = None
-        self._ai_plan_draft = None
-        self._plan_card.setVisible(False)
+        self._invalidate_plan_review()
         self._trial_history.clear()
         self._history_btn.setVisible(False)
         self._history_box.setVisible(False)
