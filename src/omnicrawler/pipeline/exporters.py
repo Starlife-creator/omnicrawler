@@ -822,10 +822,14 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     )
     # ★ 2026-12-03：`responses.csv` 的 `final_url` 同样是要交付出去的 URL，
     #   与 `records.csv` 的 `source_url` 同一形态（同一个凭据会同时出现在两张表里）。
-    response_rows = [
-        privacy.sanitize({**row, "final_url": redact_log_text(str(row.get("final_url") or ""))}, counts=redactions)
-        for row in response_rows
-    ]
+    # StateStore.rows returns an owned list of fresh dicts. Replace entries in
+    # order so the raw and sanitized response collections do not both grow.
+    for index in range(len(response_rows)):
+        response_rows[index] = privacy.sanitize(
+            {**response_rows[index],
+             "final_url": redact_log_text(str(response_rows[index].get("final_url") or ""))},
+            counts=redactions,
+        )
     response_headers = list(response_rows[0]) if response_rows else ["final_url", "status_code", "content_type", "size_bytes", "content_sha256", "raw_path", "changed", "elapsed_seconds", "fetched_at"]
     error_rows = state.rows(f"SELECT url, stage, error_type, message, retryable, created_at FROM errors{where} ORDER BY id", params)
     # ★ 2026-12-03：**导出交付物里不得出现 URL 内嵌凭据**。
