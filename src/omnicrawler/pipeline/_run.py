@@ -820,11 +820,13 @@ class _PipelineRun(_PipelineBase):
                         if native_alias and not native_alias.accepts_request(request):
                             self.state.mark_done(request.fingerprint, status="pending")
                             raise AliasRejectedError("builtin.copy_missing_alias refused an unselected request")
+                        # A worker may change request metadata before submit returns.
+                        role = submission_role(request)
                         inflight[executor.submit(self._fetch_checked, run_id, request)] = request
                         scope = _resolve_scope(request.url)
                         domain_active[scope] = domain_active.get(scope, 0) + 1
                         attempted += 1
-                        by_role[submission_role(request)] += 1
+                        by_role[role] += 1
 
                 if not inflight:
                     break
