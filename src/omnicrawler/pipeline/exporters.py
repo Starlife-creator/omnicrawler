@@ -302,6 +302,14 @@ def _publish_delivery(final: Path, staged: Path, names: list[Path], *,
                 try:
                     os.link(target, saved)
                 except OSError:
+                    if cutoff is not None and cutoff.workspace_bytes_admission is not None:
+                        # The stage sample did not include additional backup bytes.
+                        # Take a new sample only before the owned copy fallback.
+                        info = target.lstat()
+                        if (not stat.S_ISREG(info.st_mode)
+                                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                            raise ValueError("回滚副本的原文件不是可核验的普通文件")
+                        cutoff.check_staged_workspace(copy_bytes=info.st_size, copy_directory=saved.parent)
                     shutil.copy2(target, saved)
             source = staged / name
             identity = source.lstat() if confirm is not None else None

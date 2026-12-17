@@ -49,15 +49,30 @@ class ResourceGuard:
             "workspace_bytes": workspace_bytes,
         }
 
-    def check_workspace_bytes(self) -> int:
-        """Measure current logical bytes, without checking unrelated resource limits."""
+    def check_workspace_bytes(self, copy_bytes: int = 0, copy_directory: Path | None = None) -> int:
+        """Measure live logical bytes, including a pending owned rollback copy if supplied."""
         if not self.maximum_workspace_bytes:
             return 0
-        workspace_bytes = _directory_size(self.workspace, stop_at=self.maximum_workspace_bytes)
-        if workspace_bytes >= self.maximum_workspace_bytes:
+        if copy_bytes < 0 or (copy_bytes and copy_directory is None):
+            raise ValueError("Rollback copy admission requires a size and destination directory")
+        remaining = self.maximum_workspace_bytes - copy_bytes
+        if remaining <= 0:
+            raise ResourceLimitError("Rollback copy would reach the configured workspace size limit")
+        workspace_bytes = _directory_size(self.workspace, stop_at=remaining)
+        if workspace_bytes >= remaining:
+            if copy_bytes:
+                raise ResourceLimitError("Rollback copy would reach the configured workspace size limit")
             raise ResourceLimitError(
                 f"Workspace size at least {workspace_bytes} bytes reached limit {self.maximum_workspace_bytes} bytes"
             )
+        if copy_bytes and copy_directory is not None and self.minimum_free_disk_bytes:
+            # This is a fresh headroom check, not an OS reservation.
+            try:
+                free = shutil.disk_usage(copy_directory).free
+            except OSError:
+                raise ResourceLimitError("Unable to check free disk space for rollback copy") from None
+            if free - copy_bytes < self.minimum_free_disk_bytes:
+                raise ResourceLimitError("Rollback copy would consume the configured free disk reserve")
         return workspace_bytes
 
 

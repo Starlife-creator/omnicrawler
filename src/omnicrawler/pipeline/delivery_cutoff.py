@@ -84,7 +84,7 @@ class DeliveryCutoff:
     control: RunControl
     generation: str
     should_stop: Callable[[], bool] | None
-    workspace_bytes_admission: Callable[[], int] | None = field(default=None, kw_only=True, repr=False)
+    workspace_bytes_admission: Callable[[int, Path | None], int] | None = field(default=None, kw_only=True, repr=False)
     confirmed: ConfirmedDelivery | None = field(default=None, init=False, repr=False)
     _active: bool = field(default=False, init=False)
     _release_stage: Callable[[], None] | None = field(default=None, init=False, repr=False)
@@ -139,12 +139,12 @@ class DeliveryCutoff:
             return self.should_stop() or self.stopped(poll=False)
         return False
 
-    def check_staged_workspace(self) -> None:
+    def check_staged_workspace(self, *, copy_bytes: int = 0, copy_directory: Path | None = None) -> None:
         if self.workspace_bytes_admission is None:
             return
         self.check()
         try:
-            self.workspace_bytes_admission()
+            self.workspace_bytes_admission(copy_bytes, copy_directory)
         except ResourceLimitError as exc:
             self.check()
             raise DeliveryWorkspaceLimitError(self, str(exc)) from exc
