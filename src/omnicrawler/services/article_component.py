@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,14 @@ from typing import Any
 from ..core.runtime_paths import application_dir, bundle_root
 from .article_operation import MAX_HTML, MAX_TEXT, OPERATION
 from .component_market_inventory import local_market_components, market_receipts, matches_catalog
-from .component_recipe import check_compatibility, install_from_recipe, recipe_digest
+from .component_market_receipts import RecipeInstallError, leased_catalog_receipt
+from .component_recipe import (
+    RecipeError,
+    check_compatibility,
+    install_from_recipe,
+    recipe_digest,
+    validate_recipe,
+)
 from .component_runner import build_wheelpack_spec, run_component
 
 _ID = "extract-article"
@@ -40,40 +48,47 @@ def extract_article(project: Path, html: str) -> tuple[str, dict[str, str]]:
         raise ValueError("当前宿主签名目录未唯一列出 extract-article")
     entry = entries[0]
     recipe = _signed_recipe(entry)
-    receipts = [r for r in market_receipts((project / "components",)) if matches_catalog(r, entry)]
+    component_root = project / "components"
+    receipts = [r for r in market_receipts((component_root,)) if matches_catalog(r, entry)]
     if len(receipts) != 1:
         raise ValueError("请通过当前项目的市场安装与宿主签名目录版本匹配的 extract-article")
+    validate_recipe(recipe)
     artifacts = check_compatibility(recipe)
-    sources = Path(receipts[0]["path"]) / ".article-wheels"
-    if sources.is_symlink() or sources.is_junction() or not sources.is_dir():
-        raise ValueError("缺少可复核的原始 wheel；请通过当前项目市场重新安装 extract-article")
     archive_map = {a["url"]: a for a in artifacts}
-    if (len(archive_map) != len(artifacts)
-            or any(a.get("format") != "whl" or a.get("extract_to") != "site-packages" for a in artifacts)):
+    if (not archive_map or len(archive_map) != len(artifacts)
+            or any(a.get("format") != "whl" or a.get("extract_to") != "site-packages"
+                   or str(a.get("source") or "remote").lower() != "remote" for a in artifacts)):
         raise ValueError("正文组件配方没有声明唯一、支持的 wheel 来源")
 
-    def copy_archive(url: str, destination: Path) -> None:
-        art = archive_map[url]
-        blob = sources / art["sha256"]
-        bound = art["size"]
-        if (type(bound) is not int or not 0 < bound <= 64 * 1024**2 or blob.is_symlink()
-                or blob.is_junction() or not blob.is_file() or blob.stat().st_size != bound):
-            raise ValueError("正文组件的原始 wheel 缺失或大小不符；请从项目市场重新安装")
-        # Size bound also applies during the copy. install_from_recipe verifies
-        # the hash of the *private copy* against the signed recipe before expansion.
-        with blob.open("rb") as src, destination.open("xb") as dst:
-            remaining = bound
-            while remaining:
-                data = src.read(min(remaining, 1024 * 1024))
-                if not data:
-                    raise ValueError("正文组件 wheel 不完整")
-                dst.write(data)
-                remaining -= len(data)
-            if src.read(1):
-                raise ValueError("正文组件 wheel 超过签名长度")
-
     with tempfile.TemporaryDirectory(prefix="omnicrawler-article-") as temp:
-        assembled = install_from_recipe(recipe, Path(temp), downloader=copy_archive)
+        workspace = Path(temp)
+        captured: dict[str, Path] = {}
+        try:
+            # Coordinate only with official publication/uninstall while copying
+            # original archives. Do not hold the registry lock during assembly
+            # or execution: those steps use only the private verified snapshot.
+            with leased_catalog_receipt(component_root, receipts[0]) as installed:
+                sources = installed / ".article-wheels"
+                if sources.is_symlink() or sources.is_junction() or not sources.is_dir():
+                    raise ValueError("缺少可复核的原始 wheel；请通过当前项目市场重新安装 extract-article")
+                for index, (url, art) in enumerate(archive_map.items()):
+                    destination = workspace / f"archive-{index}.whl"
+                    _capture_article_archive(sources / art["sha256"], destination, art)
+                    captured[url] = destination
+        except RecipeInstallError as exc:
+            raise ValueError("正文组件的 wheel 安装凭据缺失或已变化；请刷新项目市场") from exc
+
+        def take_archive(url: str, destination: Path) -> None:
+            archive = captured.pop(url)
+            try:
+                # Both paths are private; no installed archive is reopened.
+                destination.hardlink_to(archive)
+            except OSError:
+                # Some Windows or mounted temporary roots do not support links.
+                with archive.open("rb") as src, destination.open("xb") as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+
+        assembled = install_from_recipe(recipe, workspace, downloader=take_archive)
         spec = build_wheelpack_spec(Path(assembled["path"]))
         answer = run_component(spec, {"html": html}, timeout=30, article_operation=True)
     body = answer.get("text")
@@ -83,3 +98,24 @@ def extract_article(project: Path, html: str) -> tuple[str, dict[str, str]]:
         raise ValueError("正文结果为空或与本次业务调用不符；库加载探针不算提取成功")
     return body, {"component": _ID, "version": entry["version"], "operation": OPERATION,
                   "recipe_digest": entry["recipe_digest"], "input_sha256": answer["input_sha256"]}
+
+
+def _capture_article_archive(blob: Path, destination: Path, artifact: dict[str, Any]) -> None:
+    bound = artifact["size"]
+    if (type(bound) is not int or not 0 < bound <= 64 * 1024**2 or blob.is_symlink()
+            or blob.is_junction() or not blob.is_file() or blob.stat().st_size != bound):
+        raise ValueError("正文组件的原始 wheel 缺失或大小不符；请从项目市场重新安装")
+    digest = hashlib.sha256()
+    with blob.open("rb") as src, destination.open("xb") as dst:
+        remaining = bound
+        while remaining:
+            data = src.read(min(remaining, 1024 * 1024))
+            if not data:
+                raise ValueError("正文组件 wheel 不完整")
+            digest.update(data)
+            dst.write(data)
+            remaining -= len(data)
+        if src.read(1):
+            raise ValueError("正文组件 wheel 超过签名长度")
+    if digest.hexdigest() != artifact["sha256"]:
+        raise RecipeError("正文组件 wheel 哈希不符")

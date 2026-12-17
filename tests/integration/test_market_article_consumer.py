@@ -107,9 +107,11 @@ def test_editable_receipt_alone_never_authorizes_the_worker(tmp_path, monkeypatc
     receipt = {k: entry[k] for k in ("id", "version", "recipe_digest")}
     receipt["path"] = str(tmp_path / "forged")
     monkeypatch.setattr(service, "market_receipts", lambda roots: [receipt])
-    monkeypatch.setattr(service, "check_compatibility", lambda recipe: [])
+    # This is a receipt guard test, not a check of the local platform's wheel ABI.
+    monkeypatch.setattr(service, "check_compatibility", lambda recipe: recipe["artifacts"][:1])
+    monkeypatch.setattr(service, "_capture_article_archive", lambda *_a: pytest.fail("unowned receipt read"))
     monkeypatch.setattr(service, "run_component", lambda *a, **kw: pytest.fail("no sources"))
-    with pytest.raises(ValueError, match="wheel"):
+    with pytest.raises(ValueError, match="安装凭据缺失或已变化"):
         service.extract_article(tmp_path, PAGE)
 
 
@@ -214,4 +216,111 @@ def test_signed_fixture_runs_in_default_ci_without_external_wheels(tmp_path, mon
         service.extract_article(tmp_path, PAGE)
     (market / "catalog.json").write_bytes(raw + b" ")
     with pytest.raises(ValueError, match="签名目录"):
+        service.extract_article(tmp_path, PAGE)
+
+
+def _owned_inert_article_install(project, app, token):
+    from omnicrawler.services.component_recipe import (
+        current_abi,
+        current_architecture,
+        current_platform,
+        recipe_digest,
+        recipe_directory_name,
+    )
+
+    # Git-tracked public recipe structure, but preserve only inert bytes. No
+    # trust store, executable wheel content, network, or real worker involved.
+    recipe = json.loads((app / "market" / service._RECIPE).read_bytes())
+    data = b"owned inert file-backed fixture\n"
+    sha = hashlib.sha256(data).hexdigest()
+    url = "https://fixture.invalid/fixture-1.0-py3-none-any.whl"
+    recipe.update(platforms=[current_platform()], architectures=[current_architecture()],
+                  python_abi=[current_abi()], artifacts=[{
+                      "url": url, "sha256": sha, "size": len(data),
+                      "format": "whl", "extract_to": "site-packages", "platforms": [current_platform()],
+                  }])
+    root = project / "components"
+    store = root / ".market-installs"
+    store.mkdir(parents=True, exist_ok=True)
+    record = {"schema": 1, "receipt_id": token, "id": "extract-article", "name": recipe["name"],
+              "version": recipe["version"], "recipe_digest": recipe_digest(recipe)}
+    installed = root / recipe_directory_name(record["id"], record["version"])
+    (installed / ".article-wheels").mkdir(parents=True)
+    (installed / ".article-wheels" / sha).write_bytes(data)
+    (installed / ".omnicrawler-market-owner").write_text(token, encoding="ascii")
+    (store / f"{token}.json").write_text(json.dumps(record), encoding="utf-8")
+    return root, record, recipe, installed, url, data
+
+
+def test_article_pins_stock_uninstall_only_while_snapshotting(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from omnicrawler.core.file_lock import FileLockBusyError
+    from omnicrawler.services import component_install
+    from omnicrawler.services.component_registry import registry_lock
+
+    root, record, recipe, installed, url, data = _owned_inert_article_install(
+        tmp_path, application_dir(), "a" * 32,
+    )
+    monkeypatch.setattr(service, "_signed_recipe", lambda _entry: recipe)
+    monkeypatch.setattr(service, "local_market_components", lambda: [{**record, "kind": "wheel-pack"}])
+    monkeypatch.setattr(component_install, "registry_lock", lambda p: registry_lock(p, timeout=0.2))
+    capture = service._capture_article_archive
+    steps = []
+
+    def uninstall():
+        return component_install.uninstall_catalog_recipe(
+            root, record["receipt_id"], record["recipe_digest"], confirmed=True,
+        )
+
+    def snapshot(source, dest, artifact):
+        # Exercise the real alternate uninstall task and the real OS lock,
+        # with a short busy window so no machine timing assertion is needed.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with pytest.raises(FileLockBusyError):
+                pool.submit(uninstall).result(timeout=5)
+        assert installed.is_dir()
+        capture(source, dest, artifact)
+        assert dest.read_bytes() == data
+        steps.append("snapshot")
+
+    def assemble(_recipe, workspace, *, downloader):
+        assert steps == ["snapshot"]
+        # Uninstall now succeeds even before assembly/worker starts. No further
+        # read of the now-uninstalled original tree may serve the operation.
+        retired = uninstall()
+        assert not installed.exists() and Path(retired["recoverable_from"]).is_dir()
+        artifact = workspace / "assembly-fixture.whl"
+        downloader(url, artifact)
+        assert artifact.read_bytes() == data
+        steps.append("assembly")
+        return {"path": str(workspace)}
+
+    monkeypatch.setattr(service, "_capture_article_archive", snapshot)
+    monkeypatch.setattr(service, "install_from_recipe", assemble)
+    monkeypatch.setattr(service, "build_wheelpack_spec", lambda p: p)
+    monkeypatch.setattr(service, "run_component", lambda *_a, **_kw: {
+        "ok": True, "operation": service.OPERATION, "text": "inert fixture acknowledgement",
+        "input_sha256": hashlib.sha256(PAGE.encode()).hexdigest(),
+    })
+    body, receipt = service.extract_article(tmp_path, PAGE)
+    assert body == "inert fixture acknowledgement"
+    assert receipt["recipe_digest"] == record["recipe_digest"] and steps == ["snapshot", "assembly"]
+
+
+def test_article_old_receipt_does_not_authorize_reinstalled_name_and_version(tmp_path, monkeypatch):
+    from omnicrawler.services.component_install import uninstall_catalog_recipe
+
+    root, previous, recipe, installed, _, _ = _owned_inert_article_install(
+        tmp_path, application_dir(), "a" * 32,
+    )
+    seen = {**previous, "path": str(installed)}
+    uninstall_catalog_recipe(root, previous["receipt_id"], previous["recipe_digest"], confirmed=True)
+    _, current, _, new_path, _, _ = _owned_inert_article_install(tmp_path, application_dir(), "b" * 32)
+    assert previous["recipe_digest"] == current["recipe_digest"] and new_path == installed
+    monkeypatch.setattr(service, "market_receipts", lambda _roots: [seen])
+    monkeypatch.setattr(service, "_signed_recipe", lambda _entry: recipe)
+    monkeypatch.setattr(service, "local_market_components", lambda: [{**current, "kind": "wheel-pack"}])
+    monkeypatch.setattr(service, "_capture_article_archive", lambda *_a: pytest.fail("stale capture"))
+    with pytest.raises(ValueError, match="安装凭据缺失或已变化"):
         service.extract_article(tmp_path, PAGE)

@@ -1536,6 +1536,10 @@ def install_from_recipe(
             else:
                 downloader(artifact["url"], archive)
                 _require(archive.is_file(), f"下载失败：{artifact['url']}")
+                if (catalog_id and component_kind(recipe) == "wheel-pack"
+                        and infer_artifact_format(artifact) == "whl"
+                        and (size := artifact.get("size")) is not None):
+                    _require(archive.stat().st_size == size, "锁定 wheel 文件与配方声明大小不一致")
             digest = hashlib.sha256()
             with archive.open("rb") as handle:
                 while block := handle.read(1024 * 1024):

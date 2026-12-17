@@ -13,9 +13,9 @@ CLI:  omnicrawler components install-recipe <recipe.json>
        └─ 用 market_client 的受控出站下载
 ```
 
-## 为什么下载器必须走 `market_client._read`
+## 为什么下载器必须复用 `market_client`
 
-`_read` 已经处理了三件本模块不该重复实现的事：
+市场的资源入口已处理三件本模块不该重复实现的事：
 
 1. **fail-closed**：`egress=None` 时直接 `PolicyBlockedError`，不裸 urlopen；
 2. **审计与预算**：`egress.request(..., purpose="plugin")` 过同一条出口；
@@ -40,11 +40,13 @@ from __future__ import annotations
 import json
 import math
 import re
+from http.client import HTTPResponse
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+from urllib.error import HTTPError
 from uuid import uuid4
 
-from ..core.errors import PolicyBlockedError
+from ..core.errors import PolicyBlockedError, ResponseTooLargeError, TaskQuotaExhaustedError
 from ..core.utils import atomic_write
 from .component_market_receipts import (
     _OWNER,
@@ -57,6 +59,9 @@ from .component_market_receipts import (
 from .component_market_receipts import list_catalog_installs as list_catalog_installs
 from .component_recipe import (
     RecipeError,
+    check_compatibility,
+    component_kind,
+    infer_artifact_format,
     install_from_recipe,
     load_recipe,
     recipe_digest,
@@ -66,7 +71,58 @@ from .component_recipe import (
 from .component_registry import registry_lock, safe_identifier
 
 
-def default_downloader(egress: Any = None):
+def _copy_pinned_wheel(url: str, destination: Path, *, expected: int, egress: Any) -> None:
+    """Copy only the signed body to staging, without buffering a whole wheel."""
+    from ..plugins.market_client import _open_resource
+
+    try:
+        with _open_resource(url, egress=egress) as stream:
+            response = cast(HTTPResponse, stream)
+            lengths = response.headers.get_all("Content-Length")
+            framed = lengths is not None
+            if response.status != 200:
+                raise RecipeInstallError("锁定 wheel 需要完整 HTTP 200 响应")
+            if framed and (lengths != [str(expected)] or response.chunked):
+                raise RecipeInstallError("锁定 wheel 的 Content-Length 与配方声明大小不一致")
+            # For EOF/chunk-framed bodies, reserve one extra byte to prove that
+            # the remote body actually ends at the exact signed size.
+            maximum = max(1, expected if framed else expected + 1)
+            with egress.body_grant(maximum, length=expected if framed else None, url=response.geturl()) as ticket:
+                seen = 0
+                with destination.open("xb") as output:
+                    while seen < ticket.limit:
+                        block = response.read(min(1024 * 1024, ticket.limit - seen))
+                        if not block:
+                            break
+                        seen += len(block)
+                        if seen > expected:
+                            raise ResponseTooLargeError("锁定 wheel 响应超过配方声明大小")
+                        output.write(block)
+                # An interrupted read never settles here; the broker accounts
+                # for its reserved bytes conservatively.
+                ticket.consumed = seen
+                if not framed and seen == ticket.limit:
+                    raise TaskQuotaExhaustedError("网络流量预算不足以验证锁定 wheel 已完整结束")
+                if seen != expected:
+                    raise RecipeInstallError("锁定 wheel 响应短于配方声明大小")
+    except HTTPError as error:
+        error.close()
+        raise
+
+
+def _pinned_wheel_sizes(recipe: dict[str, Any]) -> dict[str, int]:
+    sizes: dict[str, int] = {}
+    for artifact in check_compatibility(recipe):
+        if (str(artifact.get("source") or "remote").lower() == "builtin"
+                or infer_artifact_format(artifact) != "whl"
+                or (size := artifact.get("size")) is None):
+            continue
+        if sizes.setdefault(artifact["url"], size) != size:
+            raise RecipeError("同一锁定 wheel 的配方声明大小不一致")
+    return sizes
+
+
+def default_downloader(egress: Any = None, *, wheel_sizes: dict[str, int] | None = None):
     """返回一个 ``(url, dest) -> None`` 下载器，走受控出站。
 
     :param egress: 出口策略。**必须显式提供**；为 None 时
@@ -79,6 +135,10 @@ def default_downloader(egress: Any = None):
 
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:
+            expected = (wheel_sizes or {}).get(url)
+            if expected is not None:
+                _copy_pinned_wheel(url, destination, expected=expected, egress=egress)
+                return
             payload = _read(url, egress=egress)
         except PolicyBlockedError as exc:
             raise RecipeInstallError(
@@ -229,9 +289,11 @@ def _install_recipe(
     except OSError as exc:
         raise RecipeInstallError(f"无法创建组件安装根目录 {root}：{exc}") from exc
 
-    engine = downloader if downloader is not None else default_downloader(egress)
-
     try:
+        engine = downloader
+        if engine is None:
+            sizes = _pinned_wheel_sizes(recipe) if catalog_id and component_kind(recipe) == "wheel-pack" else None
+            engine = default_downloader(egress, wheel_sizes=sizes)
         summary = install_from_recipe(
             recipe,
             root,

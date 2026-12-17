@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from .component_recipe import recipe_directory_name
-from .component_registry import read_document, safe_identifier
+from .component_registry import read_document, registry_lock, safe_identifier
 
 
 class RecipeInstallError(RuntimeError):
@@ -68,3 +70,17 @@ def list_catalog_installs(component_root: str | Path) -> list[dict[str, Any]]:
         if info is not None:
             result.append(info)
     return result
+
+
+@contextmanager
+def leased_catalog_receipt(component_root: Path, expected: dict[str, Any]) -> Iterator[Path]:
+    """Pin the reviewed installation while a consumer copies its required local bytes."""
+    root, store = _market_paths(component_root)
+    token = expected.get("receipt_id")
+    if not isinstance(token, str) or not store.is_dir():
+        raise RecipeInstallError("未找到已选市场组件的安装凭据")
+    with registry_lock(store):
+        observed = _installed_receipt(root, store, token)
+        if observed is None or observed != expected:
+            raise RecipeInstallError("已选市场组件的安装凭据已变，请刷新")
+        yield Path(observed["path"])
