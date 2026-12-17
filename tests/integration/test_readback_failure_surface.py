@@ -13,12 +13,14 @@ from omnicrawler.state import StateStore
 _FILES = {"jsonl": "records.jsonl", "csv": "records.csv", "xlsx": "extraction_results.xlsx"}
 
 
-def _task(root, *, enabled=True, excel=False, extra=False):
+def _task(root, *, enabled=True, excel=False, extra=False, artifact_report=False):
     path = root / "local.json"
     if excel:
         pytest.importorskip("openpyxl")
     outputs: dict[str, object] = {"jsonl": True, "csv": True, "xlsx": excel, "verify_jsonl": enabled,
                                   "verify_records_csv": enabled, "verify_records_xlsx": enabled and excel}
+    if artifact_report:
+        outputs["verify_artifact_report"] = True
     if extra:
         outputs.update(plugin_exporters=["fixture"], optional_plugin_exporters=["fixture"])
     path.write_text(json.dumps({
@@ -111,6 +113,70 @@ def test_failed_run_exposes_only_the_rejected_surface(tmp_path, monkeypatch, cap
     }
     assert f"运行结束时：{surface.upper()} 读回复核失败" in text and "--retry-exporter" not in text
     assert "PRIVATE-ROW-OR-PATH" not in text + str(crawl["delivery"])
+
+
+def test_artifact_report_rejection_only_labels_the_report(tmp_path, monkeypatch, capsys, caplog):
+    from omnicrawler.cli import main
+
+    config = _task(tmp_path, enabled=False, artifact_report=True)
+    with Pipeline(config) as pipeline:
+        old = pipeline.run()
+        assert old["status"] == "succeeded"
+        assert old["export"]["artifact_integrity"]["total"] == 0
+        assert old["export"]["delivery"]["artifact_report_readback"] == {"status": "matched", "scope": "report_only"}
+        key = old["run_id"] + ":export:default"
+        receipt = pipeline.state.export_commit(key)
+    before = {Path(p): Path(p).read_bytes() for p in old["export"]["files"].values()}
+
+    original = Path.open
+
+    def report_read_failed(path, mode="r", *a, **kw):
+        if path.name == "artifact_integrity.json" and path.parent.name.startswith(".delivery-") and "r" in mode:
+            raise OSError("PRIVATE-READER-DETAIL")
+        return original(path, mode, *a, **kw)
+
+    with monkeypatch.context() as failing_read:
+        failing_read.setattr(Path, "open", report_read_failed)
+        with pytest.raises(SystemExit) as stopped:
+            main(["run", "-c", str(config.path), "--json"])
+        out, err = capsys.readouterr()
+
+    report = json.loads(out)
+    failure = report["error"]
+    assert stopped.value.code == 1 and report["ok"] is False
+    assert failure["type"] == "ValueError" and "artifact_integrity.json" in failure["message"]
+    with StateStore(config.workspace / "state.sqlite3") as state:
+        saved = state.latest_run()
+        summary = json.loads(saved["summary_json"])
+        assert saved["status"] == summary["status"] == "failed"
+        assert saved["run_id"] == summary["run_id"]
+        assert state.export_commit(key) == receipt
+        failed_receipt = state.export_commit(saved["run_id"] + ":export:default")
+        assert failed_receipt["status"] == "failed"
+    assert summary["export"]["delivery_outcome"]["exporters"]["default"] == {
+        "required": True, "status": "failed", "reason": "invalid_input", "readback": "artifact_report",
+    }
+    assert all(p.read_bytes() == data for p, data in before.items())
+
+    text, crawl = _status(config, capsys)
+    assert crawl["delivery"]["exporters"]["default"] == {
+        "required": True, "at_run_end": "failed", "latest_receipt": "failed",
+        "readback_at_run_end": "artifact_report",
+    }
+    assert "附件核验报告（仅报告） 读回复核失败" in text
+    assert "PRIVATE-READER-DETAIL" not in out + err + text + str(crawl["delivery"]) + str(failed_receipt) + caplog.text
+
+    def unrelated_failure(*a, **kw):
+        raise ValueError(failure["message"])
+
+    monkeypatch.setattr(exporters, "build_quality_report", unrelated_failure)
+    with Pipeline(config) as pipeline:
+        with pytest.raises(ValueError):
+            pipeline.run()
+        other = json.loads(pipeline.state.latest_run()["summary_json"])
+    assert other["export"]["delivery_outcome"]["exporters"]["default"] == {
+        "required": True, "status": "failed", "reason": "invalid_input",
+    }
 
 
 @pytest.mark.parametrize("enabled", [False, True])

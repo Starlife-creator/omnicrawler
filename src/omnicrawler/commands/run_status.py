@@ -10,7 +10,10 @@ from ..core.config import load_config
 from ..state import StateStore
 from ..state.state_store_discovery import run_end_coverage
 
-_READBACK_LABELS = {"jsonl": "JSONL", "csv": "CSV", "xlsx": "XLSX", "parquet": "Parquet"}
+_READBACK_LABELS = {
+    "jsonl": "JSONL", "csv": "CSV", "xlsx": "XLSX", "parquet": "Parquet",
+    "artifact_report": "附件核验报告（仅报告）",
+}
 
 
 def execute(config: str, *, output_format: str = "json") -> dict[str, Any]:

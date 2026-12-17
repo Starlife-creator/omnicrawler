@@ -398,6 +398,7 @@ class _PipelineExports(_PipelineBase):
                         ReadbackSurface.CSV: verify_csv,
                         ReadbackSurface.XLSX: verify_xlsx,
                         ReadbackSurface.PARQUET: verify_parquet,
+                        ReadbackSurface.ARTIFACT_REPORT: verify_report,
                     }[surface]:
                         attempts[name]["readback"] = surface.value
                 self.state.fail_export(idempotency_key, f"{code}: 附加导出器未能完成交付" if tolerated else str(exc))

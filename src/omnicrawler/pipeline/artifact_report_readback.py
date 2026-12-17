@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .delivery_cutoff import DeliveryStoppedError
+from .record_readback import ReadbackSurface
 
 
 def verify_artifact_report(path: Path, expected: dict[str, Any], check: Callable[[], None] | None) -> None:
@@ -34,4 +35,4 @@ def verify_artifact_report(path: Path, expected: dict[str, Any], check: Callable
         raise
     except Exception:
         # Never put attachment paths, source URLs, hashes or reader errors in this diagnostic.
-        raise ValueError("artifact_integrity.json 附件核验报告与交付摘要复核失败，未发布本次结果") from None
+        raise ReadbackSurface.ARTIFACT_REPORT.rejection("artifact_integrity.json 附件核验报告与交付摘要复核失败，未发布本次结果") from None
