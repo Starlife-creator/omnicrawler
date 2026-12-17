@@ -169,3 +169,34 @@ def test_browser_process_uses_supplied_private_env_and_cwd(
 
     monkeypatch.setattr(smoke.subprocess, "run", fake_subprocess)
     smoke._run_browser(tmp_path / "inert", cwd, tmp_path, "http://127.0.0.1:1", "playwright", env)
+
+
+
+def test_pristine_release_rejects_product_installed_template_state_only(stage: tuple[Path, Path]) -> None:
+    root, _ = stage
+    app_root = root / "OmniCrawler.app/Contents/MacOS"
+    app_root.mkdir(parents=True)
+    ordinary = (
+        root / "templates" / "public" / "template.yaml",
+        root / "_internal" / "vendor" / "templates_installed" / "example.txt",
+        app_root / "assets" / "templates_installed" / "example.txt",
+    )
+    for path in ordinary:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"public synthetic material")
+
+    build.check_pristine_release(root, macos_dmg=False)
+    build.check_pristine_release(root, macos_dmg=True)
+    for product_root, macos_dmg in ((root, False), (app_root, True)):
+        marker = product_root / "templates_installed" / "owned-placeholder.txt"
+        marker.parent.mkdir()
+        marker.touch()
+        stamp = marker.stat().st_mtime_ns
+
+        with pytest.raises(RuntimeError, match=r"runtime profile is not release input:.*templates_installed"):
+            build.check_pristine_release(root, macos_dmg=macos_dmg)
+
+        assert marker.is_file() and marker.stat().st_mtime_ns == stamp and marker.stat().st_size == 0
+        marker.unlink()  # Remove only this test's own synthetic placeholder.
+        marker.parent.rmdir()
+        assert all(path.read_bytes() == b"public synthetic material" for path in ordinary)

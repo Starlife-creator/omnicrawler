@@ -19,7 +19,7 @@ from tools.portable.portable_smoke_test import _resolve_executable, run_smoke_te
 
 _PROFILE_MARKERS = (
     ".omnicrawler", ".config_history", "settings.ini", "data-mode.json", "DATA_MODE.json",
-    "plugins_installed", "components", "recycle",
+    "plugins_installed", "templates_installed", "components", "recycle",
 )
 
 
