@@ -326,17 +326,20 @@ DEFAULT_AI_PRIVACY: dict[str, bool] = {
 }
 
 
+def explicit_ai_privacy(privacy: object) -> dict[str, bool]:
+    """Accept explicit JSON booleans only, for runtime and the display that can save them."""
+
+    values = privacy if isinstance(privacy, dict) else {}
+    return {key: values.get(key) is True for key in DEFAULT_AI_PRIVACY}
+
+
 def load_ai_privacy(project_root: str | Path | None = None) -> dict[str, bool]:
     """C37：读取 AI 外发隐私开关，供页面文本 / PDF 正文等外发闸门前置判断。
 
     从旁路 JSON 读取用户显式设置；无配置/缺失时回退默认值（fail-closed：全部拒绝）。
     显式开启必须由用户写在 sidecar privacy 段。
     """
-    sidecar = load_ai_config_sidecar(project_root)
-    privacy = sidecar.get("privacy")
-    if isinstance(privacy, dict):
-        return {k: bool(privacy.get(k, DEFAULT_AI_PRIVACY[k])) for k in DEFAULT_AI_PRIVACY}
-    return dict(DEFAULT_AI_PRIVACY)
+    return explicit_ai_privacy(load_ai_config_sidecar(project_root).get("privacy"))
 
 
 def require_ai_privacy(

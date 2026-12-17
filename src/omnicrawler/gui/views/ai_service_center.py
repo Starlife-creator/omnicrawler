@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...core.ai_env import explicit_ai_privacy
 from ...services.ai_diagnostics import discover, estimate, failure_message, test_generation
 from ..i18n import _
 
@@ -195,11 +196,11 @@ class AIServiceCenterDialog(QDialog):
             self._timeout.setValue(int(provider["timeout_seconds"]))
 
         # 安全与隐私 / 预算
-        privacy = self._ai_config.get("privacy", {})
-        self._allow_page_text.setChecked(bool(privacy.get("allow_page_text", False)))
-        self._allow_pdf_content.setChecked(bool(privacy.get("allow_pdf_content", False)))
-        self._allow_screenshots.setChecked(bool(privacy.get("allow_screenshots", False)))
-        self._allow_cookies.setChecked(bool(privacy.get("allow_cookies", False)))
+        privacy = explicit_ai_privacy(self._ai_config.get("privacy"))
+        self._allow_page_text.setChecked(privacy["allow_page_text"])
+        self._allow_pdf_content.setChecked(privacy["allow_pdf_content"])
+        self._allow_screenshots.setChecked(privacy["allow_screenshots"])
+        self._allow_cookies.setChecked(privacy["allow_cookies"])
         budget = self._ai_config.get("budget", {})
         self._cost_limit.setValue(float(budget.get("maximum_cost", budget.get("max_cost", 0))))
         pricing = provider.get("pricing", {})

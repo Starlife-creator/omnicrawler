@@ -615,6 +615,8 @@ def compile_with_ai(
         AISafetyViolationError: AI 建议越过安全边界被拦截（ValueError 子类，C25）。
         ValueError: AI 返回结果 Schema 校验不通过。
     """
+    from ..core.errors import AIPrivacyBlockedError
+    from .ai_providers import FallbackProvider
     from .ai_safety import AIBudgetExceededError, AISafetyViolationError
     from .ai_task_designer import (
         _append_ai_audit,
@@ -627,17 +629,23 @@ def compile_with_ai(
     if not request.strip():
         raise ValueError("需求描述不能为空")
 
-    # B05-019：AI 任务设计输入（可能含页面摘录/URL）外发前过隐私闸门——
-    # 未显式开启 allow_page_text 即拒发（fail-closed）。mock/无该方法 provider 跳过。
-    check = getattr(provider, "check_content_allowed", None)
-    if callable(check):
-        check("allow_page_text", "AI 任务设计输入")
+    # B05-019：发送任务设计输入前检查许可，不能用主分支许可代替回退分支。
+    consent = ("allow_page_text", "AI 任务设计输入")
+    if isinstance(provider, FallbackProvider):
+        generate = provider.prepare_content_generation(*consent)
+    else:
+        check = getattr(provider, "check_content_allowed", None)
+        if callable(check):
+            check(*consent)
+        generate = provider.generate
 
     messages = build_task_design_messages(request, available_components, mode)
 
     try:
         # C27：显式要求 JSON 对象输出，降低模型返回 Markdown 围栏的概率
-        result = provider.generate(messages, temperature=0.0, response_format={"type": "json_object"})
+        result = generate(messages, temperature=0.0, response_format={"type": "json_object"})
+    except AIPrivacyBlockedError:
+        raise
     except AIBudgetExceededError as exc:
         # 预算超限不是瞬时故障，不应包装成可重试的"调用失败"；仍落审计
         _append_ai_audit({

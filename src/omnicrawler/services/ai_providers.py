@@ -15,6 +15,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from threading import Event
 from typing import Any
@@ -22,7 +23,7 @@ from urllib.parse import urlparse
 
 from ..core.bounded_io import read_bounded
 from ..core.config import DEFAULTS, AppConfig
-from ..core.errors import PolicyBlockedError, TaskStoppedError
+from ..core.errors import AIPrivacyBlockedError, PolicyBlockedError, TaskStoppedError
 from ..fetching.http_client import build_safe_opener
 from ..fetching.retry import retry_after_seconds
 from ..security.egress import EgressBroker
@@ -385,11 +386,36 @@ class FallbackProvider:
         self._providers = list(providers)
         self.name = "+".join(str(getattr(p, "name", "?")) for p in providers)
 
-    def generate(self, messages: list[dict[str, str]], **kwargs: Any) -> Any:
-        from ..core.errors import AIPrivacyBlockedError, TaskStoppedError
+    @staticmethod
+    def _require_branch_consent(provider: Any, kind: str, what: str) -> None:
+        check = getattr(provider, "check_content_allowed", None)
+        if not callable(check):
+            raise AIPrivacyBlockedError("AI 回退分支无法核验内容许可，已拒绝外发。")
+        check(kind, what)
 
+    def prepare_content_generation(self, kind: str, what: str) -> Callable[..., Any]:
+        """Return a per-call generator that checks each actual branch independently."""
+        self._require_branch_consent(self._providers[0], kind, what)
+
+        def generate(messages: list[dict[str, str]], **kwargs: Any) -> Any:
+            return self._generate(messages, kwargs, content=(kind, what))
+
+        return generate
+
+    def generate(self, messages: list[dict[str, str]], **kwargs: Any) -> Any:
+        return self._generate(messages, kwargs)
+
+    def _generate(
+        self,
+        messages: list[dict[str, str]],
+        kwargs: dict[str, Any],
+        *,
+        content: tuple[str, str] | None = None,
+    ) -> Any:
         last: BaseException | None = None
         for provider in self._providers:
+            if content is not None:
+                self._require_branch_consent(provider, *content)
             try:
                 result = provider.generate(messages, **kwargs)
             except (AIPrivacyBlockedError, TaskStoppedError):
