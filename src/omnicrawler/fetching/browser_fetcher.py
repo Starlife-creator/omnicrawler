@@ -184,6 +184,26 @@ class BrowserFetcher:
         firefox = spec.engine_family == "firefox"
         if firefox and self.config.section("browser").get("persist_profile"):
             raise RuntimeError("Selenium Firefox 不支持此 Chromium 持久配置，不会改用空白会话")
+        # Scope the owned Chromium deadline to explicitly bounded, plain
+        # browser tasks. Do not repurpose the account or general driver timeout.
+        browser = self.config.section("browser")
+        source = self.config.section("source")
+        runtime_end = (
+            getattr(self.egress, "runtime_deadline", None)
+            if not firefox and self.config.source_kind == "browser"
+            and browser_read_only_navigation(self.config, request)
+            and not browser.get("persist_profile") and not self.config.section("session").get("persist_cookies")
+            and not source.get("auth_check") and not source.get("headers")
+            and not self.config.section("http").get("headers") and not request.headers
+            and not request.meta.get("account") and urlsplit(request.url).scheme in {"http", "https"}
+            else None
+        )
+
+        def check_runtime() -> None:
+            if runtime_end is not None and time.monotonic() >= runtime_end:
+                raise TaskQuotaExhaustedError("网络运行时间预算已用尽")
+
+        check_runtime()
         options: webdriver.FirefoxOptions | webdriver.ChromeOptions
         if firefox:
             firefox_options = webdriver.FirefoxOptions()
@@ -294,11 +314,15 @@ class BrowserFetcher:
             watchdog = _Watchdog(
                 watchdog_seconds,
                 on_timeout=stop_owned_driver,
+                until=runtime_end,
             )
             with watchdog:
                 browser_config = self.config.section("browser")
                 deadline = render_deadline(browser_config, watchdog_seconds)
                 should_stop = render_stop(self.config.workspace)
+                if runtime_end is not None:
+                    should_stop()
+                    check_runtime()
                 # Bound BiDi command waits as well as classic HTTP commands;
                 # closing the driver alone does not wake Selenium's reply poll.
                 client_config = getattr(getattr(driver, "command_executor", None), "client_config", None)
@@ -315,6 +339,9 @@ class BrowserFetcher:
                 # to progress concurrently and completes before classic reads.
                 context = driver.current_window_handle
                 driver.browsing_context.navigate(context=context, url=request.url, wait="complete")
+                if runtime_end is not None:
+                    should_stop()
+                    check_runtime()
                 adapter = SeleniumBiDiAdapter(driver, context)
                 if browser_config.get("readiness", {}).get("response_url"):
                     raise ValueError("Selenium data readiness does not support response_url; use Playwright")
@@ -335,14 +362,25 @@ class BrowserFetcher:
                         maximum_bytes=int(self.config.section("http").get("max_response_bytes", 50_000_000)))
                     body = html.encode("utf-8")
                 should_stop()
+                check_runtime()
                 remaining_ms(deadline)
             if watchdog.fired:
+                if watchdog.absolute_deadline_fired:
+                    raise TaskQuotaExhaustedError("网络运行时间预算已用尽")
                 # FINAL-D2：秒数取自实际配置，不再硬编码 90（与 :561 构造同源）
                 raise RuntimeError(
                     f"Selenium 操作超过看门狗 {watchdog_seconds:.0f}s 未完成（可能 BiDi 拦截事件流挂起）"
                 )
             self.egress.authorize(final_url, purpose="browser", count_request=False)
         except Exception as exc:
+            if runtime_end is not None:
+                if isinstance(exc, _RuntimeExpiredError):
+                    raise TaskQuotaExhaustedError(str(exc)) from exc
+                if isinstance(exc, PermissionError):
+                    raise  # A stop or a policy/budget denial is not renderer fallback.
+                if "watchdog" in locals() and watchdog.absolute_deadline_fired:
+                    render_stop(self.config.workspace)()
+                    raise TaskQuotaExhaustedError("网络运行时间预算已用尽") from exc
             if guard_failed.is_set() or ("watchdog" in locals() and watchdog.fired):
                 raise SeleniumRuntimeUnavailableError("Selenium BiDi拦截命令未完成") from exc
             raise

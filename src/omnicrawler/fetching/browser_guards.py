@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -25,14 +26,26 @@ class _Watchdog:
     driver.quit()）会解除挂起的 BiDi 调用，主线程恢复后检查 fired 抛明确错误。
     """
 
-    def __init__(self, seconds: float, on_timeout: Any | None = None) -> None:
+    def __init__(self, seconds: float, on_timeout: Any | None = None, *, until: float | None = None) -> None:
         self._seconds = max(1.0, seconds)
         self._on_timeout = on_timeout
+        self._until = until
+        self._absolute_first = False
         self._timer: threading.Timer | None = None
         self.fired = False
 
+    @property
+    def absolute_deadline_fired(self) -> bool:
+        return self.fired and self._absolute_first
+
     def __enter__(self) -> _Watchdog:
-        self._timer = threading.Timer(self._seconds, self._fire)
+        delay = self._seconds
+        if self._until is not None:
+            remaining = self._until - time.monotonic()
+            if remaining <= delay:
+                self._absolute_first = True
+                delay = max(0.0, remaining)
+        self._timer = threading.Timer(delay, self._fire)
         self._timer.daemon = True
         self._timer.start()
         return self
