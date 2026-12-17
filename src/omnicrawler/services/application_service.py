@@ -318,6 +318,21 @@ class ApplicationService:
             from .verified_delivery import require_no_pending_delivery_custody
 
             require_no_pending_delivery_custody(config)
+            if (
+                run_id is not None and config.source_kind == "file"
+                and outputs.get("retain_verified_previous") is True
+                and state.rows("""
+                    SELECT 1 FROM runs WHERE run_id=? AND config_path=?
+                        AND status='cancelled' AND finished_at IS NOT NULL
+                        AND CASE WHEN json_valid(summary_json) THEN
+                            json_extract(summary_json,'$.run_id')=run_id
+                            AND json_extract(summary_json,'$.status')='cancelled'
+                            AND json_extract(summary_json,'$.export.delivery_outcome.status')='not_published'
+                            AND json_extract(summary_json,'$.export.delivery_outcome.reason')='cancelled'
+                        ELSE 0 END
+                """, (run_id, str(config.path)))
+            ):
+                raise ValueError("所选本机文件运行已取消且未发布；保留上一份交付，可另行查看工作记录")
             run_id = checked_batch_export(config, state, run_id)
             delivery = None
             if config.section("download").get("verified_pdf_manifest", False):

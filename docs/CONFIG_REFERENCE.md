@@ -356,6 +356,7 @@ PDF 子项目的 parser、OCR、retrieval、extraction、normalization、validat
 封存和运行选择限制。重导前请保留所需的旧文件，分享前核对记录范围。
 
 可为普通本机 file/static_html/rest 任务显式开启 outputs.retain_verified_previous（默认关闭）。
+对开启此保护的本机文件任务，显式重导原配置中已确认取消且未发布的运行会被拒绝。工作记录仍可查看，先前交付不会被这次重导覆盖。
 要求单一内置默认导出器且启用 CSV 或 JSONL；不适用于手动重导、批次、流式、PDF 清单或删除通知。
 上一轮是同任务、原路径且能由完整本机回执复读时，新一轮会保留本次已有的回滚副本，直到新运行成功终结且
 新产物也能按同一规则核验。可用 delivery read-verified 按运行 ID 查本机交付。不会自动回滚或切换活动历史，
