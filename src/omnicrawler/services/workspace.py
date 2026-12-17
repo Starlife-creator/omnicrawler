@@ -78,11 +78,12 @@ def _declared_static_locks(config: AppConfig, paths: list[Path]) -> set[Path]:
             and not (path.parent == workspace and path.name.casefold().startswith(".page-markdown-"))}
 
 
-def _reject_plaintext_config(config_path: Path) -> None:
+def _reject_plaintext_config(config_path: Path) -> str:
     """导出前明文凭据扫描（S2.2.2）：命中即拒绝，避免凭据流出工作区包。"""
-    report = scan_config_text(config_path.read_text(encoding="utf-8", errors="replace"))
+    text = config_path.read_text(encoding="utf-8", errors="replace")
+    report = scan_config_text(text)
     if report["ok"]:
-        return
+        return text
     lines = "、".join(str(item["line"]) for item in report["findings"])
     raise ValueError(
         f"配置文件包含 {len(report['findings'])} 处明文凭据（第 {lines} 行），"
@@ -90,8 +91,51 @@ def _reject_plaintext_config(config_path: Path) -> None:
     )
 
 
-def _reject_browser_login_state(workspace: Path, paths: Iterable[Path] | None = None) -> None:
-    """Do not publish host-bound login state as part of a personal transfer."""
+def _configured_http_cookie_members(config: AppConfig, source_text: str) -> frozenset[str]:
+    """Identify only a directly declared, literal name matching the loaded task."""
+    settings = config.section("session")
+    name = settings.get("name")
+    if (settings.get("persist_cookies") is not True or type(name) is not str or not name
+            or any(not (char.isalnum() or char in "-_") for char in name)):
+        return frozenset()
+
+    import yaml
+
+    def member(node: Any, key: str) -> Any:
+        if not isinstance(node, yaml.MappingNode):
+            return None
+        found = [
+            value for label, value in node.value
+            if isinstance(label, yaml.ScalarNode) and label.tag == "tag:yaml.org,2002:str" and label.value == key
+        ]
+        return found[0] if len(found) == 1 else None
+
+    try:
+        session = member(yaml.compose(source_text, Loader=yaml.SafeLoader), "session")
+    except (yaml.YAMLError, RecursionError):
+        return frozenset()
+    flag, literal = member(session, "persist_cookies"), member(session, "name")
+    if (not isinstance(flag, yaml.ScalarNode) or flag.tag != "tag:yaml.org,2002:bool"
+            or flag.value.casefold() != "true" or not isinstance(literal, yaml.ScalarNode)
+            or literal.tag != "tag:yaml.org,2002:str" or literal.value != name):
+        return frozenset()
+
+    from ..fetching.session import (
+        COOKIE_JAR_PLAINTEXT_STAGING_SUFFIX,
+        COOKIE_JAR_REPLACEMENT_STAGING_SUFFIX,
+        cookie_session_filename,
+    )
+
+    jar = cookie_session_filename(name)
+    return frozenset(map(os.path.normcase, (
+        jar, jar + COOKIE_JAR_PLAINTEXT_STAGING_SUFFIX, jar + COOKIE_JAR_REPLACEMENT_STAGING_SUFFIX,
+    )))
+
+
+def _reject_local_login_state(
+    workspace: Path, paths: Iterable[Path] | None = None, *, http_cookie_members: frozenset[str] = frozenset(),
+) -> None:
+    """Do not publish known host-bound login state as part of a personal transfer."""
     from ..fetching.session_state import SESSIONS_DIRNAME, is_storage_state_transfer_artifact
 
     sessions = workspace / SESSIONS_DIRNAME
@@ -102,16 +146,19 @@ def _reject_browser_login_state(workspace: Path, paths: Iterable[Path] | None = 
             paths = tuple(sessions.iterdir())
         except FileNotFoundError:
             return
-    if any(
-        path.parent == sessions
-        and is_storage_state_transfer_artifact(os.path.normcase(path.name))
-        and (path.is_symlink() or path.is_file())
-        for path in paths
-    ):
-        raise ValueError(
-            "工作区含本机浏览器登录会话快照，未生成迁移包。"
-            "请从不含登录会话的工作区副本打包，并在目标上重新登录。"
-        )
+    for path in paths:
+        if path.parent != sessions:
+            continue
+        member = os.path.normcase(path.name)
+        browser = is_storage_state_transfer_artifact(member)
+        if not (browser or member in http_cookie_members) or not (path.is_symlink() or path.is_file()):
+            continue
+        if browser:
+            detail = "工作区含本机浏览器登录会话快照，未生成迁移包。"
+        else:
+            detail = "工作区含本机 HTTP 登录会话或其暂存文件，未生成迁移包。"
+        raise ValueError(detail + "请从不含登录会话的工作区副本打包，并在目标上重新登录。")
+
 
 class WorkspaceManager:
     def __init__(self, config: AppConfig) -> None:
@@ -141,9 +188,10 @@ class WorkspaceManager:
         return value if isinstance(value, dict) else {"created_at": utcnow()}
 
     def package(self, target: Path, *, kind: str = "full") -> dict[str, Any]:
-        _reject_plaintext_config(self.config.path)
+        source_text = _reject_plaintext_config(self.config.path)
         if kind in {"full", "complete"}:
-            return self._full_package(target, include_outputs=kind == "complete")
+            names = _configured_http_cookie_members(self.config, source_text)
+            return self._full_package(target, include_outputs=kind == "complete", http_cookie_members=names)
         if kind == "support":
             return create_research_package(self.config, target, include_raw=False, include_artifacts=False)
         if kind != "config":
@@ -164,15 +212,18 @@ class WorkspaceManager:
         from .workspace_import import import_package
         return import_package(package, destination, expected_sha256=expected_sha256)
 
-    def _full_package(self, target: Path, *, include_outputs: bool = False) -> dict[str, Any]:
-        _reject_browser_login_state(self.root)
+    def _full_package(self, target: Path, *, include_outputs: bool = False,
+                      http_cookie_members: frozenset[str] = frozenset()) -> dict[str, Any]:
+        _reject_local_login_state(self.root, http_cookie_members=http_cookie_members)
         target = target.resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
         os.close(descriptor)
         staged = Path(temporary)
         try:
-            result = self._write_full_package(staged, exclude=target, include_outputs=include_outputs)
+            result = self._write_full_package(
+                staged, exclude=target, include_outputs=include_outputs, http_cookie_members=http_cookie_members,
+            )
             metadata_names = ("omnicrawler-package.json", "project/config.yaml", "project/workspace.json")
             try:
                 with zipfile.ZipFile(staged) as archive:
@@ -187,14 +238,15 @@ class WorkspaceManager:
         finally:
             staged.unlink(missing_ok=True)
 
-    def _write_full_package(self, target: Path, *, exclude: Path, include_outputs: bool = False) -> dict[str, Any]:
+    def _write_full_package(self, target: Path, *, exclude: Path, include_outputs: bool = False,
+                            http_cookie_members: frozenset[str] = frozenset()) -> dict[str, Any]:
         self.initialize()
         target = target.resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         hashes: dict[str, str] = {}
         file_count = 0
         paths = sorted(item for item in self.root.rglob("*") if item.is_file())
-        _reject_browser_login_state(self.root, paths)
+        _reject_local_login_state(self.root, paths, http_cookie_members=http_cookie_members)
         static_locks = _declared_static_locks(self.config, paths)
         for path in paths:
             if path.is_symlink() or any(parent.is_symlink() or parent.is_junction() for parent in path.parents if self.root in parent.parents):

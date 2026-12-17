@@ -13,6 +13,9 @@ from ..core.secrets_store import FILE_MAGIC, SecretsStore
 
 LOGGER = logging.getLogger(__name__)
 
+COOKIE_JAR_PLAINTEXT_STAGING_SUFFIX = ".plain"
+COOKIE_JAR_REPLACEMENT_STAGING_SUFFIX = ".tmp"
+
 
 class _ThreadSafeCookieJar(LWPCookieJar):
     """S2.5.8：jar 读写统一锁——urllib HTTPCookieProcessor 与 save() 共用同一把锁。
@@ -119,7 +122,7 @@ class CookieSession:
             if fingerprint == self._saved_fingerprint:
                 return True
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            plain = self.path.with_name(self.path.name + ".plain")
+            plain = self.path.with_name(self.path.name + COOKIE_JAR_PLAINTEXT_STAGING_SUFFIX)
             try:
                 self.jar.save(str(plain), ignore_discard=True, ignore_expires=True)  # type: ignore[attr-defined]
                 try:
@@ -127,7 +130,7 @@ class CookieSession:
                 except Exception as exc:
                     LOGGER.warning("cookie 加密失败，跳过落盘（会话仍在内存中）: %s", exc)
                     return False
-                tmp = self.path.with_name(self.path.name + ".tmp")
+                tmp = self.path.with_name(self.path.name + COOKIE_JAR_REPLACEMENT_STAGING_SUFFIX)
                 tmp.write_bytes(blob)
                 os.replace(tmp, self.path)
             finally:
@@ -144,13 +147,19 @@ _SESSIONS: dict[Path, CookieSession] = {}
 _LOCK = threading.Lock()
 
 
+def cookie_session_filename(name: str) -> str:
+    """Return the HTTP cookie jar basename, without constructing or loading a jar."""
+    name = name.strip() or "default"
+    safe_name = "".join(char if char.isalnum() or char in "-_" else "_" for char in name)
+    return f"{safe_name}.cookies"
+
+
 def get_cookie_session(config: AppConfig) -> CookieSession:
     settings = config.section("session")
     if not settings.get("persist_cookies", False):
         return CookieSession(None)
-    name = str(settings.get("name", "default")).strip() or "default"
-    safe_name = "".join(char if char.isalnum() or char in "-_" else "_" for char in name)
-    path = (config.workspace / "sessions" / f"{safe_name}.cookies").resolve()
+    filename = cookie_session_filename(str(settings.get("name", "default")))
+    path = (config.workspace / "sessions" / filename).resolve()
     with _LOCK:
         if path not in _SESSIONS:
             _SESSIONS[path] = CookieSession(path)
