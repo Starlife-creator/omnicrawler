@@ -245,30 +245,14 @@ done
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/gates/check_guardrails.py" --producer-sbom "$RELEASE_ROOT/SBOM.json"
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/gates/check_sbom_lock.py" \
   --sbom "$RELEASE_ROOT/SBOM.json" --lock "$PROJECT_ROOT/uv.lock"
-"$RELEASE_ROOT/OmniCrawler.app/Contents/MacOS/omnicrawler-cli" --version
-"$RELEASE_ROOT/OmniCrawler.app/Contents/MacOS/omnicrawler-cli" templates validate
-"$RELEASE_ROOT/OmniCrawler.app/Contents/MacOS/omnicrawler-cli" capabilities --verify-imports --portable-paths > "$RELEASE_ROOT/CAPABILITIES.json"
+OMNICRAWL_SMOKE_LIVE=1 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/portable/portable_build_smoke.py" "$RELEASE_ROOT" \
+  --scratch-root "$BUILD_ROOT" --edition "$EDITION" --macos-dmg
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/releasing/generate_release_info.py" \
     --project-root "$PROJECT_ROOT" --release-root "$RELEASE_ROOT" --edition "$EDITION"
-# P4-3：portable 冒烟（浏览器/原生运行时）。其 cwd=releaseRoot 会写缓存，
-# 必须在完整性清单生成之前运行（与 Windows F11 同约束）。
-# macOS 曾遇 selenium 引擎挂起（BiDi 事件流不返回），OMNICRAWL_SMOKE_LIVE=1
-# 实时透传子进程日志，失败时 CI 能看到卡住前的最后输出。
-OMNICRAWL_SMOKE_LIVE=1 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/portable/portable_smoke_test.py" "$RELEASE_ROOT" --edition "$EDITION"
 
-# 完整性清单：在新增 CAPABILITIES.json / RELEASE-INFO.json 之后生成，
-# 使清单覆盖这两个机器可读文件（与 Windows 同序：先加文件再刷清单）。
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/builders/create_runtime_manifest.py" --release-root "$RELEASE_ROOT"
-"$RELEASE_ROOT/OmniCrawler.app/Contents/MacOS/omnicrawler-cli" runtime-verify --root "$RELEASE_ROOT"
-# F32（2026-10-01）：同上——载荷根跑冒烟会把运行期状态写进 exe 同级；macOS 的可执行文件在
-# `OmniCrawler.app/Contents/MacOS/`，故两处都要清（`runtime_manifest` 侧对 `.omnicrawler`
-# 按**任意层级**排除，因此清掉不会让 runtime-verify 报"未知文件"）。
-for _state_dir in "$RELEASE_ROOT/.omnicrawler" "$RELEASE_ROOT/OmniCrawler.app/Contents/MacOS/.omnicrawler"; do
-  if [[ -e "$_state_dir" ]]; then
-    rm -rf "$_state_dir"
-    echo '[清理] 已移除载荷内的运行期状态目录 .omnicrawler/'
-  fi
-done
+"$BUILDER_PYTHON" "$PROJECT_ROOT/tools/portable/portable_build_smoke.py" "$RELEASE_ROOT" \
+  --scratch-root "$BUILD_ROOT" --edition "$EDITION" --verify --macos-dmg
 # P4-1：Windows 对 zip 跑 check_release_integrity --portable-zip --portable-deep；
 # macOS dmg 是磁盘镜像（纯 Python 无法读内部），深校验由上方 runtime-verify 兜底；
 # tar.gz 回退产物跑容器级深校验（与 Linux 对齐）。

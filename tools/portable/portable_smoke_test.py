@@ -41,7 +41,7 @@ document.querySelector('#result').setAttribute('data-ready', 'yes');
         return
 
 
-def _run_browser(executable: Path, release_dir: Path, root: Path, url: str, engine: str) -> None:
+def _run_browser(executable: Path, cwd: Path, root: Path, url: str, engine: str, env: dict[str, str]) -> None:
     config = root / f"{engine}-smoke.yaml"
     config.write_text(
         f"""project:
@@ -72,18 +72,16 @@ extract:
 """,
         encoding="utf-8",
     )
-    import os as _os
-    _env = {**_os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     # OMNICRAWL_SMOKE_LIVE=1 时实时透传子进程输出到 stderr——CI 排查
     # selenium 引擎挂起时能看到卡住前的最后日志（macOS BiDi 挂起诊断用）。
-    live = _os.environ.get("OMNICRAWL_SMOKE_LIVE", "") == "1"
+    live = env.get("OMNICRAWL_SMOKE_LIVE", "") == "1"
     if live:
         import sys as _sys
 
         proc = subprocess.Popen(
             [str(executable), "run", "-c", str(config)],
-            cwd=str(release_dir), text=True, encoding="utf-8",
-            errors="replace", env=_env,
+            cwd=str(cwd), text=True, encoding="utf-8",
+            errors="replace", env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         collected: dict[str, list[str]] = {"out": [], "err": []}
@@ -103,7 +101,12 @@ extract:
         err_thread = threading.Thread(target=_drain, args=(proc.stderr, "err"), daemon=True)
         out_thread.start()
         err_thread.start()
-        rc = proc.wait(timeout=180)
+        try:
+            rc = proc.wait(timeout=180)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
         out_thread.join(timeout=5)
         err_thread.join(timeout=5)
         completed = type(
@@ -116,8 +119,8 @@ extract:
     else:
         completed = subprocess.run(
             [str(executable), "run", "-c", str(config)],
-            cwd=str(release_dir), capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=180, env=_env,
+            cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=180, env=env,
         )
     # On Windows, the PyInstaller-bundled CLI may crash with UnicodeEncodeError
     # when printing emoji to a GBK-encoded pipe. If the crawl itself succeeded
@@ -318,15 +321,19 @@ def _capability_available(report: dict | None, key: str) -> bool:
     return bool(report.get(key))
 
 
-def run_smoke_test(release_dir: Path, edition: str = "Standard") -> None:
+def run_smoke_test(
+    release_dir: Path, edition: str = "Standard", *, cwd: Path | None = None,
+    env: dict[str, str] | None = None, work_root: Path | None = None,
+) -> None:
     import os as _os
-    _env = {**_os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    subprocess_cwd = cwd if cwd is not None else release_dir
+    _env = {**(_os.environ if env is None else env), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     executable = _resolve_executable(release_dir)
     if executable is None:
         raise FileNotFoundError(f"未找到 CLI 可执行文件（Windows/Linux/macOS 候选均不存在）: {release_dir}")
     # 条目 13：先探测产物**实际具备**的能力，后续按能力而不是按版本名决定跑什么。
     # 探测失败不当作"没有能力"——那会把"测不了"和"不支持"混为一谈。
-    _capabilities = _probe_capabilities(executable, release_dir, _env)
+    _capabilities = _probe_capabilities(executable, subprocess_cwd, _env)
     # F21：GUI 壳（OmniCrawler.exe / OmniCrawler）也必须过冒烟——缺 PyQt 插件/
     # Qt DLL 只会在用户双击时才暴露。离屏启动：进程持续运行说明 GUI 正常初始化，
     # 然后主动退出。
@@ -334,12 +341,17 @@ def run_smoke_test(release_dir: Path, edition: str = "Standard") -> None:
     if gui is not None:
         _verify_brand_icon(release_dir, gui)
         gui_env = {**_env, "QT_QPA_PLATFORM": "offscreen"}
-        gui_proc = subprocess.Popen([str(gui)], cwd=str(release_dir), env=gui_env)
+        gui_proc = subprocess.Popen([str(gui)], cwd=str(subprocess_cwd), env=gui_env)
         try:
             gui_proc.wait(timeout=8)
         except subprocess.TimeoutExpired:
             gui_proc.terminate()
-            gui_proc.wait(timeout=10)
+            try:
+                gui_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                gui_proc.kill()
+                gui_proc.wait()
+                raise
         else:
             raise RuntimeError(
                 f"OmniCrawler.exe (GUI) exited immediately with rc={gui_proc.returncode}"
@@ -348,7 +360,7 @@ def run_smoke_test(release_dir: Path, edition: str = "Standard") -> None:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with tempfile.TemporaryDirectory(prefix="omnicrawler-portable-smoke-") as temp:
+        with tempfile.TemporaryDirectory(prefix="omnicrawler-portable-smoke-", dir=work_root) as temp:
             root = Path(temp)
             url = f"http://127.0.0.1:{server.server_port}/"
             engines = ("playwright",)
@@ -369,11 +381,11 @@ def run_smoke_test(release_dir: Path, edition: str = "Standard") -> None:
                     "（selenium 4.47 BiDi 平台 bug，见注释；与 edition 无关）"
                 )
             for engine in engines:
-                _run_browser(executable, release_dir, root, url, engine)
+                _run_browser(executable, subprocess_cwd, root, url, engine, _env)
         if _capability_available(_capabilities, "ocr"):
             completed = subprocess.run(
                 [str(executable), "capabilities", "--self-test"],
-                cwd=str(release_dir), capture_output=True, text=True, encoding="utf-8",
+                cwd=str(subprocess_cwd), capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=600, env=_env,
             )
             if completed.returncode != 0:

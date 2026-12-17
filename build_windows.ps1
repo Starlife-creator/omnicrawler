@@ -364,19 +364,9 @@ Assert-LastExit 'SBOM contains components absent from the builder environment.'
 & $builderPython (Join-Path $projectRoot 'tools\gates\check_sbom_lock.py') `
     --sbom (Join-Path $releaseRoot 'SBOM.json') --lock (Join-Path $projectRoot 'uv.lock')
 Assert-LastExit 'Installed dependency versions do not match uv.lock.'
-& (Join-Path $releaseRoot 'omnicrawler-cli.exe') --version
-Assert-LastExit 'Packaged CLI version verification failed.'
-& (Join-Path $releaseRoot 'omnicrawler-cli.exe') templates validate
-Assert-LastExit 'Packaged template verification failed.'
-# F11：冒烟测试先于清单生成——其 cwd=releaseRoot 会写 .omnicrawler 缓存，
-# 若在清单生成后跑会产出"不在清单中的新文件"导致完整性检查随机失败。
-& $builderPython (Join-Path $projectRoot 'tools\portable\portable_smoke_test.py') $releaseRoot --edition $Edition
-Assert-LastExit 'Packaged browser/native runtime verification failed.'
-# F12：CAPABILITIES.json 无 BOM 写入（带 BOM 会让第三方 json.loads 失败）
-$capabilitiesOutput = & (Join-Path $releaseRoot 'omnicrawler-cli.exe') capabilities --verify-imports --portable-paths
-Assert-LastExit 'Packaged capability import verification failed.'
-[IO.File]::WriteAllText((Join-Path $releaseRoot 'CAPABILITIES.json'), ($capabilitiesOutput -join "`n"), (New-Object Text.UTF8Encoding($false)))
-# F9：路径经命令行参数传递，不再把 PowerShell 变量插值进 Python 源码字符串
+& $builderPython (Join-Path $projectRoot 'tools\portable\portable_build_smoke.py') $releaseRoot `
+    --scratch-root $buildRoot --edition $Edition
+Assert-LastExit 'Packaged CLI/browser/native runtime verification failed.'
 & $builderPython (Join-Path $projectRoot 'tools\builders\create_runtime_manifest.py') --release-root $releaseRoot
 Assert-LastExit 'Runtime integrity manifest generation failed.'
 & $builderPython (Join-Path $projectRoot 'tools\releasing\generate_release_info.py') `
@@ -386,18 +376,9 @@ Assert-LastExit 'Portable release metadata generation failed.'
 # the machine-readable release description as well as executables and runtime.
 & $builderPython (Join-Path $projectRoot 'tools\builders\create_runtime_manifest.py') --release-root $releaseRoot
 Assert-LastExit 'Runtime integrity manifest refresh failed.'
-& (Join-Path $releaseRoot 'omnicrawler-cli.exe') runtime-verify --root $releaseRoot
-Assert-LastExit 'Packaged runtime integrity verification failed.'
-
-# F32（2026-10-01）：载荷根跑冒烟（--version / templates validate / 冒烟 / runtime-verify）
-# 会让冻结应用把**运行期状态**写进 exe 同级的 `.omnicrawler/`（core/runtime_paths.py）。
-# 它既不该随包发给用户，也会被 build_update_manifest 的受保护顶层守卫拒绝（release 预检实测）
-# ⇒ 打包前清掉。清得掉还要靠 RUNTIME-MANIFEST 侧不把它当"未知文件"（见 runtime_manifest）。
-$runtimeStateDir = Join-Path $releaseRoot '.omnicrawler'
-if (Test-Path -LiteralPath $runtimeStateDir) {
-    Remove-Item -LiteralPath $runtimeStateDir -Recurse -Force
-    Write-Host '[清理] 已移除载荷内的运行期状态目录 .omnicrawler/'
-}
+& $builderPython (Join-Path $projectRoot 'tools\portable\portable_build_smoke.py') $releaseRoot `
+    --scratch-root $buildRoot --edition $Edition --verify
+Assert-LastExit 'Packaged runtime integrity or pristine staging check failed.'
 
 # $appVersion was already resolved at script startup — reuse it.
 New-Item -ItemType Directory -Path $releaseOutput -Force | Out-Null

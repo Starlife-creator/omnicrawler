@@ -264,25 +264,14 @@ echo "[I1] installer bundle: 3 scripts + $icon_total hicolor icons -> $INSTALL_D
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/gates/check_guardrails.py" --producer-sbom "$RELEASE_ROOT/SBOM.json"
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/gates/check_sbom_lock.py" \
   --sbom "$RELEASE_ROOT/SBOM.json" --lock "$PROJECT_ROOT/uv.lock"
-"$RELEASE_ROOT/omnicrawler" --version
-"$RELEASE_ROOT/omnicrawler" templates validate
-"$RELEASE_ROOT/omnicrawler" capabilities --verify-imports --portable-paths > "$RELEASE_ROOT/CAPABILITIES.json"
+"$BUILDER_PYTHON" "$PROJECT_ROOT/tools/portable/portable_build_smoke.py" "$RELEASE_ROOT" \
+  --scratch-root "$BUILD_ROOT" --edition "$EDITION"
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/releasing/generate_release_info.py" \
     --project-root "$PROJECT_ROOT" --release-root "$RELEASE_ROOT" --edition "$EDITION"
-# P4-3：portable 冒烟（浏览器/原生运行时）。其 cwd=releaseRoot 会写缓存，
-# 必须在完整性清单生成之前运行（与 Windows F11 同约束）。
-"$BUILDER_PYTHON" "$PROJECT_ROOT/tools/portable/portable_smoke_test.py" "$RELEASE_ROOT" --edition "$EDITION"
 
-# 完整性清单：在新增 CAPABILITIES.json / RELEASE-INFO.json 之后生成，
-# 使清单覆盖这两个机器可读文件（与 Windows 同序：先加文件再刷清单）。
 "$BUILDER_PYTHON" "$PROJECT_ROOT/tools/builders/create_runtime_manifest.py" --release-root "$RELEASE_ROOT"
-"$RELEASE_ROOT/omnicrawler" runtime-verify --root "$RELEASE_ROOT"
-# F32（2026-10-01）：同上——载荷根跑冒烟会把运行期状态写进 `<root>/.omnicrawler/`；
-# 它既不该随包发出，也会被 build_update_manifest 的受保护顶层守卫拒绝（release 预检实测）。
-if [[ -e "$RELEASE_ROOT/.omnicrawler" ]]; then
-  rm -rf "$RELEASE_ROOT/.omnicrawler"
-  echo '[清理] 已移除载荷内的运行期状态目录 .omnicrawler/'
-fi
+"$BUILDER_PYTHON" "$PROJECT_ROOT/tools/portable/portable_build_smoke.py" "$RELEASE_ROOT" \
+  --scratch-root "$BUILD_ROOT" --edition "$EDITION" --verify
 # P5 完整版：Linux tar.xz 的容器级深校验在打包后执行（见下方 check_release_integrity
 # --portable-tar --portable-deep），与 Windows 对 zip 的 --portable-zip --portable-deep 对齐。
 
