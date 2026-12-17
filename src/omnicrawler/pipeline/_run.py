@@ -29,6 +29,7 @@ from ..core.errors import (
 )
 from ..core.export_policy import configured_exporters, retain_verified_previous_requested
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult
+from ..core.native_sse_policy import native_sse_response_policy, require_native_sse_request
 from ..extraction import extractors
 from ..fetching.domain_semaphore import _resolve_scope
 from ..fetching.streams import collect_sse, collect_websocket
@@ -252,6 +253,10 @@ class _PipelineRun(_PipelineBase):
             raise AliasRejectedError("builtin.copy_missing_alias requires a fresh one-page local run")
         if self._task_request_cap is not None and (retry_batch_from is not None or run_pdf is True):
             raise ValueError("任务级请求额度不支持批次补跑或额外文档下载")
+        if self._native_sse_response_policy is not None and (
+            resume or retry_failed or retry_batch_from is not None or run_pdf is True
+        ):
+            raise ValueError("原生 SSE 响应流额度仅支持新观察，不支持续跑、补跑或额外下载")
         if retry_batch_from is not None:
             require_complete_local_admission(self.state)
             if self._drain_retired or getattr(self, "_close_requested", False):
@@ -1336,6 +1341,14 @@ class _PipelineRun(_PipelineBase):
     ) -> dict[str, Any]:
         # A stream event is one poll response or SSE/WS message, not an output
         # row. All seeds share one window; EgressBroker still owns network caps.
+        response_policy = native_sse_response_policy(self.config)
+        if response_policy != self._native_sse_response_policy:
+            raise ValueError("原生 SSE 响应流额度的有效配置在初始化后发生变化")
+        if response_policy is not None:
+            from ..sources.sources import GenericSource
+
+            if resume or type(self.source) is not GenericSource or self._auth_provider is not None:
+                raise ValueError("原生 SSE 响应流额度必须使用内置源且不支持续跑或身份提供者")
         source = self.config.section("source")
         messages, duration = stream_limits(source)
         scope = _comparison_scope(self.config)
@@ -1411,6 +1424,8 @@ class _PipelineRun(_PipelineBase):
                     skipped_seed = True
                     break
                 self.resource_guard.check()
+                if response_policy is not None:
+                    require_native_sse_request(request, response_policy)
                 if self._auth_provider is not None and self.config.source_kind != "long_poll":
                     request = prepare_request(self._auth_provider, request)
                 if is_private_target(request.url) and not self.config.section("http").get("allow_private_network", False):
@@ -1485,6 +1500,7 @@ class _PipelineRun(_PipelineBase):
                             stream_results = collect_sse(
                                 self.config, request, should_continue=continuing,
                                 egress=self.egress, max_messages=maximum - completed, source_deadline=deadline,
+                                native_response_policy=response_policy,
                             )
                         else:
                             stream_results = collect_websocket(
@@ -1571,7 +1587,9 @@ class _PipelineRun(_PipelineBase):
             summary = {"run_id": run_id, "status": status, "processed": completed, "error": str(exc), **self.state.stats(run_id)}
             if self._failed_delivery is not None and self._failed_delivery[0] == run_id:
                 summary["export"] = self._failed_delivery[1]
-            if not resume and not isinstance(exc, TaskQuotaExhaustedError):
+            # Keep the previous rolling report paired with its delivery; this failure
+            # still has its own run-local state and diagnostics.
+            if response_policy is None and not resume and not isinstance(exc, TaskQuotaExhaustedError):
                 self._write_pipeline_summary(summary)
             self.state.finish_run(run_id, status, summary)
             if tracker is not None:

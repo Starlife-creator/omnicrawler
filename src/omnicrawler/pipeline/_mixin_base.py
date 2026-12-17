@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
     from ..core.config import AppConfig
     from ..core.models import FetchResult
+    from ..core.native_sse_policy import NativeSseResponsePolicy
     from ..plugins.plugins import Registry
     from ..quality.diagnostics import DiagnosticRecorder
     from ..runtime.resources import ResourceGuard
@@ -48,6 +49,7 @@ class _PipelineBase:
     config: AppConfig
     _task_request_cap: int | None = None
     _task_body_cap: int | None = None
+    _native_sse_response_policy: NativeSseResponsePolicy | None = None
     workspace: Path
     egress: EgressBroker
     registry: Registry

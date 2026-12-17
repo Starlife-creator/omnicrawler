@@ -78,6 +78,8 @@ outputs: {jsonl: true, csv: true, xlsx: true}
   来源窗口先到按已完成事件结束，不读取迟到事件。浏览器、HTTPX、登录和重试等待不属于该读取保证。
   SSE 的只读任务显式设置 `duration_seconds` 时，HTTP 响应头和事件读取按更早的观察窗口或出网时限停止。
   观察窗口先到时只保留已完成事件，不视作采集完整，也不视作出网额度耗尽；不保证 DNS 或整个进程的硬退出时间。
+- `source.sse_response_stream: {contract: native-sse-plaintext-v1, maximum_bytes: 65536}`：默认不存在，仅供明确选择的单次原生 urllib SSE GET。整数必须为 1–9223372036854775807。只允许一个不含凭据、查询或片段的直连 HTTP(S) 种子；维持 robots 和 TLS 验证，关闭浏览器回退，显式不加载插件（`plugins: {paths: [], enabled_market_plugins: []}`）。须为未压缩的 200 text/event-stream，且携带唯一、明确、正整数的 `Content-Length`；不支持分块、以断开确定长度的响应、重复或混合的长度/编码声明，也不支持代理、自定义头、登录、持久会话、扩展、外部存储、重定向、续跑或批次补跑。
+  只计直接 SSE 响应中原生 HTTP 解析器接入的明文字节，包含状态行、响应头和响应体。不会再读取超过上限的字节；需要继续接收但额度已用尽、对方在声明长度前断开或响应末尾缺少完整事件分隔时，拒绝发布本次观测并保留上一份滚动成品和报告。按既有事件数或时间窗口主动提前停止时，这仍只是窗口内已读取的完整事件，不意味着完整收到了响应。它不包含 robots、DNS、请求、TLS/TCP 实际线路或内核流量，不替代 `http.max_response_bytes` 和 `egress.maximum_bytes`，不累积跨次用量，也不证明发生身份或采集完整。
 - `local_files`：**本地文件入口**。`kind: file` 的真正入口，必须明确列出
   1–1000 个文件（相对于 `local_root` 或配置文件目录）。
   ★ **`seeds` 可以为空**：为空时回归全部 `local_files`（`sources/local_files.py` 的 `seed()`）。

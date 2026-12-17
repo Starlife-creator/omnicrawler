@@ -5,24 +5,62 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
+from http.client import HTTPMessage
 from typing import Any
+from urllib.error import HTTPError
 
 from ..core.config import AppConfig
-from ..core.errors import ResponseTooLargeError
+from ..core.errors import (
+    NativeSseObservationRejectedError,
+    NativeSseResponseLimitExceededError,
+    ResponseTooLargeError,
+)
 from ..core.models import CrawlRequest, ExtractedRecord
+from ..core.native_sse_policy import (
+    NativeSseResponsePolicy,
+    native_sse_response_policy,
+    require_native_sse_request,
+)
 from ..core.safe_data import safe_float, safe_int, safe_json_loads
 from ..core.utils import human_bytes
 from ..security.egress import EgressBroker
 from .http_client import build_safe_opener
 from .sync_deadline import (
+    DeadlineHTTPResponse,
+    NativeResponseOctetCap,
+    NativeResponseOctetLimitExceeded,
     ReadDeadline,
     SourceReadWindowExpired,
     check_read_deadline,
     classify_deadline,
+    use_native_response_octet_cap,
     use_read_deadline,
 )
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _require_fixed_native_sse_response(response: object) -> DeadlineHTTPResponse:
+    if not isinstance(response, DeadlineHTTPResponse):
+        raise NativeSseObservationRejectedError("原生 SSE 观测须使用受限的原生 HTTP 解析器")
+    headers = response.headers
+    # A malformed header can make the stdlib stop collecting declarations.
+    # Do not trust a seemingly unique Content-Length from a partial header map.
+    if not isinstance(headers, HTTPMessage) or headers.defects:
+        raise NativeSseObservationRejectedError("原生 SSE 响应头格式不完整")
+    encodings = [value.strip().lower() for value in headers.get_all("Content-Encoding", [])]
+    if (response.status != 200 or len(headers.get_all("Content-Type", [])) != 1
+            or headers.get_content_type() != "text/event-stream" or encodings not in ([], ["identity"])):
+        raise NativeSseObservationRejectedError("原生 SSE 观测须收到未压缩的 200 text/event-stream 响应")
+    lengths = headers.get_all("Content-Length", [])
+    token = lengths[0].strip(" \t") if len(lengths) == 1 else ""
+    # Do not accept urllib's lenient interpretation of chunk terminators or
+    # conflicting framing headers. The initial contract is one fixed body.
+    if (headers.get_all("Transfer-Encoding") is not None or not token.isascii() or not token.isdecimal()
+            or response.length is None or response.length <= 0):
+        raise NativeSseObservationRejectedError("原生 SSE 观测只支持单一正 Content-Length 的固定长度响应")
+    return response
 
 
 def collect_sse(
@@ -33,7 +71,16 @@ def collect_sse(
     max_messages: int | None = None,
     *,
     source_deadline: float | None = None,
+    native_response_policy: NativeSseResponsePolicy | None = None,
 ) -> list[ExtractedRecord]:
+    policy = native_sse_response_policy(config)
+    if policy != native_response_policy:
+        raise NativeSseObservationRejectedError("原生 SSE 响应流额度须通过已验证内置观测入口启用")
+    if policy is not None:
+        require_native_sse_request(request, policy)
+        if type(egress) is not EgressBroker:
+            raise NativeSseObservationRejectedError("原生 SSE 响应流额度须保留原生网络出口")
+    cap = NativeResponseOctetCap(policy.maximum_bytes) if policy is not None else None
     source = config.section("source")
     maximum = max_messages if max_messages is not None else (safe_int(source.get("max_messages"), default=100) or 100)
     timeout = safe_float(source.get("duration_seconds"), default=60.0) or 60.0
@@ -49,7 +96,12 @@ def collect_sse(
     records: list[ExtractedRecord] = []
     window_end = time.monotonic() + timeout if source_deadline is None else source_deadline
     consumed = 0
-    opener = build_safe_opener(config, target_policy=broker.policy, include_cookies=False, egress=broker)
+    if cap is None:
+        opener = build_safe_opener(config, target_policy=broker.policy, include_cookies=False, egress=broker)
+    else:
+        opener = build_safe_opener(
+            config, target_policy=broker.policy, include_cookies=False, egress=broker, allow_redirects=False,
+        )
     read_only = request.method.upper() == "GET" and request.body is None
     idle_timeout = float(config.section("http").get("timeout_seconds", 25))
     end = broker.runtime_deadline if read_only else None
@@ -63,9 +115,12 @@ def collect_sse(
     try:
         with broker.request(
             request.url, purpose="stream", headers=headers, read_only=read_only,
-        ), use_read_deadline(deadline), classify_deadline():
+        ), use_read_deadline(deadline), classify_deadline(), (
+            use_native_response_octet_cap(cap) if cap is not None else nullcontext()
+        ):
             check_read_deadline()
             with opener.open(raw, timeout=idle_timeout) as response:
+                fixed_response = _require_fixed_native_sse_response(response) if cap is not None else None
                 event: dict[str, list[str]] = {}
                 eof_streak = 0
                 while len(records) < maximum and time.monotonic() < window_end:
@@ -88,6 +143,10 @@ def collect_sse(
                     consumed += len(line_bytes)
                     if consumed > maximum_bytes:
                         raise ResponseTooLargeError(f"SSE数据超过大小限制: > {human_bytes(maximum_bytes)}")
+                    if not line_bytes and fixed_response is not None and fixed_response.length != 0:
+                        # stdlib readline can report EOF after an early peer close
+                        # while the fixed-length frame still has unread bytes.
+                        raise NativeSseObservationRejectedError("原生 SSE 响应在收齐 Content-Length 前提前断开")
                     if not in_window:
                         break
                     if not line_bytes:
@@ -96,6 +155,8 @@ def collect_sse(
                         eof_streak += 1
                         if eof_streak >= 3:
                             if event:
+                                if cap is not None:
+                                    raise NativeSseObservationRejectedError("原生 SSE 观测在完整事件分隔之前结束")
                                 data = {key: "\n".join(values) for key, values in event.items()}
                                 records.append(ExtractedRecord(request.url, "sse_event", data))
                                 event = {}
@@ -115,6 +176,18 @@ def collect_sse(
                     event.setdefault(key, []).append(value.lstrip())
             if not broker.maximum_bytes:
                 broker.record_response(consumed, url=request.url)
+    except NativeResponseOctetLimitExceeded:
+        if cap is None:
+            raise
+        raise NativeSseResponseLimitExceededError(
+            f"原生 SSE 响应流明文字节额度已用尽（{cap.consumed}/{cap.maximum}）；未发布本次观测"
+        ) from None
+    except HTTPError as exc:
+        if cap is not None:
+            exc.close()
+            if 300 <= exc.code < 400:
+                raise NativeSseObservationRejectedError("原生 SSE 响应流额度不支持重定向") from None
+        raise
     except SourceReadWindowExpired:
         # Leave the broker context as an interrupted read, not a late
         # successful egress result. A capped in-flight line already kept its

@@ -14,7 +14,7 @@ import urllib.error
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ..core.errors import _RuntimeExpiredError
@@ -41,6 +41,59 @@ class ReadDeadline:
 
 
 _active: ContextVar[ReadDeadline | None] = ContextVar("synchronous_http_deadline", default=None)
+
+
+class NativeResponseOctetLimitExceeded(RuntimeError):  # noqa: N818
+    """A bounded HTTP parser needs input beyond its plaintext response-stream cap."""
+
+
+@dataclass(slots=True)
+class NativeResponseOctetCap:
+    """Independent synchronous receive cap, not a task-body or physical-wire ledger.
+
+    Counts plaintext delivered by SocketIO (including HTTP framing). It does
+    not count TLS records, kernel arrivals or bytes delivered by other engines.
+    A caller may retain one cap across its sequential responses.
+    """
+
+    maximum: int
+    _consumed: int = field(init=False, default=0)
+
+    def __post_init__(self) -> None:
+        if type(self.maximum) is not int or self.maximum <= 0:
+            raise ValueError("the native response octet cap must be a positive integer")
+
+    @property
+    def consumed(self) -> int:
+        return self._consumed
+
+    def bound_read(self, buffer: memoryview) -> memoryview:
+        if not buffer:
+            return buffer
+        remaining = self.maximum - self._consumed
+        if remaining <= 0:
+            # An artificial EOF could accept a truncated header, chunk, or body.
+            raise NativeResponseOctetLimitExceeded("原生 HTTP 响应流明文字节额度已用尽")
+        return buffer[:remaining]
+
+    def _settle(self, received: int | None) -> None:
+        if received is not None:
+            self._consumed += received
+
+
+_response_cap: ContextVar[NativeResponseOctetCap | None] = ContextVar(
+    "synchronous_http_response_octet_cap", default=None,
+)
+
+
+@contextmanager
+def use_native_response_octet_cap(cap: NativeResponseOctetCap) -> Iterator[None]:
+    """Set an internal candidate scope before any response parsing."""
+    token = _response_cap.set(cap)
+    try:
+        yield
+    finally:
+        _response_cap.reset(token)
 
 
 @contextmanager
@@ -84,10 +137,14 @@ def refresh_socket_timeout(sock: socket.socket | None) -> None:
 
 
 class _DeadlineRaw(io.RawIOBase):
-    def __init__(self, sock: socket.socket, deadline: ReadDeadline) -> None:
+    def __init__(
+        self, sock: socket.socket, deadline: ReadDeadline | None,
+        cap: NativeResponseOctetCap | None = None,
+    ) -> None:
         self._sock = sock
         self._raw = sock.makefile("rb", buffering=0)
         self._deadline = deadline
+        self._cap = cap
 
     def readable(self) -> bool:
         return True
@@ -95,17 +152,27 @@ class _DeadlineRaw(io.RawIOBase):
     def readinto(self, buffer: Any) -> int | None:
         # SocketIO performs one recv and owns a socket reference even after
         # urllib closes the connection object while transferring the response.
-        timeout = self._deadline.remaining()
-        self._sock.settimeout(timeout)
+        deadline = self._deadline
+        timeout = deadline.remaining() if deadline is not None else None
+        cap = self._cap
+        if cap is not None:
+            buffer = cap.bound_read(memoryview(buffer).cast("B"))
+            if not buffer:
+                return 0  # No raw receive at all for an empty destination.
+        if timeout is not None:
+            self._sock.settimeout(timeout)
         try:
-            return self._raw.readinto(buffer)
+            received = self._raw.readinto(buffer)
         except TimeoutError:
             # Classify the timeout according to the limit actually applied to
             # this recv, before grant settlement or response cleanup can wait.
-            if (self._deadline.source_window and timeout < self._deadline.idle_timeout
-                    and time.monotonic() >= self._deadline.end):
+            if (deadline is not None and timeout is not None and deadline.source_window
+                    and timeout < deadline.idle_timeout and time.monotonic() >= deadline.end):
                 raise SourceReadWindowExpired() from None
             raise
+        if cap is not None:
+            cap._settle(received)
+        return received
 
     def fileno(self) -> int:
         return self._raw.fileno()
@@ -119,14 +186,18 @@ class _DeadlineRaw(io.RawIOBase):
 
 
 class _DeadlineSocketFile:
-    def __init__(self, sock: socket.socket, deadline: ReadDeadline) -> None:
+    def __init__(
+        self, sock: socket.socket, deadline: ReadDeadline | None,
+        cap: NativeResponseOctetCap | None = None,
+    ) -> None:
         self.sock = sock
         self.deadline = deadline
+        self.cap = cap
 
     def makefile(self, mode: str) -> io.BufferedReader:
         if mode != "rb":
             raise ValueError("HTTP response requires a binary reader")
-        return io.BufferedReader(_DeadlineRaw(self.sock, self.deadline))
+        return io.BufferedReader(_DeadlineRaw(self.sock, self.deadline, self.cap))
 
 
 class DeadlineHTTPResponse(http.client.HTTPResponse):
@@ -134,7 +205,8 @@ class DeadlineHTTPResponse(http.client.HTTPResponse):
 
     def __init__(self, sock: Any, *args: Any, **kwargs: Any) -> None:
         deadline = _active.get()
-        source = sock if deadline is None else _DeadlineSocketFile(sock, deadline)
+        cap = _response_cap.get()
+        source = sock if deadline is None and cap is None else _DeadlineSocketFile(sock, deadline, cap)
         # CPython's constructor only calls makefile; its stub requires socket.
         super().__init__(cast(socket.socket, source), *args, **kwargs)
 

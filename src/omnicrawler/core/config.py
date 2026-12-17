@@ -407,8 +407,13 @@ def _validate_policy_sections(config: AppConfig, errors: list[str]) -> None:
     再给 `flag` 用；分页与 body 判据要共享 `_source_section`；路径校验要读 `project.root`。
     把那些也拆开会把「一处判据」变成「三处需要同步的判据」—— 那不是重构，是制造漂移。
     """
+    from .native_sse_policy import native_sse_response_policy
     from .request_budget_scope import task_body_limit, task_request_limit
 
+    try:
+        native_sse_response_policy(config)
+    except ValueError as exc:
+        errors.append(str(exc))
     egress = config.section("egress")
     try:
         task_body_limit(config, task_request_limit(config))
@@ -646,7 +651,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         # S3.3.2：source 是核心段——漏检会让 seedz 等拼写错误静默通过
         "source": set(DEFAULTS["source"]) | {
             "method", "headers", "payload", "content_type", "pagination",
-            "login", "max_messages", "duration_seconds", "subscribe",
+            "login", "max_messages", "duration_seconds", "subscribe", "sse_response_stream",
             "fields", "params", "variables", "arguments", "query",
             "query_file", "spider_file", "max_pages",
             # B-2 闸门：逐 URL 模板强制覆盖（GUI 写入，Worker/Runner 消费）

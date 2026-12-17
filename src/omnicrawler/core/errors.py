@@ -53,6 +53,18 @@ class ResponseTooLargeError(ValueError, OmniCrawlError):
     suggestion = "如确需下载该文件，请在高级设置中提高单响应大小上限。"
 
 
+class NativeSseObservationRejectedError(OmniCrawlError):
+    """A direct SSE observation cannot safely satisfy its opt-in response contract."""
+
+    code = "native_sse_observation_refused"
+
+
+class NativeSseResponseLimitExceededError(NativeSseObservationRejectedError):
+    """The native plaintext parser needs to receive beyond its configured cap."""
+
+    code = "native_sse_response_octet_limit_exceeded"
+
+
 class PermanentFetchError(OmniCrawlError):
     code = "permanent_fetch_error"
     suggestion = "该错误自动重试通常无效，请检查 URL、权限或请求参数。"

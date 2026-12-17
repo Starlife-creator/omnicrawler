@@ -9,6 +9,7 @@ from typing import Any
 
 from ..core.config import AppConfig
 from ..core.errors import TaskStoppedError, WorkspaceCreateDeniedError
+from ..core.native_sse_policy import native_sse_response_policy
 from ..fetching.session import invalidate_cookie_sessions
 from ..fetching.session_lease import session_lease
 from ..quality.diagnostics import DiagnosticRecorder
@@ -106,6 +107,11 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
         from contextlib import ExitStack
 
         self.config = config
+        self._native_sse_response_policy = native_sse_response_policy(config)
+        if self._native_sse_response_policy is not None and dependencies is not None and any(
+            getattr(dependencies, key) is not None for key in ("egress", "state", "object_store", "record_sinks")
+        ):
+            raise ValueError("原生 SSE 响应流额度不接受注入组件")
         self.workspace = config.workspace
         try:
             self.workspace.mkdir(parents=True, exist_ok=True)
