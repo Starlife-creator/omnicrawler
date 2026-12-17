@@ -108,6 +108,11 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
 
         self.config = config
         self._native_sse_response_policy = native_sse_response_policy(config)
+        # Direct Pipeline callers need the same opt-in gate as the config loader.
+        if "startup_budget" in config.section("browser"):
+            from ..fetching.browser_launch import require_owned_startup_budget
+
+            require_owned_startup_budget(config)
         if self._native_sse_response_policy is not None and dependencies is not None and any(
             getattr(dependencies, key) is not None for key in ("egress", "state", "object_store", "record_sinks")
         ):
