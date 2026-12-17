@@ -75,6 +75,7 @@ class FieldsAreaMixin(_Base):
         def _sync_form_to_config(self) -> None: ...
         def _mark_dirty(self, domain: str = ...) -> None: ...
         def _update_analyze_button(self) -> None: ...
+        def _uses_loaded_file_source(self) -> bool: ...
         def _set_source_kind(self, kind: str) -> None: ...
         def _render_summary(self) -> None: ...
 
@@ -220,7 +221,9 @@ class FieldsAreaMixin(_Base):
         worker 以 `parent=self` 挂进视图树，因此主窗口关闭时的 `findChildren(QThread)`
         统一回收能覆盖它（与既有做法一致）。
         """
-        if self._locked or getattr(self, "_analyze_worker", None) is not None or self._analyze_btn.text() == _("分析中…"):
+        if self._locked or self._uses_loaded_file_source():
+            return
+        if getattr(self, "_analyze_worker", None) is not None or self._analyze_btn.text() == _("分析中…"):
             return
         url = (self._url_edit.text() or "").strip()
         if not url:
@@ -252,6 +255,9 @@ class FieldsAreaMixin(_Base):
     @Slot(object)
     def _on_analysis_ready(self, payload: Any) -> None:
         report, url = payload
+        if self._uses_loaded_file_source():
+            self._reset_analyze_button()
+            return
         if url != self._url_edit.text().strip():
             self._reset_analyze_button()
             ToastManager.instance().warning(_("入口网址已变化，已丢弃旧页面分析结果"))

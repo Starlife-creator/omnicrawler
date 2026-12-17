@@ -200,6 +200,8 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
     # ------------------------------------------------------------------
 
     def _on_start(self) -> None:
+        if self._uses_loaded_file_source():
+            return
         url = self._url_edit.text().strip()
         if not self._is_valid_url(url):
             self._url_badge.setText(_("⚠ 网址格式不完整"))
@@ -774,7 +776,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
             self._status_text.setText(str(summary).splitlines()[0])
         else:
             self._status_icon.setText("")
-            self._status_text.setText(_("尚未试跑：填写网址并生成草稿后开始小样本验证"))
+            self._status_text.setText(_("尚未试跑：核对来源和字段后开始小样本验证"))
 
     def _update_analyze_button(self) -> None:
         """「分析页面并填字段」的可用性：**跟随网址与锁定态**。
@@ -789,6 +791,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
             # 构建期间若有任何 `setText`，这里会被调用到而按钮还不存在。
             return
         button.setEnabled(bool(self._url_edit.text().strip()) and not self._locked
+                          and not self._uses_loaded_file_source()
                           and button.text() != _("分析中…") and getattr(self, "_analyze_worker", None) is None)
 
     def _sync_ui_state(self) -> None:
@@ -823,6 +826,8 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
     def load_config(self, config: CrawlConfig) -> None:
         """外部配置（YAML 编辑器/打开文件）同步后重载画布；视为确认态，清脏。"""
         self._config = config
+        if self._uses_loaded_file_source():
+            self._dismiss_plan()
         self._clear_dirty()
         self._trial_ok = False
         self._set_trial_state(False)

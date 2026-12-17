@@ -57,6 +57,7 @@ class AiPlanReviewMixin(_Base):
         def _collapse_section(self, section: _Section, collapsed: bool) -> None: ...
         def _refresh_recommendation(self) -> None: ...
         def _sync_ui_state(self) -> None: ...
+        def _uses_loaded_file_source(self) -> bool: ...
 
     # ------------------------------------------------------------------
     #  P4：AI 计划审核卡片（PRD §5：审核动作与 AI 解耦）
@@ -70,7 +71,7 @@ class AiPlanReviewMixin(_Base):
     def _start_plan_review(self) -> None:
         """后台生成 AI 计划；请求为空、已禁用或已有 worker 在跑则跳过。"""
         request = self._request_text()
-        if not self._ai_plan_enabled or not request or self._plan_worker is not None:
+        if self._uses_loaded_file_source() or not self._ai_plan_enabled or not request or self._plan_worker is not None:
             return
         worker = _PlanReviewWorker(request, self, project_root=self._project_root)
         worker.result_ready.connect(self._on_ai_plan_ready)
@@ -80,6 +81,8 @@ class AiPlanReviewMixin(_Base):
         worker.start()
 
     def _plan_matches_intent(self, draft: Any) -> bool:
+        if self._uses_loaded_file_source():
+            return False
         url = self._url_edit.text().strip()
         current = self._request_text()
         return bool(url and getattr(draft.task, "url", "") == url and getattr(draft, "request", current) == current)

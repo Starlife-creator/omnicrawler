@@ -186,6 +186,11 @@ class IntentAreaMixin:
         body.addLayout(row)
         self._load_intent_inputs(self._config)
 
+    def _uses_loaded_file_source(self) -> bool:
+        """Keep an explicitly loaded file task off the URL-based starter path."""
+        source = self._config.passthrough.get("source")
+        return self._config.source_kind == "file" and isinstance(source, dict) and source.get("kind") == "file"
+
     def _load_intent_inputs(self, config: CrawlConfig) -> None:
         self._primary_seed_present = bool(config.seed_urls)
         extra = max(0, len(config.seed_urls) - 1)
@@ -210,6 +215,9 @@ class IntentAreaMixin:
     def _on_primary_seed_changed(self, text: str) -> None:
         if self._updating or self._locked:
             return
+        if self._uses_loaded_file_source():
+            self._load_intent_inputs(self._config)
+            return
         self._set_primary_seed(text.strip())
         self._on_intent_changed()
 
@@ -230,6 +238,8 @@ class IntentAreaMixin:
         self._update_item_path_visibility()
         self._sync_form_to_config()
         self._mark_dirty(self._DOMAIN_SCOPE)
+        self._update_url_feedback(self._url_edit.text().strip())
+        self._update_analyze_button()
 
     def _update_item_path_visibility(self) -> None:
         """只在 API 来源下显示「JSON 记录路径」——常规网页任务不该看到它。"""
@@ -238,7 +248,16 @@ class IntentAreaMixin:
 
     def _update_url_feedback(self, url: str) -> bool:
         valid = bool(url) and self._is_valid_url(url)
-        self._start_btn.setEnabled(valid and not self._locked)
+        local = self._uses_loaded_file_source()
+        self._url_edit.setReadOnly(local)
+        self._start_btn.setEnabled(valid and not self._locked and not local)
+        if local:
+            self._start_btn.setToolTip(_("本地文件任务请先核对字段，再手动试跑"))
+            self._url_badge.setText(_("本地文件来源"))
+            self._probe_timer.stop()
+            self._set_probe_badge("")
+            repolish_widget(self._url_badge)
+            return valid
         self._start_btn.setToolTip(_("需要有效网址") if not valid else _("根据网址生成任务草稿"))
         self._url_badge.setText("")
         if url:
@@ -250,10 +269,11 @@ class IntentAreaMixin:
         url = self._url_edit.text().strip()
         valid = self._update_url_feedback(url)
         # P3：用户开始输入即提前关闭首启气泡（不打扰）
-        if url:
+        local = self._uses_loaded_file_source()
+        if url and not local:
             self._dismiss_welcome_tip()
         # P2：URL 有效且未锁定时调度探活（600ms 防抖）；否则取消挂起探测并清空反馈
-        if valid and not self._locked:
+        if valid and not self._locked and not local:
             self._probe_timer.start(self._PROBE_DEBOUNCE_MS)
         else:
             self._probe_timer.stop()
@@ -265,14 +285,14 @@ class IntentAreaMixin:
     def _fire_probe(self) -> None:
         """防抖期满：意图区当前 URL 仍有效才发起探活（锁定态/输入变更时不发）。"""
         url = self._url_edit.text().strip()
-        if self._locked or not url or not self._is_valid_url(url):
+        if self._locked or self._uses_loaded_file_source() or not url or not self._is_valid_url(url):
             return
         self._set_probe_badge(_("正在探测…"))
         self.probe_requested.emit(url)
 
     def set_probe_result(self, url: str, report: dict | None) -> None:
         """探活结果回填徽标；URL 已变更则视为过期结果，丢弃不显示。"""
-        if url != self._url_edit.text().strip() or report is None:
+        if self._uses_loaded_file_source() or url != self._url_edit.text().strip() or report is None:
             return
         page_type = {
             "list": _("列表页"),
@@ -291,7 +311,7 @@ class IntentAreaMixin:
 
     def set_probe_failed(self, url: str, _message: str) -> None:
         """探活失败静默降级：仅提示可手动配置，绝不阻断主流程。"""
-        if url != self._url_edit.text().strip():
+        if self._uses_loaded_file_source() or url != self._url_edit.text().strip():
             return
         self._set_probe_badge(_("探测不可用（网络受限或站点拒绝自动访问）；可继续手动配置"))
 
