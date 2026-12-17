@@ -34,18 +34,20 @@ def _write_json(path, payload):
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
-def _db(path, digest, label, project_id, *, no_receipts=False):
+def _db(path, digest, label, project_id, *, no_receipts=False, pending=False, incomplete=False):
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript("""
             CREATE TABLE project_identity(singleton, project_id);
             CREATE TABLE documents(doc_id, sha256, status, page_count);
-            CREATE TABLE pages(doc_id, page_no, final_text, parse_method, ocr_status);
+            CREATE TABLE pages(doc_id, page_no, final_text, parse_method, ocr_status,
+                               needs_ocr, native_text, printable_chars);
         """)
         if not no_receipts:
             db.execute("CREATE TABLE review_receipts(receipt_id)")
         db.execute("INSERT INTO project_identity VALUES(1, ?)", (project_id,))
-        db.execute("INSERT INTO documents VALUES(?,?, 'extracted',1)", (digest, digest))
-        db.execute("INSERT INTO pages VALUES(?,1,?,'digital','skipped')", (digest, label))
+        db.execute("INSERT INTO documents VALUES(?,?, 'extracted',?)", (digest, digest, 2 if incomplete else 1))
+        db.execute("INSERT INTO pages VALUES(?,1,?,'native',?,?,?,?)",
+                   (digest, label, "pending" if pending else "not_needed", int(pending), label, len(label)))
 
 
 def _output(output, project_id, digest, outcome):
@@ -133,9 +135,11 @@ class Producer:
         source_file = generation / path_snapshot
         source_file.parent.mkdir(parents=True)
         source_file.write_bytes(Path(one["file_path"]).read_bytes())
-        _db(generation / "snapshot.sqlite3", one["sha256"], f"CONFIRMED {self.generation}",
+        pending = self.outcome == "ocr_pending_short_header"
+        _db(generation / "snapshot.sqlite3", one["sha256"], "QA" if pending else f"CONFIRMED {self.generation}",
             uuid4().hex if self.outcome == "other_project" else self.project_id,
-            no_receipts=self.outcome == "missing_review_history")
+            no_receipts=self.outcome == "missing_review_history", pending=pending,
+            incomplete=self.outcome == "missing_physical_page")
         output = generation / "output"
         text = _output(output, self.project_id, one["sha256"], self.outcome)
         manifest = generation / "manifest.json"
@@ -203,14 +207,17 @@ def test_exact_confirmation_used_instead_of_writable_database(lane):
 @pytest.mark.parametrize("outcome", [
     "failed", "cancelled", "stale_reply", "no_reply", "modified_output", "modified_config",
     "other_run", "other_source", "other_project", "wrong_pointer", "unpublished", "missing_excel", "missing_text",
-    "missing_review_history",
+    "missing_review_history", "ocr_pending_short_header", "missing_physical_page",
 ])
 def test_no_fallback_and_no_projection_from_failed_or_inconsistent_next_attempt(outcome, lane):
     work, task, settings, producer = lane
     a = ApplicationService(task).run()
     assert _pages(work, a["run_id"]) == ["CONFIRMED " + producer.generation]
     producer.outcome = outcome
-    settings["source"]["local_files"] = ["retry.pdf"]  # Different request, still identical PDF bytes.
+    if outcome == "ocr_pending_short_header":
+        _pdf(task.parent / "retry.pdf", ["QA"])
+    # Different request, still identical PDF bytes unless testing a new short header.
+    settings["source"]["local_files"] = ["retry.pdf"]
     task.write_text(yaml.safe_dump(settings), encoding="utf-8")
     with closing(sqlite3.connect(work / "state.sqlite3")) as db:
         aid = a["run_id"]

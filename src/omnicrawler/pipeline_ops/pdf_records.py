@@ -226,7 +226,8 @@ def promote_pdf_records(config: AppConfig, state: StateStore, run_id: str, summa
         path = config.resolve(configured) if (configured := str(settings.get("project_config", "")).strip()) else (
             config.workspace / "pdf" / "project.yaml"
         )
-        if Path(summary["project_config"]).resolve() != path.resolve():
+        generation = result.get("confirmed_generation")
+        if not isinstance(generation, str) or Path(summary["project_config"]).resolve() != path.resolve():
             return failed
         try:
             expected_sources = {
@@ -235,7 +236,7 @@ def promote_pdf_records(config: AppConfig, state: StateStore, run_id: str, summa
             }
             connection = open_confirmed_pdf_generation(
                 workspace=config.workspace, work_dir=Path(project.work_dir), project_config=path,
-                expected_generation=result.get("confirmed_generation"), expected_host_run_id=run_id,
+                expected_generation=generation, expected_host_run_id=run_id,
                 expected_sources=expected_sources,
             )
         except (ConfirmedPDFGenerationError, ValueError, OSError):

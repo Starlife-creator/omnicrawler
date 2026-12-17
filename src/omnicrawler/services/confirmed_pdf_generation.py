@@ -10,7 +10,7 @@ import os
 import re
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -45,9 +45,12 @@ def _contained(root: Path, relative: str, *, directory: bool = False) -> Path:
         ch in relative for ch in ("\\", ":", "\x00")
     ):
         raise ConfirmedPDFGenerationError
+    is_reserved = getattr(os.path, "isreserved", None) if os.name == "nt" else None
+    if os.name == "nt" and not callable(is_reserved):
+        raise ConfirmedPDFGenerationError
     parts = relative.split("/")
     if any(not part or part in {".", ".."} or part.endswith((".", " "))
-           or (os.name == "nt" and os.path.isreserved(part)) for part in parts):
+           or (callable(is_reserved) and is_reserved(part)) for part in parts):
         raise ConfirmedPDFGenerationError
     path = root
     for part in parts:
@@ -84,7 +87,7 @@ def _object(data: bytes) -> dict[str, Any]:
     return value
 
 
-def _hex(value: Any, regex: re.Pattern[str]) -> bool:
+def _hex(value: object, regex: re.Pattern[str]) -> TypeGuard[str]:
     return isinstance(value, str) and regex.fullmatch(value) is not None
 
 
@@ -205,6 +208,31 @@ def _check_generation(
     return db_bytes, project_id
 
 
+def _check_native_snapshot(db: sqlite3.Connection, document_ids: set[str]) -> None:
+    """Do not project pending OCR, headers without native body, or an incomplete generation."""
+    counts: dict[str, int] = {}
+    for doc_id, digest, count, status in db.execute("SELECT doc_id,sha256,page_count,status FROM documents"):
+        if (doc_id not in document_ids or doc_id in counts or digest != doc_id
+                or type(count) is not int or count < 1 or status not in {"extracted", "extracted_no_data"}):
+            raise ConfirmedPDFGenerationError
+        counts[doc_id] = count
+    if counts.keys() != document_ids:
+        raise ConfirmedPDFGenerationError
+    next_page = dict.fromkeys(document_ids, 1)
+    for doc_id, page, method, state, needs_ocr, native, final, printable in db.execute(
+        "SELECT doc_id,page_no,parse_method,ocr_status,needs_ocr,native_text,final_text,printable_chars "
+        "FROM pages ORDER BY doc_id,page_no"
+    ):
+        if (type(page) is not int or page != next_page.get(doc_id) or page > counts[doc_id]
+                or method != "native" or state != "not_needed" or type(needs_ocr) is not int or needs_ocr != 0
+                or not isinstance(native, str) or not native.strip() or not isinstance(final, str) or not final.strip()
+                or type(printable) is not int or printable < 1):
+            raise ConfirmedPDFGenerationError
+        next_page[doc_id] += 1
+    if any(next_page[doc] != count + 1 for doc, count in counts.items()):
+        raise ConfirmedPDFGenerationError
+
+
 def open_confirmed_pdf_generation(
     *, workspace: Path, work_dir: Path, project_config: Path, expected_generation: str,
     expected_host_run_id: str, expected_sources: set[tuple[str, str, str]],
@@ -230,6 +258,7 @@ def open_confirmed_pdf_generation(
                 "SELECT project_id FROM project_identity WHERE singleton=1"
             ).fetchall() != [(project_id,)]:
                 raise ConfirmedPDFGenerationError
+            _check_native_snapshot(db, {digest for _, digest, _ in expected_sources})
             return db
         except BaseException:
             db.close()
