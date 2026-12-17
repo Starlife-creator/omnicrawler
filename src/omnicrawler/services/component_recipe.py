@@ -1125,16 +1125,28 @@ def _strip_relative_components(relative: PurePosixPath, count: int) -> PurePosix
 def _place_raw_artifact(
     source_file: Path,
     target_destination: Path,
+    *,
+    expected_sha256: str | None = None,
 ) -> None:
     target_destination.parent.mkdir(parents=True, exist_ok=True)
     temp_name = target_destination.with_name(f".{target_destination.name}.{os.getpid()}.tmp")
+    digest = hashlib.sha256() if expected_sha256 is not None else None
+    owns_temp = False
     try:
         with source_file.open("rb") as src, temp_name.open("xb") as dst:
+            owns_temp = True
             while chunk := src.read(1024 * 1024):
-                dst.write(chunk)
+                written = dst.write(chunk)
+                _require(written == len(chunk), "raw 构件写入不完整，拒绝替换")
+                if digest is not None:
+                    digest.update(chunk)
+        # The published copy must match the pin as well as the preflight input.
+        if digest is not None:
+            _require(digest.hexdigest() == expected_sha256, "raw 构件落盘前哈希不符，拒绝替换")
         os.replace(temp_name, target_destination)
     except Exception:
-        temp_name.unlink(missing_ok=True)
+        if owns_temp:
+            temp_name.unlink(missing_ok=True)
         raise
 
 
@@ -1268,7 +1280,7 @@ def extract_artifact(
 
     if fmt == "raw":
         destination = target / filename if filename else target
-        _place_raw_artifact(archive, destination)
+        _place_raw_artifact(archive, destination, expected_sha256=expected_sha256)
         return
 
     wanted = None
