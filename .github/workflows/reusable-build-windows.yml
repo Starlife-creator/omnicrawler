@@ -45,12 +45,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "${{ env.BUILD_PYTHON_VERSION }}"
           cache: pip
           cache-dependency-path: pyproject.toml
+
+      - name: 准备固定提交的独立构建源
+        shell: pwsh
+        run: |
+          python -I tools/builders/release_source_checkout.py checkout --project-root "$env:GITHUB_WORKSPACE" `
+            --revision "$env:GITHUB_SHA" --scratch "$env:RUNNER_TEMP/portable-source"
+          if ($LASTEXITCODE -ne 0) { throw "Could not materialize release source" }
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -89,13 +97,29 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/playwright
         run: |
-          $browserArgs = @("-BrowserCachePath", ".cache/playwright")
-          $cachedChrome = Get-ChildItem ".cache/playwright" -Recurse -Filter "chrome.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $scratch = Join-Path $env:RUNNER_TEMP 'portable-source'
+          $source = Join-Path $scratch 'checkout'
+          $env:PYTHONPATH = Join-Path $source 'src'
+          $env:PYTHONNOUSERSITE = '1'
+          Remove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue
+          $env:TEMP = Join-Path $scratch 'temp'
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Path $env:TEMP -ErrorAction Stop | Out-Null
+          $browserArgs = @("-BrowserCachePath", $env:PLAYWRIGHT_BROWSERS_PATH)
+          $cachedChrome = Get-ChildItem -LiteralPath $env:PLAYWRIGHT_BROWSERS_PATH -Recurse -Filter "chrome.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($cachedChrome) { $browserArgs += "-SkipBrowserDownload" }
-          powershell -ExecutionPolicy Bypass -File build_windows.ps1 `
-            -Edition Standard `
-            -ReleaseOutputPath "$env:RUNNER_TEMP/artifacts" `
-            @browserArgs
+          Push-Location -LiteralPath $source
+          try {
+            powershell -ExecutionPolicy Bypass -File (Join-Path $source 'build_windows.ps1') `
+              -Edition Standard -BuildRootPath (Join-Path $scratch 'build') `
+              -ReleaseOutputPath "$env:RUNNER_TEMP/artifacts" @browserArgs
+            if ($LASTEXITCODE -ne 0) { throw "Portable Windows build failed" }
+            $builder = Join-Path $env:TEMP 'OmniCrawler-build-standard-venv/Scripts/python.exe'
+            & $builder -I tools/builders/release_source_checkout.py verify-python --source-root $source
+            if ($LASTEXITCODE -ne 0) { throw "Windows builder source verification failed" }
+          } finally {
+            Pop-Location
+          }
 
       - name: 校验分版本体积预算
         shell: pwsh

@@ -47,6 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # Homebrew 新版要求 tap trust；runner 预装的 aws/tap 与本项目无关
       # （只用到 core tap 的 python@3.12/tesseract），移除它消除无关警告。
@@ -58,6 +59,11 @@ jobs:
           python-version: "${{ env.BUILD_PYTHON_VERSION }}"
           cache: pip
           cache-dependency-path: pyproject.toml
+
+      - name: 准备固定提交的独立构建源
+        run: |
+          python -I tools/builders/release_source_checkout.py checkout --project-root "$GITHUB_WORKSPACE" \
+            --revision "$GITHUB_SHA" --scratch "$RUNNER_TEMP/portable-source"
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -78,12 +84,17 @@ jobs:
       - name: 构建便携包
         shell: bash
         run: |
+          scratch="$RUNNER_TEMP/portable-source"
+          source="$scratch/checkout"
           browserArgs=()
-          if [ -d ".cache/playwright" ]; then
-            browserArgs=(--browser-cache-path .cache/playwright)
+          if [ -d "$PLAYWRIGHT_BROWSERS_PATH" ]; then
+            browserArgs=(--browser-cache-path "$PLAYWRIGHT_BROWSERS_PATH")
           fi
-          bash build_macos.sh --edition Standard \
+          env -u PYTHONHOME PYTHONNOUSERSITE=1 PYTHONPATH="$source/src" \
+            bash "$source/build_macos.sh" --edition Standard --build-root "$scratch/build" \
             --release-output "$RUNNER_TEMP/artifacts-macos" "${browserArgs[@]}"
+          "$scratch/build/venv/bin/python" -I "$source/tools/builders/release_source_checkout.py" \
+            verify-python --source-root "$source"
 
       - name: 校验分版本体积预算
         run: |

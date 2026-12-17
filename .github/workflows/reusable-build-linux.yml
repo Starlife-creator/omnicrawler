@@ -58,12 +58,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "${{ env.BUILD_PYTHON_VERSION }}"
           cache: pip
           cache-dependency-path: pyproject.toml
+
+      - name: 准备固定提交的独立构建源
+        run: |
+          python -I tools/builders/release_source_checkout.py checkout --project-root "$GITHUB_WORKSPACE" \
+            --revision "$GITHUB_SHA" --scratch "$RUNNER_TEMP/portable-prepare-source"
+          python -I tools/builders/release_source_checkout.py checkout --project-root "$GITHUB_WORKSPACE" \
+            --revision "$GITHUB_SHA" --scratch "$RUNNER_TEMP/portable-offline-source"
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -102,7 +110,10 @@ jobs:
           if compgen -G "$PLAYWRIGHT_BROWSERS_PATH/chromium-*" >/dev/null; then
             browser_args=(--browser-cache-path "$PLAYWRIGHT_BROWSERS_PATH")
           fi
-          bash build_linux.sh --prepare-cache-only --build-root "$RUNNER_TEMP/release-cache-prep" "${browser_args[@]}"
+          prepare_source="$RUNNER_TEMP/portable-prepare-source/checkout"
+          env -u PYTHONHOME PYTHONNOUSERSITE=1 PYTHONPATH="$prepare_source/src" \
+            bash "$prepare_source/build_linux.sh" --prepare-cache-only \
+              --build-root "$RUNNER_TEMP/release-cache-prep" "${browser_args[@]}"
 
       - name: 缓存旧版本更新清单
         shell: bash
@@ -133,20 +144,21 @@ jobs:
           UV_CACHE_DIR: ${{ runner.temp }}/release-uv-cache
         run: |
           set -euo pipefail
-          offline_source="$RUNNER_TEMP/offline-source"
-          git worktree add --detach "$offline_source" "$GITHUB_SHA"
-          test -z "$(git -C "$offline_source" status --porcelain)"
+          offline_source="$RUNNER_TEMP/portable-offline-source/checkout"
           sudo unshare --net bash -c '
             set -euo pipefail
             ip link set lo up
             test "$(ip -o link show | wc -l)" -eq 1
             exec setpriv --reuid "$1" --regid "$2" --clear-groups \
-              env HOME="$3" PATH="$4" UV_CACHE_DIR="$5" OMNICRAWL_DELTA_BASELINES="$6" "${@:7}"
+              env -u PYTHONHOME HOME="$3" PATH="$4" UV_CACHE_DIR="$5" OMNICRAWL_DELTA_BASELINES="$6" \
+                PYTHONNOUSERSITE=1 PYTHONPATH="$7" "${@:8}"
           ' _ "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$UV_CACHE_DIR" "$OMNICRAWL_DELTA_BASELINES" \
-            bash "$offline_source/build_linux.sh" --offline --edition Standard \
+            "$offline_source/src" bash "$offline_source/build_linux.sh" --offline --edition Standard \
               --browser-cache-path "$PLAYWRIGHT_BROWSERS_PATH" \
               --baseline-cache-path "$RUNNER_TEMP/release-baselines" \
               --build-root "$RUNNER_TEMP/offline-build" --release-output "$RUNNER_TEMP/artifacts-linux"
+          "$RUNNER_TEMP/offline-build/venv/bin/python" -I "$offline_source/tools/builders/release_source_checkout.py" \
+            verify-python --source-root "$offline_source"
 
       - name: 校验分版本体积预算
         run: |
