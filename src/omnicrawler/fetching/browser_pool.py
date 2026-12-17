@@ -14,6 +14,7 @@ import logging
 import queue
 import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
@@ -128,6 +129,9 @@ class PlaywrightPool:
                 raise TaskQuotaExhaustedError("网络运行时限不足以启动浏览器")
             return remaining
 
+        def require_before_page() -> None:
+            remaining_ms()
+
         remaining_ms()
         from playwright.sync_api import sync_playwright
 
@@ -140,7 +144,9 @@ class PlaywrightPool:
             contexts: dict[str, Any] = {}
             try:
                 remaining_ms()  # Never create a context from a late launcher result.
-                return renderer._render(browser, contexts, request, should_stop=should_stop)
+                return renderer._render(
+                    browser, contexts, request, should_stop=should_stop, before_page=require_before_page,
+                )
             finally:
                 for context in contexts.values():
                     with suppress(Exception):
@@ -260,7 +266,10 @@ class PlaywrightPool:
                         LOGGER.debug("Browser cleanup error: %s", exc)
             task.done.set()
 
-    def _render(self, browser: Any, contexts: dict[str, Any], request: CrawlRequest, *, should_stop: Any = None) -> FetchResult:
+    def _render(
+        self, browser: Any, contexts: dict[str, Any], request: CrawlRequest, *,
+        should_stop: Any = None, before_page: Callable[[], None] | None = None,
+    ) -> FetchResult:
         context_key = self._context_key(request)
         deadline = render_deadline(self.config.section("browser"), self._fetch_timeout())
         runtime_end = (self.egress.runtime_deadline
@@ -291,6 +300,9 @@ class PlaywrightPool:
             context = contexts.get(context_key)
             if context is None:
                 context = contexts[context_key] = self._new_context(browser, context_key, request)
+            if before_page is not None:
+                # An owned context can return after the lease expired or was revoked.
+                before_page()
             page = context.new_page()
             api_candidates: list[dict[str, Any]] = []
             readiness_signal: list[dict[str, Any]] = []
