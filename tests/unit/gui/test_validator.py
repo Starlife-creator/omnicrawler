@@ -227,3 +227,29 @@ def test_validate_full_config_plugin_kind_without_seeds() -> None:
     config = CrawlConfig(source_kind="academic-paper-downloader")
     errors, _ = validate_full_config(config, extra_source_kinds={"academic-paper-downloader"})
     assert not any("种子" in e or "seeds" in e for e in errors)
+
+
+
+def test_file_source_validates_declared_files_instead_of_website_seeds() -> None:
+    local = _valid_config(source_kind="file", seed_urls=[], passthrough={
+        "source": {"kind": "file", "local_files": ["sample.geojson"]},
+    })
+    assert validate_full_config(local)[0] == []
+
+    for source in ({"kind": "file"}, {"kind": "file", "local_files": None}):
+        legacy = _valid_config(source_kind="file", passthrough={"source": source})
+        assert validate_full_config(legacy)[0] == []
+        legacy.seed_urls = []
+        assert any("种子 URL" in error for error in validate_full_config(legacy)[0])
+
+    for files in ([], "", [""], [False], ["sample.geojson", ""], ["sample.geojson"] * 1001):
+        missing = _valid_config(source_kind="file", seed_urls=["https://example.invalid/"], passthrough={
+            "source": {"kind": "file", "local_files": files},
+        })
+        assert any("source.local_files" in error for error in validate_full_config(missing)[0])
+
+    for kind in ("static_html", "sse", "websocket"):
+        missing = _valid_config(source_kind=kind, seed_urls=[], passthrough={
+            "source": {"kind": kind, "local_files": ["sample.geojson"]},
+        })
+        assert any("种子 URL" in error for error in validate_full_config(missing)[0])

@@ -248,8 +248,17 @@ def validate_full_config(
     Returns:
         (errors, warnings) 元组。
     """
-    # 插件文件型源允许无种子：仅内置 source.kind 要求种子 URL（见 #75）。
-    errors = config.validate(require_seeds=config.source_kind in VALID_SOURCE_KINDS)
+    # 与内核分流一致：显式 local_files 走本地文件，未设置或 null 保留原 URL 入口。
+    source = config.passthrough.get("source")
+    files = source.get("local_files") if isinstance(source, dict) else None
+    if config.source_kind == "file" and files is not None:
+        errors = config.validate(require_seeds=False)
+        if (not isinstance(files, list) or not 1 <= len(files) <= 1000
+                or not all(isinstance(path, str) and path.strip() for path in files)):
+            errors.append(_("本地文件源必须在 source.local_files 中明确列出文件"))
+        # 这里只校验配置形状；输入范围与链接检查仍由内核 declared_files 执行。
+    else:
+        errors = config.validate(require_seeds=config.source_kind in VALID_SOURCE_KINDS)
     warnings: list[str] = []
 
     # 选择器格式校验（JSON 模式的字段契约是 path / paths，不适用选择器规则）
