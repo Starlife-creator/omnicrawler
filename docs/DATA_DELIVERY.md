@@ -359,6 +359,8 @@ omnicrawler delivery transfer-pairs --examples $lesson --examples-sha256 (Get-Fi
 
 示例中只有“前件”能排除指向别人的反例。7 对待核材料应返回 2 个 candidate、4 个 excluded 和 1 个 unknown。新类型“撤销”没有标注，留待人工判断。按 reviews 中的 locators 回到待核 JSON 核实证据，路径里的数组下标从 0 开始。被排除只表示不满足这组直接更正条件。
 
+若多个待核更正指向同一原件及同一作用范围，报告中的 `competing_successor_groups` 会列出每组受影响的 `review_slots`（对应 `reviews[].slot`，从 1 起）。这只提示它们是并列后件，不表示自动排序或择一，也不改变各行的待核状态和数量。普通引用、未知后件及不同作用范围不列入此提示。
+
 ### 从两组独立记录自动配对
 
 待核材料还没配对时，可使用 `--auto-pair`。沿用上面的教学文件和标注集，改用[分开的原件和后件示例](examples/transfer-unpaired.json)。确认材料后从仓库根目录运行下面的 PowerShell 命令。

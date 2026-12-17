@@ -14,6 +14,8 @@ from .transfer_pairs import (
     _identities,
     _infer,
     _join,
+    _successor_advisory,
+    _Successors,
     _token,
     _validate_pairs,
 )
@@ -154,15 +156,16 @@ def transfer_nested(examples: str, examples_sha256: str, calibration: str, calib
         stamp = _digest({**frozen, **lesson, "keys": keys, "codes": codes})
     except _ERRORS:
         return {**base, "status": "unverified", "reason": "calibration_unverified"}
+    candidate_groups: _Successors = {}
     try:
         batch = _document(holdout, holdout_sha256, separate=True)
         _require(all(training[k] == batch[k] for k in ("site", "family")))
         projected, schema = _project(batch, keys)
-        reviews = _join(projected, schema, ids | source_ids, binding, codes, required)
+        reviews = _join(projected, schema, ids | source_ids, binding, codes, required, candidate_groups)
         for review in reviews:
             _locate(review, projected, paths, codes)
     except _ERRORS:
         return {**base, "status": "unverified", "reason": "holdout_unverified_or_overlapping"}
     counts = {kind: sum(r["status"] == kind for r in reviews) for kind in ("candidate", "excluded", "unknown")}
     return {**base, **frozen, "binding_sha256": stamp, "holdout_sha256": holdout_sha256,
-            "status": "review", "counts": counts, "reviews": reviews}
+            "status": "review", "counts": counts, "reviews": reviews, **_successor_advisory(candidate_groups)}

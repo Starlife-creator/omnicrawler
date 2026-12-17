@@ -13,6 +13,7 @@ from .reference_transfer import _checks, _require, teach_reference
 
 _ERRORS = (ValueError, TypeError, KeyError, OSError, RecursionError, OverflowError)
 _Row = dict[str, Any]
+_Successors = dict[tuple[str, str], dict[str, int]]
 
 
 def _token(value: Any) -> bool:
@@ -112,7 +113,7 @@ def _infer(rows: list[_Row], required: set[str]) -> _Row:
 
 
 def _review(row: _Row, position: int, binding: dict[str, str], codes: dict[str, bool], required: set[str],
-            *, original_position: int | None = None) -> _Row:
+            *, candidate_groups: _Successors, original_position: int | None = None) -> _Row:
     a, b = row["original"], row["later"]
     scope, part = binding["scope"].split("/")
     start, end = binding["later"].split("/")
@@ -132,7 +133,17 @@ def _review(row: _Row, position: int, binding: dict[str, str], codes: dict[str, 
         return {**result, "status": "unknown", "reason": "unverified_value"}
     passed = _checks((row["original_id"],), (b[ref],), codes[b[event]], a[scope] == b[part], a[start], b[end])
     failed = sorted(required - passed)
+    if not failed:
+        # Exact same admitted original and scope, not a guess based on dates or titles.
+        group = candidate_groups.setdefault((row["original_id"], a[scope]), {})
+        group.setdefault(row["later_id"], result["slot"])
     return {**result, "status": "excluded" if failed else "candidate", "failed": failed}
+
+
+def _successor_advisory(candidate_groups: _Successors) -> _Row:
+    """Expose affected review slots, never rank parallel descendants or print identities."""
+    groups = sorted(sorted(rows.values()) for rows in candidate_groups.values() if len(rows) > 1)
+    return {"competing_successor_groups": [{"review_slots": slots} for slots in groups]} if groups else {}
 
 
 def _identities(rows: list[_Row], direct: str) -> set[str]:
@@ -158,7 +169,7 @@ def _index(items: list[_Row], schema: _Row, scope: str, issued: str,
 
 
 def _join(batch: _Row, schema: _Row, forbidden: set[str], binding: dict[str, str],
-          codes: dict[str, bool], required: set[str]) -> list[_Row]:
+          codes: dict[str, bool], required: set[str], candidate_groups: _Successors) -> list[_Row]:
     scope, part = binding["scope"].split("/")
     start, end = binding["later"].split("/")
     ref = binding["direct"]
@@ -166,8 +177,8 @@ def _join(batch: _Row, schema: _Row, forbidden: set[str], binding: dict[str, str
     index = _index(originals, schema["original"], scope, start, forbidden)
     _index(updates, schema["later"], part, end, forbidden)
     known = {item["id"] for item in originals}
-    successors = {item["id"] for item in updates}
-    _require(known.isdisjoint(successors))
+    update_ids = {item["id"] for item in updates}
+    _require(known.isdisjoint(update_ids))
     reviews = []
     for pos, item in enumerate(updates):
         fields = item["fields"]
@@ -176,14 +187,14 @@ def _join(batch: _Row, schema: _Row, forbidden: set[str], binding: dict[str, str
         found = index.get((parent, section))
         if not _token(parent) or not _token(section):
             reason = "unverified_value"
-        elif parent in successors:
+        elif parent in update_ids:
             reason = "not_a_direct_original"
         elif found is None:
             reason = "scope_not_found" if parent in known else "original_not_found"
         else:
             row = {"original_id": parent, "later_id": item["id"],
                    "original": originals[found]["fields"], "later": fields}
-            reviews.append(_review(row, pos, binding, codes, required, original_position=found))
+            reviews.append(_review(row, pos, binding, codes, required, candidate_groups=candidate_groups, original_position=found))
             continue
         prefix = f"/updates/{pos}/"
         reviews.append({"slot": pos + 1, "status": "unknown", "reason": reason, "update_sha256": _digest(item),
@@ -214,20 +225,21 @@ def transfer_pairs(examples: str, examples_sha256: str, calibration: str, calibr
         stamp = _digest({**frozen, **lesson, "codes": codes})
     except _ERRORS:
         return {**base, "status": "unverified", "reason": "calibration_unverified"}
+    candidate_groups: _Successors = {}
     try:
         batch = (_document(holdout, holdout_sha256, separate=True) if auto_pair
                  else _material(holdout, holdout_sha256, labeled=False))
         _require(all(training[k] == batch[k] for k in ("site", "family")))
         if auto_pair:
-            reviews = _join(batch, rows[0], ids | source_ids, binding, codes, required)
+            reviews = _join(batch, rows[0], ids | source_ids, binding, codes, required, candidate_groups)
             base["pairing"] = "exact-reference-scope-v1"
         else:
             pending = batch["pairs"]
             _require(all(rows[0][k].keys() == pending[0][k].keys() for k in ("original", "later")))
             _require((ids | source_ids).isdisjoint(_identities(pending, binding["direct"])))
-            reviews = [_review(r, i, binding, codes, required) for i, r in enumerate(pending)]
+            reviews = [_review(r, i, binding, codes, required, candidate_groups=candidate_groups) for i, r in enumerate(pending)]
     except _ERRORS:
         return {**base, "status": "unverified", "reason": "holdout_unverified_or_overlapping"}
     counts = {kind: sum(r["status"] == kind for r in reviews) for kind in ("candidate", "excluded", "unknown")}
     return {**base, **frozen, "binding_sha256": stamp, "holdout_sha256": holdout_sha256,
-            "status": "review", "counts": counts, "reviews": reviews}
+            "status": "review", "counts": counts, "reviews": reviews, **_successor_advisory(candidate_groups)}
