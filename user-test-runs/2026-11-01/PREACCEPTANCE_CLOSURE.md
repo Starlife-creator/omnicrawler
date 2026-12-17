@@ -28,8 +28,8 @@
 
 ### 固定样本 CLI + Markdown
 
-- 启动器：`python tools/walkthrough_env.py --workspace E:\tool\biancheng\omnicrawler\.dsh-temp\walkthrough-preacceptance --port 18080`。
-- 项目根：`E:\tool\biancheng\omnicrawler\.dsh-temp\walkthrough-preacceptance\project`；数据根：该工作区的 `data`；配置：`project/task.yaml`。
+- 启动器：`python tools/walkthrough_env.py --workspace <项目工作区>\.dsh-temp\walkthrough-preacceptance --port 18080`。
+- 项目根：`<项目工作区>\.dsh-temp\walkthrough-preacceptance\project`；数据根：该工作区的 `data`；配置：`project/task.yaml`。
 - 运行 `f074b3bfbda14479bf4f96d3e0f58eff`：两个显式种子（`/` 与 `/list?page=2`）、2 页、8 条、0 errors、无待处理 frontier；标题、价格、详情链接逐字段对照演示站点真值一致。
 - 通过 `MarkdownExporter.export_results` 实际生成 `project/work/output/records.md`；同时生成 CSV、JSONL、XLSX 和质量报告。
 - 这不是 GUI 的人工点击验收，也没有据此勾选 PDF 附件/OCR 人工复核。
@@ -52,7 +52,7 @@
 
 ## 全量回归与保留环境失败
 
-最终全量命令使用仓外 `E:\tool\biancheng\omnicrawler\.dsh-temp\unit-temp-final` 和 `PYTHONUTF8=1`，并将 `TEMP/TMP` 与 pytest `--basetemp` 同时放在仓外，避免标准库 `tempfile` 的临时配置上溯仓库 `pyproject.toml` 造成共享 `work/`，并修复子进程默认 GBK 解码问题。
+最终全量命令使用仓外 `<项目工作区>\.dsh-temp\unit-temp-final` 和 `PYTHONUTF8=1`，并将 `TEMP/TMP` 与 pytest `--basetemp` 同时放在仓外，避免标准库 `tempfile` 的临时配置上溯仓库 `pyproject.toml` 造成共享 `work/`，并修复子进程默认 GBK 解码问题。
 
 自主收尾前一次全量结果为 **5 failed / 5237 passed / 29 skipped**；自主收尾后的正确导入路径全量结果为 **5 failed / 5258 passed / 32 skipped**。此前只改 `--basetemp` 时的配置和签名两个额外失败，在同时隔离 `TEMP/TMP` 后为 **16 passed**；市场缺失和 Windows 外部工作区测试也已分别通过。剩余五项均在本机 Bash/MSYS 边界：
 
