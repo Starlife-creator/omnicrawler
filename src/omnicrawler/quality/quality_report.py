@@ -68,7 +68,7 @@ def _drift_population(
     )
     expected = {row["request_fingerprint"] for row in responses}
     snapshots = state.rows(
-        "SELECT idempotency_key, payload_json FROM stage_checkpoints "
+        "SELECT idempotency_key, status, payload_json FROM stage_checkpoints "
         "WHERE run_id=? AND stage='record_observation'", (run_id,),
     )
     observed: dict[str, list[dict[str, Any]]] = {}
@@ -76,6 +76,9 @@ def _drift_population(
         key = row["idempotency_key"]
         if key not in expected:
             continue
+        # A present but unconfirmed observation must not trigger the missing-snapshot fallback.
+        if row["status"] != "succeeded":
+            return None, "incremental_coverage_incomplete"
         payload = safe_json_loads(row["payload_json"], default=None)
         records = payload.get("records") if isinstance(payload, dict) else None
         if not isinstance(records, list):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -112,3 +113,51 @@ def test_corrupt_observation_cannot_fall_back_even_when_all_responses_changed(tm
         fallback = build_quality_report(config, state, current_id)
         assert fallback["semantic_drift"]["status"] == "compared"
         assert fallback["semantic_drift"]["comparison_population"]["current"] == "delivery_records"
+
+
+@pytest.mark.parametrize("target", ["current", "baseline"])
+def test_present_non_succeeded_observation_blocks_drift_even_with_valid_rows(
+    tmp_path: Path, target: str,
+) -> None:
+    config = AppConfig(
+        tmp_path / "task.yaml", tmp_path,
+        {"project": {"name": "drift"}, "extract": {"fields": {"amount": {"type": "number"}}}},
+        tmp_path,
+    )
+    with StateStore(tmp_path / "state.sqlite") as state:
+        baseline = _run(state, config, 1)
+        current = _run(state, config, 100)
+        selected, response, _ = current if target == "current" else baseline
+        key = response.request.fingerprint
+        checkpoint = state.checkpoint(selected, "record_observation", key)
+        assert checkpoint is not None
+        with state.conn:
+            state.conn.execute("UPDATE responses SET changed=1 WHERE run_id=?", (selected,))
+
+        def report() -> dict:
+            generated = build_quality_report(config, state, current[0])
+            return json.loads(Path(generated["files"]["json"]).read_text(encoding="utf-8"))
+
+        original = report()
+        assert original["semantic_drift"]["comparison_population"][target] == "response_observations"
+        assert [finding["kind"] for finding in notifiable_drift(original)] == ["magnitude"]
+        for status in ("unverified", "failed"):
+            state.save_checkpoint(selected, "record_observation", key, checkpoint["payload"], status=status)
+            blocked = report()
+            assert blocked["semantic_drift"]["status"] == "incremental_coverage_incomplete"
+            assert not notifiable_drift(blocked)
+            if target == "baseline":
+                assert blocked["semantic_drift"]["baseline_run_id"] == baseline[0]
+
+        # A genuinely absent checkpoint is different: all-changed delivery fallback remains valid.
+        with state.conn:
+            state.conn.execute(
+                "DELETE FROM stage_checkpoints WHERE run_id=? AND stage='record_observation' AND idempotency_key=?",
+                (selected, key),
+            )
+        fallback = report()
+        assert fallback["semantic_drift"]["status"] == "compared"
+        assert fallback["semantic_drift"]["comparison_population"][target] == "delivery_records"
+
+        state.save_checkpoint(selected, "record_observation", key, checkpoint["payload"])
+        assert report()["semantic_drift"] == original["semantic_drift"]
