@@ -22,7 +22,7 @@ def _delivery(state, workspace, dest, run, value, *, extra_file=False):
     files["summary"] = str(dest / "summary.json")
     key = f"{run}:export:default"
     assert state.begin_export(run, "default", key)
-    state.finish_export(key, summary, input_fingerprint="fixture", output_receipts=capture_export_receipts(workspace, summary))
+    state.finish_export(key, summary, input_fingerprint="a" * 64, output_receipts=capture_export_receipts(workspace, summary))
     return summary
 
 

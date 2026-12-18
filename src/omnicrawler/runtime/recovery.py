@@ -231,7 +231,9 @@ class RecoveryCenter:
 
             root = self.config.workspace.resolve()
             with session_lease(root):
-                self._require_ordinary_queue()
+                # Explicit original-key terminal confirmation owns its locked,
+                # immutable snapshot. Opening the ordinary SQLite read path here
+                # would touch WAL/SHM sidecars before that proof is made.
                 status = recover_local_terminal(self.config, run_id)
             return {"status": status, "run_id": run_id, "recovered_runs": []}
         if not self.database.is_file():
