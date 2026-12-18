@@ -937,8 +937,8 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             header_cells = []
             for name in headers:
                 cell = WriteOnlyCell(sheet, value=name)
-                if cell.data_type == "e":
-                    cell.data_type = "s"
+                # A column name is text, including error- or formula-like labels.
+                cell.data_type = "s"
                 cell.font = Font(bold=True, color="FFFFFF")
                 cell.fill = PatternFill("solid", fgColor="1F4E78")
                 header_cells.append(cell)
