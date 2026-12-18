@@ -216,7 +216,9 @@ def read_record_occurrences(
     if not _trusted_local_root(workspace) or path.is_symlink() or not path.is_file():
         return missing
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        from .workspace_databases import stable_readonly_sqlite_uri
+
+        with closing(sqlite3.connect(stable_readonly_sqlite_uri(path), uri=True)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("PRAGMA trusted_schema=OFF")

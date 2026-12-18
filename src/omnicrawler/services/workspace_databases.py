@@ -91,3 +91,12 @@ def sqlite_payload_stamp(path: Path) -> tuple[int, int, int, int]:
             raise ValueError(f"SQLite 输入或证据仍带有事务日志：{path.name}；请先关闭写入程序或使用独立的静态副本，再重新打包")
     stat = path.stat()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def stable_readonly_sqlite_uri(path: Path) -> str:
+    """Open a quiescent WAL database without creating WAL/SHM siblings; live logs keep plain ro."""
+    try:
+        sqlite_payload_stamp(path)
+    except ValueError:
+        return path.as_uri() + "?mode=ro"
+    return path.as_uri() + "?mode=ro&immutable=1"

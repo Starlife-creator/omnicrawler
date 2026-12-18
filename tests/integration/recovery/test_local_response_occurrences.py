@@ -293,3 +293,26 @@ def test_archive_reader_sees_only_native_canonical_paths_before_filesystem_acces
             workspace=tmp_path,
         )
     assert not probes
+
+
+def test_occurrence_reader_does_not_create_sqlite_sidecars(tmp_path, monkeypatch):
+    from omnicrawler.services.occurrence_lineage import read_record_occurrences
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    task = _task(tmp_path / "owned")
+    config = load_config(task)
+    result = ApplicationService(task).run()
+    _responses, _links, records = _read(config, result["run_id"])
+    work = config.workspace
+
+    def snapshot():
+        return {
+            path.name: (path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
+            for path in work.iterdir()
+            if path.is_file() and path.name.startswith("state.sqlite3")
+        }
+
+    before = snapshot()
+    trace = read_record_occurrences(work, result["run_id"], records[0][0], business_fields={"lot": "lot"})
+    assert trace["status"] == "verified"
+    assert snapshot() == before

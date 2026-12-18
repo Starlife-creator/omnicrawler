@@ -168,7 +168,9 @@ def read_local_receipt(workspace: Path, run_id: str, response_id: int) -> dict[s
     database = workspace / "state.sqlite3"
     if database.is_symlink() or getattr(database, "is_junction", lambda: False)() or not database.is_file():
         return None
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+    from ..services.workspace_databases import stable_readonly_sqlite_uri
+
+    with closing(sqlite3.connect(stable_readonly_sqlite_uri(database), uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")

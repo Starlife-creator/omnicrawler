@@ -40,7 +40,9 @@ def check_existing_subscription(config: AppConfig, comparison: str | None = None
     if not path.exists():
         return
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        from ..services.workspace_databases import stable_readonly_sqlite_uri
+
+        with closing(sqlite3.connect(stable_readonly_sqlite_uri(path), uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("PRAGMA trusted_schema=OFF")
             conn.execute("BEGIN")
