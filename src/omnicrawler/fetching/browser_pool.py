@@ -336,16 +336,34 @@ class PlaywrightPool:
             api_candidates: list[dict[str, Any]] = []
             readiness_signal: list[dict[str, Any]] = []
             egress_budget_blocked = False
+            concurrency_leases: dict[int, Any] = {}
+            concurrency_limit = getattr(self.egress, "maximum_concurrency", 0)
+            concurrency_enabled = (
+                not self.config.trial and not isinstance(request, FieldRenderRequest)
+                and isinstance(concurrency_limit, int) and concurrency_limit > 0
+            )
+
+            def release_concurrency_lease(lease_request: Any, leases: dict[int, Any] = concurrency_leases) -> None:
+                if leases.pop(id(lease_request), None) is not None:
+                    self.egress.release_concurrency_slot()
+
             try:
                 if isinstance(request, FieldRenderRequest):
                     page.route("**/*", lambda route: request.guard(route))
                 else:
-                    def observe_route(route: Any) -> None:
+                    if concurrency_enabled:
+                        page.on("requestfinished", release_concurrency_lease)
+                        page.on("requestfailed", release_concurrency_lease)
+
+                    route_leases = concurrency_leases if concurrency_enabled else None
+
+                    def observe_route(route: Any, leases: dict[int, Any] | None = route_leases) -> None:
                         nonlocal egress_budget_blocked
                         if self._guard_route(
                             route, target_url=request.url,
                             before_handoff=require_route_owner if discarded is not None or runtime_end is not None else None,
                             on_task_stop=mark_route_task_stopped,
+                            concurrency_leases=leases,
                         ):
                             egress_budget_blocked = True
 
@@ -514,6 +532,10 @@ class PlaywrightPool:
                     page.close()
                 except Exception as exc:
                     LOGGER.debug("Browser cleanup error: %s", exc)
+                finally:
+                    for lease_key in list(concurrency_leases):
+                        if concurrency_leases.pop(lease_key, None) is not None:
+                            self.egress.release_concurrency_slot()
         raise RuntimeError("Unreachable browser retry state")
 
     def _context_key(self, request: CrawlRequest) -> str:
@@ -633,10 +655,19 @@ class PlaywrightPool:
         # U5（§11.8）：storage_state() 取 dict → 信封原子写（0600）。明文不落盘。
         session_crypto.save_storage_state(context.storage_state(), state_path)
 
+    @staticmethod
+    def _is_main_navigation_chain(request: Any, target_url: str) -> bool:
+        """The outer request() already holds one seat for the top-level navigation chain."""
+        if getattr(request, "resource_type", None) != "document":
+            return False
+        return (getattr(request, "url", None) == target_url
+                or getattr(request, "redirected_from", None) is not None)
+
     def _guard_route(
         self, route: Any, *, target_url: str = "",
         before_handoff: Callable[[], None] | None = None,
         on_task_stop: Callable[[], None] | None = None,
+        concurrency_leases: dict[int, Any] | None = None,
     ) -> bool:
         """Return whether the online route was refused by the egress budget."""
         if self.config.trial:
@@ -650,6 +681,34 @@ class PlaywrightPool:
                 LOGGER.debug("试跑浏览器请求未放行 (%s)", type(exc).__name__)
                 route.abort("blockedbyclient")
             return False
+        routed_request = getattr(route, "request", None)
+        request_key = id(routed_request)
+        lease_held = False
+        lease_required = (
+            concurrency_leases is not None and routed_request is not None
+            and not self._is_main_navigation_chain(routed_request, target_url)
+        )
+
+        def release_route_lease() -> None:
+            nonlocal lease_held
+            if lease_held and concurrency_leases is not None:
+                if concurrency_leases.pop(request_key, None) is not None:
+                    self.egress.release_concurrency_slot()
+            lease_held = False
+
+        def handoff() -> None:
+            nonlocal lease_held
+            if before_handoff is not None:
+                before_handoff()
+            if lease_required:
+                assert concurrency_leases is not None
+                self.egress.acquire_concurrency_slot(str(getattr(routed_request, "url", "")), purpose="browser")
+                if concurrency_leases.get(request_key) is not None:
+                    self.egress.release_concurrency_slot()
+                    raise RuntimeError("浏览器请求并发租约重复")
+                concurrency_leases[request_key] = routed_request
+                lease_held = True
+
         try:
             if before_handoff is not None:
                 before_handoff()
@@ -658,12 +717,13 @@ class PlaywrightPool:
             egress = getattr(self, "egress", None)
             if egress is None:
                 self.target_policy.require(route.request.url)
+                handoff()
             else:
                 egress.authorize(
                     route.request.url,
                     purpose="browser",
                     headers=headers,
-                    _before_handoff=before_handoff,
+                    _before_handoff=handoff,
                 )
             # S1.3.4：跨来源（CDN/三方脚本/分析）请求剥除认证凭据头。
             stripped = strip_cross_origin_credentials(headers, target_url, route.request.url)
@@ -671,21 +731,28 @@ class PlaywrightPool:
                 # Past the broker handoff, never refund on a late cancellation.
                 before_handoff()
         except EgressBudgetExceededError:
+            release_route_lease()
             route.abort("blockedbyclient")
             return True
         except TaskStoppedError:
+            release_route_lease()
             if on_task_stop is not None:
                 on_task_stop()
             route.abort("blockedbyclient")
-        except (PermissionError, InterruptedError):
+        except (PermissionError, InterruptedError, RuntimeError):
+            release_route_lease()
             route.abort("blockedbyclient")
         else:
             # Do not catch SDK dispatch failures as an unsent refusal:
             # continuation may have taken effect before reporting an error.
-            if stripped is None:
-                route.continue_()
-            else:
-                route.continue_(headers=stripped)
+            try:
+                if stripped is None:
+                    route.continue_()
+                else:
+                    route.continue_(headers=stripped)
+            except BaseException:
+                release_route_lease()
+                raise
         return False
 
     def _capture_allowed(self, url: str, document_url: str) -> bool:

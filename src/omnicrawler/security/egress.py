@@ -611,6 +611,24 @@ class EgressBroker:
                 self._audit("blocked", url=url, purpose=purpose, reason="网络流量预算已用尽")
                 raise TaskQuotaExhaustedError("网络流量预算已用尽")
 
+    def acquire_concurrency_slot(self, url: str = "", *, purpose: str = "fetch") -> None:
+        """Reserve one active slot for a request whose lifetime is owned by a driver."""
+        with self._lock:
+            self._check_switches()
+            try:
+                self._check_time_and_cost()
+            except _RuntimeExpiredError as exc:
+                raise TaskQuotaExhaustedError(str(exc)) from exc
+            if self.maximum_concurrency and self._active >= self.maximum_concurrency:
+                self._audit("blocked", url=url, purpose=purpose, reason="网络并发预算已用尽")
+                raise EgressBudgetExceededError("网络并发预算已用尽")
+            self._active += 1
+
+    def release_concurrency_slot(self) -> None:
+        """Release a driver-owned slot after its terminal request event."""
+        with self._lock:
+            self._active = max(0, self._active - 1)
+
     @contextmanager
     def request(
         self,

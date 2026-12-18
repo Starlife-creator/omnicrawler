@@ -109,7 +109,6 @@ class BrowserFetcher:
         """
         require_owned_startup_budget(self.config)
         try:
-            engine = resolve_browser_runtime(self.config).driver_kind
             check_headroom = (
                 not self.config.trial and not isinstance(request, FieldRenderRequest)
                 and urlsplit(request.url).scheme in {"http", "https"}
@@ -130,6 +129,7 @@ class BrowserFetcher:
             ):
                 if not check_headroom:
                     self.limiter.wait(request.url)
+                engine = resolve_browser_runtime(self.config).driver_kind
                 if isinstance(request, FieldRenderRequest) and engine != "playwright":
                     raise PermissionError("只读字段补证需要 Playwright")
                 if self.config.trial and (engine != "playwright" or self.trial_resources is None
@@ -459,12 +459,10 @@ class BrowserFetcher:
                 try:
                     require_live_owner()
                     headers = getattr(request, "headers", {}) or {}
-                    self.egress.authorize(
-                        str(request.url),
-                        purpose="browser",
-                        headers=headers if isinstance(headers, dict) else {},
-                        _before_handoff=require_live_owner if failure is not None else None,
-                    )
+                    keyword: dict[str, Any] = {"purpose": "browser", "headers": headers if isinstance(headers, dict) else {}}
+                    if failure is not None:
+                        keyword["_before_handoff"] = require_live_owner
+                    self.egress.authorize(str(request.url), **keyword)
                     require_live_owner()
                 except PermissionError:
                     request.fail()
