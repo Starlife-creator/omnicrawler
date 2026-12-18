@@ -686,10 +686,10 @@ class PlaywrightPool:
         if predecessor is None:
             return
         predecessor_key = id(predecessor)
+        redirecting.discard(predecessor_key)
         token = leases.pop(predecessor_key, None)
         if token is None:
             return
-        redirecting.discard(predecessor_key)
         target_key = id(lease_request)
         if target_key in leases:
             self.egress.release_concurrency_slot(token)

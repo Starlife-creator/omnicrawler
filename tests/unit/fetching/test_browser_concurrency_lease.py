@@ -175,3 +175,14 @@ def test_main_frame_fetch_is_not_given_the_outer_navigation_seat(tmp_path):
         assert broker.snapshot().active == 2 and id(fetch.request) in leases
         assert fetch.continue_.called
 
+
+def test_unleased_main_document_redirect_clears_stale_redirect_marker(tmp_path):
+    pool, _broker = _pool(tmp_path, maximum_concurrency=2)
+    leases: dict[int, int] = {}
+    main = _route(URL, resource_type="document", frame=MAIN_FRAME)
+    successor = _route("https://api.example.com/final", resource_type="document", frame=MAIN_FRAME,
+                       redirected_from=main.request)
+    redirecting = {id(main.request)}
+    pool._move_redirect_lease(successor.request, leases=leases, redirecting=redirecting)
+    assert redirecting == set() and leases == {}
+
