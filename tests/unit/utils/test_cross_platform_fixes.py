@@ -177,7 +177,7 @@ def test_b11_worker_task_runner_tolerates_none_created_at(tmp_path, monkeypatch)
 
     app = QApplication.instance() or QApplication([])
     runner = WorkerTaskRunner(project_root=tmp_path)
-    runner._backend = SimpleNamespace(start=lambda _path: {"status": "running"})
+    runner._backend = SimpleNamespace(start=lambda _path: {"status": "running"}, session=None)
     config = CrawlConfig(
         project_name="none-created-at",
         workspace=str(tmp_path / "work"),

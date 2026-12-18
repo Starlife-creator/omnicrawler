@@ -159,9 +159,9 @@ def test_portable_builds_install_and_verify_locked_dependencies() -> None:
     # Installation is delegated to the platform builder; the finalizer installs
     # its own metadata tools. Check the commands at the layer that executes them.
     builders = {
-        "windows": ("build_windows.ps1", "-File build_windows.ps1", "-Edition Standard"),
+        "windows": ("build_windows.ps1", "build_windows.ps1", "-Edition Standard"),
         "linux": ("build_linux.sh", 'bash "$offline_source/build_linux.sh"', "--offline --edition Standard"),
-        "macos": ("build_macos.sh", "bash build_macos.sh", "--edition Standard"),
+        "macos": ("build_macos.sh", "build_macos.sh", "--edition Standard"),
     }
     for platform, (filename, launch, mode) in builders.items():
         workflow = _workflow(BUILD_WORKFLOWS[platform])

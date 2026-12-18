@@ -94,7 +94,9 @@ def test_selenium_uses_owned_deadline_only_for_explicit_native_chromium(
         yield
 
     class Broker:
-        runtime_deadline = None
+        runtime_deadline: float | None = None
+        maximum_requests = None
+        maximum_bytes = None
         request = staticmethod(task_request)
 
         def authorize(self, url: str, *, count_request: bool = True, **_kwargs) -> None:
@@ -106,6 +108,13 @@ def test_selenium_uses_owned_deadline_only_for_explicit_native_chromium(
 
         def record_success(self, _url: str) -> None:
             pass
+
+        def record_failure(self, *_args, **_kwargs) -> None:
+            pass
+
+        def require_request_headroom(self, url: str, *, purpose: str) -> None:
+            if self.runtime_deadline is not None and time.monotonic() >= self.runtime_deadline:
+                raise TaskQuotaExhaustedError("网络运行时间预算已用尽")
 
     monkeypatch.setattr(psutil, "Process", owned_process)
     monkeypatch.setattr(webdriver, "Chrome", launch)
