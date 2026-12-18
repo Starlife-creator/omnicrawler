@@ -355,6 +355,7 @@ class _DeliveryBounds(NamedTuple):
     max_pages: int | None
     submissions: dict[str, Any] | None = None
     invalid_submissions: bool = False
+    browser_egress_budget_blocked: bool = False
 
     @property
     def exhausted(self) -> bool | None:
@@ -370,9 +371,10 @@ def _delivery_page_bounds(
     if run_id is None:
         return _DeliveryBounds(None, None, None)  # A cumulative export has no single budget.
     try:
-        crawl = (state.checkpoint(run_id, "crawl", "crawl") or {}).get("payload")
+        checkpoint = state.checkpoint(run_id, "crawl", "crawl") or {}
     except (json.JSONDecodeError, RecursionError):
-        crawl = None
+        checkpoint = {}
+    crawl = checkpoint.get("payload")
     crawl = crawl if isinstance(crawl, dict) else {}
     frontier = crawl.get("frontier")
     effective = crawl.get("effective_max_pages")
@@ -381,8 +383,13 @@ def _delivery_page_bounds(
         pending = frontier.get("pending", 0)
         if type(pending) is int and pending >= 0:
             submissions = submission_receipt(crawl.get("submission_budget"), crawl.get("processed"), pending)
-            return _DeliveryBounds(pending, bool(pending and reached), effective, submissions,
-                                   "submission_budget" in crawl and submissions is None)
+            return _DeliveryBounds(
+                pending, bool(pending and reached), effective, submissions,
+                "submission_budget" in crawl and submissions is None,
+                browser_egress_budget_blocked=(
+                    checkpoint.get("status") == "succeeded" and crawl.get("browser_egress_budget_blocked") is True
+                ),
+            )
         return _DeliveryBounds(None, None, effective)
 
     # Old runs may have a queue snapshot and/or the original export receipt.
@@ -1152,6 +1159,8 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     delivery["page_budget_exhausted"] = bounds.page_cut
     delivery["effective_max_pages"] = bounds.max_pages
     delivery["submission_budget"] = bounds.submissions
+    if bounds.browser_egress_budget_blocked:
+        delivery["browser_egress_budget_blocked"] = True
     stream = _delivery_stream_bounds(state, run_id) if run_id is not None else None
     if stream is not None:
         # A queue with no pending URLs says nothing about completeness of a stream.
