@@ -87,7 +87,17 @@ def _delivery_reader(path: Path, snapshot: sqlite3.Connection | None) -> Iterato
         yield snapshot
         return
     _clean_path(path)
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1.0)) as conn:
+    from .workspace_databases import sqlite_payload_stamp
+
+    # A plain mode=ro connection creates -wal/-shm sidecars on a closed WAL
+    # database. When there is no non-empty journal, an immutable read is the
+    # same committed snapshot without writing next to the old evidence.
+    try:
+        sqlite_payload_stamp(path)
+        uri = path.as_uri() + "?mode=ro&immutable=1"
+    except ValueError:
+        uri = path.as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as conn:
         conn.execute("PRAGMA query_only=ON")
         yield conn
 

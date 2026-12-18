@@ -216,3 +216,15 @@ def test_extra_pdf_manifest_never_qualifies(tmp_path: Path, monkeypatch: pytest.
     assert _terminal_scope(config)
     config.section("download")["verified_pdf_manifest"] = True
     assert not _terminal_scope(config)
+
+
+def test_read_verified_delivery_preview_does_not_change_sqlite_sidecars(tmp_path, monkeypatch):
+    config, _cfg = _write_owned_config(tmp_path, monkeypatch)
+    source = tmp_path / "fixture.json"
+    source.write_text('[{"amount":"29"}]', encoding="utf-8")
+    result = ApplicationService(config).run()
+    work = tmp_path / "work"
+    before = _database_bytes(work)
+    preview = read_verified_delivery(work, result["run_id"])
+    assert preview.records[0]["data"]["amount"] == "29"
+    assert _database_bytes(work) == before
