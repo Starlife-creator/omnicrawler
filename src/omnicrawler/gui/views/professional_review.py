@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...core.field_display import descriptor_display_value
+from ...core.field_display import descriptor_display_value, scalar_tooltip_kind
 from ...review.companion_field_display import inspect_display_field
 from ...review.field_trace import FieldTrace, inspect_field
 from ...review.review_workbench import ReviewField, ReviewItem
@@ -622,6 +622,14 @@ class EvidenceView(QWidget):
 
         # 字段表格
         self._field_table.setRowCount(len(item.fields))
+        data = self._raw_record.get("data") if self._raw_record is not None else None
+        scalar_tooltips = {
+            "null": _("值类型：空值（null）"),
+            "boolean": _("值类型：布尔值"),
+            "integer": _("值类型：整数"),
+            "number": _("值类型：浮点数"),
+            "empty-text": _("值类型：空文本"),
+        }
         for row, field in enumerate(item.fields):
             # 字段名
             name_item = QTableWidgetItem(field.name)
@@ -634,7 +642,13 @@ class EvidenceView(QWidget):
             if trace and trace.level == "missing":
                 value_text = _("未提取")
             value_item = QTableWidgetItem(value_text)
-            value_item.setToolTip(value_text)
+            kind = None
+            if (
+                trace is not None and trace.level not in ("missing", "conflict")
+                and isinstance(data, dict) and field.name in data
+            ):
+                kind = scalar_tooltip_kind(field.value)
+            value_item.setToolTip(scalar_tooltips.get(kind, value_text) if kind is not None else value_text)
             self._field_table.setItem(row, 1, value_item)
 
             # 来源
