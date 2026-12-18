@@ -2993,3 +2993,23 @@ msgstr "Save and verify the current task before copying a sample template."
 #: src/omnicrawler/gui/delegates/config_manager.py:332
 msgid "已复制注释模板，未运行。请按终端或 Python 语法转义原任务路径，替换 <SAVED_YAML> 后再移除行首的 #。"
 msgstr "Copied as comments. Nothing ran. Escape the original task path for your shell or Python, replace <SAVED_YAML>, then remove each leading #."
+
+#: src/omnicrawler/gui/views/professional_review.py:627
+msgid "值类型：空值（null）"
+msgstr "Value type: Null"
+
+#: src/omnicrawler/gui/views/professional_review.py:628
+msgid "值类型：布尔值"
+msgstr "Value type: Boolean"
+
+#: src/omnicrawler/gui/views/professional_review.py:629
+msgid "值类型：整数"
+msgstr "Value type: Integer"
+
+#: src/omnicrawler/gui/views/professional_review.py:630
+msgid "值类型：浮点数"
+msgstr "Value type: Floating-point number"
+
+#: src/omnicrawler/gui/views/professional_review.py:631
+msgid "值类型：空文本"
+msgstr "Value type: Empty text"

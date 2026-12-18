@@ -1527,6 +1527,26 @@ msgstr ""
 msgid "值类型"
 msgstr ""
 
+#: src/omnicrawler/gui/views/professional_review.py:628
+msgid "值类型：布尔值"
+msgstr ""
+
+#: src/omnicrawler/gui/views/professional_review.py:629
+msgid "值类型：整数"
+msgstr ""
+
+#: src/omnicrawler/gui/views/professional_review.py:630
+msgid "值类型：浮点数"
+msgstr ""
+
+#: src/omnicrawler/gui/views/professional_review.py:627
+msgid "值类型：空值（null）"
+msgstr ""
+
+#: src/omnicrawler/gui/views/professional_review.py:631
+msgid "值类型：空文本"
+msgstr ""
+
 #: src/omnicrawler/gui/views/task_canvas_ai_plan.py:104
 msgid "假设"
 msgstr ""
