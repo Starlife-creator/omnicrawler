@@ -84,7 +84,7 @@ def export_receipts_match(
         ):
             return False
         captured = _capture_at(root, result["files"])
-        # As with typed record counts, bool/float must not impersonate a byte count.
+        # As with typed record counts, bool/float must not be treated as a byte count.
         return json_text(captured) == json_text(receipts) if binary_readback else captured == receipts
     except (OSError, ValueError, TypeError, RecursionError):
         return False

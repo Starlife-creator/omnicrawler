@@ -889,7 +889,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     )
     stream_response_csv = (
         type(state) is StateStore and run_id is not None and bool(run_id)
-        and not config.trial and config.source_kind == "file"
+        and not config.trial and str(config.section("source").get("kind", "")).lower() == "file"
         and final == config.workspace.resolve() / "output"
         and outputs.get("csv") is True and outputs.get("xlsx") is False
         and not outputs.get("parquet") and not outputs.get("duckdb")
@@ -1055,12 +1055,12 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             error_sheet.append(error_headers)
             # ★ 2026-12-03：三个辅助 sheet 同样要计截断 —— 它们也用同一个 `_excel_cell`。
             #   只给主 sheet 计数，就是「同一件事只算一半」。
-            for rows, sheet_obj, sheet_headers in (
+            for sheet_rows, sheet_obj, sheet_headers in (
                 (_quality_rows(labels, parsed_evidence), quality_sheet, quality_headers),
                 (response_rows, response_sheet, response_headers),
                 (error_rows, error_sheet, error_headers),
             ):
-                for row in islice(rows, XLSX_ROW_LIMIT):
+                for row in islice(sheet_rows, XLSX_ROW_LIMIT):
                     cells, truncated, integers = _xlsx_row_cells(row, sheet_headers)
                     xlsx_truncated_cells += truncated
                     text_integer_cells += integers

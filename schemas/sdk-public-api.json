@@ -19,6 +19,7 @@
     "compile",
     "compile_task_plan",
     "query",
+    "render_builtin_method",
     "replay_repair",
     "run",
     "sample",
@@ -34,7 +35,8 @@
     "query": "preview",
     "sample": "preview",
     "replay_repair": "preview",
-    "protocols": "preview"
+    "protocols": "preview",
+    "render_builtin_method": "preview"
   },
   "plugin_sdk_exports": [
     "contract_check",

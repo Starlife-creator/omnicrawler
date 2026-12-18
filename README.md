@@ -310,7 +310,7 @@ omnicrawler templates recommend --example-rows format.json --url https://example
 CI 用同一入口逐字比对（手抄值与实测不一致即判红）：
 
 <!-- BEGIN AUTOGEN:i18n-summary -->
-模板条目 2419 条 · 语言包登记 765 条 · 非空译文 606 条 · 覆盖 25.1%（按登记口径 765/2419 ≈ 31.6%）
+模板条目 2442 条 · 语言包登记 788 条 · 非空译文 629 条 · 覆盖 25.8%（按登记口径 788/2442 ≈ 32.3%）
 <!-- END AUTOGEN:i18n-summary -->
 - 覆盖率与缺失条目以脚本输出为准。[质量工作流](.github/workflows/quality.yml) 用 `--check`、
   `--min-coverage` 和 `--max-dynamic` 检查覆盖率和动态 gettext 调用基线，不替代补译。

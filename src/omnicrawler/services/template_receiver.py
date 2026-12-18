@@ -13,14 +13,19 @@ from uuid import uuid4
 
 import yaml
 
+from ..core import paper_metadata
 from ..core.config import load_config
 from ..core.config_loader import parse_yaml_mapping
 from ..core.errors import ParameterValidationError
-from ..core import paper_metadata
 from ..core.utils import json_text
 from ..templates.evidence import formal_reference, template_binding
 from ..templates.parameters import validate_parameters
-from ..templates.template_catalog import PLACEHOLDER_RE, TemplateCatalog, TemplateRecord, bundled_template_catalog
+from ..templates.template_catalog import (
+    PLACEHOLDER_RE,
+    TemplateCatalog,
+    TemplateRecord,
+    bundled_template_catalog,
+)
 
 
 @dataclass(frozen=True)
@@ -59,12 +64,13 @@ def builtin_method(record: TemplateRecord) -> BuiltinMethod | None:
                     or spec.get("type") != kind or spec.get("required") is not True):
                 return None
         return BuiltinMethod(paper_metadata.FILTER_KEY, {key: dict(declared[key]) for key in names})
-    if not all(isinstance(item, str) for item in mode):
+    source_kind, extract_mode = mode
+    if not isinstance(source_kind, str) or not isinstance(extract_mode, str):
         return None
     shape = {
         ("rest", "json"): ("item_path", r"\$\.[A-Za-z_][A-Za-z_0-9]*\[\*\]"),
         ("crawl", "html"): ("item_selector", r"(?:\.[A-Za-z_][A-Za-z_0-9-]*){1,4}"),
-    }.get(mode)
+    }.get((source_kind, extract_mode))
     if shape is None:
         return None
     leaf, grammar = shape

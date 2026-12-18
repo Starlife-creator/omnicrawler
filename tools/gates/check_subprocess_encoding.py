@@ -86,9 +86,6 @@ ALLOWED: dict[str, str] = {
     "tests/unit/tools/test_portable_archive_smoke.py:265": (
         "只断言 --help 里的 ASCII 选项名；即使中文乱码也不影响判定。"
     ),
-    "src/omnicrawler/plugins/plugin_audit.py:271": (
-        "只匹配 ASCII 的 '\"ok\": true'；中文不参与判定。"
-    ),
     "src/omnicrawler/plugins/market_uploader.py:36": (
         "子进程是 git/gh/curl 等外部工具，输出固定 UTF-8。"
     ),

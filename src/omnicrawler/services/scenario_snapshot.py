@@ -199,7 +199,8 @@ def template_catalog_inventory(catalog: str | Path) -> dict[str, Any]:
             if not isinstance(entry, dict):
                 raise ValueError
             tid, version = entry.get("id"), entry.get("version")
-            if (not _is_exact_token(_INVENTORY_ID, tid, 160)
+            if (not isinstance(tid, str) or not isinstance(version, str)
+                    or not _is_exact_token(_INVENTORY_ID, tid, 160)
                     or not _is_exact_token(_INVENTORY_VERSION, version, 64) or tid in seen):
                 raise ValueError
             seen.add(tid)

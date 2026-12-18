@@ -22,7 +22,6 @@ from .state_store_queue import QueueMixin
 from .state_store_records import RecordsMixin
 from .state_store_runs import RunsMixin
 
-
 DELIVERY_RESPONSE_COLUMNS = (
     "final_url", "status_code", "content_type", "size_bytes", "content_sha256",
     "raw_path", "changed", "elapsed_seconds", "fetched_at",

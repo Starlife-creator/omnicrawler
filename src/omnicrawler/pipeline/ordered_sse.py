@@ -126,10 +126,12 @@ class OrderedSse:
             if row["disposed"] is not None:
                 expected = self._retirement_record(row["run_id"], receipt, live=False)
                 recorded = self.state.checkpoint(row["run_id"], _STAGE, _RETIRE)
-                if row["disposed"] != "succeeded" or recorded["payload"] != expected:
+                if recorded is None or row["disposed"] != "succeeded" or recorded["payload"] != expected:
                     raise ValueError("ordered SSE unpublished disposition is not verified")
                 for number in range(receipt["start"], end + 1):
                     event = self.state.checkpoint(row["run_id"], _STAGE, f"event:{number}")
+                    if event is None:
+                        raise ValueError("ordered SSE unpublished event receipt is missing")
                     digest = event["payload"]["frame_sha256"]
                     if self.retained_unpublished.setdefault(number, digest) != digest:
                         raise ValueError("ordered SSE unpublished attempts disagree on the received frame")
@@ -238,6 +240,8 @@ class OrderedSse:
         frames = hashlib.sha256()
         for number in range(cursor["start"], cursor["cursor"] + 1):
             event = self.state.checkpoint(run_id, _STAGE, f"event:{number}")
+            if event is None:
+                raise ValueError("ordered SSE stopped frame receipt is missing")
             frame = event["payload"]
             if event["status"] != "succeeded" or frame["id"] != number:
                 raise ValueError("ordered SSE stopped frame receipt is missing")

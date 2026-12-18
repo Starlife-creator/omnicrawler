@@ -6,11 +6,10 @@ import json
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 import pytest
 import yaml
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QFormLayout, QMessageBox, QScrollArea
 
@@ -236,7 +235,9 @@ def _check_metadata_response_custody(tmp_path, monkeypatch, wrong, reason):
     monkeypatch.chdir(tmp_path)
     valid = {"doi": "10.1234/one", "publication_date": "2026-02-05", "title": "Édition 版"}
     wire = json.dumps({"papers": [valid]}, ensure_ascii=False).encode("utf-16")
-    response = {"values": (200, wire, "application/vnd.owned.paper+json; charset=utf-16", {})}
+    response: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
+        "values": (200, wire, "application/vnd.owned.paper+json; charset=utf-16", {}),
+    }
     with serve_fixture([valid], response=response) as (seed, requests):
         task = tmp_path / "task.yaml"
         local = sdk.render_builtin_method(TEMPLATE_ID, {

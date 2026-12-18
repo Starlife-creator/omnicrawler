@@ -74,12 +74,13 @@ def check_workflow(raw: dict[str, Any]) -> None:
     normalize_filter(extract[FILTER_KEY])
     source = section("source")
     seeds = source.get("seeds")
-    target = urlsplit(seeds[0]) if isinstance(seeds, list) and len(seeds) == 1 and isinstance(seeds[0], str) else None
+    seed = seeds[0] if isinstance(seeds, list) and len(seeds) == 1 and isinstance(seeds[0], str) else None
+    target = urlsplit(seed) if seed is not None else None
     port = target.port if target is not None else None
     pdf = section("processors").get("pdf", {})
-    if (target is None or target.scheme not in {"http", "https"} or not target.hostname
+    if (seed is None or target is None or target.scheme not in {"http", "https"} or not target.hostname
             or port == 0 or target.username is not None or target.password is not None or target.fragment
-            or any(c.isspace() or not c.isprintable() for c in seeds[0])
+            or any(c.isspace() or not c.isprintable() for c in seed)
             or source.get("kind") != "rest" or source.get("method", "GET") != "GET"
             or any(source.get(key) for key in ("params", "payload", "pagination", "headers", "auth_check",
                                               "login", "seed_template_overrides", "local_files"))

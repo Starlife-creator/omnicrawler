@@ -623,7 +623,11 @@ class ConfigManager(_BaseDelegate):
         ToastManager.instance().info(_("请独立确认采集入口，保存草稿并重新试跑。"))
 
     def edit_builtin_method_parameters(self) -> None:
-        from ...services.template_receiver import bound_method_parameters, normalize_method_edits, update_builtin_method
+        from ...services.template_receiver import (
+            bound_method_parameters,
+            normalize_method_edits,
+            update_builtin_method,
+        )
         from ..views.template_parameters import TemplateParametersDialog
 
         mw = self._mw

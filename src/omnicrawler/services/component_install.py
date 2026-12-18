@@ -49,8 +49,8 @@ from uuid import uuid4
 from ..core.errors import PolicyBlockedError, ResponseTooLargeError, TaskQuotaExhaustedError
 from ..core.utils import atomic_write
 from .component_market_receipts import (
-    ARTICLE_WHEEL_LOCK_FIELD,
     _OWNER,
+    ARTICLE_WHEEL_LOCK_FIELD,
     RecipeInstallError,
     _installed_receipt,
     _linked,
