@@ -62,6 +62,10 @@ def record_dependency_report(
         )
         omitted_reason = None if delivered else "no_finished_successful_default_delivery"
 
+    if delivery["status"] == "published":
+        from .verified_delivery import verified_rolling_delivery
+        delivery["current_verified"] = bool(verified_rolling_delivery(workspace, run_id))
+
     records: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     unverified: list[dict[str, str]] = []

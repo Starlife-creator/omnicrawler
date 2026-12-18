@@ -164,7 +164,25 @@ def test_partial_success_with_published_default_delivery_keeps_edges(tmp_path, m
     report = ApplicationService(config).record_dependencies(result["run_id"])
     assert report["run_status"] == "partial_success"
     assert report["delivery"]["status"] == "published" and "jsonl" in report["delivery"]["file_keys"]
+    # Strict read_verified_delivery / verified_rolling_delivery currently accepts only succeeded runs,
+    # not partial_success, even when its default export commit succeeded.
+    assert report["delivery"]["current_verified"] is False
     assert report["status"] == "complete" and report["edges_omitted_reason"] is None
     assert len(report["edges"]) == 1 and report["records"][0]["status"] == "verified"
     assert report["requires_full_recompute"] is False
+
+
+def test_current_verified_reflects_rolling_files_after_next_publish(tmp_path, monkeypatch):
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    first = ApplicationService(config).run()
+    assert ApplicationService(config).record_dependencies(first["run_id"])["delivery"]["current_verified"] is True
+    (folder / "a.json").write_text(json.dumps({"provider": "a", "row": {"lot": "LOT-007", "n": 30}}), encoding="utf-8")
+    second = ApplicationService(config).run()
+    assert second["status"] == "succeeded" and second["run_id"] != first["run_id"]
+    old = ApplicationService(config).record_dependencies(first["run_id"])
+    new = ApplicationService(config).record_dependencies(second["run_id"])
+    assert old["delivery"]["status"] == "published" and old["delivery"]["current_verified"] is False
+    assert new["delivery"]["status"] == "published" and new["delivery"]["current_verified"] is True
 
