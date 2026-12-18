@@ -4,6 +4,7 @@ import html
 import json
 import logging
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -245,13 +246,30 @@ def build_quality_report(
     near_duplicates = sum(bool(item.get("near_duplicate")) for item in qualities)
     # 走查 R1.1：参与去重比对的记录数。必须与 near_duplicates 一起看 ——
     # 「比对为 0」时 near_duplicates 的 0 是**判据没运行**，不是「没有重复」。
-    dedup_compared = sum(bool(item.get("dedup_compared")) for item in qualities)
-    pair_counts = [item.get("dedup_pair_checks") for item in qualities if item.get("dedup_compared")]
-    # Historical evidence only reports eligibility. Never turn an unknown count into zero.
-    known_counts = [value for value in pair_counts if type(value) is int and value >= 0]
-    pair_checks = sum(known_counts) if len(known_counts) == len(pair_counts) else None
-    scores = [score for item in qualities if (score := _assessed_score(item)) is not None]
-    average_score = round(math.fsum(scores) / len(scores), 4) if scores else None
+    dedup_compared = 0
+    pair_checks: int | None = 0
+    for item in qualities:
+        if not item.get("dedup_compared"):
+            continue
+        dedup_compared += 1
+        value = item.get("dedup_pair_checks")
+        # Historical evidence only reports eligibility. Never turn an unknown count into zero.
+        if type(value) is not int or value < 0:
+            pair_checks = None
+        elif pair_checks is not None:
+            pair_checks += value
+
+    scored_records = 0
+
+    def assessed_scores() -> Iterator[float]:
+        nonlocal scored_records
+        for item in qualities:
+            if (score := _assessed_score(item)) is not None:
+                scored_records += 1
+                yield score
+
+    score_sum = math.fsum(assessed_scores())
+    average_score = round(score_sum / scored_records, 4) if scored_records else None
     report: dict[str, Any] = {
         "project": config.project_name,
         "run_id": run_id,
@@ -259,8 +277,8 @@ def build_quality_report(
         "records": total,
         "skipped_malformed": skipped_malformed,
         "average_quality_score": average_score,
-        "scored_records": len(scores),
-        "unscored_records": total - len(scores),
+        "scored_records": scored_records,
+        "unscored_records": total - scored_records,
         "review_required": review,
         "near_duplicates": near_duplicates,
         "dedup_compared": dedup_compared,
