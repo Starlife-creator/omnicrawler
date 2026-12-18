@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.config import load_config
+from ..core.run_state import TERMINAL_RUN_STATES
 from ..state import StateStore
 from ..state.state_store_discovery import run_end_coverage
 
@@ -218,7 +219,7 @@ def _collection_end_notes(latest: dict[str, Any]) -> list[str]:
     if (not isinstance(run_id, str) or not run_id
             or not all(isinstance(value, str) and value for value in (status, finished))):
         return []
-    if status not in ("succeeded", "partial_success", "failed", "cancelled"):
+    if status not in TERMINAL_RUN_STATES:
         return []
     summary = _saved_summary(latest.get("summary_json"))
     if (summary.get("run_id") != run_id or summary.get("status") != status

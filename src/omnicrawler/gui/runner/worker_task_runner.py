@@ -27,10 +27,10 @@ from .log_parser import LogParser
 from .run_summary import build_run_summary_card, load_pipeline_summary
 
 _MAX_SAVED_TASK = 16 * 1024 * 1024
-_LOCAL_TRIAL_VERSION = "无法核对已保存的本地任务版本。请保存后重新试跑。"
+_LOCAL_TRIAL_VERSION = _("无法核对已保存的本地任务版本。请保存后重新试跑。")
 _LOCAL_TRIAL_RELOCATION = (
-    "任务快照会改变本地文件的解析目录。"
-    "请在已保存任务的 source.local_root 中明确指定原先已授权的本地输入目录，然后重新试跑。"
+    _("任务快照会改变本地文件的解析目录。")
+    + _("请在已保存任务的 source.local_root 中明确指定原先已授权的本地输入目录，然后重新试跑。")
 )
 
 

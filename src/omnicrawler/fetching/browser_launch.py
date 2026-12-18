@@ -297,7 +297,8 @@ def launch_playwright_browser(
         if type(timeout_ms) is not int or timeout_ms <= 0:
             raise ValueError("Playwright 启动时限必须为正整数毫秒")
         options["timeout"] = timeout_ms
-    return launcher.launch(**options)
+    channel = options.pop("channel", None)
+    return launcher.launch(channel=channel, **options)
 
 
 def _merge_disable_features(args: list[str], feature: str) -> None:
