@@ -357,7 +357,7 @@ class PlaywrightPool:
 
                     route_leases = concurrency_leases if concurrency_enabled else None
 
-                    def observe_route(route: Any, leases: dict[int, Any] | None = route_leases) -> None:
+                    def observe_route(route: Any, *, leases: dict[int, Any] | None = route_leases) -> None:
                         nonlocal egress_budget_blocked
                         if self._guard_route(
                             route, target_url=request.url,
