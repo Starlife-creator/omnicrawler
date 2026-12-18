@@ -8,7 +8,6 @@ from typing import Any
 
 from ..core.config import load_config
 from ..core.models import HTML_FALLBACK_TEXT_LIMIT
-from ..pipeline.submission_budget import submission_receipt
 from ..services.application_service import ApplicationService
 
 
@@ -250,6 +249,7 @@ def print_submission_budget_cutoff(result: dict[str, Any]) -> None:
     if (type(pending) is not int or not 0 < pending <= 2**63 - 1 or type(actual_pending) is not int
             or actual_pending != pending or not isinstance(budget, dict) or budget.get("truncated") is not True):
         return
+    from ..pipeline.submission_budget import submission_receipt
     receipt = submission_receipt(budget, result.get("processed"), pending)
     if receipt is None or not receipt["truncated"] or receipt["submitted"] > 2**63 - 1:
         return

@@ -61,7 +61,7 @@ def _load_save_blocks():
 
     return (
         compile(ast.Module(body=load, type_ignores=[]), str(_SOURCE), "exec"),
-        compile(ast.Module(body=[persist], type_ignores=[]), str(_SOURCE), "exec"),
+        compile(ast.Module(body=[persist], type_ignores=[]), str(_SOURCE), "exec"),  # type: ignore[list-item]
     )
 
 
@@ -78,6 +78,7 @@ def _load_save_blocks():
 )
 def test_saved_checkbox_state_cannot_promote_nonboolean_consent(tmp_path, document, expected):
     read, save = _load_save_blocks()
+    qt_before = {name for name in sys.modules if name.startswith("PySide")}
     # Real source blocks, owning stubs and configuration; never instantiate Qt.
     config = {**json.loads(json.dumps(document)), "budget": {"max_cost": 17}}
     page = SimpleNamespace(_ai_config=config, **{f"_{flag}": _Checkbox() for flag in _FLAGS})
@@ -92,4 +93,4 @@ def test_saved_checkbox_state_cannot_promote_nonboolean_consent(tmp_path, docume
     assert config["privacy"] == wanted and config["budget"] == {"max_cost": 17}
     save_ai_config_sidecar(tmp_path, config)
     assert load_ai_privacy(tmp_path) == wanted
-    assert not any(name.startswith("PySide") for name in sys.modules)
+    assert {name for name in sys.modules if name.startswith("PySide")} == qt_before
