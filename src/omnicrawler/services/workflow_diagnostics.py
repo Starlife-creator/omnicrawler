@@ -149,8 +149,10 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
             return {"state": "not_started", "stages": []}
         identity = row["run_id"]
         checkpoints = connection.execute(
-            "SELECT stage,status,COUNT(*) AS observations,MIN(updated_at) AS first_observed_at,MAX(updated_at) AS last_observed_at "
-            "FROM stage_checkpoints WHERE run_id=? GROUP BY stage,status ORDER BY first_observed_at", (identity,)).fetchall()
+            "SELECT stage,status,COUNT(*) AS observations,"
+            "MIN(MIN(updated_at)) OVER (PARTITION BY stage) AS first_observed_at,"
+            "MAX(MAX(updated_at)) OVER (PARTITION BY stage) AS last_observed_at "
+            "FROM stage_checkpoints WHERE run_id=? GROUP BY stage,status ORDER BY MIN(updated_at)", (identity,)).fetchall()
         errors = connection.execute("SELECT stage,error_type,COUNT(*) AS total FROM errors WHERE run_id=? GROUP BY stage,error_type", (identity,)).fetchall()
         step_rows = connection.execute(
             f"SELECT stage,status,{_STEP_PAYLOAD} FROM stage_checkpoints WHERE run_id=? AND idempotency_key LIKE 'step:%' "
@@ -179,10 +181,10 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
         for checkpoint in checkpoints:
             stage = checkpoint["stage"]
             item = grouped.setdefault(stage, {"stage": stage, "status": checkpoint["status"], "observations": 0,
-                                             "error_types": {}, "duration_seconds": None})
+                                             "error_types": {}, "duration_seconds": None,
+                                             "first_observed_at": checkpoint["first_observed_at"],
+                                             "last_observed_at": checkpoint["last_observed_at"]})
             item["observations"] += checkpoint["observations"]
-            item["first_observed_at"] = checkpoint["first_observed_at"]
-            item["last_observed_at"] = checkpoint["last_observed_at"]
             if checkpoint["status"] not in {"completed", "succeeded"}:
                 item["status"] = checkpoint["status"]
         for error in errors:
