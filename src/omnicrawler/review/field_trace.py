@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import copysign
 from typing import Any, Literal
 
 
@@ -25,6 +26,8 @@ def _same(left: Any, right: Any) -> bool:
         return left.keys() == right.keys() and all(_same(v, right[k]) for k, v in left.items())
     if isinstance(left, list):
         return len(left) == len(right) and all(_same(a, b) for a, b in zip(left, right, strict=True))
+    if type(left) is float and left == 0.0 and right == 0.0:
+        return copysign(1.0, left) == copysign(1.0, right)
     return bool(left == right)
 
 
