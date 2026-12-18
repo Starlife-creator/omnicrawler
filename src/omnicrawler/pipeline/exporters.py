@@ -584,12 +584,13 @@ def _verified_prior_run(state: StateStore, workspace: Path, run_id: str) -> str 
           JOIN runs c ON ci.run_id=c.run_id
          WHERE c.run_id=? AND p.rowid<c.rowid AND p.config_path=c.config_path
            AND p.status='succeeded'
-         ORDER BY p.rowid DESC LIMIT 1
+         ORDER BY p.rowid DESC
     """, (run_id,))
-    if not rows:
-        return None
-    previous = rows[0]["run_id"]
-    return previous if verified_rolling_delivery(workspace, previous) else None
+    for row in rows:
+        previous = str(row["run_id"])
+        if verified_rolling_delivery(workspace, previous):
+            return previous
+    return None
 
 
 def _release_terminal_stage(

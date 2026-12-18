@@ -16,6 +16,7 @@ from typing import Any
 from ..core.export_policy import (
     configured_exporters,
     optional_exporters,
+    retain_verified_previous_requested,
     verify_artifact_report_requested,
     verify_jsonl_requested,
     verify_records_csv_requested,
@@ -184,6 +185,65 @@ class _DefaultReceipt:
                     raise ValueError("等待交付确认时源文件或交付产物已变化，请重新导出") from error
         self.accepted = result
         self.unresolved = False
+
+
+def _unchanged_verified_delivery(state: StateStore, workspace: Path, run_id: str) -> str | None:
+    """Return the current verified baseline only when this run is a proved business no-op."""
+    from ..services.verified_delivery import verified_rolling_delivery
+
+    try:
+        setup = state.checkpoint(run_id, "setup", "setup")
+        current = setup["payload"] if setup and setup["status"] == "succeeded" else None
+        if not isinstance(current, dict) or not isinstance(current.get("config_sha256"), str):
+            return None
+        after_rows = state.rows(
+            "SELECT source_url, record_type, data_json FROM records WHERE run_id=? ORDER BY rowid", (run_id,),
+        )
+        if not after_rows:
+            return None
+        current_artifacts = verify_artifacts(state, run_id, workspace=workspace)
+        if not current_artifacts.get("ok"):
+            return None
+        artifact_sig = sorted(
+            (item.get("source_url"), item.get("expected_sha256")) for item in current_artifacts.get("items", [])
+        )
+        rows = state.rows("""
+            SELECT p.run_id
+              FROM runs p JOIN run_identities pi ON p.run_id=pi.run_id
+              JOIN run_identities ci ON ci.task_key=pi.task_key
+              JOIN runs c ON ci.run_id=c.run_id
+             WHERE c.run_id=? AND p.rowid<c.rowid AND p.config_path=c.config_path
+               AND p.status='succeeded'
+             ORDER BY p.rowid DESC
+        """, (run_id,))
+        for row in rows:
+            previous = str(row["run_id"])
+            if not verified_rolling_delivery(workspace, previous):
+                continue
+            prior_setup = state.checkpoint(previous, "setup", "setup")
+            prior = prior_setup["payload"] if prior_setup and prior_setup["status"] == "succeeded" else None
+            if not isinstance(prior, dict):
+                return None
+            if any(prior.get(key) != current.get(key)
+                   for key in ("config_sha256", "comparison_scope", "execution_plan")):
+                return None
+            before_rows = state.rows(
+                "SELECT source_url, record_type, data_json FROM records WHERE run_id=? ORDER BY rowid", (previous,),
+            )
+            if before_rows != after_rows:
+                return None
+            prior_artifacts = verify_artifacts(state, previous, workspace=workspace)
+            if not prior_artifacts.get("ok"):
+                return None
+            prior_sig = sorted(
+                (item.get("source_url"), item.get("expected_sha256")) for item in prior_artifacts.get("items", [])
+            )
+            if prior_sig != artifact_sig:
+                return None
+            return previous
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
+        return None
+    return None
 
 
 class _PipelineExports(_PipelineBase):
@@ -570,6 +630,7 @@ class _PipelineExports(_PipelineBase):
                 and self.config.section("http").get("auto_browser_fallback") is True)
         held = held or bool(publication_hold)
         exported: dict[str, Any]
+        unchanged_previous: str | None = None
         if status != "cancelled":
             if publication_hold:
                 exported = {"delivery_outcome": {"status": "not_published", "reason": publication_hold}}
@@ -580,13 +641,26 @@ class _PipelineExports(_PipelineBase):
             elif held:
                 exported = {"delivery_outcome": {"status": "not_published", "reason": "incomplete_field_run"}}
             else:
-                try:
-                    exported = self._run_exports(run_id)
-                except DeliveryStoppedError as stop:
-                    if stop.cutoff is not DeliveryCutoff.for_run(self.state, run_id) or self._failed_delivery is not None:
-                        raise
-                    status = "cancelled"
-                    self.egress.disconnect_task()
+                outputs_settings = self.config.section("outputs")
+                if (status == "succeeded" and retain_verified_previous_requested(outputs_settings)
+                        and configured_exporters(outputs_settings) == ["default"]
+                        and self.registry.exporters.get("default") is export_all):
+                    unchanged_previous = _unchanged_verified_delivery(self.state, self.workspace, run_id)
+                if unchanged_previous is not None:
+                    exported = {
+                        "delivery_outcome": {
+                            "status": "not_published", "reason": "no_business_change",
+                            "previous_run_id": unchanged_previous,
+                        },
+                    }
+                else:
+                    try:
+                        exported = self._run_exports(run_id)
+                    except DeliveryStoppedError as stop:
+                        if stop.cutoff is not DeliveryCutoff.for_run(self.state, run_id) or self._failed_delivery is not None:
+                            raise
+                        status = "cancelled"
+                        self.egress.disconnect_task()
         if status == "cancelled":
             # A stopped run may leave valid working rows, not a new delivery.
             # Keep its diagnostics available without touching the verified output.
@@ -642,7 +716,8 @@ class _PipelineExports(_PipelineBase):
         summary["adaptive"] = adaptive_checkpoint.get("payload", {})
         summary["template_health"] = self.template_monitor.summary()
         summary["resource_profile"] = profile_for(self.config).to_dict()
-        if status != "cancelled" and not held and not resource_limited and not egress_limited:
+        if (unchanged_previous is None and status != "cancelled" and not held
+                and not resource_limited and not egress_limited):
             summary["metrics"] = self.metrics.write(self.workspace / "output", self.workspace)
         summary["plugins"] = self.registry.describe()
         summary["storage"] = self.record_sinks.status()
@@ -666,12 +741,15 @@ class _PipelineExports(_PipelineBase):
             stream_budget.get("continuity") == "ordered-decimal-v1"
         )
         if not held and not egress_limited and not workspace_admission_failed and not ordered_cancelled:
-            try:
-                self._write_pipeline_summary(summary)
-            except OSError:
-                if requested or cutoff is None or not self._finish_without_legacy_summary(cutoff, summary):
-                    raise
-                settled = True
+            if unchanged_previous is not None:
+                summary["pipeline_summary_status"] = "unchanged_previous_delivery"
+            else:
+                try:
+                    self._write_pipeline_summary(summary)
+                except OSError:
+                    if requested or cutoff is None or not self._finish_without_legacy_summary(cutoff, summary):
+                        raise
+                    settled = True
         if not settled:
             if (cutoff is not None and not requested and not held and not egress_limited
                     and not workspace_admission_failed and not resource_limited and pdf_summary is None
