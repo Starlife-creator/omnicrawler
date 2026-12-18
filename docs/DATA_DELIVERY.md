@@ -132,7 +132,7 @@ outputs:
 
 这不是所有扩展的文件系统事务：需要读取固定输出文件的进程内导出器、其他权限的扩展、降级执行环境继续沿用原有顺序。已写出的其他插件产物与外部副作用不会回滚；有多个必需项时仍应逐项查看回执。
 
-对开启 `outputs.retain_verified_previous` 的普通内置默认交付，如果新一轮的业务数据、来源、记录类型和顺序、完整配置摘要、执行计划与附件回执都与当前已验证交付完全一致，本轮只保存采集运行，不重发公开滚动文件，也不创建本轮默认导出回执；运行时 `delivery_outcome` 标为 `not_published/no_business_change` 并给出 `previous_run_id`。应按已验证的上一运行 ID 读回；任何业务或合同差异都会恢复普通发布。
+对开启 `outputs.retain_verified_previous` 且未启用 `page_markdown` 的普通内置默认交付，如果新一轮的业务数据、来源、记录类型、实际导出顺序（`created_at, record_id`）、完整配置摘要、执行计划与附件回执都与当前已验证交付完全一致，本轮只保存采集运行，不重发公开滚动文件，也不创建本轮默认导出回执；运行时 `delivery_outcome` 标为 `not_published/no_business_change` 并给出 `previous_run_id`。比较按规范化业务投影忽略运行性 evidence 标注；应按已验证的上一运行 ID 读回。任何业务、顺序或合同差异都会恢复普通发布。
 
 ### 按原运行核对中断的本机交付
 

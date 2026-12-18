@@ -82,3 +82,36 @@ def test_same_values_in_different_record_order_still_republishes(tmp_path, monke
     assert "files" in second["export"]
     assert first["records"] == second["records"] == 2
 
+
+def test_noop_comparison_uses_actual_export_order_not_rowid(tmp_path, monkeypatch):
+    from omnicrawler.pipeline._exports import _unchanged_verified_delivery
+
+    config = _task(tmp_path, monkeypatch)
+    source = tmp_path / "fixture.json"
+    source.write_text('[{"amount":"29"},{"amount":"17.5"}]', encoding="utf-8")
+    first = ApplicationService(config).run()
+    second = ApplicationService(config).run()
+    assert second["export"]["delivery_outcome"]["reason"] == "no_business_change"
+    with StateStore(tmp_path / "work" / "state.sqlite3") as state:
+        rows = state.rows("SELECT record_id, created_at FROM records WHERE run_id=? ORDER BY rowid", (second["run_id"],))
+        state.conn.execute("UPDATE records SET created_at=? WHERE record_id=?", ("2999-01-01T00:00:00+00:00", rows[0]["record_id"]))
+        state.conn.execute("UPDATE records SET created_at=? WHERE record_id=?", ("1999-01-01T00:00:00+00:00", rows[1]["record_id"]))
+        state.conn.commit()
+        # rowid order is still 29,17.5, but the real exporter order is now 17.5,29.
+        assert _unchanged_verified_delivery(state, tmp_path / "work", second["run_id"]) is None
+        assert second["run_id"] != first["run_id"]
+
+
+def test_page_markdown_combo_bypasses_noop_shortcut(tmp_path, monkeypatch):
+    config = _task(tmp_path, monkeypatch)
+    raw = json.loads(config.read_text(encoding="utf-8"))
+    raw["outputs"]["page_markdown"] = True
+    config.write_text(json.dumps(raw), encoding="utf-8")
+    source = tmp_path / "fixture.json"
+    source.write_text('[{"amount":"29"},{"amount":"17.5"}]', encoding="utf-8")
+    first = ApplicationService(config).run()
+    second = ApplicationService(config).run()
+    assert first["status"] == second["status"] == "succeeded"
+    assert second["export"].get("delivery_outcome") is None
+    assert "files" in second["export"]
+

@@ -197,16 +197,17 @@ def _unchanged_verified_delivery(state: StateStore, workspace: Path, run_id: str
         if not isinstance(current, dict) or not isinstance(current.get("config_sha256"), str):
             return None
         after_rows = state.rows(
-            "SELECT source_url, record_type, data_json FROM records WHERE run_id=? ORDER BY rowid", (run_id,),
+            "SELECT source_url, record_type, data_json FROM records WHERE run_id=? "
+            "ORDER BY created_at, record_id", (run_id,),
         )
         if not after_rows:
             return None
         current_artifacts = verify_artifacts(state, run_id, workspace=workspace)
         if not current_artifacts.get("ok"):
             return None
-        artifact_sig = sorted(
-            (item.get("source_url"), item.get("expected_sha256")) for item in current_artifacts.get("items", [])
-        )
+        artifact_sql = ("SELECT request_fingerprint, source_url, local_path, content_type, size_bytes, sha256 "
+                        "FROM run_artifacts WHERE run_id=? ORDER BY source_url, local_path, sha256")
+        artifact_sig = state.rows(artifact_sql, (run_id,))
         rows = state.rows("""
             SELECT p.run_id
               FROM runs p JOIN run_identities pi ON p.run_id=pi.run_id
@@ -228,17 +229,15 @@ def _unchanged_verified_delivery(state: StateStore, workspace: Path, run_id: str
                    for key in ("config_sha256", "comparison_scope", "execution_plan")):
                 return None
             before_rows = state.rows(
-                "SELECT source_url, record_type, data_json FROM records WHERE run_id=? ORDER BY rowid", (previous,),
+                "SELECT source_url, record_type, data_json FROM records WHERE run_id=? "
+                "ORDER BY created_at, record_id", (previous,),
             )
             if before_rows != after_rows:
                 return None
             prior_artifacts = verify_artifacts(state, previous, workspace=workspace)
             if not prior_artifacts.get("ok"):
                 return None
-            prior_sig = sorted(
-                (item.get("source_url"), item.get("expected_sha256")) for item in prior_artifacts.get("items", [])
-            )
-            if prior_sig != artifact_sig:
+            if state.rows(artifact_sql, (previous,)) != artifact_sig:
                 return None
             return previous
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
@@ -643,6 +642,7 @@ class _PipelineExports(_PipelineBase):
             else:
                 outputs_settings = self.config.section("outputs")
                 if (status == "succeeded" and retain_verified_previous_requested(outputs_settings)
+                        and outputs_settings.get("page_markdown") is not True
                         and configured_exporters(outputs_settings) == ["default"]
                         and self.registry.exporters.get("default") is export_all):
                     unchanged_previous = _unchanged_verified_delivery(self.state, self.workspace, run_id)
