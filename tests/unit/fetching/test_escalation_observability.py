@@ -77,7 +77,11 @@ def _shell_route(tmp_path, state, *, body=_EMPTY, section=None, override=None, h
         "browser": {"capture_api_responses": False},
     }
     if section:
-        raw.setdefault(section, {}).update(override)
+        existing = raw.get(section)
+        if not isinstance(existing, dict):
+            existing = {}
+            raw[section] = existing
+        existing.update(override)
     pipeline = _PipelineFetch()
     pipeline.config = AppConfig(tmp_path / "task.yaml", tmp_path, raw, tmp_path)
     pipeline.source = GenericSource(pipeline.config)
@@ -126,7 +130,9 @@ def test_only_positive_inert_empty_avoids_shell_upgrade(tmp_path, state):
     _EMPTY + b'<link rel="stylesheet" href="/style">',
     _EMPTY + b"<template>pending</template>",
     _EMPTY + b" " * 65536,
-])
+], ids=["no_text", "no_class", "hidden_class", "article", "script", "module_script",
+        "dual_type_script", "external_jsonld", "iframe", "meta_refresh", "onload",
+        "style", "stylesheet", "template", "trailing_spaces"])
 def test_ambiguous_empty_keeps_original_upgrade(tmp_path, state, body):
     assert _shell_route(tmp_path, state, body=body)[0] == ["http", "browser"]
 

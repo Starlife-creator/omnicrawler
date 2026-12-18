@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from ..core.jsonpath import json_path
 from ..templates.template_catalog import TemplateCatalog, TemplateRecord, bundled_template_catalog
 from ..templates.template_health import validate_template
-from ..templates.verification import VerificationStore
+from ..templates.verification import VerificationStore, parameters_for
 from .delivery_views import load_unique_json
 from .template_verification import _evaluate_fixture
 
@@ -79,7 +79,7 @@ def _check(
     try:
         fixture = Path(body_file or json_file)
         payload, truth = _read(fixture), _rows(holdout)
-        extract = record.config["extract"]
+        extract = catalog.render(record, parameters_for(record, url))["extract"]
         if extract["mode"] != ("json" if json_file else "html"):
             raise ValueError
         ids = _identities(truth, key)
