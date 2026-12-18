@@ -8,9 +8,18 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from ..quality.delivery_privacy import KINDS, DeliveryPrivacy
+from ..security.redaction import redact_log_text
+
+_PRIVACY = DeliveryPrivacy(enabled=True, kinds=frozenset(KINDS))
+
+
+def _safe_url(value: object) -> str:
+    return str(_PRIVACY.sanitize({"source_url": redact_log_text(str(value or ""))})["source_url"])
+
 
 def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
-    """Rebuild source-observation -> delivered-record edges without writing an index."""
+    """Rebuild observation-to-delivery edges without writing an index."""
     from .occurrence_lineage import read_record_occurrences
     from .workspace_databases import stable_readonly_sqlite_uri
 
@@ -22,7 +31,7 @@ def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        run = db.execute("SELECT status FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        run = db.execute("SELECT status, finished_at FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if run is None:
             raise ValueError("运行不存在")
         identity = db.execute("SELECT task_key FROM run_identities WHERE run_id=?", (run_id,)).fetchone()
@@ -44,25 +53,31 @@ def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
             except (TypeError, ValueError):
                 keys = []
             delivery = {"status": "published", "run_id": run_id, "file_keys": keys}
+        published = bool(delivery["status"] == "published" and run["status"] == "succeeded" and run["finished_at"])
+        if not published:
+            delivery = {"status": "not_published", "run_id": run_id, "why": "没有已完成运行的默认交付回执"}
 
     records: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
-    missing: list[dict[str, str]] = []
+    unverified: list[dict[str, str]] = []
     for row in rows:
         trace = read_record_occurrences(workspace, run_id, row["record_id"])
         observations = trace.get("observations", []) if trace.get("status") == "verified" else []
+        source_url = _safe_url(row["source_url"])
         record_summary = {
             "record_id": row["record_id"],
-            "source_url": row["source_url"],
+            "source_url": source_url,
             "record_type": row["record_type"],
-            "data_sha256": hashlib.sha256(str(row["data_json"]).encode("utf-8")).hexdigest(),
+            "stored_data_sha256": hashlib.sha256(str(row["data_json"]).encode("utf-8")).hexdigest(),
             "observation_count": len(observations),
             "distinct_sources": int(trace.get("distinct_sources", 0)) if observations else 0,
             "status": "verified" if observations else "unverified",
         }
         records.append(record_summary)
         if not observations:
-            missing.append({"record_id": row["record_id"], "reason": "no_verified_source_observation"})
+            unverified.append({"record_id": row["record_id"], "reason": "no_verified_source_observation"})
+            continue
+        if not published:
             continue
         for observation in observations:
             source: dict[str, Any] = {
@@ -74,26 +89,41 @@ def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
                         "producer_version", "dataset", "source_key", "producer_sha256", "rule_sha256"):
                 if key in observation:
                     source[key] = observation[key]
-            edges.append({
+            edge: dict[str, Any] = {
                 "kind": "delivered_record_from_observation",
                 "run_id": run_id,
                 "record_id": row["record_id"],
-                "source_url": row["source_url"],
+                "source_url": source_url,
                 "record_type": row["record_type"],
                 "field_names": sorted(observation.get("field_sha256", {})),
+                "field_sha256": observation.get("field_sha256", {}),
                 "from": source,
-            })
-    scope = {"task_key": task_key} if task_key is not None else {"run_id": run_id}
+            }
+            if isinstance(observation.get("fields"), dict):
+                edge["field_coordinates"] = observation["fields"]
+            if "delivery_disposition" in observation:
+                edge["delivery_disposition"] = observation["delivery_disposition"]
+            if "observation_disposition" in observation:
+                edge["observation_disposition"] = observation["observation_disposition"]
+            edges.append(edge)
+
+    missing = unverified if published else []
+    scope = ({"task_key": task_key} if task_key is not None else {"run_id": run_id})
+    recompute_scope = {**scope, "authorization_checked": False} if missing else None
+    status = "not_delivered" if not published else ("complete" if not missing else "incomplete")
     return {
         "version": 1,
         "run_id": run_id,
         "run_status": run["status"],
         "task_key": task_key,
+        "scope_basis": "run_identities.task_key",
+        "authorization_checked": False,
         "delivery": delivery,
-        "status": "complete" if not missing else "incomplete",
+        "status": status,
         "records": records,
+        "unverified_records": unverified,
         "edges": edges,
         "missing": missing,
         "requires_full_recompute": bool(missing),
-        "recompute_scope": scope if missing else None,
+        "recompute_scope": recompute_scope,
     }

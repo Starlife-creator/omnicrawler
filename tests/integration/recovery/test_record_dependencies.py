@@ -51,6 +51,10 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
     assert edge["from"]["basis"] == "native_json_selection"
     assert edge["from"]["source"] and edge["from"]["version_sha256"]
     assert set(edge["field_names"]) == {"lot", "n"}
+    assert set(edge["field_sha256"]) == {"lot", "n"}
+    assert edge["field_coordinates"]["lot"]["path"] == "$.lot"
+    assert edge["field_coordinates"]["n"]["matches"] == 1
+    assert report["scope_basis"] == "run_identities.task_key" and report["authorization_checked"] is False
     after = {p.name: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
              for p in work.iterdir() if p.is_file() and p.name.startswith("state.sqlite3")}
     assert after == before
@@ -67,8 +71,8 @@ def test_missing_observation_edges_are_explicit_and_scoped_to_task(tmp_path, mon
     assert report["edges"] == []
     assert report["missing"] == [{"record_id": _record_id(folder), "reason": "no_verified_source_observation"}]
     assert report["records"][0]["status"] == "unverified"
-    assert report["recompute_scope"] == {"task_key": report["task_key"]}
-    assert report["task_key"] is not None
+    assert report["recompute_scope"] == {"task_key": report["task_key"], "authorization_checked": False}
+    assert report["task_key"] is not None and report["unverified_records"] == report["missing"]
 
 
 def test_unknown_run_is_refused(tmp_path, monkeypatch):
@@ -78,4 +82,59 @@ def test_unknown_run_is_refused(tmp_path, monkeypatch):
     ApplicationService(config).run()
     with pytest.raises(ValueError, match="运行不存在"):
         ApplicationService(config).record_dependencies("0" * 32)
+
+
+def test_not_published_and_running_runs_never_produce_delivered_edges(tmp_path, monkeypatch):
+    from omnicrawler.state import StateStore
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    result = ApplicationService(config).run()
+    work = folder / "work"
+    assert ApplicationService(config).record_dependencies(result["run_id"])["status"] == "complete"
+    with StateStore(work / "state.sqlite3") as state:
+        state.conn.execute("DELETE FROM export_commits WHERE run_id=? AND exporter='default'", (result["run_id"],))
+        state.conn.commit()
+        running = state.start_run("dependencies", "fixture.json")
+    no_delivery = ApplicationService(config).record_dependencies(result["run_id"])
+    assert no_delivery["status"] == "not_delivered" and no_delivery["edges"] == []
+    assert no_delivery["requires_full_recompute"] is False and no_delivery["delivery"]["status"] == "not_published"
+    # Verified observations may exist, but without a finished default export they are not delivered edges.
+    assert no_delivery["records"][0]["status"] == "verified"
+    in_progress = ApplicationService(config).record_dependencies(running)
+    assert in_progress["status"] == "not_delivered" and in_progress["run_status"] == "running"
+    assert in_progress["edges"] == [] and in_progress["requires_full_recompute"] is False
+
+
+def _multi_task(folder):
+    folder.mkdir()
+    (folder / "a.json").write_text(json.dumps({"row": {"lot": "L-1", "n": 1}}), encoding="utf-8")
+    (folder / "b.json").write_text(json.dumps({"row": {"lot": "L-2", "n": 2}}), encoding="utf-8")
+    path = folder / "task.json"
+    path.write_text(json.dumps({
+        "config_version": 2, "project": {"name": "dependencies-multi", "workspace": "work", "root": "."},
+        "source": {"kind": "file", "local_files": ["a.json", "b.json"]},
+        "extract": {"mode": "json", "item_path": "$.row",
+                    "fields": {"lot": "$.lot", "n": "$.n"}, "deduplicate_by": ["lot"], "enrich": False},
+        "incremental": {"skip_unchanged": False},
+        "crawl": {"max_depth": 0, "max_pages": 3, "concurrency": 1},
+        "outputs": {"csv": True, "jsonl": True, "xlsx": False},
+    }), encoding="utf-8")
+    return path
+
+
+def test_multi_record_report_order_matches_delivered_jsonl(tmp_path, monkeypatch):
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "multi"
+    config = _multi_task(folder)
+    result = ApplicationService(config).run()
+    assert result["status"] == "succeeded"
+    lines = (folder / "work" / "output" / "records.jsonl").read_text(encoding="utf-8").splitlines()
+    delivered_ids = [json.loads(line)["record_id"] for line in lines if line.strip()]
+    report = ApplicationService(config).record_dependencies(result["run_id"])
+    assert report["status"] == "complete" and len(delivered_ids) == 2
+    assert [item["record_id"] for item in report["records"]] == delivered_ids
+    assert {edge["record_id"] for edge in report["edges"]} == set(delivered_ids)
+    assert all(record["observation_count"] == 1 for record in report["records"])
 
