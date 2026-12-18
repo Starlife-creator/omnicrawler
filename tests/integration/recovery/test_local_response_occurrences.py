@@ -14,6 +14,7 @@ from omnicrawler.pipeline.exporters import export_all
 from omnicrawler.pipeline.record_ingress import accept_main_records
 from omnicrawler.pipeline.response_occurrence import STAGE, LocalOccurrence
 from omnicrawler.services.application_service import ApplicationService
+from omnicrawler.services.occurrence_lineage import read_record_occurrences
 from omnicrawler.sources import local_files
 
 
@@ -95,6 +96,38 @@ def test_a_b_a_three_response_occurrences_two_origins_and_one_unchanged_delivera
         saved_csv = list(csv.DictReader(stream))
     assert len(saved_csv) == len(delivered) == 1
     assert delivered[0]["data"] == {"lot": "LOT-007", "n": 29} and saved_csv[0]["n"] == "29"
+    trace = ApplicationService(task).record_occurrences(run, delivered[0]["record_id"], business_fields={"lot": "lot"})
+    assert trace["status"] == "verified" and trace["distinct_sources"] == 2
+    assert [x["response_id"] for x in trace["observations"]] == [r[0] for r in native_responses]
+    assert all(x["field_sha256"]["lot"] == trace["business"]["lot"]["sha256"] for x in trace["observations"])
+    assert read_record_occurrences(config.workspace, first["run_id"], records[0][0])["status"] == "unverified"
+
+
+def test_version_and_predecessor_are_explicit_fields_not_response_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    task = _task(tmp_path / "owned")
+    raw = json.loads(task.read_text(encoding="utf-8"))
+    fields = {"project": "project", "lot": "lot", "version": "revision", "previous": "prior"}
+    raw["extract"]["fields"] = {v: f"$.{v}" for v in fields.values()}
+    task.write_text(json.dumps(raw), encoding="utf-8")
+    for provider, version, previous in (("a", "v2", "v1"), ("b", "v1", "v0")):
+        (task.parent / f"{provider}.json").write_text(json.dumps({"row": {
+            "project": "town", "lot": "LOT-007", "revision": version, "prior": previous,
+        }}), encoding="utf-8")
+    result = ApplicationService(task).run()
+    config = load_config(task)
+    run = result["run_id"]
+    responses, _, records = _read(config, run)
+    assert len(records) == 2
+    versions = {json.loads(data)["revision"]: read_record_occurrences(
+        config.workspace, run, rid, business_fields=fields,
+    ) for rid, data, _ in records}
+    assert versions["v2"]["business"]["previous"]["sha256"] == versions["v1"]["business"]["version"]["sha256"]
+    assert versions["v2"]["business"]["project"] == versions["v1"]["business"]["project"]
+    assert versions["v2"]["business"]["lot"] == versions["v1"]["business"]["lot"]
+    assert versions["v2"]["observations"][0]["response_id"] == responses[0][0]
+    rid = versions["v2"]["record_id"]
+    assert read_record_occurrences(config.workspace, run, rid, business_fields={"lot": "absent"})["status"] == "unverified"
 
 
 def test_archive_corruption_is_not_a_field_occurrence_and_does_not_change_primary_acceptance(tmp_path, monkeypatch):
@@ -153,6 +186,21 @@ def test_projected_receipt_proves_producer_input_not_a_field_coordinate(tmp_path
         entry = evidence["records"][0]
         assert entry["slot"] == request.record_keys[0] and entry["projected_fields"] == ["name"]
         assert entry["record_id"] == records[0][0] and "fields" not in entry
+        trace = read_record_occurrences(config.workspace, run, records[0][0])
+        assert trace["status"] == "verified"
+        observation, = trace["observations"]
+        assert observation["producer_version"] == producer.version and observation["slot"] == entry["slot"]
+        assert "name" in observation["field_sha256"] and "fields" not in observation
+        with closing(sqlite3.connect(config.workspace / "state.sqlite3")) as db:
+            for field in ("version", "producer", "dataset"):
+                edited = json.loads(records[0][2])
+                edited["plugin_batch"][field] = "substituted"
+                db.execute("UPDATE records SET evidence_json=?", (json.dumps(edited),))
+                db.commit()
+                assert read_record_occurrences(config.workspace, run, records[0][0])["status"] == "unverified"
+            db.execute("UPDATE records SET evidence_json='{}'")
+            db.commit()
+        assert read_record_occurrences(config.workspace, run, records[0][0])["status"] == "unverified"
 
 
 def test_readback_expires_after_material_or_record_loss_without_rewriting_the_checkpoint(tmp_path, monkeypatch):

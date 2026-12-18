@@ -14,7 +14,7 @@ from omnicrawler.core.models import CrawlRequest, ExtractedRecord, FetchResult
 
 
 def _fetch_factory(calls: list[int]):
-    def _fetch(run_id, request):
+    def _fetch(run_id, request, *, source_deadline=None):
         calls.append(1)
         return FetchResult(
             request, request.url, 200,
@@ -40,7 +40,7 @@ def test_long_poll_partial_failure_keeps_collected_data(tmp_path: Path, monkeypa
 
     calls: list[int] = []
 
-    def _fetch(run_id, request):
+    def _fetch(run_id, request, *, source_deadline=None):
         calls.append(1)
         if len(calls) >= 3:
             raise RuntimeError("connection dropped")
@@ -112,7 +112,7 @@ def test_stream_events_have_distinct_local_and_mirror_ids(tmp_path, monkeypatch,
 
     incoming = iter(messages)
 
-    def poll(_run, request):
+    def poll(_run, request, *, source_deadline=None):
         return FetchResult(request, url, 200, {"content-type": "application/json"}, json.dumps(next(incoming)).encode(), 0)
 
     def collect(*_args, **_kwargs):
@@ -304,7 +304,7 @@ def test_stream_override_caps_events_not_rows_and_preserves_numeric_strings(tmp_
     cfg.raw["source"].update(max_messages="4", duration_seconds="30")
     cfg.raw["extract"].update(mode="json", item_path="$.rows[*]")
 
-    def poll(_run, request):
+    def poll(_run, request, *, source_deadline=None):
         return FetchResult(request, request.url, 200, {"content-type": "application/json"},
                            b'{"rows":[{"v":1},{"v":2}]}', 0)
 
@@ -322,7 +322,7 @@ def test_stream_stop_during_fetch_requires_confirmed_control(tmp_path, monkeypat
     from omnicrawler.pipeline import Pipeline
 
     with Pipeline(load_config(_long_poll_config(tmp_path))) as pipe:
-        def stop(_run, _request):
+        def stop(_run, _request, *, source_deadline=None):
             if confirmed:
                 pipe.run_control.request_stop()
             raise TaskStoppedError("refused")
