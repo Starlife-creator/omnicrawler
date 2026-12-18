@@ -15,8 +15,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..core.browser_capture import api_capture_origins
 from ..core.builtin_alias import AliasRejectedError, BuiltinAlias
+from ..core.comparison_scope import _comparison_scope as _comparison_scope
 from ..core.errors import (
     BrowserNavigationIncompleteError,
     CollectionContractMismatchError,
@@ -54,6 +54,7 @@ from ._mixin_base import _PipelineBase
 from ._reprocess_source import archived_content_type, latest_source_archives
 from .delivery_cutoff import DeliveryCutoff, DeliveryWorkspaceLimitError
 from .feedback_rotation import FeedbackRotation
+from .ordered_sse import OrderedSse
 from .record_ingress import accept_main_records, accept_stream_records
 from .submission_budget import submission_role
 
@@ -63,36 +64,6 @@ LOGGER = logging.getLogger("omnicrawler")
 class _IncompleteReprocessError(Exception):
     """Abort the derived SQLite writes when one or more archives fail."""
 
-
-def _comparison_scope(config: Any) -> str:
-    scope = {key: config.section(key) for key in (
-        "source", "extract", "selection", "browser", "http", "session", "updates", "quality",
-    )}
-    if scope["http"].get("render_missing_fields"):
-        # Older versions could ignore the new setting and save incomplete rows.
-        scope["field_evidence"] = "inline-v1"
-    # Ordinary HTTP tasks may also upgrade to a browser. An older unrestricted
-    # capture cannot prove that data absent under the new policy was deleted.
-    origins = api_capture_origins(scope["browser"].get("api_capture_origins", []))
-    scope["browser"] = {
-        **scope["browser"],
-        "api_capture_origins": {"contract": "document-origin-v1", "additional": sorted(origins)},
-    }
-    scope["updates"] = {key: value for key, value in scope["updates"].items() if key != "notifications"}
-    if scope["updates"].get("coverage") == "snapshot":
-        # Keep the historical scope for the default full-snapshot contract.
-        scope["updates"].pop("coverage")
-    scope["crawl_scope"] = {
-        key: config.section("crawl").get(key) for key in (
-            "allow_patterns", "deny_patterns", "same_host", "max_depth",
-        )
-    }
-    # Domain membership (not its order or casing) changes what a missing record proves.
-    # Include even the unrestricted default: pre-upgrade receipts did not record this policy.
-    scope["crawl_scope"]["allow_domains"] = sorted({
-        str(domain).lower() for domain in config.section("crawl").get("allow_domains", [])
-    })
-    return hashlib.sha256(json.dumps(scope, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 # Pipeline 四阶段权重（归一化后即 10% / 40% / 30% / 20%）
 _PIPELINE_STAGES = (
@@ -1080,6 +1051,8 @@ class _PipelineRun(_PipelineBase):
         record_id: str | None = None,
     ) -> dict[str, Any]:
         """Re-run extraction, quality and export from archived responses without fetching."""
+        if self._native_sse_response_policy and self._native_sse_response_policy.identity:
+            raise ValueError("ordered SSE records are not archived HTTP responses and cannot be reprocessed")
         if any(isinstance(transformer, BuiltinAlias) for transformer in self._transformers):
             raise AliasRejectedError("builtin.copy_missing_alias requires a fresh one-page local run")
 
@@ -1354,6 +1327,12 @@ class _PipelineRun(_PipelineBase):
         source = self.config.section("source")
         messages, duration = stream_limits(source)
         scope = _comparison_scope(self.config)
+        ordered = None
+        if response_policy is not None and response_policy.identity is not None:
+            if self.record_sinks.sinks:
+                raise ValueError("受信 SSE 不允许未绑定幂等回执的外部写入器")
+            ordered = OrderedSse(self.config, self.state, scope)
+            ordered.require_delivery()
         prior = self._prior_budget(scope) if resume else None
         consumed = 0
         elapsed = 0.0
@@ -1380,9 +1359,12 @@ class _PipelineRun(_PipelineBase):
                     raise TaskQuotaExhaustedError("流式任务的网络额度已用尽，未开始采集")
         task_budget = self._scoped_request_budget(prior, stream_scope=scope)
         self.resource_guard.check(force=True)
-        self.run_control.reset()
+        stream_control = self.run_control.reset()
         self.egress.reconnect_task()
-        run_id = self._start_budgeted_run(resume=resume, task_budget=task_budget)
+        with self.state.record_stage_transaction() if ordered else nullcontext():
+            run_id = self._start_budgeted_run(resume=resume, task_budget=task_budget)
+            if ordered:
+                ordered.bind(run_id)
         self.registry.bind_plugin_run(run_id)
 
         stages = (
@@ -1503,6 +1485,7 @@ class _PipelineRun(_PipelineBase):
                                 self.config, request, should_continue=continuing,
                                 egress=self.egress, max_messages=maximum - completed, source_deadline=deadline,
                                 native_response_policy=response_policy,
+                                last_event_id=(ordered.cursor or None) if ordered else None,
                             )
                         else:
                             stream_results = collect_websocket(
@@ -1514,6 +1497,7 @@ class _PipelineRun(_PipelineBase):
                             raise
                         status = "cancelled"
                         break
+                    batches: list[list[ExtractedRecord]] = []
                     for item in stream_results:
                         # Already read from the socket; stop before the next local commit.
                         if (status == "cancelled" or not self.run_control.wait_if_paused()
@@ -1522,6 +1506,9 @@ class _PipelineRun(_PipelineBase):
                             break
                         if completed >= maximum:
                             break
+                        if ordered and not ordered.observe(item):
+                            completed += 1
+                            continue
                         # collect_sse/collect_websocket 返回结构化 ExtractedRecord；
                         # 其 data 已是最终记录载荷，序列化为 JSON body 供 processor 处理。
                         result = FetchResult(
@@ -1537,9 +1524,12 @@ class _PipelineRun(_PipelineBase):
                             for transformer in self._transformers:
                                 records = [transform_record(transformer, record) for record in records]
                             collected.extend(records)
-                        saved, event = accept_stream_records(self.state, run_id, request, collected)
-                        total += saved
-                        self.record_sinks.write(run_id, event, collected)
+                        if ordered:
+                            batches.append(collected)
+                        else:
+                            saved, event = accept_stream_records(self.state, run_id, request, collected)
+                            total += saved
+                            self.record_sinks.write(run_id, event, collected)
                         completed += 1
                         if tracker is not None:
                             tracker.set_item_progress(completed, maximum)
@@ -1548,7 +1538,15 @@ class _PipelineRun(_PipelineBase):
                                 "stream_progress",
                                 {"processed": completed, "limit": maximum, "messages": total},
                             )
+                    if ordered and status != "cancelled" and continuing():
+                        total += ordered.commit(run_id, request, batches, stream_control["generation"])
+            if ordered and tracker is not None:
+                tracker.end_stage("stream_ingest")
+                tracker.begin_stage("stream_export")
             continuing()  # Also check a stop arriving during the final poll/callback.
+            stopped_before_export = False
+            if ordered and status == "cancelled":
+                stopped_before_export = ordered.note_cooperative_stop(run_id, stream_control["generation"])
             if status == "cancelled":
                 self.egress.disconnect_task()
             elif skipped_seed or timed_out or (completed == maximum < messages):
@@ -1561,8 +1559,19 @@ class _PipelineRun(_PipelineBase):
                 "event_limit_reached": completed >= maximum, "deadline_reached": timed_out,
                 "skipped_seed": skipped_seed, "source_coverage": "bounded_observation",
             }
+            if ordered:
+                cursor = ordered.cursor
+                if status == "cancelled":
+                    accepted = self.state.checkpoint(run_id, "ordered_sse_v1", "cursor")
+                    if accepted:
+                        cursor = accepted["payload"]["start"] - 1
+                        budget["unpublished_candidate_events"] = accepted["payload"]["cursor"] - cursor
+                budget.update(continuity="ordered-decimal-v1", cursor=cursor,
+                              replayed_events=ordered.replayed)
+                if stopped_before_export:
+                    budget["cooperative_prepublication_stop"] = True
             self.state.save_checkpoint(run_id, "stream_budget", "stream_budget", budget)
-            if tracker is not None:
+            if tracker is not None and not ordered:
                 tracker.end_stage("stream_ingest")
                 tracker.begin_stage("stream_export")
             exported = self._stage_exports(run_id, status, completed, None, callback, stream_budget=budget)

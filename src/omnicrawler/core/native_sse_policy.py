@@ -1,12 +1,13 @@
 """Opt-in admission for one direct native SSE plaintext-response observation."""
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
-    from .config import AppConfig
     from .models import CrawlRequest
 
 
@@ -15,10 +16,26 @@ _CONTRACT = "native-sse-plaintext-v1"
 _MAX_BYTES = 2**63 - 1
 
 
+class _NativeSsePolicyConfig(Protocol):
+    """Read-only task view needed by native SSE admission."""
+
+    @property
+    def raw(self) -> Mapping[str, Any]: ...
+
+    @property
+    def source_kind(self) -> str: ...
+
+    @property
+    def trial(self) -> bool: ...
+
+    def section(self, name: str) -> Mapping[str, Any]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class NativeSseResponsePolicy:
     maximum_bytes: int
     seed: str
+    identity: tuple[str, str] | None = None
 
 
 def _direct_url(url: str) -> bool:
@@ -33,12 +50,13 @@ def _direct_url(url: str) -> bool:
     return bool(parts.scheme in {"http", "https"} and host and port != 0 and "@" not in parts.netloc)
 
 
-def native_sse_response_policy(config: AppConfig) -> NativeSseResponsePolicy | None:
+def native_sse_response_policy(config: _NativeSsePolicyConfig) -> NativeSseResponsePolicy | None:
     source = config.section("source")
     if _KEY not in source:
         return None
     raw = source[_KEY]
-    if not isinstance(raw, dict) or raw.keys() != {"contract", "maximum_bytes"} or raw["contract"] != _CONTRACT:
+    if (not isinstance(raw, dict) or raw.keys() - {"event_identity"} != {"contract", "maximum_bytes"}
+            or raw["contract"] != _CONTRACT):
         raise ValueError(f"source.{_KEY} 必须显式使用 {_CONTRACT} 合同及 maximum_bytes")
     maximum = raw["maximum_bytes"]
     if type(maximum) is not int or not 1 <= maximum <= _MAX_BYTES:
@@ -73,7 +91,25 @@ def native_sse_response_policy(config: AppConfig) -> NativeSseResponsePolicy | N
         raise ValueError(
             f"source.{_KEY} 仅支持单个直接原生 SSE GET、保留 robots、无代理/登录/自定义头/扩展，且仅限本地输出"
         )
-    return NativeSseResponsePolicy(maximum, seeds[0])
+    identity = None
+    if "event_identity" in raw:
+        spec = raw["event_identity"]
+        parts = urlsplit(seeds[0])
+        task_id = config.section("project").get("task_id")
+        if (not isinstance(spec, dict) or spec.keys() != {"contract", "partition", "epoch"}
+                or spec["contract"] != "ordered-decimal-v1"
+                or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", v)
+                           for v in (spec["partition"], spec["epoch"], task_id))
+                or (parts.scheme != "https" and parts.hostname not in {"127.0.0.1", "::1"})
+                or output.get("csv") is not True or output.get("jsonl") is not True
+                or output.get("verify_jsonl") is not True or output.get("verify_records_csv") is not True
+                or output.get("xlsx") or output.get("page_markdown")
+                or config.section("download").get("verified_pdf_manifest")
+                or config.section("extract").get("mode") != "json"
+                or config.section("extract").get("item_path") != "$"):
+            raise ValueError("event_identity 需要有序分区、授权代次、任务 ID、HTTPS 或回环、整帧 JSON 和 CSV/JSONL 双回读")
+        identity = (spec["partition"], spec["epoch"])
+    return NativeSseResponsePolicy(maximum, seeds[0], identity)
 
 
 def require_native_sse_request(request: CrawlRequest, policy: NativeSseResponsePolicy) -> None:

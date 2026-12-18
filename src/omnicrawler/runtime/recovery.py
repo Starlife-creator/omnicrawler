@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -209,12 +210,28 @@ class RecoveryCenter:
                 return action
         return "inspect_logs"
 
+    def _require_ordinary_queue(self) -> None:
+        from ..core.native_sse_policy import native_sse_response_policy
+        from ..pipeline.ordered_sse import check_existing_subscription
+
+        policy = native_sse_response_policy(self.config)
+        if policy is not None and policy.identity is not None:
+            raise ValueError("ordered SSE does not use ordinary queue recovery")
+        check_existing_subscription(self.config)  # Refuse even if its persisted workspace now uses another config.
+
+    @contextmanager
+    def _ordinary_state(self):
+        self._require_ordinary_queue()
+        with StateStore(self.database) as state:
+            yield state
+
     def continue_incomplete(self, *, run_id: str | None = None) -> dict[str, Any]:
         if run_id is not None:
             from ..services.verified_delivery import recover_local_terminal
 
             root = self.config.workspace.resolve()
             with session_lease(root):
+                self._require_ordinary_queue()
                 status = recover_local_terminal(self.config, run_id)
             return {"status": status, "run_id": run_id, "recovered_runs": []}
         if not self.database.is_file():
@@ -223,7 +240,7 @@ class RecoveryCenter:
         # pipeline's own process lease before opening the DB or requeuing work.
         # Actual resume starts a new run and resets its controls; preparing a
         # queue must never clear a user's pause/stop request.
-        with session_lease(self.config.workspace), StateStore(self.database) as state:
+        with session_lease(self.config.workspace), self._ordinary_state() as state:
             require_complete_local_admission(state)
             require_partial_recovery_allowed(self.config, state)
             require_resume_selection(state, selection_binding(self.config))
@@ -238,7 +255,7 @@ class RecoveryCenter:
             return {"retried": 0, "message": "没有断点数据库。"}
         # Decide eligibility while holding the same workspace lease as the
         # queue mutation, including bulk (not only explicitly selected) retries.
-        with session_lease(self.config.workspace), StateStore(self.database) as state:
+        with session_lease(self.config.workspace), self._ordinary_state() as state:
             require_complete_local_admission(state)
             require_partial_recovery_allowed(self.config, state)
             with state.record_stage_transaction():
@@ -368,7 +385,7 @@ class RecoveryCenter:
             raise ValueError("retry-discovery requires 1..100 distinct parent fingerprints")
         if not self.database.is_file():
             raise ValueError("No discovery database")
-        with StateStore(self.database) as state:
+        with session_lease(self.config.workspace), self._ordinary_state() as state:
             state.conn.execute("BEGIN IMMEDIATE")
             latest = state.latest_run()
             selected = run_id or (latest["run_id"] if latest else None)
@@ -420,6 +437,7 @@ class RecoveryCenter:
 
     def reset_login(self) -> dict[str, Any]:
         with session_lease(self.config.workspace):
+            self._require_ordinary_queue()
             invalidate_cookie_sessions(self.config.workspace)
             return self._reset_login_stopped()
 
@@ -431,6 +449,7 @@ class RecoveryCenter:
         The caller selects browser-only or HTTP bridging before invoking this step.
         """
         with session_lease(self.config.workspace):
+            self._require_ordinary_queue()
             root = (self.config.workspace / "sessions").resolve()
             snapshot = snapshot.resolve()
             if snapshot.parent != root or not snapshot.name.endswith(".playwright.json"):
@@ -486,6 +505,7 @@ class RecoveryCenter:
     def logout_current_session(self) -> dict[str, Any]:
         """Clear this task's active local login state, retaining reversible quarantine."""
         with session_lease(self.config.workspace):
+            self._require_ordinary_queue()
             workspace = self.config.workspace.resolve()
             request = CrawlRequest("https://example.invalid/")
             snapshot = require_session_state_path(self.config, context_key_for_request(self.config, request))

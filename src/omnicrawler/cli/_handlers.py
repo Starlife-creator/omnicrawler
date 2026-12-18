@@ -1197,6 +1197,14 @@ def _run_plan(args: argparse.Namespace) -> None:
 def _run_recovery(args: argparse.Namespace) -> None:
     from ..core.safe_action import require_explicit_apply
 
+    if args.action == "settle-ordered-stop":
+        if (not args.run_id or getattr(args, "_recovery_repeated_run_id", False)
+                or getattr(args, "_recovery_repeated_config", False) or args.apply or any(getattr(args, name, None) is not None for name in (
+                    "backup", "limit", "offset", "fingerprint", "independent_lists", "check_all", "fewer_listed",
+                ))):
+            raise ValueError("settle-ordered-stop accepts only --config and one --run-id")
+        _json(cmd_recovery.execute(args.config, args.action, run_id=args.run_id))
+        return
     if args.action == "rollback-config":
         require_explicit_apply("recovery rollback-config")
     load_config(args.config)
@@ -1225,7 +1233,7 @@ def _run_recovery(args: argparse.Namespace) -> None:
     if args.offset and args.action not in {"coverage", "failures"}:
         raise ValueError("offset 仅用于 coverage / failures 分页")
     _json(cmd_recovery.execute(args.config, args.action, limit=args.limit, backup=args.backup or "",
-                              fingerprints=fingerprints, run_id=args.run_id, offset=args.offset,
+                              fingerprints=fingerprints, run_id=args.run_id, offset=args.offset or 0,
                               independent_lists=tuple(selection[0]) if selection else None,
                               check_all=tuple(check[0]) if check else None,
                               fewer_listed=tuple(comparison[0]) if comparison else None))

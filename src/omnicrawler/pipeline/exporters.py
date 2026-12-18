@@ -452,6 +452,11 @@ def _delivery_stream_bounds(state: StateStore, run_id: str) -> dict[str, Any] | 
 
 def export_all(config: AppConfig, state: StateStore, run_id: str | None = None) -> dict[str, Any]:
     """Record actual delivery boundaries when exporting a specific run."""
+    source = config.section("source").get("sse_response_stream")
+    if isinstance(source, dict) and "event_identity" in source:
+        from .ordered_sse import require_ordered_export_candidate
+
+        require_ordered_export_candidate(state, run_id)
     return _observed_export(config, state, run_id)
 
 
@@ -1177,7 +1182,13 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     # 只是没进交付摘要 —— 这里把它与配置预算一起写出来。
     bounds = _delivery_page_bounds(config, state, run_id, pages_visited)
     delivery["frontier_pending"] = bounds.pending
-    delivery["cumulative_records"] = int(state.stats()["records"])
+    source = config.section("source").get("sse_response_stream")
+    if isinstance(source, dict) and "event_identity" in source:
+        from .ordered_sse import nonretired_record_count
+
+        delivery["cumulative_records"] = nonretired_record_count(state)
+    else:
+        delivery["cumulative_records"] = int(state.stats()["records"])
     delivery["budget_exhausted"] = bounds.exhausted
     delivery["page_budget_exhausted"] = bounds.page_cut
     delivery["effective_max_pages"] = bounds.max_pages

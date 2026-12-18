@@ -133,7 +133,11 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
             self._close_stack.enter_context(session_lease(self.workspace))
             from ..core.request_budget_scope import task_body_limit, task_request_limit
             from ..state.task_request_head import require_unscoped_workspace
+            from ._run import _comparison_scope
+            from .ordered_sse import check_existing_subscription
 
+            ordered = self._native_sse_response_policy and self._native_sse_response_policy.identity
+            check_existing_subscription(config, _comparison_scope(config) if ordered else None)
             self._task_request_cap = task_request_limit(config)
             self._task_body_cap = task_body_limit(config, self._task_request_cap)
             if self._task_request_cap is None and not config.trial:

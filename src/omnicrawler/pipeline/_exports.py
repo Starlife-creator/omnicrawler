@@ -174,6 +174,10 @@ class _PipelineExports(_PipelineBase):
     def _run_exports(self, run_id: str, *, force: bool = False, retry_exporter: str | None = None) -> dict[str, Any]:
         from ..pipeline_ops.record_batch_delivery import checked_batch_export
         checked_batch_export(self.config, self.state, run_id)
+        if self._native_sse_response_policy and self._native_sse_response_policy.identity:
+            from .ordered_sse import require_ordered_export_candidate
+
+            require_ordered_export_candidate(self.state, run_id)
         privacy = delivery_privacy(self.config)
         with delivery_privacy_session(privacy), observe_readbacks():
             return self._run_configured_exports(run_id, force=force, privacy=privacy, retry_exporter=retry_exporter)
@@ -491,6 +495,8 @@ class _PipelineExports(_PipelineBase):
         if stream_budget is not None and not self.state.stats(run_id)["records"]:
             if stream_budget.get("deadline_reached") and self.config.source_kind in {"sse", "long_poll"}:
                 empty_stream_hold = "stream_window_expired"
+            elif stream_budget.get("continuity") == "ordered-decimal-v1":
+                empty_stream_hold = "no_new_ordered_events"
             elif stream_budget.get("resumed"):
                 empty_stream_hold = "empty_stream_resume"
         if empty_stream_hold and status == "succeeded":
@@ -607,7 +613,10 @@ class _PipelineExports(_PipelineBase):
             summary["page_markdown"] = {"status": "pending"}
         cutoff = DeliveryCutoff.for_run(self.state, run_id) if status == "succeeded" else None
         settled = False
-        if not held and not egress_limited and not workspace_admission_failed:
+        ordered_cancelled = status == "cancelled" and stream_budget is not None and (
+            stream_budget.get("continuity") == "ordered-decimal-v1"
+        )
+        if not held and not egress_limited and not workspace_admission_failed and not ordered_cancelled:
             try:
                 self._write_pipeline_summary(summary)
             except OSError:

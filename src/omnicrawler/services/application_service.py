@@ -279,6 +279,16 @@ class ApplicationService:
                 state_result = {"latest_run": state.latest_run(), "totals": state.stats()}
         return {"run": state_result, "security": _lazy("egress_audit_report")(config.workspace / "logs" / "egress-audit.jsonl")}
 
+    def record_occurrences(
+        self, run_id: str, record_id: str, *, business_fields: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Read verified source coordinates without opening a mutable StateStore or contacting the source."""
+        from .occurrence_lineage import read_record_occurrences
+
+        return read_record_occurrences(
+            self._ensure_config().workspace, run_id, record_id, business_fields=business_fields,
+        )
+
     def export(self, run_id: str | None = None, *, retry_exporter: str | None = None) -> dict[str, Any]:
         config = self._ensure_config()
         if retry_exporter is not None and not run_id:
@@ -289,7 +299,24 @@ class ApplicationService:
             raise FileNotFoundError(
                 f"断点数据库不存在: {database}。请先运行采集任务（omnicrawler run -c <配置>）再导出。"
             )
+        from ..core.native_sse_policy import native_sse_response_policy
+        from ..pipeline.ordered_sse import check_existing_subscription
         from ..pipeline_ops.record_batch_delivery import checked_batch_export
+
+        policy = native_sse_response_policy(config)
+        if policy and policy.identity:
+            from ..pipeline._run import _comparison_scope
+            from ..pipeline.ordered_sse import OrderedSse
+
+            if retry_exporter is not None:
+                raise ValueError("受信 SSE 不允许单项补导")
+            with _lazy("Pipeline")(config) as pipeline:
+                ledger = OrderedSse(config, pipeline.state, _comparison_scope(config))
+                claim = ledger.require_unissued(run_id)
+                with claim.hold():
+                    result = pipeline._run_exports(run_id)
+                    ledger.require_delivery()
+                    return result
         outputs = config.section("outputs")
         plugins = config.section("plugins")
         configured_delivery = (
@@ -314,34 +341,36 @@ class ApplicationService:
                 if delivery is not None:
                     result["pdf_delivery"] = delivery
                 return result
-        with _lazy("session_lease")(config.workspace), StateStore(database) as state:
-            from .verified_delivery import require_no_pending_delivery_custody
+        with _lazy("session_lease")(config.workspace):
+            check_existing_subscription(config)
+            with StateStore(database) as state:
+                from .verified_delivery import require_no_pending_delivery_custody
 
-            require_no_pending_delivery_custody(config)
-            if (
-                run_id is not None and config.source_kind == "file"
-                and outputs.get("retain_verified_previous") is True
-                and state.rows("""
-                    SELECT 1 FROM runs WHERE run_id=? AND config_path=?
-                        AND status='cancelled' AND finished_at IS NOT NULL
-                        AND CASE WHEN json_valid(summary_json) THEN
-                            json_extract(summary_json,'$.run_id')=run_id
-                            AND json_extract(summary_json,'$.status')='cancelled'
-                            AND json_extract(summary_json,'$.export.delivery_outcome.status')='not_published'
-                            AND json_extract(summary_json,'$.export.delivery_outcome.reason')='cancelled'
-                        ELSE 0 END
-                """, (run_id, str(config.path)))
-            ):
-                raise ValueError("所选本机文件运行已取消且未发布；保留上一份交付，可另行查看工作记录")
-            run_id = checked_batch_export(config, state, run_id)
-            delivery = None
-            if config.section("download").get("verified_pdf_manifest", False):
-                from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
-                delivery = write_configured_pdf_source_manifest(config, state, run_id=run_id)
-            result = _lazy("export_all")(config, state, run_id)
-            if delivery is not None:
-                result["pdf_delivery"] = delivery
-            return result
+                require_no_pending_delivery_custody(config)
+                if (
+                    run_id is not None and config.source_kind == "file"
+                    and outputs.get("retain_verified_previous") is True
+                    and state.rows("""
+                        SELECT 1 FROM runs WHERE run_id=? AND config_path=?
+                            AND status='cancelled' AND finished_at IS NOT NULL
+                            AND CASE WHEN json_valid(summary_json) THEN
+                                json_extract(summary_json,'$.run_id')=run_id
+                                AND json_extract(summary_json,'$.status')='cancelled'
+                                AND json_extract(summary_json,'$.export.delivery_outcome.status')='not_published'
+                                AND json_extract(summary_json,'$.export.delivery_outcome.reason')='cancelled'
+                            ELSE 0 END
+                    """, (run_id, str(config.path)))
+                ):
+                    raise ValueError("所选本机文件运行已取消且未发布；保留上一份交付，可另行查看工作记录")
+                run_id = checked_batch_export(config, state, run_id)
+                delivery = None
+                if config.section("download").get("verified_pdf_manifest", False):
+                    from ..pipeline_ops.provenance import write_configured_pdf_source_manifest
+                    delivery = write_configured_pdf_source_manifest(config, state, run_id=run_id)
+                result = _lazy("export_all")(config, state, run_id)
+                if delivery is not None:
+                    result["pdf_delivery"] = delivery
+                return result
 
     def _plan(self) -> TaskPlan:
         config = self._ensure_config()

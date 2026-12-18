@@ -72,6 +72,7 @@ def collect_sse(
     *,
     source_deadline: float | None = None,
     native_response_policy: NativeSseResponsePolicy | None = None,
+    last_event_id: int | None = None,
 ) -> list[ExtractedRecord]:
     policy = native_sse_response_policy(config)
     if policy != native_response_policy:
@@ -92,6 +93,11 @@ def collect_sse(
     import urllib.request
 
     broker = egress or EgressBroker(config)
+    ordered = policy is not None and policy.identity is not None
+    if last_event_id is not None:
+        if not ordered or type(last_event_id) is not int or not 0 < last_event_id < 2**63:
+            raise ValueError("无效的受信 SSE 游标")
+        headers["Last-Event-ID"] = str(last_event_id)
     raw = urllib.request.Request(request.url, headers=headers)
     records: list[ExtractedRecord] = []
     window_end = time.monotonic() + timeout if source_deadline is None else source_deadline
@@ -163,12 +169,21 @@ def collect_sse(
                             break
                         continue
                     eof_streak = 0
-                    line = line_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
+                    line = line_bytes.decode("utf-8", errors="strict" if ordered else "replace").removesuffix("\n")
+                    if ordered and ("\r" in line.removesuffix("\r") or not line_bytes.endswith(b"\n")):
+                        raise ValueError("受信 SSE 帧须使用完整 LF 或 CRLF 行")
+                    line = line.rstrip("\r")
                     if not line:
                         if event:
                             data = {key: "\n".join(values) for key, values in event.items()}
                             records.append(ExtractedRecord(request.url, "sse_event", data))
                             event = {}
+                        continue
+                    if ordered and not line.startswith(":"):
+                        key, sep, value = line.partition(":")
+                        if not sep or key not in {"id", "event", "data"} or (key != "data" and key in event):
+                            raise ValueError("受信 SSE 仅接受单一 id、可选事件类型和数据行")
+                        event.setdefault(key, []).append(value.removeprefix(" "))
                         continue
                     if line.startswith(":") or ":" not in line:
                         continue

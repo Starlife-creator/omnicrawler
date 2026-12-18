@@ -9,6 +9,13 @@ import argparse
 from .templates import _FixtureArgument
 
 
+class _RecoverySelector(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            setattr(namespace, "_recovery_repeated_" + self.dest, True)
+        setattr(namespace, self.dest, values)
+
+
 def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     # 走查 R3.3：中文需求解析此前只有 GUI 可达；命令行的"用户要什么"这一层本该在这里。
     desire = sub.add_parser(
@@ -290,18 +297,18 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     security_report = sub.add_parser("security-report", help="汇总任务实际网络访问边界和安全例外")
     security_report.add_argument("--config", "-c", required=True, help="任务配置文件路径")
     recovery = sub.add_parser("recovery", help="查看并执行任务恢复中心操作")
-    recovery.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
+    recovery.add_argument("--config", "-c", required=True, action=_RecoverySelector, help="任务配置文件路径（YAML）")
     recovery.add_argument(
         "action",
         choices=["overview", "failures", "coverage", "retry-discovery", "continue",
-                 "retry-failed", "relogin", "reprocess", "rollback-config"],
+                 "retry-failed", "relogin", "reprocess", "rollback-config", "settle-ordered-stop"],
         help=(
             "要执行的恢复动作：overview=总览；failures=失败清单；coverage=覆盖缺口；"
             "retry-discovery=重试发现；continue=继续；retry-failed=重试死信；"
             "relogin=重新登录；reprocess=重处理；rollback-config=回滚配置"
         ),
     )
-    recovery.add_argument("--run-id", help="coverage / retry-discovery 的运行标识；continue 时仅核对指定原运行，不补跑")
+    recovery.add_argument("--run-id", action=_RecoverySelector, help="settle-ordered-stop / coverage / retry-discovery 的运行标识；continue 时仅核对指定原运行，不补跑")
     recovery.add_argument(
         "--independent-lists", action="append", type=int, nargs=2, metavar=("MAIN", "REFERENCE"),
         help="仅 coverage + --run-id：声明两份本地清单来源独立且非镜像，按 local_files 序号指定主清单和旁证（1 2 或 2 1）",
@@ -314,7 +321,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         "--fewer-listed", action="append", type=int, nargs=2, metavar=("ROSTER", "OBSERVATIONS"),
         help="仅 coverage + --run-id：比较相邻年度名册内参与数是否减少，按 local_files 序号选名册与观察；不控制采集",
     )
-    recovery.add_argument("--offset", type=int, default=0, help="failures / coverage 清单分页偏移，默认 0")
+    recovery.add_argument("--offset", type=int, help="failures / coverage 清单分页偏移，默认 0")
     recovery.add_argument("--limit", type=int, help="单次返回条目上限（分页用）")
     recovery.add_argument("--fingerprint", action="append", help="retry-failed 选择失败请求；retry-discovery 选择发现清单中的父请求；可重复")
     recovery.add_argument("--backup", help="rollback-config使用的已验证配置备份")

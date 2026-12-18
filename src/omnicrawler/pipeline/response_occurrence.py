@@ -96,7 +96,10 @@ def build_receipt(
     digest = hashlib.sha256(result.body).hexdigest()
     if row is None or (row["content_sha256"], row["size_bytes"]) != (digest, len(result.body)):
         raise ValueError("本地观测响应行与正文不一致")
-    reply: dict[str, Any] = {"response_id": contract.response_id, "content_sha256": digest, "size_bytes": len(result.body)}
+    reply: dict[str, Any] = {
+        "response_id": contract.response_id, "content_sha256": digest, "size_bytes": len(result.body),
+        "request_fingerprint": request.fingerprint, "run_id": run_id,
+    }
     if not archived_bytes_match(dict(row), workspace=workspace):
         # Never make an unverified link or let a shadow archive problem change the normal result.
         return "unverified", {**reply, "reason": "archive_bytes_unverified"}
@@ -123,7 +126,11 @@ def build_receipt(
                 raise ValueError("本地投影观测与已验收的宿主槽位不一致")
             # A producer output is sourced from the input, not a directly selected source field.
             fields = sorted(set(record.data) - {IDENTITY_FIELD})
-            location: dict[str, Any] = {"slot": slot, "projected_fields": fields}
+            location: dict[str, Any] = {
+                "slot": slot, "projected_fields": fields, "producer": proof.get("producer"),
+                "producer_version": proof.get("version"), "dataset": proof.get("dataset"),
+                "source_key": request.source_key,
+            }
         else:
             item = record.evidence.get("item")
             if type(item) is not int or item < 1 or record.source_url != result.final_url:
@@ -136,7 +143,10 @@ def build_receipt(
                     if isinstance(path, str) and type(matches) is int and matches > 0:
                         locations[field] = {"path": path, "matches": matches}
             location = {"item": item, "fields": locations}
-        links.append({"record_id": record_id, "record_sha256": data_sha, **location})
+        selected_fields = location.get("projected_fields", location.get("fields", {}))
+        links.append({"record_id": record_id, "record_sha256": data_sha, **location,
+                      "field_sha256": {name: hashlib.sha256(json_text(record.data[name]).encode()).hexdigest()
+                                       for name in selected_fields}})
     details = ({"basis": "producer_input", "source_key": request.source_key, "producer_sha256": producer_digest}
                if isinstance(request, ProjectedRecordRequest) else
                {"basis": "native_json_selection", "item_path": contract.item_path, "rule_sha256": contract.rule_sha256})
@@ -163,37 +173,47 @@ def read_local_receipt(workspace: Path, run_id: str, response_id: int) -> dict[s
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        row = db.execute(
-            "SELECT c.status,c.payload_json,r.raw_path,r.content_sha256,r.size_bytes,"
-            "r.url,r.final_url,r.request_fingerprint,r.status_code,r.content_type,r.charset "
-            "FROM stage_checkpoints c LEFT JOIN responses r ON r.run_id=c.run_id AND r.id=? AND r.status_code=200 "
-            "WHERE c.run_id=? AND c.stage=? AND c.idempotency_key=?",
-            (response_id, run_id, STAGE, str(response_id)),
-        ).fetchone()
-        if row is None:
-            return None
-        status, raw, digest, size = row["status"], row["payload_json"], row["content_sha256"], row["size_bytes"]
-        receipt = json.loads(raw)
-        if not isinstance(receipt, dict):
-            return {"status": "unverified", "reason": "record_binding_unavailable"}
-        if status != "succeeded":
-            return {"status": "unverified", "reason": receipt.get("reason", "unverified_at_acceptance")}
-        if ((receipt.get("response_id"), receipt.get("content_sha256"), receipt.get("size_bytes"))
-                != (response_id, digest, size) or not isinstance(digest, str) or type(size) is not int):
-            return {"status": "unverified", "reason": "response_binding_unavailable"}
-        if not archived_bytes_match(dict(row), workspace=workspace):
-            return {"status": "unverified", "reason": "archive_bytes_unverified"}
-        records = receipt.get("records")
-        if not isinstance(records, list) or not records:
-            return {"status": "unverified", "reason": "record_binding_unavailable"}
-        observed = {}
-        for record_id, data in db.execute(
-            "SELECT r.record_id,r.data_json FROM records r WHERE r.run_id=? AND r.record_id IN "
-            "(SELECT json_extract(value,'$.record_id') FROM json_each(?, '$.records'))", (run_id, raw),
-        ):
-            observed[record_id] = hashlib.sha256(data.encode("utf-8")).hexdigest()
-        if any(not isinstance(link, dict) or not isinstance(link.get("record_id"), str)
-               or not isinstance(link.get("record_sha256"), str)
-               or observed.get(link["record_id"]) != link["record_sha256"] for link in records):
-            return {"status": "unverified", "reason": "record_binding_unavailable"}
-        return {"status": "verified", "receipt": receipt}
+        return read_snapshot_receipt(db, workspace, run_id, response_id)
+
+
+def read_snapshot_receipt(
+    db: sqlite3.Connection, workspace: Path, run_id: str, response_id: int,
+) -> dict[str, Any] | None:
+    """Use the caller's read transaction for a consistent multi-observation lookup."""
+    row = db.execute(
+        "SELECT c.status,c.payload_json,r.raw_path,r.content_sha256,r.size_bytes,"
+        "r.url,r.final_url,r.request_fingerprint,r.status_code,r.content_type,r.charset "
+        "FROM stage_checkpoints c LEFT JOIN responses r ON r.run_id=c.run_id AND r.id=? AND r.status_code=200 "
+        "WHERE c.run_id=? AND c.stage=? AND c.idempotency_key=?",
+        (response_id, run_id, STAGE, str(response_id)),
+    ).fetchone()
+    if row is None:
+        return None
+    status, raw, digest, size = row["status"], row["payload_json"], row["content_sha256"], row["size_bytes"]
+    receipt = json.loads(raw)
+    if not isinstance(receipt, dict):
+        return {"status": "unverified", "reason": "record_binding_unavailable"}
+    if status != "succeeded":
+        return {"status": "unverified", "reason": receipt.get("reason", "unverified_at_acceptance")}
+    if (receipt.get("run_id", run_id) != run_id
+            or receipt.get("request_fingerprint", row["request_fingerprint"]) != row["request_fingerprint"]):
+        return {"status": "unverified", "reason": "response_binding_unavailable"}
+    if ((receipt.get("response_id"), receipt.get("content_sha256"), receipt.get("size_bytes"))
+            != (response_id, digest, size) or not isinstance(digest, str) or type(size) is not int):
+        return {"status": "unverified", "reason": "response_binding_unavailable"}
+    if not archived_bytes_match(dict(row), workspace=workspace):
+        return {"status": "unverified", "reason": "archive_bytes_unverified"}
+    records = receipt.get("records")
+    if not isinstance(records, list) or not records:
+        return {"status": "unverified", "reason": "record_binding_unavailable"}
+    observed = {}
+    for record_id, data in db.execute(
+        "SELECT r.record_id,r.data_json FROM records r WHERE r.run_id=? AND r.record_id IN "
+        "(SELECT json_extract(value,'$.record_id') FROM json_each(?, '$.records'))", (run_id, raw),
+    ):
+        observed[record_id] = hashlib.sha256(data.encode("utf-8")).hexdigest()
+    if any(not isinstance(link, dict) or not isinstance(link.get("record_id"), str)
+           or not isinstance(link.get("record_sha256"), str)
+           or observed.get(link["record_id"]) != link["record_sha256"] for link in records):
+        return {"status": "unverified", "reason": "record_binding_unavailable"}
+    return {"status": "verified", "receipt": receipt}

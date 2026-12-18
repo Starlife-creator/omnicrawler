@@ -118,6 +118,9 @@ def _delivery_run(database: Path, run_id: str) -> Iterator[tuple[sqlite3.Connect
         stored = conn.execute("SELECT status, summary_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if stored is None:
             raise ValueError("找不到所选运行")
+        from ..pipeline.ordered_sse import require_nonordered_row_delivery
+
+        require_nonordered_row_delivery(conn, run_id)
         yield conn, _run_receipt(stored[0], run_id, stored[1])
 
 

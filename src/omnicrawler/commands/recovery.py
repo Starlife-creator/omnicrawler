@@ -42,6 +42,12 @@ def execute(config: str, action: str, *, limit: int | None = None, backup: str =
         return center.retry_discovery(fingerprints or [], run_id=run_id)
     if action == "continue":
         return center.continue_incomplete(run_id=run_id)
+    if action == "settle-ordered-stop":
+        from ..pipeline.ordered_sse import settle_existing_cooperative_stop
+
+        if not run_id:
+            raise ValueError("settle-ordered-stop requires --run-id")
+        return settle_existing_cooperative_stop(loaded, run_id)
     if action == "retry-failed":
         return center.retry_failed(limit, fingerprints=fingerprints)
     if action == "relogin":

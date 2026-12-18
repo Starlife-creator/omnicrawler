@@ -187,6 +187,9 @@ def _share_row(
     if not policy.enabled:
         raise _BlockedError("请先启用分享脱敏策略")
     with _column_snapshot(config) as db:
+        from ..pipeline.ordered_sse import require_nonordered_row_delivery
+
+        require_nonordered_row_delivery(db, run_id)
         receipt = _receipt(db, run_id, record_id, revision=revision)
         if receipt is None:
             raise _BlockedError("指定记录没有此确认修订")
