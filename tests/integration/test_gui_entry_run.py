@@ -103,11 +103,17 @@ def _pump(app, predicate, *, timeout: float = 180.0, what: str) -> None:
 
 def test_gui_run_button_starts_task_and_shows_results(tmp_path: Path, monkeypatch) -> None:
     """点真实「运行」按钮 → worker 子进程 → 状态「已完成」→ 结果页看到真值。"""
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
     from omnicrawler.gui.main import MainWindow
 
     app = QApplication.instance() or QApplication([])
+    save_errors: list[str] = []
+
+    def capture_critical(*args):
+        save_errors.append(str(args[-1]))
+
+    monkeypatch.setattr(QMessageBox, "critical", capture_critical)
 
     # 让首次启动向导不弹（与既有 GUI 测试同款做法）。
     # 必须用 monkeypatch：直接给类属性赋值会**泄漏**给同进程的后续用例。
@@ -126,9 +132,8 @@ def test_gui_run_button_starts_task_and_shows_results(tmp_path: Path, monkeypatc
         cfg_path.write_text(_config_yaml(seed, workspace), encoding="utf-8")
         config = load_yaml(cfg_path)
 
-        # 把配置交给画布（等价于用户在 GUI 里编辑出来的这份配置）
-        window._config = config
-        window._config_path = cfg_path
+        # 通过正式文档激活建立当前磁盘基线，再把同一配置交给画布（等价于用户打开并编辑出的草稿）。
+        window._config_delegate.activate_document(config, cfg_path)
         window._task_canvas.load_config(config)
         # 反向护栏：尚未试跑时运行按钮应**不可用** —— 证明下面的启动确实通过了试跑闸门，
         # 而不是因为闸门形同虚设才"点得动"。
@@ -146,10 +151,12 @@ def test_gui_run_button_starts_task_and_shows_results(tmp_path: Path, monkeypatc
             window._settings.markdown_export_enabled = False
             window._settings.sound_enabled = False
 
+        pid = None
         try:
             # —— 真实按钮点击：走完整信号链 ——
             window._run_btn.click()
             app.processEvents()
+            assert not save_errors, f"保存配置失败：{save_errors}"
 
             pid = window._task_runner.get_pid()
             assert pid and pid != os.getpid(), "点运行后应由独立 worker 子进程执行"
