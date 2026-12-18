@@ -49,12 +49,14 @@ from uuid import uuid4
 from ..core.errors import PolicyBlockedError, ResponseTooLargeError, TaskQuotaExhaustedError
 from ..core.utils import atomic_write
 from .component_market_receipts import (
+    ARTICLE_WHEEL_LOCK_FIELD,
     _OWNER,
     RecipeInstallError,
     _installed_receipt,
     _linked,
     _market_paths,
     _require_absent,
+    article_wheel_lock_sha256,
 )
 from .component_market_receipts import list_catalog_installs as list_catalog_installs
 from .component_recipe import (
@@ -225,6 +227,14 @@ def install_catalog_recipe(
     token = uuid4().hex
     receipt = {"schema": 1, "receipt_id": token, "id": component_id, "name": recipe["name"],
                "version": version, "recipe_digest": expected_digest}
+    if component_id == "extract-article":
+        try:
+            receipt[ARTICLE_WHEEL_LOCK_FIELD] = article_wheel_lock_sha256(
+                expected_digest, check_compatibility(recipe),
+            )
+            receipt["schema"] = 2
+        except RecipeError as exc:
+            raise RecipeInstallError(f"正文组件项目依赖锁无效：{exc}") from exc
 
     def publish(assembled: Path, destination: Path) -> None:
         if destination != target or _linked(assembled / _OWNER):

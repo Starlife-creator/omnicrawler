@@ -93,18 +93,24 @@ def _probe_linux() -> SandboxProbe:
     try:
         import os
 
-        from omnicrawler.plugins.plugin_unix_enforcement import linux_capability
+        from omnicrawler.plugins.plugin_unix_enforcement import LANDLOCK_NETWORK_MIN_ABI, linux_capability
 
-        release = os.uname().release  # type: ignore[attr-defined]  # Unix 专属 API
         if linux_capability():
-            return SandboxProbe(True, "landlock", f"内核 {release}：Landlock ABI 可用（网络规则另需 ABI 4+）")
+            return SandboxProbe(
+                True, "landlock",
+                f"Linux 严格隔离前置可用（Landlock ABI ≥ {LANDLOCK_NETWORK_MIN_ABI}、"
+                "seccomp 查询可用；未启动插件）",
+            )
+        release = os.uname().release  # type: ignore[attr-defined]  # Unix 专属 API
         major, minor = (int(part) for part in release.split(".")[:2])
         return SandboxProbe(
-            False, "none", f"内核 {release}：Landlock ABI 不可用",
+            False, "none",
+            f"Linux 严格隔离前置不满足（Landlock ABI 不可用或低于 {LANDLOCK_NETWORK_MIN_ABI}，"
+            "或 seccomp 查询不可用；未启动插件）",
             supported_range=(major, minor) >= (5, 13),
         )
-    except Exception as exc:  # noqa: BLE001
-        return SandboxProbe(False, "none", f"探测异常: {exc}", supported_range=False)
+    except Exception:  # noqa: BLE001
+        return SandboxProbe(False, "none", "Linux 严格隔离前置探测失败；未启动插件", supported_range=False)
 
 
 def _probe_darwin() -> SandboxProbe:

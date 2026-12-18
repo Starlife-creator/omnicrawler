@@ -32,6 +32,8 @@ _SECCOMP_SET_MODE_FILTER = 1
 _RET_KILL = 0x80000000
 _RET_ERRNO = 0x00050001
 _RET_ALLOW = 0x7FFF0000
+# Landlock did not add socket bind/connect rules until ABI 4.
+LANDLOCK_NETWORK_MIN_ABI = 4
 # ABI v1 includes the full file/access set through REFER (bit 13).
 _LANDLOCK_ACCESS_V1 = (1 << 13) - 1
 _BPF_LD = 0
@@ -72,7 +74,7 @@ def _landlock_abi(libc: Any) -> int:
 
 
 def linux_capability() -> bool:
-    """Probe real v1+ Landlock and seccomp availability without enforcing them."""
+    """Check the network-capable Landlock ABI and seccomp without enforcing them."""
     import ctypes
 
     if sys.platform != "linux" or os.uname().machine not in ("x86_64", "aarch64"):
@@ -81,7 +83,7 @@ def linux_capability() -> bool:
         libc = ctypes.CDLL(None, use_errno=True)
         libc.syscall.restype = ctypes.c_long
         abi = _landlock_abi(libc)
-        if abi < 1:
+        if abi < LANDLOCK_NETWORK_MIN_ABI:
             return False
         # This changes no process state; PR_GET_SECCOMP only reads the mode.
         return _prctl(libc, 21, 0) >= 0
@@ -404,10 +406,11 @@ def _landlock(access_fs: int, read_paths: Sequence[Path], write_paths: Sequence[
     libc.syscall.restype = ctypes.c_long
 
     abi = _landlock_abi(libc)
-    if abi < 4:
+    if abi < LANDLOCK_NETWORK_MIN_ABI:
         raise OSError(
             22,
-            "Landlock network rules require ABI >= 4; refusing to load without socket confinement",
+            f"Landlock network rules require ABI >= {LANDLOCK_NETWORK_MIN_ABI}; "
+            "refusing to load without socket confinement",
         )
     handled = access_fs & _LANDLOCK_ACCESS_V1
     handled &= (1 << 13) - 1

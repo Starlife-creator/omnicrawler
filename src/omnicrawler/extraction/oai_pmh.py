@@ -26,7 +26,9 @@ def list_records(body: bytes) -> Element | None:
     errors = root.findall(f"{_OAI}error")
     if errors:
         code = errors[0].get("code", "unknown")
-        if len(errors) == 1 and code == "noRecordsMatch":
+        # An OAI-PMH reply contains errors or a successful verb response, not both.
+        metadata = {f"{_OAI}responseDate", f"{_OAI}request", f"{_OAI}error"}
+        if len(errors) == 1 and code == "noRecordsMatch" and all(child.tag in metadata for child in root):
             return None
         raise ValueError(f"OAI-PMH 协议错误（{code[:80]}）")
     records = root.find(f"{_OAI}ListRecords")
@@ -46,7 +48,9 @@ class OaiPmhProcessor:
     def process(self, result: FetchResult) -> ProcessResult:
         envelope = list_records(result.body)
         if envelope is None:
-            return ProcessResult(records=[])
+            # An explicit protocol empty is not the same as a bare ListRecords
+            # without rows, or an XML error envelope served as an HTTP failure.
+            return ProcessResult(confirmed_empty=result.status == 200)
         records = []
         for node in envelope.findall(f"{_OAI}record"):
             header = node.find(f"{_OAI}header")

@@ -152,7 +152,18 @@ else:
     assert completed.returncode == 0, completed.stderr
 
 
-def test_linux_capability_checks_landlock_and_seccomp(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("abi", "seccomp", "available"),
+    [(-1, 0, False), (1, 0, False), (2, 0, False), (3, 0, False),
+     (4, -1, False), (4, 0, True), (5, 2, True)],
+)
+def test_linux_capability_checks_landlock_and_seccomp(
+    monkeypatch: pytest.MonkeyPatch, abi: int, seccomp: int, available: bool,
+) -> None:
+    from types import SimpleNamespace
+
+    from omnicrawler.plugins import plugin_os_sandbox as sandbox
+
     monkeypatch.setattr(sys, "platform", "linux")
     class _Libc:
         def __init__(self) -> None:
@@ -163,11 +174,46 @@ def test_linux_capability_checks_landlock_and_seccomp(monkeypatch: pytest.Monkey
             return 0
 
     monkeypatch.setattr(ctypes, "CDLL", lambda *args, **kwargs: _Libc())
-    monkeypatch.setattr(os, "uname", lambda: os.uname_result(("Linux", "host", "6", "v", "x86_64")), raising=False)
-    monkeypatch.setattr(enforcement, "_landlock_abi", lambda libc: 4)
-    assert enforcement.linux_capability()
-    monkeypatch.setattr(enforcement, "_prctl", lambda libc, option, arg2=0: -1)
-    assert not enforcement.linux_capability()
+    monkeypatch.setattr(
+        os, "uname", lambda: SimpleNamespace(release="6.18.64", machine="x86_64"), raising=False,
+    )
+    monkeypatch.setattr(enforcement, "_landlock_abi", lambda libc: abi)
+    queries: list[int] = []
+
+    def read_seccomp(libc: object, option: int, arg2: int = 0) -> int:
+        queries.append(option)
+        return seccomp
+
+    monkeypatch.setattr(enforcement, "_prctl", read_seccomp)
+    assert enforcement.linux_capability() is available
+    probe = sandbox._probe_linux()
+    assert probe.available is available
+    assert probe.backend == ("landlock" if available else "none")
+    assert "未启动插件" in probe.detail
+    assert str(enforcement.LANDLOCK_NETWORK_MIN_ABI) in probe.detail
+    assert sandbox.resolve_sandbox_mode(probe=probe)[0] == ("os" if available else "refuse")
+    assert queries == ([21, 21] if abi >= 4 else [])
+
+
+@pytest.mark.parametrize(("abi", "enforces"), [(3, False), (4, True)])
+def test_linux_enforcer_uses_same_network_abi_boundary(
+    monkeypatch: pytest.MonkeyPatch, abi: int, enforces: bool,
+) -> None:
+    class _Libc:
+        syscall = type("Call", (), {})()
+
+    calls: list[int] = []
+    monkeypatch.setattr(ctypes, "CDLL", lambda *args, **kwargs: _Libc())
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(enforcement, "_landlock_abi", lambda libc: abi)
+    monkeypatch.setattr(enforcement, "_native_landlock", lambda handled, read_paths, write_paths: calls.append(handled))
+    if enforces:
+        enforcement._landlock(enforcement._LANDLOCK_ACCESS_V1, (), ())
+        assert calls == [enforcement._LANDLOCK_ACCESS_V1]
+    else:
+        with pytest.raises(OSError, match=r"ABI >= 4"):
+            enforcement._landlock(enforcement._LANDLOCK_ACCESS_V1, (), ())
+        assert calls == []
 
 
 def test_linux_does_not_install_on_other_platforms(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12,10 +12,10 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from time import sleep
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from ..core.config import AppConfig
 from ..core.export_policy import (
@@ -37,6 +37,7 @@ from ..quality.schema_registry import ALLOWED_EXPORT_SQL_TYPES, export_types_fro
 from ..security.paths import require_workspace_path
 from ..security.redaction import redact_log_text
 from ..state import StateStore
+from ..state.state_store import DELIVERY_RESPONSE_COLUMNS
 from .delivery_cutoff import DeliveryCutoff
 from .export_receipts import validate_default_export_directory
 from .record_readback import ReadbackSurface, RecordLabel, verify_records_jsonl
@@ -503,6 +504,34 @@ def _write_rows(handle: Any, headers: list[str], rows: Iterable[dict[str, Any]])
     return truncated
 
 
+def _sanitize_response_row(
+    row: dict[str, Any], privacy: DeliveryPrivacy, redactions: Counter[str],
+) -> dict[str, Any]:
+    # The same URL protection must apply whether CSV streams or XLSX reuses the list.
+    return cast("dict[str, Any]", privacy.sanitize(
+        {**row, "final_url": redact_log_text(str(row.get("final_url") or ""))}, counts=redactions,
+    ))
+
+
+def _write_streamed_responses(
+    handle: Any, rows: Iterator[dict[str, Any]], privacy: DeliveryPrivacy, redactions: Counter[str],
+) -> tuple[int, int]:
+    count = 0
+
+    def sanitized() -> Iterator[dict[str, Any]]:
+        nonlocal count
+        for row in rows:
+            count += 1
+            yield _sanitize_response_row(row, privacy, redactions)
+
+    clean = sanitized()
+    first = next(clean, None)
+    headers = list(first) if first is not None else list(DELIVERY_RESPONSE_COLUMNS)
+    csv_rows = chain((first,), clean) if first is not None else clean
+    truncated = _write_rows(handle, headers, csv_rows)
+    return count, truncated
+
+
 _WINDOWS_STAGE_CLEANUP = os.name == "nt"
 _STAGE_CLEANUP_DELAYS = (0.05, 0.10)
 
@@ -858,28 +887,43 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
         and privacy.enabled is False
         and DeliveryCutoff.for_run(state, run_id) is not None
     )
-    response_rows = state.rows(
-        (
-            f"SELECT COUNT(*) AS response_count FROM responses{where}"
-            if count_responses_only
-            else f"SELECT final_url, status_code, content_type, size_bytes, content_sha256, raw_path, changed, elapsed_seconds, fetched_at FROM responses{where} ORDER BY id"
-        ),
-        params,
+    stream_response_csv = (
+        type(state) is StateStore and run_id is not None and bool(run_id)
+        and not config.trial and config.source_kind == "file"
+        and final == config.workspace.resolve() / "output"
+        and outputs.get("csv") is True and outputs.get("xlsx") is False
+        and not outputs.get("parquet") and not outputs.get("duckdb")
     )
-    response_count = (
-        response_rows.pop()["response_count"] if count_responses_only else len(response_rows)
-    )
-    # ★ 2026-12-03：`responses.csv` 的 `final_url` 同样是要交付出去的 URL，
-    #   与 `records.csv` 的 `source_url` 同一形态（同一个凭据会同时出现在两张表里）。
-    # StateStore.rows returns an owned list of fresh dicts. Replace entries in
-    # order so the raw and sanitized response collections do not both grow.
-    for index in range(len(response_rows)):
-        response_rows[index] = privacy.sanitize(
-            {**response_rows[index],
-             "final_url": redact_log_text(str(response_rows[index].get("final_url") or ""))},
-            counts=redactions,
+    response_rows: list[dict[str, Any]] = []
+    response_headers = list(DELIVERY_RESPONSE_COLUMNS)
+    if stream_response_csv and run_id is not None:
+        # No workbook consumes these rows. Keep one same-run cursor rather than
+        # materializing all response metadata before writing the staged CSV.
+        response_path = output / "responses.csv"
+        with (state.delivery_response_rows(run_id) as rows,
+              response_path.open("w", encoding="utf-8-sig", newline="") as handle):
+            response_count, truncated = _write_streamed_responses(handle, rows, privacy, redactions)
+        csv_truncated_cells += truncated
+        files["responses_csv"] = str(response_path)
+    else:
+        select = ", ".join(DELIVERY_RESPONSE_COLUMNS)
+        response_rows = state.rows(
+            (
+                f"SELECT COUNT(*) AS response_count FROM responses{where}"
+                if count_responses_only
+                else f"SELECT {select} FROM responses{where} ORDER BY id"
+            ),
+            params,
         )
-    response_headers = list(response_rows[0]) if response_rows else ["final_url", "status_code", "content_type", "size_bytes", "content_sha256", "raw_path", "changed", "elapsed_seconds", "fetched_at"]
+        response_count = (
+            response_rows.pop()["response_count"] if count_responses_only else len(response_rows)
+        )
+        # Workbook compatibility still needs its re-iterable list. Replace
+        # entries so the raw and sanitized collections do not grow together.
+        for index in range(len(response_rows)):
+            response_rows[index] = _sanitize_response_row(response_rows[index], privacy, redactions)
+        if response_rows:
+            response_headers = list(response_rows[0])
     error_rows = state.rows(f"SELECT url, stage, error_type, message, retryable, created_at FROM errors{where} ORDER BY id", params)
     # ★ 2026-12-03：**导出交付物里不得出现 URL 内嵌凭据**。
     #   `errors.csv` 直接写了 `errors.url`，而那一列就是种子 URL 原样 —— 实测：
@@ -919,10 +963,11 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     ]
     error_headers = list(error_rows[0]) if error_rows else ["url", "stage", "error_type", "message", "retryable", "created_at"]
     if outputs.get("csv", True):
-        response_path = output / "responses.csv"
-        with response_path.open("w", encoding="utf-8-sig", newline="") as handle:
-            csv_truncated_cells += _write_rows(handle, response_headers, response_rows)
-        files["responses_csv"] = str(response_path)
+        if not stream_response_csv:
+            response_path = output / "responses.csv"
+            with response_path.open("w", encoding="utf-8-sig", newline="") as handle:
+                csv_truncated_cells += _write_rows(handle, response_headers, response_rows)
+            files["responses_csv"] = str(response_path)
 
         error_path = output / "errors.csv"
         with error_path.open("w", encoding="utf-8-sig", newline="") as handle:

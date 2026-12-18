@@ -89,6 +89,13 @@ def test_oai_empty_response_finishes_and_protocol_errors_are_visible():
     for result in (no_records, final_page):
         assert source.discover(result) == []
         assert processor.process(result).records == []
+    assert processor.process(no_records).confirmed_empty is True
+    assert processor.process(final_page).confirmed_empty is False
+    transport_failure = fetched(no_records.body)
+    transport_failure.status = 503
+    assert processor.process(transport_failure).confirmed_empty is False
+    with pytest.raises(ValueError, match="noRecordsMatch"):
+        processor.process(fetched(response_xml('<error code="noRecordsMatch">Empty</error><ListRecords />')))
     with pytest.raises(ValueError, match="badArgument"):
         processor.process(fetched(response_xml('<error code="badArgument">Invalid</error>')))
     with pytest.raises(ValueError, match="命名空间"):

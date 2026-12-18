@@ -13,7 +13,13 @@ from typing import Any
 from ..core.runtime_paths import application_dir, bundle_root
 from .article_operation import MAX_HTML, MAX_TEXT, OPERATION
 from .component_market_inventory import local_market_components, market_receipts, matches_catalog
-from .component_market_receipts import RecipeInstallError, leased_catalog_receipt
+from .component_market_receipts import (
+    ARTICLE_WHEEL_LOCK_FIELD,
+    MAX_ARTICLE_WHEEL_BYTES,
+    RecipeInstallError,
+    article_wheel_lock_sha256,
+    leased_catalog_receipt,
+)
 from .component_recipe import (
     RecipeError,
     check_compatibility,
@@ -107,6 +113,10 @@ def extract_article(project: Path, html: str) -> tuple[str, dict[str, str]]:
             # original archives. Do not hold the registry lock during assembly
             # or execution: those steps use only the private verified snapshot.
             with leased_catalog_receipt(component_root, receipts[0]) as installed:
+                recorded_lock = receipts[0].get(ARTICLE_WHEEL_LOCK_FIELD)
+                if (recorded_lock is not None
+                        and recorded_lock != article_wheel_lock_sha256(entry["recipe_digest"], artifacts)):
+                    raise ValueError("正文组件项目依赖锁与当前配方或宿主不一致；未读取原始 wheel")
                 sources = installed / ".article-wheels"
                 if sources.is_symlink() or sources.is_junction() or not sources.is_dir():
                     raise ValueError("缺少可复核的原始 wheel；请通过当前项目市场重新安装 extract-article")
@@ -142,7 +152,7 @@ def extract_article(project: Path, html: str) -> tuple[str, dict[str, str]]:
 
 def _capture_article_archive(blob: Path, destination: Path, artifact: dict[str, Any]) -> None:
     bound = artifact["size"]
-    if (type(bound) is not int or not 0 < bound <= 64 * 1024**2 or blob.is_symlink()
+    if (type(bound) is not int or not 0 < bound <= MAX_ARTICLE_WHEEL_BYTES or blob.is_symlink()
             or blob.is_junction() or not blob.is_file() or blob.stat().st_size != bound):
         raise ValueError("正文组件的原始 wheel 缺失或大小不符；请从项目市场重新安装")
     digest = hashlib.sha256()

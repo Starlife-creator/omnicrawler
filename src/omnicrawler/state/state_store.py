@@ -23,6 +23,12 @@ from .state_store_records import RecordsMixin
 from .state_store_runs import RunsMixin
 
 
+DELIVERY_RESPONSE_COLUMNS = (
+    "final_url", "status_code", "content_type", "size_bytes", "content_sha256",
+    "raw_path", "changed", "elapsed_seconds", "fetched_at",
+)
+
+
 @contextmanager
 def _ordered_delivery_rows(
     conn: sqlite3.Connection, run_id: str | None,
@@ -252,6 +258,33 @@ class StateStore(
                     self.conn.rollback()
 
 
+    @contextmanager
+    def delivery_response_rows(self, run_id: str) -> Iterator[Iterator[dict[str, Any]]]:
+        """Read ordered response metadata inside one audited cursor and the caller's existing transaction."""
+        self._require_run_id(run_id)
+        select = ", ".join(DELIVERY_RESPONSE_COLUMNS)
+        with self._lock:
+            connection = cast(_StateConnection, self.conn)
+            self._audit_raw_rows_query(connection, "SELECT")
+            with closing(connection.execute(
+                f"SELECT {select} FROM responses WHERE run_id=? ORDER BY id", (run_id,),
+            )) as cursor:
+                yield (dict(row) for row in cursor)
+
+    def _audit_raw_rows_query(self, connection: _StateConnection, prefix: str) -> None:
+        nested = connection.in_transaction
+        try:
+            # A standalone read keeps its durable audit. An outer rollback
+            # covers SQLite only, not an already appended JSONL attempt.
+            with connection._write_savepoint() if nested else nullcontext():
+                self.add_audit_event(
+                    "raw_rows_query", actor="state_store.rows", details={"prefix": prefix},
+                )
+        except Exception as exc:  # noqa: BLE001 — 审计失败本身不得阻断诊断查询
+            if nested and not connection.in_transaction:
+                # E.g. a SQLite RAISE(ROLLBACK) invalidated the entire snapshot.
+                raise sqlite3.OperationalError("rows() 审计期间外层事务已终止") from exc
+
     # -- 安全白名单：ORDER BY 从句紧邻 SQL 执行点 --
 
 
@@ -269,16 +302,5 @@ class StateStore(
         # 供事后追溯谁在什么阶段执行了什么只读查询。
         with self._lock:
             connection = cast(_StateConnection, self.conn)
-            nested = connection.in_transaction
-            try:
-                # A standalone read keeps its durable audit. An outer rollback
-                # covers SQLite only, not an already appended JSONL attempt.
-                with connection._write_savepoint() if nested else nullcontext():
-                    self.add_audit_event(
-                        "raw_rows_query", actor="state_store.rows", details={"prefix": prefix.split()[0]},
-                    )
-            except Exception as exc:  # noqa: BLE001 — 审计失败本身不得阻断诊断查询
-                if nested and not connection.in_transaction:
-                    # E.g. a SQLite RAISE(ROLLBACK) invalidated the entire snapshot.
-                    raise sqlite3.OperationalError("rows() 审计期间外层事务已终止") from exc
+            self._audit_raw_rows_query(connection, prefix.split()[0])
             return [dict(row) for row in connection.execute(sql, params).fetchall()]
