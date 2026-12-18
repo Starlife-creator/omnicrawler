@@ -681,6 +681,14 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     verify_csv = verify_records_csv_requested(outputs)
     verify_xlsx = verify_records_xlsx_requested(outputs)
     verify_parquet = verify_records_parquet_requested(outputs)
+    projection_cutoff = None
+    if confirm is not None and fingerprints is not None and verify_csv:
+        owner = DeliveryCutoff.for_run(state, run_id)
+        # The existing workspace-cap opt-in is set only for the ordinary
+        # native local CSV/JSONL writer, not guest or manual export.
+        if owner is not None and owner.workspace_bytes_admission is not None:
+            projection_cutoff = owner
+            projection_cutoff.check()
     longest_jsonl_line = 0
     labels: list[RecordLabel] = []
     # The report still needs the parsed objects. Keep them, not a second copy
@@ -718,6 +726,11 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 _flatten_paths((), data, fields)
                 for field in fields:
                     first_paths.setdefault(field, None)
+            # Do not poll an external callback while our cursor is open.
+            if projection_cutoff is not None and len(labels) % 256 == 0:
+                projection_cutoff.check()
+    if projection_cutoff is not None:
+        projection_cutoff.check()
 
     # A late literal dotted key or a reserved name can rename an earlier
     # nested column. Resolve all paths before producing the first table row.
