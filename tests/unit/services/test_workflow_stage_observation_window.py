@@ -4,7 +4,11 @@ from __future__ import annotations
 import sqlite3
 from types import SimpleNamespace
 
+import pytest
+
+from omnicrawler.core.config import AppConfig
 from omnicrawler.services import workflow_diagnostics
+from omnicrawler.state import StateStore, state_store_runs
 
 
 def test_stage_observation_bounds_include_every_status_group(monkeypatch):
@@ -72,3 +76,47 @@ def test_stage_observation_bounds_include_every_status_group(monkeypatch):
     assert shape("fetch") == ("failed", 3, minute+"00"+suffix, minute+"20"+suffix)
     assert shape("export") == ("succeeded", 2, minute+"25"+suffix, minute+"40"+suffix)
     assert shape("legacy") == ("completed", 1, None, None)
+
+
+def test_stage_failure_remains_visible_during_a_different_late_step(tmp_path, monkeypatch):
+    timestamps = (f"2026-01-01T00:00:{second:02d}+00:00" for second in range(60))
+    monkeypatch.setattr(state_store_runs, "utcnow", lambda: next(timestamps))
+    config = AppConfig(
+        tmp_path / "owned.yaml", tmp_path,
+        {"project": {"name": "owned", "task_id": "owned"}, "source": {"kind": "static_html"}},
+        tmp_path,
+    )
+
+    def expect_stage(state, run, status, steps):
+        report = workflow_diagnostics.describe(config, run_id=run)
+        assert report["runtime"]["run_id"] == run
+        assert report["runtime"]["status"] == "running"
+        fetch = next(item for item in report["stages"] if item["id"] == "fetch")
+        assert fetch["runtime_status"] == status
+        detail = fetch["runtime_detail"]
+        assert {step["step_id"]: step["status"] for step in detail["steps"]} == steps
+        assert detail["observations"] == len(steps)
+        assert detail["error_types"] == {}
+        stamps = [
+            state.checkpoint(run, "fetch", "step:" + key.partition(":")[2])["updated_at"]
+            for key in steps
+        ]
+        assert (detail["first_observed_at"], detail["last_observed_at"]) == (min(stamps), max(stamps))
+
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run = state.start_run("owned", str(config.path), task_id="owned")
+        first, later = "fetch:request-a", "fetch:request-b"
+        with pytest.raises(ValueError, match="owned fixture"):
+            with state.observed_step(run, "fetch", "request-a"):
+                expect_stage(state, run, "running", {first: "running"})
+                raise ValueError("owned fixture")
+        expect_stage(state, run, "failed", {first: "failed"})
+
+        with state.observed_step(run, "fetch", "request-b"):
+            expect_stage(state, run, "failed", {first: "failed", later: "running"})
+        expect_stage(state, run, "failed", {first: "failed", later: "succeeded"})
+
+        # The same key really does replace its prior observation on retry.
+        with state.observed_step(run, "fetch", "request-a"):
+            expect_stage(state, run, "running", {first: "running", later: "succeeded"})
+        expect_stage(state, run, "succeeded", {first: "succeeded", later: "succeeded"})

@@ -185,8 +185,10 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
                                              "first_observed_at": checkpoint["first_observed_at"],
                                              "last_observed_at": checkpoint["last_observed_at"]})
             item["observations"] += checkpoint["observations"]
-            if checkpoint["status"] not in {"completed", "succeeded"}:
-                item["status"] = checkpoint["status"]
+            status = checkpoint["status"]
+            # Keep a known failure visible while another observed step is still running.
+            if status not in {"completed", "succeeded"} and (item["status"], status) != ("failed", "running"):
+                item["status"] = status
         for error in errors:
             item = grouped.setdefault(error["stage"], {"stage": error["stage"], "observations": 0,
                                                        "error_types": {}, "duration_seconds": None})
