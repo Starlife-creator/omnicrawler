@@ -5,6 +5,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+from ..core.utils import json_text
 from ..security.paths import require_workspace_path
 
 
@@ -43,7 +44,8 @@ def capture_export_receipts(workspace: Path, result: dict[str, Any]) -> dict[str
 
 
 def _required_record_readbacks_match(
-    root: Path, result: dict[str, Any], receipts: dict[str, Any], *, verify_jsonl: bool, verify_csv: bool,
+    root: Path, result: dict[str, Any], receipts: dict[str, Any], *,
+    verify_jsonl: bool, verify_csv: bool, verify_xlsx: bool, verify_parquet: bool,
 ) -> bool:
     files, delivery, count = result.get("files"), result.get("delivery"), result.get("records")
     if not isinstance(files, dict) or not isinstance(delivery, dict) or type(count) is not int or count < 0:
@@ -51,6 +53,8 @@ def _required_record_readbacks_match(
     for required, kind, leaf, section in (
         (verify_jsonl, "jsonl", "records.jsonl", "jsonl_readback"),
         (verify_csv, "csv", "records.csv", "records_csv_readback"),
+        (verify_xlsx, "xlsx", "extraction_results.xlsx", "records_xlsx_readback"),
+        (verify_parquet, "parquet", "records.parquet", "records_parquet_readback"),
     ):
         if not required:
             continue
@@ -64,18 +68,23 @@ def _required_record_readbacks_match(
 
 
 def export_receipts_match(
-    workspace: Path, result: dict[str, Any], receipts: object, *, verify_jsonl: bool = False, verify_csv: bool = False,
+    workspace: Path, result: dict[str, Any], receipts: object, *,
+    verify_jsonl: bool = False, verify_csv: bool = False, verify_xlsx: bool = False, verify_parquet: bool = False,
 ) -> bool:
     if not isinstance(receipts, dict):
         return False
     try:
-        if not (verify_jsonl or verify_csv):
+        binary_readback = verify_xlsx or verify_parquet
+        if not (verify_jsonl or verify_csv or binary_readback):
             return capture_export_receipts(workspace, result) == receipts
         root = validate_default_export_directory(workspace)
         if not isinstance(result, dict) or not _required_record_readbacks_match(
             root, result, receipts, verify_jsonl=verify_jsonl, verify_csv=verify_csv,
+            verify_xlsx=verify_xlsx, verify_parquet=verify_parquet,
         ):
             return False
-        return _capture_at(root, result["files"]) == receipts
-    except (OSError, ValueError, TypeError):
+        captured = _capture_at(root, result["files"])
+        # As with typed record counts, bool/float must not impersonate a byte count.
+        return json_text(captured) == json_text(receipts) if binary_readback else captured == receipts
+    except (OSError, ValueError, TypeError, RecursionError):
         return False

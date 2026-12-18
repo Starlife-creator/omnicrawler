@@ -7,6 +7,7 @@ import socket
 from types import SimpleNamespace
 
 import pytest
+
 from omnicrawler.core.ai_env import save_ai_config_sidecar
 from omnicrawler.core.errors import AIPrivacyBlockedError
 from omnicrawler.services import ai_task_designer

@@ -27,6 +27,7 @@ from ..core.config import AppConfig
 from ..core.errors import (
     BrowserNavigationIncompleteError,
     EgressBudgetExceededError,
+    EgressDisabledError,
     ResponseTooLargeError,
     TaskQuotaExhaustedError,
     TaskStoppedError,
@@ -118,7 +119,7 @@ class PlaywrightPool:
         should_stop = render_stop(config.workspace)
 
         def remaining_ms() -> int:
-            if should_stop and should_stop():
+            if should_stop():
                 raise TaskStoppedError("任务已停止，禁止启动浏览器")
             # A prior outer grant may have been revoked while the SDK was starting.
             # This existing guard neither reserves nor charges a request slot.
@@ -142,17 +143,26 @@ class PlaywrightPool:
         with sync_playwright() as playwright:
             browser = launch_playwright_browser(playwright, runtime, timeout_ms=remaining_ms())
             contexts: dict[str, Any] = {}
+            retirement_confirmed = False
             try:
                 remaining_ms()  # Never create a context from a late launcher result.
-                return renderer._render(
-                    browser, contexts, request, should_stop=should_stop, before_page=require_before_page,
-                )
+                result = renderer._render(browser, contexts, request, before_page=require_before_page)
             finally:
                 for context in contexts.values():
                     with suppress(Exception):
                         context.close()
-                with suppress(Exception):
+                try:
                     browser.close()
+                except Exception as exc:
+                    # No new browser under this task's unchanged broker after
+                    # an unconfirmed owner. Preserve any original render error.
+                    egress.disconnect_task()
+                    LOGGER.warning("单次浏览器退出未确认，停止此任务出网 (%s)", type(exc).__name__)
+                else:
+                    retirement_confirmed = True
+            if not retirement_confirmed:
+                raise EgressDisabledError("单次浏览器退出未确认，未交付此页面")
+            return result
 
     def _fetch_timeout(self) -> float:
         return float(self.config.section("http").get("timeout_seconds", 25)) + 30
@@ -268,7 +278,7 @@ class PlaywrightPool:
 
     def _render(
         self, browser: Any, contexts: dict[str, Any], request: CrawlRequest, *,
-        should_stop: Any = None, before_page: Callable[[], None] | None = None,
+        should_stop: Callable[[], bool] | None = None, before_page: Callable[[], None] | None = None,
     ) -> FetchResult:
         context_key = self._context_key(request)
         deadline = render_deadline(self.config.section("browser"), self._fetch_timeout())
@@ -292,10 +302,29 @@ class PlaywrightPool:
                 raise TaskQuotaExhaustedError("网络运行时间预算已用尽")
             return remaining
 
-        should_stop = render_stop(self.config.workspace, should_stop)
-        for attempt in range(2):
-            if should_stop and should_stop():
+        discarded = should_stop
+        should_stop = render_stop(self.config.workspace, discarded)
+        route_task_stopped = False
+
+        def mark_route_task_stopped() -> None:
+            nonlocal route_task_stopped
+            route_task_stopped = True
+
+        def require_route_owner() -> None:
+            if route_task_stopped:
+                raise TaskStoppedError("browser render cancelled")
+            if discarded is not None and discarded():
                 raise InterruptedError("browser render cancelled")
+            check_runtime()
+
+        def require_render_active() -> None:
+            if route_task_stopped:
+                raise TaskStoppedError("browser render cancelled")
+            if should_stop():
+                raise InterruptedError("browser render cancelled")
+
+        for attempt in range(2):
+            require_render_active()
             navigation_remaining_ms()
             context = contexts.get(context_key)
             if context is None:
@@ -313,7 +342,11 @@ class PlaywrightPool:
                 else:
                     def observe_route(route: Any) -> None:
                         nonlocal egress_budget_blocked
-                        if self._guard_route(route, target_url=request.url):
+                        if self._guard_route(
+                            route, target_url=request.url,
+                            before_handoff=require_route_owner if discarded is not None or runtime_end is not None else None,
+                            on_task_stop=mark_route_task_stopped,
+                        ):
                             egress_budget_blocked = True
 
                     page.route("**/*", observe_route)
@@ -323,6 +356,9 @@ class PlaywrightPool:
                     response: Any, current: Any = page, ac: list[dict[str, Any]] = api_candidates,
                     ready: list[dict[str, Any]] = readiness_signal,
                 ) -> None:
+                    if (route_task_stopped or (discarded is not None and discarded())
+                            or (runtime_end is not None and time.monotonic() >= runtime_end)):
+                        return
                     document_url = current.url
                     self._capture_response(
                         response, ac, document_url=request.url if document_url == "about:blank" else document_url,
@@ -352,8 +388,10 @@ class PlaywrightPool:
                     # Page.goto: Timeout 25000ms exceeded, waiting until "networkidle"）。
                     # 仅超时类异常降级为"用已加载的 DOM 继续"；DNS / 证书 / 被拦截等
                     # 真实失败照旧上抛，不掩盖。
-                    if should_stop and should_stop():
-                        raise InterruptedError("browser render cancelled") from exc
+                    try:
+                        require_render_active()
+                    except (TaskStoppedError, InterruptedError) as cancelled:
+                        raise cancelled from exc
                     if "timeout" not in type(exc).__name__.lower():
                         if egress_budget_blocked:
                             check_runtime()
@@ -384,6 +422,7 @@ class PlaywrightPool:
                 # known error document: that would hide its status under a
                 # timeout and trigger an unrelated renderer retry. Keep the
                 # bounded DOM for explicit authentication and diagnostics.
+                require_render_active()
                 if response is not None and 400 <= response.status <= 599:
                     browser_config = {}
                 readiness = run_actions_for_page(
@@ -409,8 +448,7 @@ class PlaywrightPool:
                 maximum = int(self.config.section("http").get("max_response_bytes", 50_000_000))
                 if len(body) > maximum:
                     raise ResponseTooLargeError(f"浏览器页面超过大小限制: {human_bytes(len(body))} > {human_bytes(maximum)}")
-                if should_stop and should_stop():
-                    raise InterruptedError("browser render cancelled")
+                require_render_active()
                 navigation_remaining_ms()
                 if not self.config.trial and not isinstance(request, FieldRenderRequest):
                     self.egress.record_response(len(body), url=final_url)
@@ -455,6 +493,10 @@ class PlaywrightPool:
                     raise TaskQuotaExhaustedError(str(exc)) from exc
                 raise
             except Exception as exc:
+                try:
+                    require_render_active()
+                except (TaskStoppedError, InterruptedError) as cancelled:
+                    raise cancelled from exc
                 if isinstance(exc, TimeoutError) and runtime_is_first:
                     navigation_remaining_ms()
                 if (attempt == 0 and not self.config.trial and not isinstance(request, FieldRenderRequest)
@@ -591,7 +633,11 @@ class PlaywrightPool:
         # U5（§11.8）：storage_state() 取 dict → 信封原子写（0600）。明文不落盘。
         session_crypto.save_storage_state(context.storage_state(), state_path)
 
-    def _guard_route(self, route: Any, *, target_url: str = "") -> bool:
+    def _guard_route(
+        self, route: Any, *, target_url: str = "",
+        before_handoff: Callable[[], None] | None = None,
+        on_task_stop: Callable[[], None] | None = None,
+    ) -> bool:
         """Return whether the online route was refused by the egress budget."""
         if self.config.trial:
             try:
@@ -605,6 +651,8 @@ class PlaywrightPool:
                 route.abort("blockedbyclient")
             return False
         try:
+            if before_handoff is not None:
+                before_handoff()
             headers = getattr(route.request, "headers", {}) or {}
             headers = headers if isinstance(headers, dict) else {}
             egress = getattr(self, "egress", None)
@@ -615,19 +663,29 @@ class PlaywrightPool:
                     route.request.url,
                     purpose="browser",
                     headers=headers,
+                    _before_handoff=before_handoff,
                 )
             # S1.3.4：跨来源（CDN/三方脚本/分析）请求剥除认证凭据头。
             stripped = strip_cross_origin_credentials(headers, target_url, route.request.url)
-            if stripped is not None:
-                route.continue_(headers=stripped)
-                return False
+            if before_handoff is not None:
+                # Past the broker handoff, never refund on a late cancellation.
+                before_handoff()
         except EgressBudgetExceededError:
             route.abort("blockedbyclient")
             return True
-        except PermissionError:
+        except TaskStoppedError:
+            if on_task_stop is not None:
+                on_task_stop()
+            route.abort("blockedbyclient")
+        except (PermissionError, InterruptedError):
             route.abort("blockedbyclient")
         else:
-            route.continue_()
+            # Do not catch SDK dispatch failures as an unsent refusal:
+            # continuation may have taken effect before reporting an error.
+            if stripped is None:
+                route.continue_()
+            else:
+                route.continue_(headers=stripped)
         return False
 
     def _capture_allowed(self, url: str, document_url: str) -> bool:

@@ -44,7 +44,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -76,6 +79,81 @@ _PAIRS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 
 #: 内联版比主仓版长多少算「分叉严重」。内联 `load_recipe` 大约 +100 行。
 _MAX_LINE_GROWTH = 180
+
+
+# Explicit, required deployment shape, independent of legacy optional pairs.
+_REQUIRED_WHEEL = (
+    ("main", "tools/gates/check_component_recipes.py", "tools/market/component_wheel_policy.py"),
+    ("market", "tools/check_component_recipes.py", "tools/component_wheel_policy.py"),
+)
+_MAX_COMPANION_BYTES = 64 * 1024
+_REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+
+
+def _ordinary_checkout_source(anchor: Path, relative: str) -> tuple[Path, os.stat_result]:
+    current = anchor
+    parts = Path(relative).parts  # fixed literals supplied by the gate
+    for piece in ("", *parts[:-1]):
+        current = current / piece
+        meta = current.lstat()
+        if not stat.S_ISDIR(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & _REPARSE:
+            raise ValueError("non-ordinary checkout directory")
+    path = current / parts[-1]
+    meta = path.lstat()
+    if (
+        not stat.S_ISREG(meta.st_mode)
+        or getattr(meta, "st_file_attributes", 0) & _REPARSE
+        or path.resolve(strict=True) != path
+    ):
+        raise ValueError("non-ordinary checkout source")
+    return path, meta
+
+
+def _read_companion(path: Path, before: os.stat_result) -> bytes:
+    if not 0 < before.st_size <= _MAX_COMPANION_BYTES:
+        raise ValueError("empty or oversized companion")
+
+    def opener(name: str, flags: int) -> int:
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+    def stamp(info: os.stat_result) -> tuple[int, int]:
+        return info.st_size, info.st_mtime_ns
+
+    with open(path, "rb", opener=opener) as handle:
+        opened = os.fstat(handle.fileno())
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or getattr(opened, "st_file_attributes", 0) & _REPARSE
+            or not os.path.samestat(before, opened)
+            or stamp(before) != stamp(opened)
+        ):
+            raise ValueError("companion changed before reading")
+        data = handle.read(opened.st_size + 1)
+        if len(data) != opened.st_size or stamp(os.fstat(handle.fileno())) != stamp(opened):
+            raise ValueError("companion changed during reading")
+    return data
+
+
+def check_required_wheel_companion(root: Path) -> tuple[str | None, list[str]]:
+    temporary: dict[str, bytes] = {}
+    problems: list[str] = []
+    for side, checker, companion in _REQUIRED_WHEEL:
+        anchor = root if side == "main" else root.parent / "OmniCrawler-market"
+        for role, relative in (("checker", checker), ("companion", companion)):
+            try:
+                path, meta = _ordinary_checkout_source(anchor, relative)
+                if role == "companion":
+                    temporary[side] = _read_companion(path, meta)
+            except (OSError, ValueError) as error:
+                problems.append(f"required wheel {side} {role}: unavailable ({type(error).__name__})")
+    if problems:
+        return None, problems
+    left, right = temporary["main"], temporary["market"]
+    main_sha = hashlib.sha256(left).hexdigest()
+    if left != right:
+        market_sha = hashlib.sha256(right).hexdigest()
+        return None, [f"required wheel companions differ: main={main_sha} market={market_sha}"]
+    return main_sha, []
 
 
 def _source(path: Path) -> str:
@@ -245,6 +323,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else _ROOT
+    sha, required_problems = check_required_wheel_companion(root)
+    if required_problems or sha is None:
+        print(f"{BAD_MARK} required shared wheel policy is unavailable or different")
+        for problem in required_problems:
+            print(f"  - {problem}")
+        return 1
+
     problems: list[str] = []
     checked = 0
 
@@ -277,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(f"{OK_MARK} {checked} 对跨仓副本判据等价（关键标识与检查函数齐全）")
+    print(f"{OK_MARK} required wheel companion SHA-256: {sha}")
     return 0
 
 

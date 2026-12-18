@@ -310,10 +310,10 @@ omnicrawler templates recommend --example-rows format.json --url https://example
 CI 用同一入口逐字比对（手抄值与实测不一致即判红）：
 
 <!-- BEGIN AUTOGEN:i18n-summary -->
-模板条目 2414 条 · 语言包登记 760 条 · 非空译文 601 条 · 覆盖 24.9%（按登记口径 760/2414 ≈ 31.5%）
+模板条目 2419 条 · 语言包登记 765 条 · 非空译文 606 条 · 覆盖 25.1%（按登记口径 765/2419 ≈ 31.6%）
 <!-- END AUTOGEN:i18n-summary -->
-- 覆盖率口径与缺失清单以上述脚本输出为准，README 不再手抄数字；`--check`
-  可作为 CI 覆盖率门禁（阈值见质量工作流，当前下限 20.0%，只防下滑、不替代补译）。
+- 覆盖率与缺失条目以脚本输出为准。[质量工作流](.github/workflows/quality.yml) 用 `--check`、
+  `--min-coverage` 和 `--max-dynamic` 检查覆盖率和动态 gettext 调用基线，不替代补译。
 - 新增语言：`python tools/i18n/extract_i18n.py` → 复制 `locale/en_US/` 为目标目录 →
   翻译 `.po` 文件 → `python tools/i18n/compile_i18n.py <lang>` 编译 `.mo`。
 

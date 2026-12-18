@@ -157,16 +157,21 @@ def _matches(row: Any, label: RecordLabel, fingerprint: str, data: Any, evidence
 
 
 def verify_records_jsonl(path: Path, labels: list[RecordLabel], fingerprints: list[str],
-                         data_rows: list[Any], evidence_rows: list[Any], longest: int) -> None:
+                         data_rows: list[Any], evidence_rows: list[Any], longest: int,
+                         check: Callable[[], None] | None = None) -> None:
     """Read one bounded UTF-8 line at a time; never reopen a changing database."""
     decoder = json.JSONDecoder(object_pairs_hook=_unique)
     line = 1
+    if check is not None:
+        check()
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
             raise ValueError("not a regular file")
         with path.open("rb") as stream:
             rows = zip(labels, fingerprints, data_rows, evidence_rows, strict=True)
             for label, fingerprint, data, evidence in rows:
+                if check is not None and line % 256 == 0:
+                    check()
                 # Even a missing line break cannot make us read the entire file.
                 # Four bytes per Unicode character, plus room for CRLF.
                 raw = stream.readline(4 * longest + 2)
@@ -179,3 +184,5 @@ def verify_records_jsonl(path: Path, labels: list[RecordLabel], fingerprints: li
                 raise ValueError("extra record")
     except (OSError, ValueError, KeyError, RecursionError, OverflowError):
         raise ReadbackSurface.JSONL.rejection(f"records.jsonl 第 {line} 行交付复核失败，未发布本次结果") from None
+    if check is not None:
+        check()

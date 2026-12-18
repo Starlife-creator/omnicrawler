@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -23,19 +25,56 @@ from .component_runner import build_wheelpack_spec, run_component
 
 _ID = "extract-article"
 _RECIPE = "components/extract/extract-article/recipe.json"
+_MAX_RECIPE_BYTES = 256 * 1024
 
 
-def _signed_recipe(entry: dict[str, Any]) -> dict[str, Any]:
+def _same_recipe_file(left: os.stat_result, right: os.stat_result) -> bool:
+    return (stat.S_ISREG(right.st_mode) and bool(right.st_ino)
+            and not (getattr(right, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            and os.path.samestat(left, right) and left.st_size == right.st_size
+            and left.st_mtime_ns == right.st_mtime_ns)
+
+
+def _bundled_recipe_bytes(base: Path) -> bytes | None:
+    # This is a fixed, application-owned path, not a general untrusted-path reader.
+    path = base / "market" / _RECIPE
+    try:
+        directories = [parent for parent in reversed(path.parents) if parent == base or base in parent.parents]
+        for directory in directories:
+            info = directory.lstat()
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return None
+        admitted = path.lstat()
+        if not _same_recipe_file(admitted, admitted) or admitted.st_size > _MAX_RECIPE_BYTES:
+            return None
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not _same_recipe_file(admitted, opened):
+                return None
+            raw = stream.read(_MAX_RECIPE_BYTES + 1)
+            if (len(raw) != opened.st_size or not _same_recipe_file(opened, os.fstat(stream.fileno()))
+                    or not _same_recipe_file(opened, path.lstat())):
+                return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return raw
+
+
+def _signed_recipe(entry: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Return the catalog-bound document and the hash of its consumed bytes."""
     if entry.get("recipe_file") != _RECIPE or "extract.article" not in (entry.get("provides") or []):
         raise ValueError("签名目录未声明指定的正文提取能力")
     for base in dict.fromkeys((application_dir(), bundle_root())):
-        path = base / "market" / _RECIPE
-        if not path.is_file() or path.stat().st_size > 256 * 1024:
+        recipe_bytes = _bundled_recipe_bytes(base)
+        if recipe_bytes is None:
             continue
-        recipe = json.loads(path.read_bytes())
+        recipe = json.loads(recipe_bytes)
         if (isinstance(recipe, dict) and recipe.get("id") == _ID and recipe.get("name") == _ID
                 and recipe.get("version") == entry.get("version") and recipe_digest(recipe) == entry["recipe_digest"]):
-            return recipe
+            # The signed catalog binds the canonical digest. The raw digest
+            # is evidence of the bytes actually parsed, not a trust decision.
+            return recipe, hashlib.sha256(recipe_bytes).hexdigest()
     raise ValueError("没有与已签目录相符的本地正文组件配方；没有访问网络")
 
 
@@ -47,7 +86,7 @@ def extract_article(project: Path, html: str) -> tuple[str, dict[str, str]]:
     if len(entries) != 1:
         raise ValueError("当前宿主签名目录未唯一列出 extract-article")
     entry = entries[0]
-    recipe = _signed_recipe(entry)
+    recipe, recipe_raw_sha256 = _signed_recipe(entry)
     component_root = project / "components"
     receipts = [r for r in market_receipts((component_root,)) if matches_catalog(r, entry)]
     if len(receipts) != 1:
@@ -97,7 +136,8 @@ def extract_article(project: Path, html: str) -> tuple[str, dict[str, str]]:
             or not isinstance(body, str) or not body.strip() or len(body.encode("utf-8")) > MAX_TEXT):
         raise ValueError("正文结果为空或与本次业务调用不符；库加载探针不算提取成功")
     return body, {"component": _ID, "version": entry["version"], "operation": OPERATION,
-                  "recipe_digest": entry["recipe_digest"], "input_sha256": answer["input_sha256"]}
+                  "recipe_digest": entry["recipe_digest"], "recipe_raw_sha256": recipe_raw_sha256,
+                  "input_sha256": answer["input_sha256"]}
 
 
 def _capture_article_archive(blob: Path, destination: Path, artifact: dict[str, Any]) -> None:

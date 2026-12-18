@@ -80,7 +80,10 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     template_launch.add_argument("template_id", help="市场模板的完整 ID")
     template_launch.add_argument("--catalog", required=True, help="本地官方签名目录")
     template_launch.add_argument("--expect-version", required=True, help="所选已安装模板的确切版本")
-    template_launch.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
+    template_launch.add_argument(
+        "--set", action="append", default=[], metavar="NAME=VALUE",
+        help="设置已验模板的一个变量，可重复；同名变量以最后一次为准",
+    )
     template_launch.add_argument("--output", "-o", required=True, help="在当前项目新建任务 YAML，不覆盖")
 
     template_render = templates_sub.add_parser("render", help="填充模板变量并生成可运行配置")

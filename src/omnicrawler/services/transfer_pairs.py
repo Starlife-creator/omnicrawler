@@ -127,7 +127,8 @@ def _review(row: _Row, position: int, binding: dict[str, str], codes: dict[str, 
         evidence = {"original_id": f"/originals/{original_position}/id", "later_id": f"/updates/{position}/id"}
     evidence.update(direct=right + ref, correction=right + event, original_scope=left + scope,
                     later_scope=right + part, original_date=left + start, later_date=right + end)
-    result = {"slot": position + 1, "pair_sha256": _digest(row), "locators": evidence}
+    slot = position + 1
+    result = {"slot": slot, "pair_sha256": _digest(row), "locators": evidence}
     if (not all(_token(v) for v in (a[scope], b[part], b[ref])) or b[event] not in codes
             or _later(a[start], b[end]) is None or b[ref] == row["later_id"]):
         return {**result, "status": "unknown", "reason": "unverified_value"}
@@ -136,7 +137,7 @@ def _review(row: _Row, position: int, binding: dict[str, str], codes: dict[str, 
     if not failed:
         # Exact same admitted original and scope, not a guess based on dates or titles.
         group = candidate_groups.setdefault((row["original_id"], a[scope]), {})
-        group.setdefault(row["later_id"], result["slot"])
+        group.setdefault(row["later_id"], slot)
     return {**result, "status": "excluded" if failed else "candidate", "failed": failed}
 
 

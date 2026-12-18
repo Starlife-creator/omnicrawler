@@ -126,9 +126,8 @@ def test_both_browser_paths_use_the_shared_helper() -> None:
 
 
 def test_chromium_sandbox_is_enable_only_and_keeps_default_channel():
-    from omnicrawler.fetching.browser_launch import launch_kwargs, resolve_browser_runtime
-
     from omnicrawler.core.config import DEFAULTS
+    from omnicrawler.fetching.browser_launch import launch_kwargs, resolve_browser_runtime
 
     assert "chromium_sandbox" not in DEFAULTS["browser"]
     default = launch_kwargs(resolve_browser_runtime())

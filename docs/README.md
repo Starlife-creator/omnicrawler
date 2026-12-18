@@ -59,6 +59,7 @@
 - [插件作者指南](AUTHOR_GUIDE.md)：契约 2 插件从创建、私下分享到可选市场投稿的完整流程。
 - [SDK 使用指南](SDK_USAGE.md)
 - [模板市场固定样本试用](TEMPLATE_MARKET_TRIAL.md)：离线预演、样本验收与独立草稿。
+- [已验的官方本地模板启动](VERIFIED_LOCAL_TEMPLATE_LAUNCH.md)：启动回执与验证边界。
 - [2.0 SDK 与插件兼容政策](SDK_PLUGIN_2.0.md)
 - [市场生态与分发协议](MARKET_ECOSYSTEM.md)：三栏（插件/模板/组件）多源聚合、四类下载通道、官方站与镜像站差异、换源提示边界
 - [插件市场人工审核清单](PLUGIN_REVIEW_CHECKLIST.md)：`reviewed` 质量档的人工审核流程。

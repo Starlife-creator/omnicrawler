@@ -14,6 +14,7 @@ import pytest
 from omnicrawler.runtime.run_control import RunControl
 from omnicrawler.services.application_service import ApplicationService
 from omnicrawler.services.verified_delivery import VerifiedDeliveryUnavailableError, read_verified_delivery
+from tools.child_env import utf8_env
 
 _COLD_WRITER = """
 import sys
@@ -50,7 +51,7 @@ def _cli(config: Path, run_id: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-B", "-X", "utf8", "-m", "omnicrawler", "recovery", "-c", str(config),
          "continue", "--run-id", run_id],
-        cwd=config.parent, capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
+        cwd=config.parent, capture_output=True, text=True, encoding="utf-8", env=utf8_env(), timeout=30, check=False,
     )
 
 
@@ -111,7 +112,7 @@ def test_only_finished_effects_allow_one_cold_claim(
     source.write_text('[{"amount":"31"}]', encoding="utf-8")
     producer = subprocess.run(
         [sys.executable, "-B", "-X", "utf8", "-c", _COLD_WRITER, str(config), case],
-        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", env=utf8_env(), timeout=30, check=False,
     )
     assert producer.returncode == (74 if case == "incomplete" else 75), producer.stderr
     assert (tmp_path / "owned-observer-finished").exists() == (case != "incomplete")

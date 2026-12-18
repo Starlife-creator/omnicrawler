@@ -11,13 +11,13 @@ from omnicrawler.core.config import AppConfig
 from omnicrawler.pipeline import Pipeline
 
 
-class _InitializationReached(RuntimeError):
+class _InitializationReachedError(RuntimeError):
     """First construction boundary; never create the workspace."""
 
 
 class _InertWorkspace(type(Path())):
     def mkdir(self, *args, **kwargs):
-        raise _InitializationReached("PIPELINE_REACHED_FIRST_MKDIR")
+        raise _InitializationReachedError("PIPELINE_REACHED_FIRST_MKDIR")
 
 
 def _config(root: Path, source_kind: str, *, sse: bool, playwright: bool) -> AppConfig:
@@ -66,7 +66,7 @@ class PipelineBudgetContractCompositionTests(unittest.TestCase):
                 with self.subTest(kind=kind, sse=sse, playwright=playwright):
                     # Passing only verifies admission order; the surrogate prevents
                     # initialization, networking, SDK loading and disk publication.
-                    with self.assertRaises(_InitializationReached):
+                    with self.assertRaises(_InitializationReachedError):
                         Pipeline(config)
                     self.assertEqual(config.raw, before)
                     self.assertFalse(config.workspace.exists())

@@ -1,6 +1,7 @@
 """Verify a signed, installed template sample without network or project mutations."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from contextlib import suppress
@@ -13,21 +14,50 @@ import yaml
 
 from ..plugins.identity import public_key_bytes_from_pem
 from ..plugins.market_eligibility import require_catalog_compatibility
-from ..plugins.package_manifest import verify_package
+from ..plugins.package_manifest import MANIFEST_NAME, verify_package
 from ..templates.template_catalog import TemplateCatalog, TemplateRecord
-from ..templates.verification import VerificationStore
-from .template_verification import _read_bounded, _verify_fixture_case, verify_fixture
+from .revision_materials import _require_local, read_local_input
+from .template_verification import (
+    _evaluate_fixture,
+    _fixture_outcome,
+    _read_bounded,
+    _require_fixture_url,
+)
 
 SAMPLE_FILES = ("sample/fixture.json", "sample/body.txt", "sample/expected.json")
+_EMPTY_CASE = "sample/cases/confirmed_empty"
+_SAMPLE_LIMIT = 2 * 1024**2
 
 
-class _TransientVerification(VerificationStore):
-    def __init__(self) -> None:
-        pass
+def _signed_member(root: Path, name: str, files: dict[str, Any]) -> bytes:
+    """Capture only role paths chosen by the host, then use the hashed bytes."""
+    expected = files.get(name)
+    if not isinstance(expected, str):
+        raise ValueError("固定样本成员不在已签名目录清单内")
+    try:
+        raw = read_local_input(root / name, _SAMPLE_LIMIT)
+    except (OSError, ValueError, RuntimeError):
+        raise ValueError("无法读取已签名固定样本成员") from None
+    if expected != "sha256:" + hashlib.sha256(raw).hexdigest():
+        raise ValueError("固定样本成员与已签名目录清单不一致")
+    return raw
 
-    def record(self, report: dict[str, Any]) -> None:
-        # Marketplace previews should never affect persistent recommendation history.
-        pass
+
+def _sample_json(raw: bytes) -> Any:
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise ValueError("固定样本的签名 JSON 声明无效") from None
+
+
+def _captured_case(
+    catalog: TemplateCatalog, record: TemplateRecord, url: str, path: Path, raw: bytes, truth: Any,
+    *, values: dict[str, Any], expectation: str, manifest_sha256: str,
+) -> dict[str, Any]:
+    # The explicit CLI verification command alone writes recommendation history.
+    _require_fixture_url(url)
+    report = _evaluate_fixture(catalog, record, url, path, raw, truth, values=values, expectation=expectation)
+    return _fixture_outcome({**report, "package_manifest_sha256": manifest_sha256})
 
 
 def sample_present(root: Path) -> bool:
@@ -56,17 +86,33 @@ def sample_preview_kind(root: Path) -> str:
 
 
 def preview_sample(root: Path, entry: dict[str, Any], trust: str) -> tuple[TemplateCatalog, TemplateRecord, dict[str, Any]]:
+    root = root.absolute()
+    try:
+        _require_local(root)
+    except (OSError, ValueError, RuntimeError):
+        raise ValueError("固定样本需要本机直连的已安装模板目录") from None
     if not sample_present(root):
         raise FileNotFoundError("没有固定样本，只能查看说明")
-    verified = verify_package(root, maintainer_public_key=public_key_bytes_from_pem(trust), require_maintainer=True)
+    try:
+        manifest_raw = read_local_input(root / MANIFEST_NAME, _SAMPLE_LIMIT)
+        verified = verify_package(root, maintainer_public_key=public_key_bytes_from_pem(trust), require_maintainer=True)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+        raise ValueError("无法核验已安装固定样本的整包签名") from None
     if (
         verified.package_type != "template"
         or (verified.package_id, verified.version, verified.manifest_sha256)
         != (entry.get("id"), entry.get("version"), entry.get("package_manifest_sha256"))
+        or hashlib.sha256(manifest_raw).hexdigest() != verified.manifest_sha256
+        or ("creator_fingerprint" in entry and entry["creator_fingerprint"] != verified.creator.key_fingerprint)
     ):
         raise ValueError("已安装样本与所选目录版本不一致")
     require_catalog_compatibility(entry, known=True)
-    descriptor = json.loads(_read_bounded(root / SAMPLE_FILES[0]))
+    manifest = _sample_json(manifest_raw)
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, dict):
+        raise ValueError("固定样本签名目录清单无效")
+
+    descriptor = _sample_json(_signed_member(root, SAMPLE_FILES[0], files))
     if not isinstance(descriptor, dict) or not isinstance(descriptor.get("url"), str):
         raise ValueError("样本描述缺少 URL")
     kind = descriptor.get("verification_kind", "builtin_processor")
@@ -81,25 +127,33 @@ def preview_sample(root: Path, entry: dict[str, Any], trust: str) -> tuple[Templ
     if not isinstance(values, dict):
         raise ValueError("固定样本参数必须是键值对象")
     catalog = TemplateCatalog(root)
-    record = catalog.get(verified.package_id)
-    if record is None or record.path.resolve() != (root / "template.yaml").resolve():
+    template_raw = _signed_member(root, "template.yaml", files)
+    try:
+        record = catalog._read_record(root, root / "template.yaml", True, yaml_text=template_raw.decode("utf-8"))
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError):
+        raise ValueError("已安装的签名模板声明无效") from None
+    if (record is None or record.path != root / "template.yaml"
+            or (record.metadata.template_id, record.metadata.version) != (verified.package_id, verified.version)):
         raise ValueError("已安装的模板声明与目录不一致")
-    result = verify_fixture(
-        catalog, verified.package_id, descriptor["url"], root / SAMPLE_FILES[1], root / SAMPLE_FILES[2],
-        values=values, store=_TransientVerification(),
+    url = descriptor["url"]
+    _require_fixture_url(url)
+    payload = _signed_member(root, SAMPLE_FILES[1], files)
+    truth = _sample_json(_signed_member(root, SAMPLE_FILES[2], files))
+    result = _captured_case(
+        catalog, record, url, root / SAMPLE_FILES[1], payload, truth,
+        values=values, expectation="positive", manifest_sha256=verified.manifest_sha256,
     )
     if result["ok"] and has_empty_case:
-        # The path is a fixed package member, never a path supplied by a descriptor.
-        # verify_package above binds the exact payload set, including this extra case.
-        case = root / "sample" / "cases" / "confirmed_empty"
-        marker = json.loads(_read_bounded(case / "fixture.json"))
+        marker = _sample_json(_signed_member(root, f"{_EMPTY_CASE}/fixture.json", files))
         if not isinstance(marker, dict) or marker.get("expectation") != "confirmed_empty":
             raise ValueError("缺少确证空集样本声明")
-        if marker.get("url") != descriptor["url"] or marker.get("parameters", {}) != values:
+        if marker.get("url") != url or marker.get("parameters", {}) != values:
             raise ValueError("空集样本应与正例使用相同 URL 和参数")
-        secondary = _verify_fixture_case(
-            catalog, verified.package_id, descriptor["url"], case / "body.txt", case / "expected.json",
-            values=values, store=_TransientVerification(), expectation="confirmed_empty",
+        empty_input = f"{_EMPTY_CASE}/body.txt"
+        secondary = _captured_case(
+            catalog, record, url, root / empty_input, _signed_member(root, empty_input, files),
+            _sample_json(_signed_member(root, f"{_EMPTY_CASE}/expected.json", files)),
+            values=values, expectation="confirmed_empty", manifest_sha256=verified.manifest_sha256,
         )
         result["confirmed_empty_case"] = secondary
         if not secondary["ok"]:
@@ -107,8 +161,7 @@ def preview_sample(root: Path, entry: dict[str, Any], trust: str) -> tuple[Templ
                           diagnostic="confirmed_empty_case_failed",
                           next_action="review_fields_or_try_generic_template")
     if result["ok"]:
-        examples = json.loads(_read_bounded(root / SAMPLE_FILES[2]))[:5]
-        result["preview"] = json.dumps(examples, ensure_ascii=False, indent=2)[:4000]
+        result["preview"] = json.dumps(truth[:5], ensure_ascii=False, indent=2)[:4000]
     return catalog, record, result
 
 

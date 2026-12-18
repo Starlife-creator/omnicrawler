@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
 from omnicrawler.core.ai_env import (
     explicit_ai_privacy,
     load_ai_privacy,

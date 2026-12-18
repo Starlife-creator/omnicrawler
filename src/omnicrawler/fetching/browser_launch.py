@@ -254,7 +254,8 @@ def require_owned_startup_budget(config: Any) -> bool:
     if "startup_budget" not in browser:
         return False
     http, source = config.section("http"), config.section("source")
-    budget = config.section("egress").get("maximum_runtime_seconds")
+    egress = config.section("egress")
+    budget = egress.get("maximum_runtime_seconds")
     spec = resolve_browser_runtime(config)
     if (
         browser["startup_budget"] != "owned-egress-v1" or config.trial or config.source_kind != "browser"
@@ -266,6 +267,17 @@ def require_owned_startup_budget(config: Any) -> bool:
         or config.section("session").get("persist_cookies")
     ):
         raise ValueError("browser.startup_budget 只支持有明确运行时限、启用沙箱的无会话原生 Chromium 浏览器任务")
+    if egress.get("request_budget_scope", "run") != "run" or egress.get("body_budget_scope", "run") != "run":
+        raise ValueError("单次浏览器启动预算不支持跨运行持久请求或正文字节额度")
+    try:
+        concurrency = int(egress.get("maximum_concurrency", 0))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("单次浏览器启动预算的 egress.maximum_concurrency 无效") from exc
+    if concurrency != 0:
+        # A route hook alone cannot own redirected or hidden browser traffic.
+        # The ordinary browser's outer concurrency and app-byte accounting
+        # are separate; the owned launch contract must not promise both.
+        raise ValueError("单次浏览器启动预算不支持浏览器子请求全局并发硬上限")
     return True
 
 

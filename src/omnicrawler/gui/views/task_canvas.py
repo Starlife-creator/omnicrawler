@@ -69,6 +69,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
     trial_run_requested = Signal()
     run_requested = Signal()
     yaml_view_requested = Signal()
+    method_parameters_requested = Signal()
     # P2：意图区 URL 探活（600ms 停顿后触发；结果经 set_probe_result 回填徽标）
     probe_requested = Signal(str)
 
@@ -94,6 +95,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         # 按域脏标记（PRD §2.2.1）：scope=URL/范围/预算，field=字段规则，
         # output=输出格式/存储，schedule=调度/监测。AI 回写只受其对应域约束。
         self._dirty_domains: set[str] = set()
+        self._trial_input_generation = 0
         # 「数据来源」是否被用户显式改过：改过后点「开始」不再让草稿覆盖它
         self._source_kind_overridden = False
         self._locked = False
@@ -182,6 +184,11 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         title.setObjectName("pageTitle")
         bar.addWidget(title)
         bar.addStretch()
+        self._method_parameters_btn = QPushButton(_("方法参数"))
+        self._method_parameters_btn.setAccessibleName(_("编辑当前方法的声明参数"))
+        self._method_parameters_btn.clicked.connect(self.method_parameters_requested)
+        bar.addWidget(self._method_parameters_btn)
+        self._sync_method_parameters_button()
         self._yaml_btn = QPushButton(_("查看 YAML"))
         self._yaml_btn.setObjectName("secondary")
         self._yaml_btn.setToolTip(_("只读源码视图；编辑请用侧栏 YAML 编辑器"))
@@ -637,9 +644,11 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         if self._locked:
             return
         self._dirty_domains.add(domain)
-        if domain in {self._DOMAIN_SCOPE, self._DOMAIN_FIELD} and (self._trial_ok or not self._trial_preview.isHidden()):
-            self._render_trial_details(None)
-            self._set_trial_state(False, _("采集范围或字段规则已变更，请重新试跑"))
+        if domain in {self._DOMAIN_SCOPE, self._DOMAIN_FIELD}:
+            self._trial_input_generation += 1
+            if self._trial_ok or not self._trial_preview.isHidden():
+                self._render_trial_details(None)
+                self._set_trial_state(False, _("采集范围或字段规则已变更，请重新试跑"))
         self.config_changed.emit()
 
     def _sync_form_to_config(self) -> None:
@@ -824,9 +833,27 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
     # ------------------------------------------------------------------
     #  对外接口（main.py 接线）
     # ------------------------------------------------------------------
+    @property
+    def trial_input_generation(self) -> int:
+        return self._trial_input_generation
+
+    def _sync_method_parameters_button(self) -> None:
+        button = getattr(self, "_method_parameters_btn", None)
+        if button is None:
+            return
+        project = self._config.passthrough.get("project")
+        binding = project.get("template_binding") if isinstance(project, dict) else None
+        available = (
+            isinstance(binding, dict) and type(binding.get("method_contract")) is int and binding["method_contract"] == 1
+        )
+        button.setVisible(available)
+        button.setEnabled(available and not self._locked)
+
     def load_config(self, config: CrawlConfig) -> None:
         """外部配置（YAML 编辑器/打开文件）同步后重载画布；视为确认态，清脏。"""
+        self._trial_input_generation += 1
         self._config = config
+        self._sync_method_parameters_button()
         if self._uses_loaded_file_source():
             self._invalidate_plan_review()
         self._clear_dirty()
@@ -839,6 +866,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         """应用任务草稿（QuickTaskDraft/NaturalLanguageDraft 等）。"""
         if draft is None:
             return
+        self._trial_input_generation += 1
         url = getattr(draft, "url", None) or self._url_edit.text().strip()
         intent = getattr(draft, "intent", "") or ""
         self._set_primary_seed(url)
@@ -943,6 +971,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
 
     def set_locked(self, locked: bool) -> None:
         self._locked = locked
+        self._sync_method_parameters_button()
         if locked:
             self._probe_timer.stop()
             self._dismiss_welcome_tip()
@@ -954,6 +983,8 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
     def restart(self) -> None:
         """清空画布重来（等价"新建"）。"""
         self._config = CrawlConfig()
+        self._trial_input_generation += 1
+        self._sync_method_parameters_button()
         self._clear_dirty()
         self._trial_ok = False
         self._set_trial_state(False)

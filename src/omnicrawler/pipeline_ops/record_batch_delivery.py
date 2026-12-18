@@ -71,30 +71,50 @@ def batch_input_manifest(fingerprints: Iterable[str]) -> dict[str, int | str]:
     return {"count": len(expected), "sha256": hashlib.sha256(json.dumps(expected).encode()).hexdigest()}
 
 
+# Publication and an independent bundle reader must recognize the same source
+# receipts. Keep refused/failed rows in the selection, not only the successes.
+_PROJECTED_RECEIPTS = (
+    "SELECT CASE WHEN stage='projected_records' AND status='succeeded' AND json_valid(payload_json) "
+    "THEN json_extract(payload_json,'$.request_fingerprint') END AS fp, "
+    "CASE WHEN json_valid(payload_json) THEN json_array_length(payload_json,'$.record_ids') END AS records "
+    "FROM stage_checkpoints WHERE run_id=? AND stage IN ('plugin_batch_error','projected_records') "
+    "AND (stage='plugin_batch_error' OR idempotency_key LIKE 'plugin-v1:%')"
+)
+
+
+def _projected_fingerprints(rows: Iterable[tuple[Any, Any]], maximum: int) -> set[str] | None:
+    fingerprints: set[str] = set()
+    for fingerprint, count in rows:
+        if (not isinstance(fingerprint, str) or not fingerprint or fingerprint in fingerprints
+                or type(count) is not int or count <= 0 or len(fingerprints) >= maximum):
+            return None
+        fingerprints.add(fingerprint)
+    return fingerprints
+
+
 def seal_batch_delivery(config: AppConfig, state: StateStore, run_id: str, status: str) -> None:
     if "plugin_batch" not in config.section("extract"):
         return
     stats = state.stats(run_id)
-    receipts = state.rows(
-        "SELECT json_extract(payload_json,'$.request_fingerprint') AS fp, "
-        "json_array_length(payload_json,'$.record_ids') AS records FROM stage_checkpoints "
-        "WHERE run_id=? AND stage='projected_records' AND idempotency_key LIKE 'plugin-v1:%' AND status='succeeded'",
-        (run_id,),
-    )
+    receipts = state.rows(_PROJECTED_RECEIPTS, (run_id,))
     observed = {r["request_fingerprint"] for r in
                 state.rows("SELECT DISTINCT request_fingerprint FROM responses WHERE run_id=?", (run_id,))}
+    overlap = False
     if state.checkpoint(run_id, "plugin_batch_retry", "parent"):
         # Reuse is a separate observation type: never invent fetched responses.
         reused = {r["fp"] for r in state.rows(
             "SELECT idempotency_key AS fp FROM stage_checkpoints WHERE run_id=? AND stage='plugin_batch_reuse' "
             "AND status='succeeded'", (run_id,))}
-        if reused & observed:
-            raise ValueError(_NOT_READY)
+        overlap = bool(reused & observed)
         observed |= reused
-    expected = (state.checkpoint(run_id, "plugin_batch_inputs", "selection") or {}).get("payload")
-    complete = (expected == batch_input_manifest(observed) and status == "succeeded" and not stats.get("errors") and bool(observed)
-                and {r["fp"] for r in receipts} == observed and all(r["records"] for r in receipts))
-    counts: dict[str, int | str] = {"sources": len(observed), "accepted_sources": len(receipts)}
+    selected = state.checkpoint(run_id, "plugin_batch_inputs", "selection") or {}
+    expected = selected.get("payload")
+    accepted = _projected_fingerprints(((row["fp"], row["records"]) for row in receipts), len(observed))
+    complete = (selected.get("status") == "succeeded" and isinstance(expected, dict)
+                and type(expected.get("count")) is int and not overlap
+                and expected == batch_input_manifest(observed) and status == "succeeded" and not stats.get("errors")
+                and bool(observed) and accepted == observed)
+    counts: dict[str, int | str] = {"sources": len(observed), "accepted_sources": len(accepted or ())}
     if status == "cancelled":
         counts["reason"] = "cancelled"
     state.save_checkpoint(run_id, "plugin_batch_delivery", "required", counts,
@@ -163,19 +183,8 @@ def require_bundle_seal(conn: sqlite3.Connection, run_id: str, run_status: str) 
             or type(expected.get("count")) is not int or sources <= 0 or sources != accepted or sources != expected["count"]):
         raise ValueError(_NOT_READY)
     # Count alone is insufficient: a different source can replace a selected one.
-    fingerprints: set[str] = set()
-    for fp, size in conn.execute(
-        "SELECT CASE WHEN stage='projected_records' AND status='succeeded' AND json_valid(payload_json) "
-        "THEN json_extract(payload_json,'$.request_fingerprint') END, "
-        "CASE WHEN json_valid(payload_json) THEN json_array_length(payload_json,'$.record_ids') END "
-        "FROM stage_checkpoints WHERE run_id=? AND stage IN ('plugin_batch_error','projected_records') "
-        "AND (stage='plugin_batch_error' OR idempotency_key LIKE 'plugin-v1:%')", (run_id,),
-    ):
-        if (not isinstance(fp, str) or not fp or fp in fingerprints or not size
-                or len(fingerprints) >= accepted):
-            raise ValueError(_NOT_READY)
-        fingerprints.add(fp)
-    if batch_input_manifest(fingerprints) != expected:
+    fingerprints = _projected_fingerprints(conn.execute(_PROJECTED_RECEIPTS, (run_id,)), accepted)
+    if fingerprints is None or batch_input_manifest(fingerprints) != expected:
         raise ValueError(_NOT_READY)
 
 

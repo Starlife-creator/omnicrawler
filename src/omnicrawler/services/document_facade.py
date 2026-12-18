@@ -675,6 +675,7 @@ def apply_pdf_review(*args: Any, **kwargs: Any) -> Any:
 
 _CONFIRMED_CLI_COMMANDS = frozenset({"status", "export", "apply-review"})
 _CONFIRMED_CLI_OPTION = "--confirmed"
+_PREVIOUS_GENERATION_OPTION = "--previous-generation"
 
 
 def _confirmed_cli_options(values: list[str]) -> str | None:
@@ -694,6 +695,40 @@ def _confirmed_cli_options(values: list[str]) -> str | None:
             option, _, _ = value.partition("=")
             if 2 < len(option) < len(_CONFIRMED_CLI_OPTION) and _CONFIRMED_CLI_OPTION.startswith(option):
                 raise ValueError("PDF 确认代选项必须完整写为 --confirmed")
+    # An invalid history invocation must never take the ordinary PDF path:
+    # even ordinary status may load project configuration before plugin CLI parsing.
+    history = []
+    for pos, token in enumerate(values):
+        option, sep, generation = token.partition("=")
+        if option == _PREVIOUS_GENERATION_OPTION or (
+            index < len(values)
+            and values[index] == "status"
+            and 2 < len(option) < len(_PREVIOUS_GENERATION_OPTION)
+            and _PREVIOUS_GENERATION_OPTION.startswith(option)
+        ):
+            history.append((pos, option, generation if sep else (
+                values[pos + 1] if pos + 1 < len(values) else ""
+            )))
+    if history:
+        confirmed = [
+            token for token in values if token.partition("=")[0] == _CONFIRMED_CLI_OPTION
+        ]
+        if (
+            len(history) != 1
+            or index >= len(values)
+            or values[index] != "status"
+            or confirmed != [_CONFIRMED_CLI_OPTION]
+        ):
+            raise ValueError("--previous-generation 只能用于 PDF status --confirmed 且只能指定一次")
+        pos, option, generation = history[0]
+        if (
+            pos <= index
+            or "--" in values[index + 1:pos]
+            or option != _PREVIOUS_GENERATION_OPTION
+            or len(generation) != 32
+            or any(ch not in "0123456789abcdef" for ch in generation)
+        ):
+            raise ValueError("--previous-generation 需要完整的 32 位小写十六进制代次")
     if not any(arg.partition("=")[0] == _CONFIRMED_CLI_OPTION for arg in values):
         return None
     if index >= len(values) or values[index] not in _CONFIRMED_CLI_COMMANDS:

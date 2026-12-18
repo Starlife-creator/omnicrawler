@@ -612,3 +612,28 @@ def test_manifest_without_signature_files_is_rejected(tmp_path: Path) -> None:
     code, output = _run_gate(tmp_path)
     assert code == 1, f"缺签名文件却没判红：{output}"
     assert "creator.identity" in output or "creator.sig" in output
+
+@pytest.mark.parametrize("has_direct", [False, True])
+def test_static_gate_consumes_pinned_direct_wheel_policy(tmp_path: Path, has_direct: bool) -> None:
+    distribution = "owned_required" if has_direct else "owned_support"
+    recipe = _base_recipe(
+        platforms=["windows"],
+        requires={"owned-required": ">=1.0"},
+        artifacts=[{
+            "url": f"https://e.invalid/{distribution}-1.0-cp313-cp313-win_amd64.whl",
+            "sha256": "a" * 64,
+            "size": 100,
+            "format": "whl",
+            "extract_to": "site-packages",
+            "platforms": ["windows"],
+        }],
+    )
+    _write_component(tmp_path, "probe", recipe)
+    from omnicrawler.services.component_recipe import load_recipe
+
+    # Both inputs must reach the same real main gate after host validation.
+    assert load_recipe(tmp_path / "probe/recipe.json")["requires"] == {"owned-required": ">=1.0"}
+    code, output = _run_gate(tmp_path)
+    assert code == (0 if has_direct else 1), output
+    if not has_direct:
+        assert "windows/x86_64/cp313" in output and "owned-required" in output

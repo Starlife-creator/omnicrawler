@@ -336,6 +336,18 @@ def check_recipe(recipe_path: Path) -> list[str]:
                 )
         return problems
 
+    # Shared declaration only; keep host and lock validation independent.
+    from tools.market import component_wheel_policy
+
+    problems.extend(
+        component_wheel_policy.declared_wheel_cells(
+            recipe,
+            _norm_arch=_norm_arch,
+            _arch_from_filename=_arch_from_filename,
+            _PLATFORM_TOKENS=_PLATFORM_TOKENS,
+        )
+    )
+
     # ── 1) platforms：每个声明平台都要有该平台的构件 ──────────────────────
     for platform in recipe["platforms"]:
         tokens = _PLATFORM_TOKENS.get(platform, ())

@@ -1,7 +1,7 @@
 """Audit should never turn backend connectivity or a default prediction into strict proof."""
 from __future__ import annotations
-
 import __future__
+
 import ast
 import json
 from pathlib import Path
@@ -40,6 +40,8 @@ def test_ping_and_default_launch_prediction_are_not_active_sandbox_proof():
     def fake_run(argv, **options):
         assert argv == ["inert-host", "probe", "memory-probe"]
         assert json.loads(options["input"])["operation"] == "ping"
+        assert options["env"] == {"OMNICRAWL_OWNED_SENTINEL": "kept",
+                                  "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         calls.append("synthetic-ping")
         return SimpleNamespace(returncode=0, stdout='{"ok": true}', stderr="")
 
@@ -72,6 +74,8 @@ def test_ping_and_default_launch_prediction_are_not_active_sandbox_proof():
         (".", 1): SimpleNamespace(plugin_backend=backend, plugin_os_sandbox=os_policy),
         ("_version", 2): SimpleNamespace(__version__="0.0-test"),
         ("json", 0): json, ("subprocess", 0): SimpleNamespace(run=fake_run),
+        ("os", 0): SimpleNamespace(environ={"OMNICRAWL_OWNED_SENTINEL": "kept",
+                                            "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp936"}),
         ("tempfile", 0): SimpleNamespace(mkdtemp=lambda **_: "memory-probe"),
         ("shutil", 0): SimpleNamespace(rmtree=lambda path, **_: str(path) == "memory-probe"),
         ("platform", 0): runtime,

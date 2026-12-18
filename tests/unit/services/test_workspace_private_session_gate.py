@@ -11,10 +11,10 @@ def test_complete_workspace_refuses_only_canonical_browser_session_state(tmp_pat
     workspace = tmp_path / "work"
     config_path = tmp_path / "source.yaml"
     raw_config = (
-        "project: {name: owned, workspace: work}\n"
-        "source: {kind: file, local_root: work/raw, local_files: [data.json]}\n"
-        "auth:\n  api_key: secret://owned_placeholder\n"
-    ).encode()
+        b"project: {name: owned, workspace: work}\n"
+        b"source: {kind: file, local_root: work/raw, local_files: [data.json]}\n"
+        b"auth:\n  api_key: secret://owned_placeholder\n"
+    )
     config_path.write_bytes(raw_config)
     config = AppConfig(config_path, tmp_path, {"project": {"name": "owned"}}, workspace)
     manager = WorkspaceManager(config)

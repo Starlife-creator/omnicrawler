@@ -112,3 +112,6 @@ assets/branding/**/SHA256SUMS     text eol=lf
 # ⇒ Windows 上全新检出时这些文件会被转成 CRLF，两份副本字节不同、测试判红。
 # 显式钉死 LF，与市场仓对齐。2026-11-22 CI windows 实测因此失败。
 /src/omnicrawler/templates/pdf/**  text eol=lf
+
+# Cross-checkout comparison hashes exact wheel policy source bytes.
+/tools/market/component_wheel_policy.py text eol=lf

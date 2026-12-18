@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, cast
@@ -172,16 +173,39 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
                 if isinstance(fp, http.client.HTTPResponse):
                     fp.close()
                 raise urllib.error.HTTPError(req.full_url, code, self.inf_msg + msg, headers, fp)
-            self.egress.authorize(
-                resolved,
-                purpose=self.purpose,
-                headers={str(key): str(value) for key, value in req.header_items()},
-                capability=self.capability,
-            )
-        else:
-            self.target_policy.require(resolved)
-        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
-        if redirected is not None and isinstance(fp, http.client.HTTPResponse):
+        # Constructing the next Request does not connect. Let urllib reject
+        # unsupported method/status combinations before consuming a slot.
+        try:
+            redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        except urllib.error.HTTPError:
+            # Keep the standard error response with its owner. Fetchers may
+            # need its bounded body for an explicit authentication check.
+            raise
+        except BaseException:
+            if isinstance(fp, http.client.HTTPResponse):
+                with suppress(OSError):
+                    fp.close()
+            raise
+        if redirected is None:
+            # The standard error handler still owns the current response.
+            return None
+        try:
+            if self.egress is not None:
+                self.egress.authorize(
+                    redirected.full_url,
+                    purpose=self.purpose,
+                    headers={str(key): str(value) for key, value in req.header_items()},
+                    capability=self.capability,
+                    _before_handoff=check_read_deadline,
+                )
+            else:
+                self.target_policy.require(redirected.full_url)
+        except BaseException:
+            if isinstance(fp, http.client.HTTPResponse):
+                with suppress(OSError):
+                    fp.close()
+            raise
+        if isinstance(fp, http.client.HTTPResponse):
             # urllib otherwise drains the entire redirect body via an unbounded read().
             fp.close()
         return redirected
@@ -519,6 +543,7 @@ class HTTPFetcher:
                     headers=headers,
                     capability=self.capability,
                     read_only=read_only,
+                    _before_handoff=deadline.remaining if source_first and deadline is not None else None,
                 ), use_read_deadline(deadline), classify_deadline():
                     check_read_deadline()
                     try:

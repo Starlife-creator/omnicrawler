@@ -292,12 +292,63 @@ class ComponentManager:
         entry = read_document(rollback)
         if entry.get("name") != name:
             raise ValueError("组件回滚名称与清单不一致")
+        signed_manifest_digest = self._verify_rollback_manifest(entry)
         self._verify_files(entry)
         check_registry({**installed, name: entry})
         previous = {name: installed[name]} if name in installed else {}
         installed[name] = {**entry, "rolled_back_at": utcnow()}
         self._save(installed, previous)
-        return self._public_entry(installed[name])
+        result = self._public_entry(installed[name])
+        if signed_manifest_digest is not None:
+            result["restored_signed_manifest_sha256"] = signed_manifest_digest
+        return result
+
+    def _verify_rollback_manifest(self, entry: dict[str, Any]) -> str | None:
+        """Bind a trusted restore to its old manifest under the current trust root."""
+        public_key = self.trusted_public_key
+        name = safe_identifier(str(entry["name"]))
+        version = safe_identifier(str(entry["version"]))
+        manifests = self.root / ".manifests"
+        directory = manifests / name
+        path = directory / f"{version}.json"
+        if _stage_path(manifests, directory=True) is None or _stage_path(directory, directory=True) is None:
+            raise ValueError("缺少受信回滚组件清单，未激活旧版本")
+        prior = _stage_path(path)
+        maximum = DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes
+        if prior is None or prior.st_size > maximum:
+            raise ValueError("缺少可用的受信回滚组件清单，未激活旧版本")
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or not opened.st_ino
+                    or not os.path.samestat(prior, opened)):
+                raise ValueError("受信回滚组件清单已变化，未激活旧版本")
+            manifest_bytes = stream.read(maximum + 1)
+            settled = os.fstat(stream.fileno())
+        if (len(manifest_bytes) > maximum or len(manifest_bytes) != opened.st_size
+                or settled.st_size != opened.st_size or settled.st_mtime_ns != opened.st_mtime_ns):
+            raise ValueError("受信回滚组件清单已变化，未激活旧版本")
+        signed = json.loads(manifest_bytes)
+        if not isinstance(signed, dict):
+            raise ValueError("受信回滚组件清单无效，未激活旧版本")
+        signature = signed.pop("signature", "")
+        if public_key is None:
+            if signature != "":
+                raise ValueError("当前缺少回滚组件的信任根，未激活旧签名版本")
+            return None  # Legacy unsigned development does not gain trust evidence.
+        canonical = json.dumps(signed, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        _verify_ed25519(public_key, canonical, str(signature))
+        if str(signed.get("name")) != name or str(signed.get("version")) != version:
+            raise ValueError("回滚组件身份不符合受信清单，未激活旧版本")
+        defaults = {"files": {}, "dependencies": [], "platforms": [], "architectures": [],
+                    "runtime": {}, "core_version": ""}
+        if not isinstance(entry.get("files"), dict):
+            raise ValueError("回滚组件缺少有效文件清单，未激活旧版本")
+        trusted = {field: signed.get(field, default) for field, default in defaults.items()}
+        trusted["core_version"] = str(trusted["core_version"])
+        restoring = {field: entry.get(field, default) for field, default in defaults.items()}
+        if json.dumps(trusted, sort_keys=True) != json.dumps(restoring, sort_keys=True):
+            raise ValueError("回滚组件文件或依赖锁约束不符合受信清单，未激活旧版本")
+        return hashlib.sha256(canonical).hexdigest()
 
     def _verify_files(self, entry: dict[str, Any]) -> None:
         restored = self._entry_path(entry)

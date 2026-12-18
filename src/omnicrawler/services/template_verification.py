@@ -70,15 +70,28 @@ def _verify_fixture_case(catalog: Any, template_id: str, url: str, fixture: Path
     record = catalog.get(template_id)
     if record is None:
         raise KeyError(template_id)
-    parsed_url = urlsplit(url)
-    if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname or parsed_url.username or parsed_url.password:
-        raise ValueError("固定样本复验需要不含明文凭据的HTTP(S)来源URL；不会访问网络")
+    _require_fixture_url(url)
     payload = _read_bounded(fixture)
     truth = json.loads(_read_bounded(expected).decode("utf8"))
     report = _evaluate_fixture(catalog, record, url, fixture, payload, truth, values=values, expectation=expectation)
     store.record(report)
-    return {"ok": report["status"] == "passed", **report,
-            "next_action": "review_fields_or_try_generic_template" if report["status"] != "passed" else "retain_as_historical_fixture_evidence"}
+    return _fixture_outcome(report)
+
+
+def _require_fixture_url(url: str) -> None:
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password:
+            return
+    except ValueError:
+        pass
+    raise ValueError("固定样本复验需要不含明文凭据的HTTP(S)来源URL；不会访问网络")
+
+
+def _fixture_outcome(report: dict[str, Any]) -> dict[str, Any]:
+    ok = report["status"] == "passed"
+    return {"ok": ok, **report,
+            "next_action": "retain_as_historical_fixture_evidence" if ok else "review_fields_or_try_generic_template"}
 
 
 def _evaluate_fixture(catalog: Any, record: Any, url: str, fixture: Path, payload: bytes, truth: Any,

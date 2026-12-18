@@ -256,6 +256,7 @@ def probe_sandbox_backend() -> dict:
 
     # 源码模式实测：spawn + 一次最小往返（handle echo）
     import json
+    import os
     import subprocess
     import tempfile
 
@@ -267,7 +268,9 @@ def probe_sandbox_backend() -> dict:
         completed = subprocess.run(
             full_command,
             input=json.dumps({"v": 1, "operation": "ping", "payload": {}, "request_id": "probe"}),
-            capture_output=True, text=True, encoding="utf-8", timeout=20, check=False,
+            capture_output=True, text=True, encoding="utf-8",
+            env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+            timeout=20, check=False,
         )
         ok = completed.returncode == 0 and '"ok": true' in completed.stdout
         detail = completed.stderr[-200:] if not ok else "subprocess 往返正常"
@@ -795,32 +798,70 @@ def generate_environment_report() -> str:
     from .._version import __version__
     from . import plugin_backend, plugin_os_sandbox
 
-    probe = plugin_os_sandbox.probe_os_sandbox()
-    # 冻结产物才有伴生宿主 exe；源码模式恒为 False
-    host_present = plugin_backend.is_frozen() and plugin_backend.bundled_sandbox_host() is not None
+    # Do not export raw platform build text or probe/exception messages. Those may
+    # contain an account name, path, private distribution label or command output.
+    def public_version(value: str) -> str:
+        prefix = value.partition(" ")[0].partition("-")[0].partition("+")[0]
+        parts = prefix.split(".")
+        if 1 <= len(parts) <= 5 and all(1 <= len(x) <= 8 and x.isascii() and x.isdecimal() for x in parts):
+            return prefix
+        return "未知"
 
-    # Default configuration selects a startup path; this report does not start a worker.
-    # Keep the report schema and probe fields unchanged for existing report consumers.
+    os_name = platform.system()
+    if os_name not in {"Windows", "Linux", "Darwin"}:
+        os_name = "其他"
     try:
-        verdict_mode, verdict_reason = plugin_os_sandbox.resolve_sandbox_mode(probe=probe)
-        if verdict_mode == "os":
-            # The resolver's runtime-oriented reason can read as "already enabled".
-            verdict_reason = "仅预选 OS 档，实际隔离须在插件导入前成功施加"
-        verdict = f"默认配置启动预判: {verdict_mode} — {verdict_reason}"
-    except Exception as exc:  # noqa: BLE001 - a diagnostic must still report the probe
-        verdict = f"默认配置启动预判: 无法取得（{type(exc).__name__}）"
+        probe = plugin_os_sandbox.probe_os_sandbox()
+    except Exception:  # noqa: BLE001 - public diagnostics omit raw exceptions
+        probe = None
+    try:
+        host_present = plugin_backend.is_frozen() and plugin_backend.bundled_sandbox_host() is not None
+    except Exception:  # noqa: BLE001 - diagnostic only
+        host_present = False
+
+    backend = probe.backend if probe is not None else "none"
+    backend_labels = {
+        "appcontainer": "仅检测到 AppContainer API，未接线",
+        "restricted_token": "检测到受限令牌能力，未验证当前运行",
+        "landlock": "检测到 Landlock 能力",
+        "seccomp_only": "仅检测到 seccomp 能力",
+        "seatbelt": "检测到 Seatbelt 能力",
+        "none": "未检测到可用后端",
+    }
+    if backend not in backend_labels:
+        backend = "none"
+
+    # A default prediction says nothing about a worker actually starting or
+    # applying restrictions. Emit only fixed reason codes and messages.
+    verdict = "默认配置启动预判: 无法取得"
+    if probe is not None:
+        try:
+            mode, _reason = plugin_os_sandbox.resolve_sandbox_mode(probe=probe)
+            decisions = {
+                "os": "仅预选 OS 档，实际隔离须在插件导入前成功施加",
+                "refuse": "E_UNSUPPORTED_ENV：严格启动前置不满足",
+                "degraded": "非严格启动档，不能作为严格运行证据",
+                "none": "未选择 OS 沙箱，不能作为严格运行证据",
+            }
+            if mode in decisions:
+                verdict = f"默认配置启动预判: {mode} — {decisions[mode]}"
+        except Exception as exc:  # noqa: BLE001 - never include arbitrary exception text
+            category = type(exc).__name__
+            known_categories = {"RuntimeError", "ValueError", "OSError", "PermissionError"}
+            if category in known_categories:
+                verdict += f"（{category}）"
 
     report: dict[str, object] = {
         "report_schema": REPORT_SCHEMA_VERSION,
-        "os": platform.system(),
-        "os_version": platform.version(),
-        "kernel": platform.release(),
-        "python_version": platform.python_version(),
-        "app_version": __version__,
-        "sandbox_backend": probe.backend,
-        "sandbox_available": probe.available,
-        "sandbox_detail": f"探测: {probe.detail}；{verdict}；未启动插件，未验证严格 OS 隔离",
-        "sandbox_supported_range": probe.supported_range,
+        "os": os_name,
+        "os_version": public_version(platform.version()),
+        "kernel": public_version(platform.release()),
+        "python_version": public_version(platform.python_version()),
+        "app_version": public_version(__version__),
+        "sandbox_backend": backend,
+        "sandbox_available": probe is not None and probe.available is True,
+        "sandbox_detail": f"探测: {backend_labels[backend]}；{verdict}；未启动插件，未验证严格 OS 隔离",
+        "sandbox_supported_range": probe is not None and probe.supported_range is True,
         "host_exe_present": host_present,
     }
 

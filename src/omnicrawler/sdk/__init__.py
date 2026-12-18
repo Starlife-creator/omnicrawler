@@ -21,7 +21,15 @@ API_STABILITY = {
     "TaskSpec": "stable", "TaskIR": "stable", "TaskPlan": "stable",
     "validate": "stable", "compile": "stable", "run": "preview",
     "query": "preview", "sample": "preview", "replay_repair": "preview", "protocols": "preview",
+    "render_builtin_method": "preview",
 }
+
+
+def render_builtin_method(template_id: str, parameters: dict[str, Any]) -> dict[str, Any]:
+    """Render a bundled method with the CLI/desktop contract without saving or running."""
+    from ..services.template_receiver import render_builtin_method as render
+
+    return render(template_id, parameters)
 
 
 def validate(config_path: str | Path) -> dict[str, Any]:
@@ -142,5 +150,5 @@ def query(config_path: str | Path) -> dict[str, Any]:
 __all__ = [
     "API_STABILITY", "SDK_VERSION", "ApplicationService", "ArtifactInfo", "CredentialProvider", "DatasetReader", "Exporter", "Extractor",
     "Fetcher", "Processor", "Source", "TaskIR", "TaskPlan", "TaskSpec", "compile", "compile_task_plan",
-    "query", "replay_repair", "run", "sample", "validate",
+    "query", "render_builtin_method", "replay_repair", "run", "sample", "validate",
 ]

@@ -67,6 +67,11 @@
 随包发布的 `configs/`、`examples/`、离线市场元数据和现行文档只取该提交中明确列入
 公开资源规则的常规文件，不读取工作树副本。历史文档不入包；市场签名和声明保留原始字节。
 离线构建也需要已准备好的本地 Git 检出；源码 ZIP 可用于普通源码安装和运行，但不能直接用于构建便携包。
+三平台构建脚本均调用 `tools/builders/stage_portable_configs.py`，将固定提交中的公开资源写入独占暂存目录。
+调用显式传入 `--project-root`、`--release-root`、`--commit` 和 `--public-material`；
+随后调用 `tools/gates/check_portable_doc_manifest.py` 校验暂存目录的文档清单。这是构建时的静态检查，
+不等于已经打包、安装或通过运行时验收。
+
 Linux 的 `--prepare-cache-only` 只准备缓存，不组装便携包，不受此限制。
 若指定构建暂存路径，应使用构建独占的实体目录；配置暂存不跟随路径上的符号链接或 Windows 重解析点。
 

@@ -463,6 +463,10 @@ class RunController(_BaseDelegate):
     def on_task_finished(self, task_id: str, exit_code: int) -> None:
         pass  # state_changed handles everything
 
+    def invalidate_method_trial(self) -> None:
+        self._trial_requested = True
+        self._desktop_trial = None
+
     def start_sample_run(self, pages: int | None = None) -> None:
         mw = self._mw
         if not mw._config_path:
@@ -477,6 +481,7 @@ class RunController(_BaseDelegate):
         from ..views.task_canvas_logic import crawl_fingerprint
 
         input_fingerprint = crawl_fingerprint(mw._config)
+        input_generation = mw._task_canvas.trial_input_generation
         input_config = mw._config
         input_path = mw._config_path
         try:
@@ -492,6 +497,7 @@ class RunController(_BaseDelegate):
         def still_current() -> bool:
             return (
                 mw._config is input_config and mw._config_path == input_path
+                and mw._task_canvas.trial_input_generation == input_generation
                 and crawl_fingerprint(mw._config) == input_fingerprint
                 and worker.input_version_current()
             )
@@ -499,14 +505,16 @@ class RunController(_BaseDelegate):
         def completed(result: dict[str, Any]) -> None:
             if mw._close_after_background_jobs:
                 return
+            if not still_current():
+                ToastManager.instance().warning(_("配置已变化，请用当前版本重新试跑"))
+                return
             sample = result.get("sample", {})
             status = str(sample.get("status") or "")
             processed = int(sample.get("processed", 0) or 0)
             records = int(sample.get("records", 0) or 0)
             ok = result.get("ok") is True and sample.get("accepted") is True
-            current = still_current()
             self._desktop_trial = None
-            if ok and current and "candidate_receipt" in result:
+            if ok and "candidate_receipt" in result:
                 try:
                     self._desktop_trial = DesktopTrial.observed(worker._sample_config, result)
                 except ValueError:
@@ -514,28 +522,22 @@ class RunController(_BaseDelegate):
             summary = _("只读试跑处理了 {0} 页，提取了 {1} 条记录。").format(processed, records)
             if not ok:
                 summary += _(" 运行状态为 {0}，未通过试跑判定。").format(status)
-            mw._task_canvas.set_trial_result(
-                ok and current,
-                summary if current else _("配置已变化，旧试跑仅供参考。") + "\n" + summary,
-                sample if current else None,
-                input_fingerprint=input_fingerprint,
-            )
-            if not current:
-                ToastManager.instance().warning(_("配置已变化，请用当前版本重新试跑"))
-            elif ok:
+            mw._task_canvas.set_trial_result(ok, summary, sample, input_fingerprint=input_fingerprint)
+            if ok:
                 ToastManager.instance().success(_("小样本试跑完成：请在工作台查看结果"))
             else:
                 ToastManager.instance().warning(_("试跑未通过：请按工作台中的诊断建议修正"))
 
         def failed(message: str) -> None:
-            self._desktop_trial = None
             if mw._close_after_background_jobs:
                 return
-            current = still_current()
+            if not still_current():
+                ToastManager.instance().warning(_("配置已变化，请用当前版本重新试跑"))
+                return
+            self._desktop_trial = None
             mw._task_canvas.set_trial_result(
-                False,
-                _("试跑失败：{0}").format(message) if current else _("配置已变化，旧试跑失败不用于诊断当前任务。"),
-                dict(status="failed", processed=0, records=0, error=message) if current else None,
+                False, _("试跑失败：{0}").format(message),
+                dict(status="failed", processed=0, records=0, error=message),
                 input_fingerprint=input_fingerprint,
             )
             ToastManager.instance().warning(_("小样本试跑未通过，请在工作台查看结果"))

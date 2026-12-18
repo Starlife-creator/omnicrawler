@@ -293,7 +293,28 @@ class EgressBroker:
                 self._persist_budget()
             except BaseException:
                 self._reserved_bytes -= grant
+                # The write may have committed before it reported failure.
+                # Conservatively keep that allowance out of circulation.
+                self._response_bytes += grant
+                self._audit("body_reservation_unknown", url=url, reserved_bytes=grant)
                 raise
+            if self._save_budget is not None:
+                try:
+                    # A durable reservation can wait on storage. Recheck the
+                    # gate while no reader has received the grant.
+                    self._check_switches()
+                    self._check_time_and_cost()
+                except (EgressDisabledError, EgressBudgetExceededError) as exc:
+                    self._reserved_bytes -= grant
+                    try:
+                        self._persist_budget()
+                    except BaseException:
+                        # The old receipt may still hold the whole grant.
+                        self._response_bytes += grant
+                        self._audit("body_refund_unknown", url=url, reserved_bytes=grant)
+                        raise
+                    self._audit("body_withdrawn", url=url, refunded_bytes=grant, reason=exc.code)
+                    raise
         ticket = _BodyGrant(grant)
         try:
             yield ticket
@@ -302,7 +323,15 @@ class EgressBroker:
             with self._lock:
                 self._reserved_bytes -= grant
                 self._response_bytes += charge
-                self._persist_budget()
+                try:
+                    self._persist_budget()
+                except BaseException:
+                    # Do not reuse the released portion while the durable
+                    # receipt may still reserve it. Never subtract any bytes
+                    # actually delivered to the reader.
+                    self._response_bytes += max(0, grant - charge)
+                    self._audit("body_settlement_unknown", url=url, reserved_bytes=grant)
+                    raise
             if ticket.consumed is None:
                 self._audit("body_settlement_unknown", url=url, reserved_bytes=grant)
             else:
@@ -415,6 +444,7 @@ class EgressBroker:
         headers: Mapping[str, str] | None = None,
         capability: NetworkCapability | None = None,
         count_request: bool = True,
+        _before_handoff: Callable[[], object] | None = None,
     ) -> tuple[str, ...]:
         """Validate a URL against all egress policies and budgets.
 
@@ -429,6 +459,8 @@ class EgressBroker:
             headers: Request headers, used for credential-scope checks.
             capability: Optional capability token constraining domains/purposes.
             count_request: Increment the global request counter.
+            _before_handoff: Internal, side-effect-free read cutoff checked
+                after storage and before the caller receives authorization.
 
         Returns:
             Approved resolved addresses from the network target policy.
@@ -528,38 +560,56 @@ class EgressBroker:
                 subject=subject,
                 credential_headers=credential_headers,
             )
-            self._check_handoff(url, purpose, count_request)
+            self._check_handoff(url, purpose, count_request, _before_handoff)
             if count_request and capability is not None:
                 self._capability_counts[capability.token] = capability_used + 1
                 _bound_fifo(self._capability_counts, _CAPABILITY_MAX_TOKENS)
         return addresses
 
-    def _check_handoff(self, url: str, purpose: str, charged: bool) -> None:
+    def _check_handoff(
+        self, url: str, purpose: str, charged: bool, before_handoff: Callable[[], object] | None = None,
+    ) -> None:
         """Under the budget lock, undo only an authorization never returned to a caller."""
         try:
             # The checkpoint and audit above may both have waited on disk.
             self._check_switches()
             self._check_time_and_cost()
         except (EgressDisabledError, EgressBudgetExceededError) as exc:
-            if charged:
-                self._requests -= 1
-                try:
-                    self._persist_budget()
-                except BaseException:
-                    # Unknown persistence is not a reusable slot.
-                    self._requests += 1
-                    self._audit("request_refund_unknown", url=url, purpose=purpose)
-                    raise
-            self._audit("request_withdrawn", url=url, purpose=purpose, refunded=charged, reason=exc.code)
+            self._withdraw_request(url, purpose, charged, exc.code)
             raise
+        if before_handoff is not None:
+            try:
+                before_handoff()
+            except Exception as exc:
+                self._withdraw_request(url, purpose, charged, type(exc).__name__)
+                raise
+
+    def _withdraw_request(self, url: str, purpose: str, charged: bool, reason: str) -> None:
+        if charged:
+            self._requests -= 1
+            try:
+                self._persist_budget()
+            except BaseException:
+                # Unknown persistence is not a reusable slot.
+                self._requests += 1
+                self._audit("request_refund_unknown", url=url, purpose=purpose)
+                raise
+        self._audit("request_withdrawn", url=url, purpose=purpose, refunded=charged, reason=reason)
 
     def require_request_headroom(self, url: str, *, purpose: str) -> None:
-        """Cheap rejection only; a successful check neither authorizes nor reserves a request."""
+        """Reject exhausted outer budgets without DNS, launching, or taking a grant."""
         with self._lock:
             self._check_switches()
+            try:
+                self._check_time_and_cost()
+            except _RuntimeExpiredError as exc:
+                raise TaskQuotaExhaustedError(str(exc)) from exc
             if self.maximum_requests and self._requests >= self.maximum_requests:
                 self._audit("blocked", url=url, purpose=purpose, reason="网络请求预算已用尽")
                 raise TaskQuotaExhaustedError("网络请求预算已用尽")
+            if self.maximum_bytes and self._response_bytes + self._reserved_bytes >= self.maximum_bytes:
+                self._audit("blocked", url=url, purpose=purpose, reason="网络流量预算已用尽")
+                raise TaskQuotaExhaustedError("网络流量预算已用尽")
 
     @contextmanager
     def request(
@@ -571,6 +621,7 @@ class EgressBroker:
         capability: NetworkCapability | None = None,
         count_request: bool = True,
         read_only: bool = False,
+        _before_handoff: Callable[[], object] | None = None,
     ) -> Iterator[None]:
         """Context manager that enforces concurrency budget around ``authorize``.
 
@@ -585,6 +636,7 @@ class EgressBroker:
             count_request: Whether to increment the request counter.
             read_only: Reject late read results as resumable quota stops. Never
                 opt side-effecting calls into replay after an uncertain response.
+            _before_handoff: Internal, side-effect-free per-read cutoff.
 
         Yields:
             ``None`` — control returns to the caller inside the policy boundary.
@@ -601,11 +653,13 @@ class EgressBroker:
                 headers=headers,
                 capability=capability,
                 count_request=count_request,
+                _before_handoff=_before_handoff,
             )
             yield
             if read_only:
                 # The broker has already accounted for any body consumed. This
-                # is an acceptance deadline, not interruption of a blocked read.
+                # rejects a late result, not the transport or its prior charge.
+                self._check_switches()
                 self._check_runtime()
         except _RuntimeExpiredError as exc:
             if not read_only:

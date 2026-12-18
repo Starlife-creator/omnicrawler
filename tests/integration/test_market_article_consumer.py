@@ -141,8 +141,10 @@ def test_official_wheels_reach_sqlite_jsonl_and_refuse_changed_source(tmp_path, 
     assert data == json.loads(dbrow["data_json"])
     assert NOTE in data["text"] and ZH in data["text"] and NAV not in data["text"]
     receipt = json.loads(dbrow["evidence_json"])["article_extraction"]
+    admitted_recipe = (application_dir() / "market" / entry["recipe_file"]).read_bytes()
     assert receipt == {"component": "extract-article", "operation": "extract.article/v1",
                        "version": entry["version"], "recipe_digest": entry["recipe_digest"],
+                       "recipe_raw_sha256": hashlib.sha256(admitted_recipe).hexdigest(),
                        "input_sha256": hashlib.sha256(PAGE.encode()).hexdigest()}
     sources = installed / ".article-wheels"
     wheel = next(sources.iterdir())
@@ -262,7 +264,9 @@ def test_article_pins_stock_uninstall_only_while_snapshotting(tmp_path, monkeypa
     root, record, recipe, installed, url, data = _owned_inert_article_install(
         tmp_path, application_dir(), "a" * 32,
     )
-    monkeypatch.setattr(service, "_signed_recipe", lambda _entry: recipe)
+    recipe_bytes = json.dumps(recipe, ensure_ascii=False, indent=2).encode("utf-8")
+    digest = hashlib.sha256(recipe_bytes).hexdigest()
+    monkeypatch.setattr(service, "_signed_recipe", lambda _entry: (recipe, digest))
     monkeypatch.setattr(service, "local_market_components", lambda: [{**record, "kind": "wheel-pack"}])
     monkeypatch.setattr(component_install, "registry_lock", lambda p: registry_lock(p, timeout=0.2))
     capture = service._capture_article_archive
@@ -306,6 +310,7 @@ def test_article_pins_stock_uninstall_only_while_snapshotting(tmp_path, monkeypa
     body, receipt = service.extract_article(tmp_path, PAGE)
     assert body == "inert fixture acknowledgement"
     assert receipt["recipe_digest"] == record["recipe_digest"] and steps == ["snapshot", "assembly"]
+    assert receipt["recipe_raw_sha256"] == digest
 
 
 def test_article_old_receipt_does_not_authorize_reinstalled_name_and_version(tmp_path, monkeypatch):
@@ -319,7 +324,9 @@ def test_article_old_receipt_does_not_authorize_reinstalled_name_and_version(tmp
     _, current, _, new_path, _, _ = _owned_inert_article_install(tmp_path, application_dir(), "b" * 32)
     assert previous["recipe_digest"] == current["recipe_digest"] and new_path == installed
     monkeypatch.setattr(service, "market_receipts", lambda _roots: [seen])
-    monkeypatch.setattr(service, "_signed_recipe", lambda _entry: recipe)
+    recipe_bytes = json.dumps(recipe, ensure_ascii=False, indent=2).encode("utf-8")
+    digest = hashlib.sha256(recipe_bytes).hexdigest()
+    monkeypatch.setattr(service, "_signed_recipe", lambda _entry: (recipe, digest))
     monkeypatch.setattr(service, "local_market_components", lambda: [{**current, "kind": "wheel-pack"}])
     monkeypatch.setattr(service, "_capture_article_archive", lambda *_a: pytest.fail("stale capture"))
     with pytest.raises(ValueError, match="安装凭据缺失或已变化"):

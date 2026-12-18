@@ -578,6 +578,90 @@ class ConfigManager(_BaseDelegate):
         mw._refresh_canvas()
         ToastManager.instance().success(_("历史配置已恢复；如需撤销，可再次打开配置历史"))
 
+    def _new_builtin_method(self, catalog: Any, record: TemplateRecord) -> None:
+        from ...services.template_receiver import render_task
+        from ..views.template_parameters import TemplateParametersDialog
+
+        mw = self._mw
+        if (mw._task_canvas.is_locked() or mw._task_runner.is_running
+                or not self._flush_editor(title=_("无法新建方法任务"))):
+            return
+        if QMessageBox.question(
+            mw, _("新建方法任务"),
+            _("此操作会新建独立草稿，不会组合或覆盖当前任务。"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes or not self.confirm_unsaved_changes():
+            return
+        base, base_path = mw._config, mw._config_path
+        reviewed = copy.deepcopy(base)
+        generation = mw._task_canvas.trial_input_generation
+        parameters = TemplateParametersDialog(record.metadata.placeholders, {}, mw)
+        if parameters.exec() != QDialog.DialogCode.Accepted:
+            return
+        if (mw._config is not base or base != reviewed or mw._config_path != base_path
+                or mw._task_canvas.trial_input_generation != generation
+                or mw._task_canvas.is_locked() or mw._task_runner.is_running
+                or mw._yaml_editor.has_pending_edit()):
+            raise ValueError(_("任务已更改，请重新打开模板库"))
+        rendered = render_task(catalog, record, parameters.values(), Path.cwd())
+        draft = from_yaml(yaml.safe_dump(rendered, allow_unicode=True, sort_keys=False))
+        # The template's example path must not reopen any previous output or sample.
+        draft.task_id = str(uuid4())
+        draft.workspace = f"work/{draft.project_name}_{draft.task_id[:8]}"
+        self.activate_document(draft, None, clean=False)
+        mw._run_delegate.invalidate_method_trial()
+        mw._config_label.setText(_("方法草稿：{0}").format(record.metadata.name))
+        mw._refresh_canvas()
+        mw._result_delivery.workspace_changed()
+        ToastManager.instance().info(_("请独立确认采集入口，保存草稿并重新试跑。"))
+
+    def edit_builtin_method_parameters(self) -> None:
+        from ...services.template_receiver import bound_method_parameter, update_builtin_method
+        from ..views.template_parameters import TemplateParametersDialog
+
+        mw = self._mw
+        if (mw._task_canvas.is_locked() or mw._task_runner.is_running
+                or not self._flush_editor(title=_("无法编辑方法参数"))):
+            return
+        base, base_path = mw._config, mw._config_path
+        generation = mw._task_canvas.trial_input_generation
+        try:
+            # Preview cannot seal a plaintext key or prune the live task's fields.
+            if base.ai_api_key_ref and not base.ai_api_key_ref.startswith("secret://"):
+                raise ValueError(_("请先在任务配置中核对并保存 AI 设置。"))
+            snapshot = self._document_snapshot(copy.deepcopy(base))
+            current = yaml.safe_load(snapshot[1]) or {}
+            bound = bound_method_parameter(current)
+            if bound is None:
+                raise ValueError(_("当前任务未绑定到可核对的内置方法，请从模板库重新选择。"))
+            spec, initial = bound
+            dialog = TemplateParametersDialog({spec.name: spec.declaration}, {spec.name: initial}, mw)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            selected = dialog.values()[spec.name]
+            if selected == initial:
+                return
+            if (mw._config is not base or mw._config_path != base_path
+                    or mw._task_canvas.trial_input_generation != generation
+                    or mw._task_canvas.is_locked() or mw._task_runner.is_running
+                    or mw._yaml_editor.has_pending_edit()
+                    or self._document_snapshot(copy.deepcopy(base)) != snapshot):
+                raise ValueError(_("任务已更改，请重新打开方法参数。"))
+            candidate = update_builtin_method(current, selected)
+            document = from_yaml(yaml.safe_dump(candidate, allow_unicode=True, sort_keys=False))
+        except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
+            QMessageBox.warning(mw, _("无法编辑方法参数"), str(exc))
+            return
+
+        # A new object and generation defeat A → B → A and stale trial callbacks.
+        # Keep the path, history and disk baseline; the normal Save owns persistence.
+        mw._config = document
+        mw._yaml_editor.set_config(document)
+        mw._run_delegate.invalidate_method_trial()
+        mw._refresh_canvas()
+        ToastManager.instance().info(_("参数已改；请保存并重新试跑。"))
+
     def show_template_library(self) -> None:
         mw = self._mw
         templates = mw._template_loader.discover_templates(force=True)
@@ -589,6 +673,7 @@ class ConfigManager(_BaseDelegate):
             return
         template = dialog.selected_template
         try:
+            from ...services.template_receiver import builtin_method_slot
             from ...templates.template_application import apply_template
             from ...templates.template_catalog import TemplateCatalog
             from ..views.template_parameters import TemplateParametersDialog
@@ -605,6 +690,9 @@ class ConfigManager(_BaseDelegate):
                 if not reference or reference.get("method_sha256") != template.formal_method_digest:
                     raise ValueError(_("所选方法已变更，请重新打开模板库核对"))
                 self._save_formal_receiver(catalog, record)
+                return
+            if builtin_method_slot(record) is not None:
+                self._new_builtin_method(catalog, record)
                 return
             if not self._flush_editor(title=_("未应用模板")):
                 return

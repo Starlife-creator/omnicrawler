@@ -14,6 +14,15 @@ template:
       type: string
       required: true
       label: 列表或接口入口
+    result_group:
+      type: string
+      required: true
+      label: 论文结果分组
+      default: '.record'
+      enum: ['.record', '.record.focus']
+      enum_labels:
+        '.record': 全部论文
+        '.record.focus': 关注论文
   min_core_version: 0.15.0
   verified_at: '2026-11-30'
   limitations: 只验证本地自造样本；字段结构需按目标调整。PDF需已有下载权限；不绕过登录、付费墙或站点政策。
@@ -49,7 +58,7 @@ outputs:
   xlsx: true
 extract:
   mode: html
-  item_selector: .record
+  item_selector: '{{result_group}}'
   fields:
     doi:
       selector: h1

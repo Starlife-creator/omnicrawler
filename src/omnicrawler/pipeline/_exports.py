@@ -67,11 +67,11 @@ def _export_error_code(exc: Exception) -> str:
 
 
 def _checked_warm_readback_result(
-    cached: dict[str, Any] | None, commit: dict[str, Any],
+    cached: dict[str, Any] | None, commit: dict[str, Any] | None,
     checkpoint: dict[str, Any] | None, current_checkpoint: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Return only the exact readback result whose file receipts already matched."""
-    if cached is not None and isinstance(cached.get("result"), dict):
+    if cached is not None and commit is not None and isinstance(cached.get("result"), dict):
         try:
             # Dict equality conflates literal False, 0, and 0.0 in nested receipts.
             unchanged = (json_text(commit) == json_text(cached)
@@ -81,6 +81,22 @@ def _checked_warm_readback_result(
         if unchanged:
             return cached["result"]
     raise RuntimeError("默认导出回执已变化，请重新核对交付")
+
+
+def _require_prior_binary_readback_input(
+    run_id: str, commit: dict[str, Any], checkpoint: dict[str, Any] | None,
+) -> None:
+    """An absent/failed prior proof cannot justify refreshing a successful export."""
+    payload = checkpoint["payload"] if checkpoint and checkpoint["status"] == "succeeded" else None
+    fingerprint = payload.get("fingerprint") if isinstance(payload, dict) else None
+    receipts = payload.get("output_receipts") if isinstance(payload, dict) else None
+    result = commit.get("result")
+    if (commit.get("run_id") != run_id or commit.get("exporter") != "default"
+            or not isinstance(result, dict) or result.get("run_id") != run_id
+            or not isinstance(receipts, dict) or not receipts
+            or not isinstance(fingerprint, str) or len(fingerprint) != 64
+            or any(char not in "0123456789abcdef" for char in fingerprint)):
+        raise RuntimeError("已成功导出的原输入回执不可核验，未刷新交付")
 
 
 @dataclass
@@ -257,7 +273,8 @@ class _PipelineExports(_PipelineBase):
                                          retry=retry_exporter is not None, force=force, privacy=privacy)
         sole_default = (names == ["default"] and guard is None and retry_exporter is None
                         and self.registry.exporters.get("default") is export_all and not self.state.conn.in_transaction)
-        guarded_reuse = sole_default and not force and (verify_jsonl or verify_csv)
+        guarded_binary_reuse = sole_default and not force and (verify_xlsx or verify_parquet)
+        guarded_reuse = guarded_binary_reuse or (sole_default and not force and (verify_jsonl or verify_csv))
         results: dict[str, Any] = {}
         for name in selected:
             options = options_by_name.get(name, {})
@@ -284,19 +301,38 @@ class _PipelineExports(_PipelineBase):
                 receipt = _DefaultReceipt(self.state, self.workspace, run_id, idempotency_key, state_digest,
                                           input_fingerprint, artifact_snapshot, sole_default)
                 checkpoint = self.state.checkpoint(run_id, "export_input", idempotency_key)
-                refresh = force or checkpoint is None or checkpoint["payload"].get("fingerprint") != input_fingerprint
-                if not refresh and checkpoint is not None:
+                payload = checkpoint["payload"] if checkpoint is not None else {}
+                if guarded_binary_reuse:
                     cached = self.state.export_commit(idempotency_key)
-                    receipts = checkpoint["payload"].get("output_receipts")
+                    if cached and cached["status"] == "succeeded":
+                        _require_prior_binary_readback_input(run_id, cached, checkpoint)
+                    if not isinstance(payload, dict):
+                        payload = {}
+                refresh = force or checkpoint is None or payload.get("fingerprint") != input_fingerprint
+                if not refresh and checkpoint is not None:
+                    if not guarded_binary_reuse:
+                        cached = self.state.export_commit(idempotency_key)
+                    receipts = payload.get("output_receipts")
                     if guarded_reuse:
                         refresh = (
                             checkpoint["status"] != "succeeded" or cached is None
                             or cached["run_id"] != run_id or cached["exporter"] != "default"
                             or cached["status"] != "succeeded" or not isinstance(cached["result"], dict)
                             or cached["result"].get("run_id") != run_id
-                            or not export_receipts_match(self.workspace, cached["result"], receipts,
-                                                         verify_jsonl=verify_jsonl, verify_csv=verify_csv)
+                            or not export_receipts_match(
+                                self.workspace, cached["result"], receipts, verify_jsonl=verify_jsonl,
+                                verify_csv=verify_csv, verify_xlsx=verify_xlsx, verify_parquet=verify_parquet,
+                            )
                         )
+                        if guarded_binary_reuse and cached and cached["status"] == "succeeded":
+                            if refresh:
+                                raise RuntimeError("同一输入的已成功交付无法按格式和回执核验，未刷新交付")
+                            results[name] = _checked_warm_readback_result(
+                                cached, self.state.export_commit(idempotency_key), checkpoint,
+                                self.state.checkpoint(run_id, "export_input", idempotency_key),
+                            )
+                            attempts[name]["status"] = "succeeded"
+                            continue  # A verified warm hit never starts an export transaction.
                     else:
                         refresh = cached is None or not export_receipts_match(
                             self.workspace, cached["result"], receipts,
@@ -317,6 +353,12 @@ class _PipelineExports(_PipelineBase):
                 if refresh:
                     if commit is None:
                         raise RuntimeError(f"导出器{name}提交状态异常，拒绝重复提交")
+                    if guarded_binary_reuse and commit["status"] == "succeeded":
+                        # Only the previously read, successful input proof may authorize a changed-input refresh.
+                        _checked_warm_readback_result(
+                            cached, commit, checkpoint,
+                            self.state.checkpoint(run_id, "export_input", idempotency_key),
+                        )
                     if not self.state.begin_export(run_id, name, idempotency_key, force=True):
                         raise RuntimeError(f"导出器{name}已有未完成提交，拒绝重复提交")
                 else:

@@ -51,8 +51,11 @@ class TemplateParametersDialog(QDialog):
             if "enum" in spec or spec.get("type") == "boolean":
                 control = QComboBox()
                 control.addItem(_("未填写"), None)
+                enum_labels = spec.get("enum_labels")
                 for value in spec.get("enum", [True, False]):
-                    control.addItem(json.dumps(value, ensure_ascii=False), value)
+                    label = enum_labels.get(value) if isinstance(enum_labels, Mapping) and isinstance(value, str) else None
+                    control.addItem(_(label) if isinstance(label, str) and label.strip()
+                                    else json.dumps(value, ensure_ascii=False), value)
                     if type(default) is type(value) and default == value:
                         control.setCurrentIndex(control.count() - 1)
                 control.currentIndexChanged.connect(lambda _index, key=name: self.edited_names.add(key))

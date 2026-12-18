@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.file_lock import file_lock
+from ..core.utils import json_text
 from ..quality.delivery_privacy import DeliveryPrivacy
 from ..security.paths import require_workspace_path
 from ..state import StateStore
@@ -125,20 +126,33 @@ class DeferredPrimary:
 
         return _observed_export(config, state, self.run_id, destination=self.destination)
 
+    def _promotion_receipt(
+        self, state: StateStore, result: dict[str, Any],
+    ) -> tuple[str, dict[str, dict]]:
+        key = f"{self.run_id}:export:default"
+        commit, check = state.export_commit(key), state.checkpoint(self.run_id, "export_input", key)
+        files = result.get("files")
+        if (not commit or commit["status"] != "succeeded" or commit["run_id"] != self.run_id
+                or commit["exporter"] != "default" or result.get("run_id") != self.run_id
+                or json_text(commit["result"]) != json_text(result)
+                or not check or check["status"] != "succeeded" or not isinstance(check["payload"], dict)
+                or not isinstance(files, dict) or files.get("summary") != str(self.destination / "summary.json")):
+            raise ValueError("未确认本次主交付回执，未替换上一份交付")
+        proof = check["payload"]
+        fingerprint = proof.get("fingerprint")
+        expected = _receipt_names(self.output, result, proof.get("output_receipts"))
+        if (not isinstance(fingerprint, str) or len(fingerprint) != 64
+                or any(char not in "0123456789abcdef" for char in fingerprint) or not expected):
+            raise ValueError("本次主交付缺少完整输入及文件回执，未替换上一份交付")
+        return json_text((commit, check)), expected
+
     def promote(self, state: StateStore, result: dict[str, Any]) -> list[str]:
         """Publish copies after all required supplements accept; leave independent run evidence intact."""
         from .exporters import _DeliveryRecoveryError, _preserve_previous_delivery, _publish_delivery
 
-        key = f"{self.run_id}:export:default"
-        commit, check = state.export_commit(key), state.checkpoint(self.run_id, "export_input", key)
-        if (not commit or commit["status"] != "succeeded" or commit["result"] != result or not check
-                or result.get("files", {}).get("summary") != str(self.destination / "summary.json")):
-            raise ValueError("未确认本次主交付回执，未替换上一份交付")
-        expected = _receipt_names(self.output, result, check["payload"].get("output_receipts"))
-        if not expected:
-            raise ValueError("本次主交付缺少完整文件回执，未替换上一份交付")
         lock = require_workspace_path(self.workspace / ".export-delivery.lock", root=self.workspace)
         with file_lock(lock, busy_message="同一工作区正在交付，请稍后重试"):
+            basis, expected = self._promotion_receipt(state, result)
             if not all(_matches(self.output / name, receipt) for name, receipt in self.previous_receipts.items()):
                 raise ValueError("上一份交付在运行中已变更，未覆盖；本次主交付保留在独立目录")
             if any((self.output / name).exists() for name in expected.keys() - self.previous_receipts.keys()):
@@ -159,6 +173,8 @@ class DeferredPrimary:
                     self.output, stage, result["files"], self.run_id,
                 )
                 names = [Path(name) for name in [*previous, *expected] if name != "summary.json"]
+                if self._promotion_receipt(state, result)[0] != basis:
+                    raise ValueError("本次主交付回执在暂存期间已变化，未替换上一份交付")
                 _publish_delivery(self.output, stage, [*names, Path("summary.json")])
                 return previous
             except _DeliveryRecoveryError:

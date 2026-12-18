@@ -204,6 +204,7 @@ class CentralAreaBuilder(_BaseDelegate):
         mw._task_canvas.trial_run_requested.connect(mw._request_trial_run)
         mw._task_canvas.run_requested.connect(mw._request_run)
         mw._task_canvas.yaml_view_requested.connect(mw._open_yaml_view)
+        mw._task_canvas.method_parameters_requested.connect(mw._config_delegate.edit_builtin_method_parameters)
         # P2：意图区 URL 探活（600ms 停顿由画布内部调度，这里只负责发起与回填）
         mw._task_canvas.probe_requested.connect(mw._probe_site)
 

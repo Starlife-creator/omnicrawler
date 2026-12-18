@@ -26,7 +26,6 @@ from ..i18n import _
 from .log_parser import LogParser
 from .run_summary import build_run_summary_card, load_pipeline_summary
 
-
 _MAX_SAVED_TASK = 16 * 1024 * 1024
 _LOCAL_TRIAL_VERSION = "无法核对已保存的本地任务版本。请保存后重新试跑。"
 _LOCAL_TRIAL_RELOCATION = (

@@ -7,6 +7,7 @@ import socket
 from types import SimpleNamespace
 
 import pytest
+
 from omnicrawler.core.ai_env import (
     load_ai_privacy,
     require_ai_privacy,

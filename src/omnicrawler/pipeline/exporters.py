@@ -308,7 +308,8 @@ def _publish_delivery(final: Path, staged: Path, names: list[Path], *,
                         info = target.lstat()
                         if (not stat.S_ISREG(info.st_mode)
                                 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                            raise ValueError("回滚副本的原文件不是可核验的普通文件")
+                            # Hide the failed hard-link's raw filesystem paths.
+                            raise ValueError("回滚副本的原文件不是可核验的普通文件") from None
                         cutoff.check_staged_workspace(copy_bytes=info.st_size, copy_directory=saved.parent)
                     shutil.copy2(target, saved)
             source = staged / name
@@ -1236,8 +1237,10 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     if privacy.enabled:
         summary["privacy"] = {"policy_sha256": privacy.fingerprint(), "counts": dict(redactions)}
     if fingerprints is not None:
+        cutoff = DeliveryCutoff.for_run(state, run_id) if confirm is not None else None
         verify_records_jsonl(output / "records.jsonl", labels, fingerprints,
-                             parsed_data, parsed_evidence, longest_jsonl_line)
+                             parsed_data, parsed_evidence, longest_jsonl_line,
+                             cutoff.check if cutoff is not None else None)
         delivery["jsonl_readback"] = {"status": "matched", "records": len(labels)}
     if verify_csv:
         from .csv_readback import verify_records_csv
