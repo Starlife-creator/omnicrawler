@@ -289,6 +289,12 @@ class ApplicationService:
             self._ensure_config().workspace, run_id, record_id, business_fields=business_fields,
         )
 
+    def record_dependencies(self, run_id: str) -> dict[str, Any]:
+        """Rebuild read-only observation-to-delivery edges from durable receipts."""
+        from .record_dependencies import record_dependency_report
+
+        return record_dependency_report(self._ensure_config().workspace, run_id)
+
     def export(self, run_id: str | None = None, *, retry_exporter: str | None = None) -> dict[str, Any]:
         config = self._ensure_config()
         if retry_exporter is not None and not run_id:

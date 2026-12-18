@@ -1,0 +1,99 @@
+"""Read-only, rebuildable dependency edges from persisted delivery evidence."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+
+def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
+    """Rebuild source-observation -> delivered-record edges without writing an index."""
+    from .occurrence_lineage import read_record_occurrences
+    from .workspace_databases import stable_readonly_sqlite_uri
+
+    path = workspace / "state.sqlite3"
+    if not path.is_file() or path.is_symlink():
+        raise FileNotFoundError("state.sqlite3")
+    with closing(sqlite3.connect(stable_readonly_sqlite_uri(path), uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        run = db.execute("SELECT status FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            raise ValueError("运行不存在")
+        identity = db.execute("SELECT task_key FROM run_identities WHERE run_id=?", (run_id,)).fetchone()
+        task_key = str(identity["task_key"]) if identity is not None else None
+        rows = [dict(row) for row in db.execute(
+            "SELECT record_id, source_url, record_type, data_json FROM records WHERE run_id=? "
+            "ORDER BY created_at, record_id", (run_id,),
+        )]
+        commit = db.execute(
+            "SELECT status, result_json FROM export_commits WHERE run_id=? AND idempotency_key=? "
+            "AND exporter='default'", (run_id, run_id + ":export:default"),
+        ).fetchone()
+        delivery: dict[str, Any] = {"status": "not_published", "run_id": run_id}
+        if commit is not None and commit["status"] == "succeeded":
+            try:
+                result = json.loads(commit["result_json"])
+                files = result.get("files") if isinstance(result, dict) else None
+                keys = sorted(str(key) for key in files) if isinstance(files, dict) else []
+            except (TypeError, ValueError):
+                keys = []
+            delivery = {"status": "published", "run_id": run_id, "file_keys": keys}
+
+    records: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    missing: list[dict[str, str]] = []
+    for row in rows:
+        trace = read_record_occurrences(workspace, run_id, row["record_id"])
+        observations = trace.get("observations", []) if trace.get("status") == "verified" else []
+        record_summary = {
+            "record_id": row["record_id"],
+            "source_url": row["source_url"],
+            "record_type": row["record_type"],
+            "data_sha256": hashlib.sha256(str(row["data_json"]).encode("utf-8")).hexdigest(),
+            "observation_count": len(observations),
+            "distinct_sources": int(trace.get("distinct_sources", 0)) if observations else 0,
+            "status": "verified" if observations else "unverified",
+        }
+        records.append(record_summary)
+        if not observations:
+            missing.append({"record_id": row["record_id"], "reason": "no_verified_source_observation"})
+            continue
+        for observation in observations:
+            source: dict[str, Any] = {
+                "basis": observation.get("basis"),
+                "source": observation.get("source"),
+                "version_sha256": observation.get("version_sha256"),
+            }
+            for key in ("response_id", "event_id", "scope", "item", "item_path", "slot", "producer",
+                        "producer_version", "dataset", "source_key", "producer_sha256", "rule_sha256"):
+                if key in observation:
+                    source[key] = observation[key]
+            edges.append({
+                "kind": "delivered_record_from_observation",
+                "run_id": run_id,
+                "record_id": row["record_id"],
+                "source_url": row["source_url"],
+                "record_type": row["record_type"],
+                "field_names": sorted(observation.get("field_sha256", {})),
+                "from": source,
+            })
+    scope = {"task_key": task_key} if task_key is not None else {"run_id": run_id}
+    return {
+        "version": 1,
+        "run_id": run_id,
+        "run_status": run["status"],
+        "task_key": task_key,
+        "delivery": delivery,
+        "status": "complete" if not missing else "incomplete",
+        "records": records,
+        "edges": edges,
+        "missing": missing,
+        "requires_full_recompute": bool(missing),
+        "recompute_scope": scope if missing else None,
+    }
