@@ -682,8 +682,9 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
     outputs = config.section("outputs")
     files: dict[str, str] = {}
+    verify_jsonl = verify_jsonl_requested(outputs)
     # Keep only the missing provenance field, and only when readback is requested.
-    fingerprints: list[str] | None = [] if verify_jsonl_requested(outputs) else None
+    fingerprints: list[str] | None = [] if verify_jsonl else None
     verify_report = verify_artifact_report_requested(outputs)
     verify_csv = verify_records_csv_requested(outputs)
     verify_xlsx = verify_records_xlsx_requested(outputs)
@@ -834,11 +835,33 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
         files["quality_csv"] = str(quality_path)
 
 
-    # S3.4.1 ⑤：responses.csv/errors.csv 文件受 outputs.csv 开关约束；
-    # 数据本身始终加载（xlsx 内嵌"抓取清单/错误记录"sheet 也需要）
+    # Default verified JSONL does not write response details. Keep the same
+    # audited read, but avoid fetching and sanitizing rows no product consumes.
+    count_responses_only = (
+        type(state) is StateStore
+        and bool(run_id)
+        and confirm is not None
+        and verify_jsonl
+        and fingerprints is not None
+        and outputs.get("jsonl") is True
+        and outputs.get("csv") is False
+        and outputs.get("xlsx") is False
+        and not outputs.get("parquet")
+        and not outputs.get("duckdb")
+        and not (verify_csv or verify_xlsx or verify_parquet)
+        and privacy.enabled is False
+        and DeliveryCutoff.for_run(state, run_id) is not None
+    )
     response_rows = state.rows(
-        f"SELECT final_url, status_code, content_type, size_bytes, content_sha256, raw_path, changed, elapsed_seconds, fetched_at FROM responses{where} ORDER BY id",
+        (
+            f"SELECT COUNT(*) AS response_count FROM responses{where}"
+            if count_responses_only
+            else f"SELECT final_url, status_code, content_type, size_bytes, content_sha256, raw_path, changed, elapsed_seconds, fetched_at FROM responses{where} ORDER BY id"
+        ),
         params,
+    )
+    response_count = (
+        response_rows.pop()["response_count"] if count_responses_only else len(response_rows)
     )
     # ★ 2026-12-03：`responses.csv` 的 `final_url` 同样是要交付出去的 URL，
     #   与 `records.csv` 的 `source_url` 同一形态（同一个凭据会同时出现在两张表里）。
@@ -1127,7 +1150,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             f"（{_MAX_CELL_CHARS} 字符），内容已截断。"
             "完整内容在 records.jsonl / 断点库里。"
         )
-    pages_visited = len(response_rows)
+    pages_visited = response_count
     records_delivered = len(labels)
     delivery: dict[str, Any] = {
         "pages_visited": pages_visited,
@@ -1191,7 +1214,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             mapping[key] = str(final / Path(value).relative_to(output))
     summary = {
         "project": config.project_name, "run_id": run_id, "exported_at": utcnow(),
-        "records": len(labels), "responses": len(response_rows),
+        "records": len(labels), "responses": response_count,
         "errors": len(error_rows),
         "delivery": delivery,
         "files": files, "warnings": optional_warnings, "quality": quality_report,
