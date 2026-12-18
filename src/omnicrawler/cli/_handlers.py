@@ -441,7 +441,7 @@ def _run_templates(args: argparse.Namespace) -> None:
         )
         _json(result)
         if result.get("status") not in {"succeeded", "success"}:
-            raise SystemExit(1)
+            raise SystemExit(1) from command_exit(reason="internal_error")
         return
     examples = getattr(args, "example_rows", None)
     held = getattr(args, "holdout_rows", None)
