@@ -546,6 +546,11 @@ class _PipelineExports(_PipelineBase):
         publication_hold = "browser_navigation_incomplete" if browser_navigation_incomplete else empty_stream_hold
         if collection_contract_mismatch:
             publication_hold = "collection_contract_mismatch"
+        elif (not publication_hold and not resource_limited and not egress_limited
+              and status not in {"succeeded", "cancelled"} and "paper_metadata" in self.config.section("extract")):
+            # One explicit source is the whole metadata collection. A rejected or
+            # incomplete fetch (including a blocked redirect) cannot publish it.
+            publication_hold = "paper_metadata_incomplete"
         delivery = None
         if (not publication_hold and not resource_limited and not egress_limited and status != "cancelled"
                 and self.config.section("download").get("verified_pdf_manifest", False)):
@@ -617,6 +622,8 @@ class _PipelineExports(_PipelineBase):
             summary["failure_reason"] = "resource_limit"
         if collection_contract_mismatch:
             summary["failure_reason"] = "collection_contract_mismatch"
+        elif publication_hold == "paper_metadata_incomplete":
+            summary["failure_reason"] = publication_hold
         if stream_budget is not None:
             summary["stream_budget"] = stream_budget
         summary["coverage"] = self.state.discovery_coverage(run_id, limit=20)

@@ -579,7 +579,7 @@ class ConfigManager(_BaseDelegate):
         ToastManager.instance().success(_("历史配置已恢复；如需撤销，可再次打开配置历史"))
 
     def _new_builtin_method(self, catalog: Any, record: TemplateRecord) -> None:
-        from ...services.template_receiver import render_task
+        from ...services.template_receiver import builtin_method, normalize_method_inputs, render_task
         from ..views.template_parameters import TemplateParametersDialog
 
         mw = self._mw
@@ -596,7 +596,13 @@ class ConfigManager(_BaseDelegate):
         base, base_path = mw._config, mw._config_path
         reviewed = copy.deepcopy(base)
         generation = mw._task_canvas.trial_input_generation
-        parameters = TemplateParametersDialog(record.metadata.placeholders, {}, mw)
+        method = builtin_method(record)
+        if method is None:
+            raise ValueError(_("所选内置方法已变更，请重新选择。"))
+        parameters = TemplateParametersDialog(
+            record.metadata.placeholders, {}, mw,
+            validate=lambda values: normalize_method_inputs(record, method, values),
+        )
         if parameters.exec() != QDialog.DialogCode.Accepted:
             return
         if (mw._config is not base or base != reviewed or mw._config_path != base_path
@@ -617,7 +623,7 @@ class ConfigManager(_BaseDelegate):
         ToastManager.instance().info(_("请独立确认采集入口，保存草稿并重新试跑。"))
 
     def edit_builtin_method_parameters(self) -> None:
-        from ...services.template_receiver import bound_method_parameter, update_builtin_method
+        from ...services.template_receiver import bound_method_parameters, normalize_method_edits, update_builtin_method
         from ..views.template_parameters import TemplateParametersDialog
 
         mw = self._mw
@@ -632,14 +638,16 @@ class ConfigManager(_BaseDelegate):
                 raise ValueError(_("请先在任务配置中核对并保存 AI 设置。"))
             snapshot = self._document_snapshot(copy.deepcopy(base))
             current = yaml.safe_load(snapshot[1]) or {}
-            bound = bound_method_parameter(current)
+            bound = bound_method_parameters(current)
             if bound is None:
                 raise ValueError(_("当前任务未绑定到可核对的内置方法，请从模板库重新选择。"))
-            spec, initial = bound
-            dialog = TemplateParametersDialog({spec.name: spec.declaration}, {spec.name: initial}, mw)
+            method, initial = bound
+            dialog = TemplateParametersDialog(
+                method.declarations, initial, mw, validate=lambda values: normalize_method_edits(method, values),
+            )
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
-            selected = dialog.values()[spec.name]
+            selected = dialog.values()
             if selected == initial:
                 return
             if (mw._config is not base or mw._config_path != base_path
@@ -673,7 +681,7 @@ class ConfigManager(_BaseDelegate):
             return
         template = dialog.selected_template
         try:
-            from ...services.template_receiver import builtin_method_slot
+            from ...services.template_receiver import builtin_method
             from ...templates.template_application import apply_template
             from ...templates.template_catalog import TemplateCatalog
             from ..views.template_parameters import TemplateParametersDialog
@@ -691,7 +699,7 @@ class ConfigManager(_BaseDelegate):
                     raise ValueError(_("所选方法已变更，请重新打开模板库核对"))
                 self._save_formal_receiver(catalog, record)
                 return
-            if builtin_method_slot(record) is not None:
+            if builtin_method(record) is not None:
                 self._new_builtin_method(catalog, record)
                 return
             if not self._flush_editor(title=_("未应用模板")):

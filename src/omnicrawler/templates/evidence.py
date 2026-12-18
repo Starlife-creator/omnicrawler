@@ -36,6 +36,13 @@ def requires_formal_trial(raw: Mapping[str, Any]) -> bool:
     """Only narrow authority. Historical/trial metadata is not itself a grant or a formal task marker."""
     if formal_reference(raw):
         raise ValueError("请先重新绑定正式方法并另存为新任务")
+    extract = raw.get("extract")
+    if isinstance(extract, dict) and "paper_metadata" in extract:
+        # This explicit metadata workflow needs a new observation after a selection change.
+        from ..core.paper_metadata import check_workflow
+
+        check_workflow(dict(raw))
+        return True
     project = raw.get("project")
     binding = project.get("template_binding") if isinstance(project, dict) else None
     if not isinstance(binding, dict) or binding.get("kind") != FORMAL_CURSOR:

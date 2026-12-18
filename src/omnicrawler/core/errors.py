@@ -221,6 +221,14 @@ class ExtractionError(OmniCrawlError):
     )
 
 
+class ParameterValidationError(ValueError):
+    """A rejected user input; the key lets a form return focus to that field."""
+
+    def __init__(self, key: str, message: str) -> None:
+        super().__init__(message)
+        self.key = key
+
+
 class CollectionContractMismatchError(ValueError, ExtractionError):
     """An explicitly declared local collection failed its admission contract."""
 

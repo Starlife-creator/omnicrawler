@@ -15,6 +15,8 @@ import yaml
 
 from ..core.config import load_config
 from ..core.config_loader import parse_yaml_mapping
+from ..core.errors import ParameterValidationError
+from ..core import paper_metadata
 from ..core.utils import json_text
 from ..templates.evidence import formal_reference, template_binding
 from ..templates.parameters import validate_parameters
@@ -22,31 +24,48 @@ from ..templates.template_catalog import PLACEHOLDER_RE, TemplateCatalog, Templa
 
 
 @dataclass(frozen=True)
-class BuiltinMethodSlot:
-    """A single bounded result-selection parameter in a bundled method."""
+class BuiltinMethod:
+    """Only these narrowly declared selections may change on the same task."""
 
-    name: str
     leaf: str
-    declaration: dict[str, Any]
+    declarations: dict[str, Any]
 
 
-def builtin_method_slot(record: TemplateRecord) -> BuiltinMethodSlot | None:
-    # TemplateCatalog marks an arbitrary discovery root as builtin. Pin the app's
-    # physical scenarios directory instead of trusting that flag or a catalog card.
+def builtin_method(record: TemplateRecord) -> BuiltinMethod | None:
+    # A catalog discovered at an arbitrary root can also claim builtin.
     root = Path(__file__).resolve().parents[1] / "templates" / "scenarios"
     if record.path.parent != root or record.path.is_symlink():
         return None
     source, extract = record.config.get("source"), record.config.get("extract")
-    if not isinstance(source, dict) or not isinstance(extract, dict):
+    if not isinstance(source, dict) or not isinstance(extract, dict) or source.get("seeds") != ["{{seed_url}}"]:
         return None
-    mode = (source.get("kind"), extract.get("mode"))
+    declared = record.metadata.placeholders
+    seed_spec = declared.get("seed_url")
+    if (not isinstance(seed_spec, dict) or set(seed_spec) - {"type", "required", "label"}
+            or seed_spec.get("type") != "string" or seed_spec.get("required") is not True):
+        return None
+    remainder = {key: value for key, value in record.config.items() if key != "template"}
+    occurrences = sorted(_placeholder_use(remainder))
+    mode = source.get("kind"), extract.get("mode")
+    if record.metadata.template_id == paper_metadata.TEMPLATE_ID:
+        names = paper_metadata.PARAMETERS
+        if (mode != ("rest", "json") or set(declared) != {"seed_url", *names}
+                or extract.get(paper_metadata.FILTER_KEY) != {key: "{{" + key + "}}" for key in names}
+                or occurrences != sorted(declared)):
+            return None
+        for key, kind in zip(names, ("string", "string", "array"), strict=True):
+            spec = declared[key]
+            if (not isinstance(spec, dict) or set(spec) - {"type", "required", "label", "description"}
+                    or spec.get("type") != kind or spec.get("required") is not True):
+                return None
+        return BuiltinMethod(paper_metadata.FILTER_KEY, {key: dict(declared[key]) for key in names})
     if not all(isinstance(item, str) for item in mode):
         return None
     shape = {
         ("rest", "json"): ("item_path", r"\$\.[A-Za-z_][A-Za-z_0-9]*\[\*\]"),
         ("crawl", "html"): ("item_selector", r"(?:\.[A-Za-z_][A-Za-z_0-9-]*){1,4}"),
     }.get(mode)
-    if shape is None or source.get("seeds") != ["{{seed_url}}"]:
+    if shape is None:
         return None
     leaf, grammar = shape
     value = extract.get(leaf)
@@ -54,12 +73,8 @@ def builtin_method_slot(record: TemplateRecord) -> BuiltinMethodSlot | None:
     if match is None:
         return None
     name = match.group(1)
-    declared = record.metadata.placeholders
     parameter = declared.get(name)
-    seed_spec = declared.get("seed_url")
-    if (name == "seed_url" or set(declared) != {"seed_url", name} or not isinstance(parameter, dict)
-            or not isinstance(seed_spec, dict) or set(seed_spec) - {"type", "required", "label"}
-            or seed_spec.get("type") != "string" or seed_spec.get("required") is not True):
+    if name == "seed_url" or set(declared) != {"seed_url", name} or not isinstance(parameter, dict):
         return None
     choices = parameter.get("enum")
     if (set(parameter) - {"type", "required", "label", "default", "enum", "enum_labels"}
@@ -72,13 +87,10 @@ def builtin_method_slot(record: TemplateRecord) -> BuiltinMethodSlot | None:
     labels = parameter.get("enum_labels")
     if (not isinstance(labels, dict) or set(labels) != set(choices)
             or any(not isinstance(label, str) or not label.strip() or len(label) > 80
-                   or not label.isprintable() for label in labels.values())):
+                   or not label.isprintable() for label in labels.values())
+            or occurrences != sorted(declared)):
         return None
-    remainder = {key: value for key, value in record.config.items() if key != "template"}
-    occurrences = list(_placeholder_use(remainder))
-    if occurrences.count(name) != 1 or occurrences.count("seed_url") != 1:
-        return None
-    return BuiltinMethodSlot(name, leaf, dict(parameter))
+    return BuiltinMethod(leaf, {name: dict(parameter)})
 
 
 def _placeholder_use(value: Any) -> Iterator[str]:
@@ -92,24 +104,50 @@ def _placeholder_use(value: Any) -> Iterator[str]:
         yield from PLACEHOLDER_RE.findall(value)
 
 
+def normalize_method_edits(method: BuiltinMethod, values: Mapping[str, Any]) -> dict[str, Any]:
+    if set(values) - method.declarations.keys():
+        raise ValueError("内置方法含未声明的参数")
+    normalized = validate_parameters(method.declarations, values, strict=True)
+    return paper_metadata.normalize_filter(normalized) if method.leaf == paper_metadata.FILTER_KEY else normalized
+
+
+def normalize_method_inputs(record: TemplateRecord, method: BuiltinMethod,
+                            values: Mapping[str, Any]) -> dict[str, Any]:
+    if set(values) - record.metadata.placeholders.keys():
+        raise ValueError("内置方法含未声明的参数")
+    values = validate_parameters(record.metadata.placeholders, values, strict=True)
+    seed = values["seed_url"].strip()
+    try:
+        origin = urlsplit(seed)
+        if (origin.scheme not in {"http", "https"} or not origin.hostname
+                or origin.username is not None or origin.password is not None
+                or origin.fragment or any(not c.isprintable() or c.isspace() for c in seed)):
+            raise ValueError
+        _ = origin.port
+    except ValueError:
+        raise ParameterValidationError("seed_url", "内置方法入口须为不嵌凭据的 HTTP(S) 地址") from None
+    edits = {key: values[key] for key in method.declarations}
+    return {"seed_url": seed, **normalize_method_edits(method, edits)}
+
+
 def render_builtin_method(template_id: str, parameters: Mapping[str, Any]) -> dict[str, Any]:
     """Render one supported bundled method. Does not save or grant access."""
     catalog = bundled_template_catalog()
     record = catalog.get(template_id)
-    if record is None or builtin_method_slot(record) is None:
+    if record is None or builtin_method(record) is None:
         raise ValueError("不支持的内置方法")
     return render_task(catalog, record, dict(parameters), Path.cwd())
 
 
-def bound_method_parameter(current: dict[str, Any]) -> tuple[BuiltinMethodSlot, str] | None:
-    """Recover current input from exact persisted provenance; never restore old defaults."""
+def bound_method_parameters(current: dict[str, Any]) -> tuple[BuiltinMethod, dict[str, Any]] | None:
+    """Recover current inputs from exact persisted provenance; never restore old defaults."""
     binding = _bound_method(current)
-    return (binding[1], binding[2][binding[1].name]) if binding is not None else None
+    return (binding[1], {key: binding[2][key] for key in binding[1].declarations}) if binding is not None else None
 
 
 def _bound_method(
     current: dict[str, Any],
-) -> tuple[TemplateRecord, BuiltinMethodSlot, dict[str, str]] | None:
+) -> tuple[TemplateRecord, BuiltinMethod, dict[str, Any]] | None:
     project, source, extract = (current.get(key) for key in ("project", "source", "extract"))
     if not (isinstance(project, dict) and isinstance(source, dict) and isinstance(extract, dict)):
         return None
@@ -118,17 +156,30 @@ def _bound_method(
             or binding["method_contract"] != 1 or not isinstance(name, str)):
         return None
     record = bundled_template_catalog().get(name)
-    slot = builtin_method_slot(record) if record is not None else None
-    if record is None or slot is None:
+    method = builtin_method(record) if record is not None else None
+    if record is None or method is None:
         return None
-    seeds, selected = source.get("seeds"), extract.get(slot.leaf)
+    seeds, selected = source.get("seeds"), extract.get(method.leaf)
     if (not isinstance(seeds, list) or len(seeds) != 1 or not isinstance(seeds[0], str)
-            or not seeds[0].strip() or not isinstance(selected, str)
-            or selected not in slot.declaration["enum"]
             or source.get("kind") != record.config["source"]["kind"]
             or extract.get("mode") != record.config["extract"]["mode"]):
         return None
-    parameters = {"seed_url": seeds[0], slot.name: selected}
+    if method.leaf == paper_metadata.FILTER_KEY:
+        edits = selected if isinstance(selected, dict) else {}
+    else:
+        if not isinstance(selected, str):
+            return None
+        edits = {next(iter(method.declarations)): selected}
+    try:
+        if set(edits) != method.declarations.keys():
+            return None
+        parameters = normalize_method_inputs(record, method, {"seed_url": seeds[0], **edits})
+    except ValueError:
+        return None
+    # The live surface must already contain normalized inputs. Do not repair a
+    # manual YAML edit without first making its actual scope visible to the user.
+    if parameters["seed_url"] != seeds[0] or any(parameters[key] != value for key, value in edits.items()):
+        return None
     revision = binding.get("method_revision")
     if not isinstance(revision, str) or not (revision == "initial" or re.fullmatch(r"[a-f0-9]{32}", revision)):
         return None
@@ -136,24 +187,24 @@ def _bound_method(
     expected.update(method_contract=1, method_revision=revision)
     if binding != expected:
         return None
-    return record, slot, parameters
+    return record, method, parameters
 
 
-def update_builtin_method(current: dict[str, Any], selection: Any) -> dict[str, Any]:
-    """Change the declared selection and provenance, not seeds, rights or other fields."""
+def update_builtin_method(current: dict[str, Any], selection: Mapping[str, Any]) -> dict[str, Any]:
+    """Change only declared selections/provenance, not seeds, rights or other fields."""
     bound = _bound_method(current)
     if bound is None:
-        raise ValueError("当前任务未绑定到可核对的内置方法，请重新选择方法")
-    record, slot, parameters = bound
-    if selection == parameters[slot.name]:
+        raise ValueError("当前任务未绑定到可核对的内置方法，不能更改选择方式")
+    record, method, parameters = bound
+    edited = normalize_method_edits(method, selection)
+    if all(parameters[key] == value for key, value in edited.items()):
         return copy.deepcopy(current)
-    parameters[slot.name] = selection
+    parameters.update(edited)
     rendered = render_task(bundled_template_catalog(), record, parameters, Path.cwd())
     after = copy.deepcopy(current)
-    after["extract"][slot.leaf] = rendered["extract"][slot.leaf]
+    after["extract"][method.leaf] = rendered["extract"][method.leaf]
     after["project"]["template_binding"] = rendered["project"]["template_binding"]
-    # Scope survives closing/reopening the desktop and the CLI/SDK trial gate.
-    # Selecting A again cannot resurrect the old A's exact saved-plan digest.
+    # Picking A again cannot resurrect the old A's exact saved-plan digest.
     after["project"]["template_binding"]["method_revision"] = uuid4().hex
     return after
 
@@ -180,26 +231,12 @@ def render_task(catalog: TemplateCatalog, record: TemplateRecord, parameters: di
             raise ValueError("接收正式方法时须创建新任务，不能覆盖旧任务")
         if parameters.keys() != receiver_inputs(record).keys():
             raise ValueError("请逐项填写原接口、授权域名和业务参数")
-    slot = builtin_method_slot(record)
-    if slot is not None:
-        if set(parameters) - record.metadata.placeholders.keys():
-            raise ValueError("内置方法含未声明的参数")
-        parameters = validate_parameters(record.metadata.placeholders, parameters, strict=True)
-        seed = parameters["seed_url"].strip()
-        try:
-            origin = urlsplit(seed)
-            if (origin.scheme not in {"http", "https"} or not origin.hostname
-                    or origin.username is not None or origin.password is not None
-                    or origin.fragment or any(not c.isprintable() or c.isspace() for c in seed)):
-                raise ValueError
-            # Accessing port rejects malformed/out-of-range values before a task is created.
-            _ = origin.port
-        except ValueError:
-            raise ValueError("内置方法入口须为无内嵌凭据的 HTTP(S) 地址") from None
-        parameters["seed_url"] = seed
+    method = builtin_method(record)
+    if method is not None:
+        parameters = normalize_method_inputs(record, method, parameters)
     task = catalog.render(record, parameters, strict=True)
     binding = template_binding(record, parameters)
-    if slot is not None:
+    if method is not None:
         binding.update(method_contract=1, method_revision=uuid4().hex if force else "initial")
     if reference:
         from ..templates.formal_capture import check_projection, check_rebinding

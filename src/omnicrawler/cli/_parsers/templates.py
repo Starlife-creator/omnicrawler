@@ -64,6 +64,11 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
                                     help="与 --example-rows 同用：另给不同标识的完整真值、来源 URL 和本地 HTML/JSON 页面")
     template_recommend.add_argument("--limit", type=int, default=5, help="最多返回几条推荐（默认 5）")
 
+    inventory = templates_sub.add_parser(
+        "catalog-inventory", help="离线重数官方签名模板目录与固定样本声明；不安装、不执行",
+    )
+    inventory.add_argument("snapshot", help="本地官方签名目录；缺少包内样本声明时单列未知")
+
     scenario = templates_sub.add_parser(
         "scenario-preview", help="离线核对双签模板包的场景与精确依赖声明；不安装、不运行",
     )

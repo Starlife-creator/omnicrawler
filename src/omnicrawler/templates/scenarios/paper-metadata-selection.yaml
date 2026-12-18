@@ -1,0 +1,46 @@
+template_version: 1
+template:
+  id: scenarios/paper-metadata-selection
+  name: 论文元数据筛选（不下载附件）
+  category: scenarios
+  version: 1.0.0
+  description: 对已有只读 JSON 中的发布日期与 DOI 取交集；不检索外部数据库、不追踪 DOI 或附件。
+  capabilities: [http, provenance]
+  placeholders:
+    seed_url: {type: string, required: true, label: 列表或接口入口}
+    published_from:
+      type: string
+      required: true
+      label: 开始发布日期
+      description: 'YYYY-MM-DD'
+    published_through:
+      type: string
+      required: true
+      label: 结束发布日期
+      description: 'YYYY-MM-DD'
+    doi_list:
+      type: array
+      required: true
+      label: DOI 列表
+      description: 'JSON: ["10.1234/example"]'
+  min_core_version: 1.3.2
+  limitations: 只读取输入中明确存在的日期、DOI 和标题。日期区间含端点；不将 DOI 解析成网址或网络请求。
+project: {name: paper-metadata-selection, workspace: work/paper-metadata-selection}
+source: {kind: rest, method: GET, seeds: ['{{seed_url}}']}
+crawl: {max_pages: 1, max_depth: 0, same_host: true, concurrency: 1}
+http: {max_redirects: 0, auto_browser_fallback: false, respect_robots: true}
+incremental: {archive_raw: false}
+download: {enabled: false}
+processors: {pdf: {enabled: false}}
+ai: {mode: disabled}
+extract:
+  mode: json
+  item_path: '$.papers[*]'
+  fields:
+    doi: {path: doi, required: true}
+    publication_date: {path: publication_date, required: true}
+    title: {path: title, required: true}
+  paper_metadata:
+    published_from: '{{published_from}}'
+    published_through: '{{published_through}}'
+    doi_list: '{{doi_list}}'

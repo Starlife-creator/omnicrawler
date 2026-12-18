@@ -189,6 +189,10 @@ class _PipelineExtract(_PipelineBase):
         discover: bool = True,
         write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
     ) -> None:
+        if "paper_metadata" in self.config.section("extract"):
+            from ..core.paper_metadata import check_response
+
+            check_response(result, self.config.section("source").get("seeds", []))
         if any(isinstance(transformer, BuiltinAlias) for transformer in self._transformers):
             if (result.status != 200 or result.request.kind == "asset"
                     or result.content_type != "text/html" or result.meta.get("local_import") is not True):

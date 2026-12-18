@@ -10065,3 +10065,72 @@ msgstr ""
 #: src/omnicrawler/gui/delegates/config_manager.py:332
 msgid "已复制注释模板，未运行。请按终端或 Python 语法转义原任务路径，替换 <SAVED_YAML> 后再移除行首的 #。"
 msgstr ""
+
+msgid "论文元数据配置结构无效。"
+msgstr ""
+
+msgid "论文元数据只支持一个已授权的只读 JSON 入口；不能启用解析器、附件下载、PDF 或 AI。"
+msgstr ""
+
+msgid "发布日期必须为有效的 YYYY-MM-DD 日期。"
+msgstr ""
+
+msgid "论文 DOI 须为原始标识符，不能是网址。"
+msgstr ""
+
+msgid "须同时填写起止发布日期与 DOI 列表。"
+msgstr ""
+
+msgid "结束日期不能早于开始日期。"
+msgstr ""
+
+msgid "请输入 1 至 50 个互不重复的 DOI。"
+msgstr ""
+
+msgid "未找到已声明的论文元数据列表。"
+msgstr ""
+
+msgid "论文元数据行不是对象。"
+msgstr ""
+
+msgid "论文元数据缺少标题。"
+msgstr ""
+
+msgid "所选内置方法已变更，请重新选择。"
+msgstr ""
+
+msgid "列表或接口入口"
+msgstr ""
+
+msgid "开始发布日期"
+msgstr ""
+
+msgid "结束发布日期"
+msgstr ""
+
+msgid "DOI 列表"
+msgstr ""
+
+msgid "论文元数据筛选（不下载附件）"
+msgstr ""
+
+msgid "商品结果分组"
+msgstr ""
+
+msgid "常规商品"
+msgstr ""
+
+msgid "促销商品"
+msgstr ""
+
+msgid "论文结果分组"
+msgstr ""
+
+msgid "全部论文"
+msgstr ""
+
+msgid "关注论文"
+msgstr ""
+
+msgid "论文元数据入口未返回预期的 JSON 对象；未保存附件。"
+msgstr ""

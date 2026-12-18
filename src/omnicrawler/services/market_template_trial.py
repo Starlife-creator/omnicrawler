@@ -16,11 +16,11 @@ from ..plugins.identity import public_key_bytes_from_pem
 from ..plugins.market_eligibility import require_catalog_compatibility
 from ..plugins.package_manifest import MANIFEST_NAME, verify_package
 from ..templates.template_catalog import TemplateCatalog, TemplateRecord
+from .delivery_views import load_unique_json
 from .revision_materials import _require_local, read_local_input
 from .template_verification import (
     _evaluate_fixture,
     _fixture_outcome,
-    _read_bounded,
     _require_fixture_url,
 )
 
@@ -45,7 +45,7 @@ def _signed_member(root: Path, name: str, files: dict[str, Any]) -> bytes:
 
 def _sample_json(raw: bytes) -> Any:
     try:
-        return json.loads(raw.decode("utf-8"))
+        return load_unique_json(raw.decode("utf-8"))
     except (ValueError, RecursionError):
         raise ValueError("固定样本的签名 JSON 声明无效") from None
 
@@ -55,7 +55,6 @@ def _captured_case(
     *, values: dict[str, Any], expectation: str, manifest_sha256: str,
 ) -> dict[str, Any]:
     # The explicit CLI verification command alone writes recommendation history.
-    _require_fixture_url(url)
     report = _evaluate_fixture(catalog, record, url, path, raw, truth, values=values, expectation=expectation)
     return _fixture_outcome({**report, "package_manifest_sha256": manifest_sha256})
 
@@ -70,9 +69,7 @@ def sample_preview_kind(root: Path) -> str:
         return "missing"
     descriptor = root / SAMPLE_FILES[0]
     try:
-        if not descriptor.resolve().is_relative_to(root.resolve()):
-            return "invalid"
-        data = json.loads(_read_bounded(descriptor))
+        data = _sample_json(read_local_input(descriptor, _SAMPLE_LIMIT))
     except (OSError, ValueError, RecursionError, RuntimeError):
         return "invalid"
     if not isinstance(data, dict) or not isinstance(data.get("url"), str):

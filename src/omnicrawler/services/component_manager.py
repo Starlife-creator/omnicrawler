@@ -9,9 +9,10 @@ import shutil
 import stat
 import tempfile
 import zipfile
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 
 from ..core.archive_security import (
     DEFAULT_ZIP_READ_LIMITS,
@@ -252,8 +253,7 @@ class ComponentManager:
         offset = staged.st_size if staged is not None else 0
         if staged is not None and staged.st_nlink != 1:
             raise ValueError("组件暂存文件不是独立文件")
-        if staged is None or _sha256(partial) != expected:
-            _append_stage(source, partial, expected, staged, chunk_size)
+        _append_stage(source, partial, expected, staged, chunk_size)
         _publish_stage(partial, completed)
         return {"package": str(completed), "resumed_from": offset, "bytes": completed.stat().st_size}
 
@@ -476,20 +476,61 @@ def _stage_path(path: Path, *, directory: bool = False) -> os.stat_result | None
     return inspected
 
 
+def _scan_stage_prefix(stream: BinaryIO, size: int, chunk_size: int) -> Any:
+    digest = hashlib.sha256()
+    remaining = size
+    while remaining:
+        block = stream.read(min(chunk_size, remaining))
+        if not block:
+            raise ValueError("组件暂存前缀与源文件不一致，未覆盖")
+        digest.update(block)
+        remaining -= len(block)
+    return digest
+
+
+def _require_stage_space(source: BinaryIO, folder: Path, offset: int) -> None:
+    remaining = os.fstat(source.fileno()).st_size - offset
+    if remaining < 0:
+        raise ValueError("组件暂存前缀与源文件不一致，未覆盖")
+    # This is only a preflight, not a reservation. Later write errors still surface.
+    if remaining and shutil.disk_usage(folder).free < remaining:
+        raise OSError("磁盘空间不足，无法继续暂存组件包")
+
+
 def _append_stage(source: Path, partial: Path, expected: str, staged: os.stat_result | None,
                   chunk_size: int) -> None:
-    if not source.is_file() or (staged is not None and source.samefile(partial)):
-        raise ValueError("组件暂存要求独立的本地源文件")
-    digest = hashlib.sha256()
     offset = staged.st_size if staged is not None else 0
-    with source.open("rb") as reader, partial.open("r+b" if staged is not None else "x+b") as writer:
-        remaining = offset
-        while remaining:
-            block = writer.read(min(chunk_size, remaining))
-            if not block or block != reader.read(len(block)):
+    with ExitStack() as stack:
+        if staged is None:
+            if not source.is_file():
+                raise ValueError("组件暂存要求独立的本地源文件")
+            reader = stack.enter_context(source.open("rb"))
+            _require_stage_space(reader, partial.parent, 0)
+            writer = stack.enter_context(partial.open("x+b"))
+            digest = hashlib.sha256()
+        else:
+            writer = stack.enter_context(partial.open("r+b"))
+            opened = os.fstat(writer.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                    or not os.path.samestat(staged, opened) or opened.st_size != offset):
+                raise ValueError("组件暂存文件已变化，未覆盖")
+            digest = _scan_stage_prefix(writer, offset, chunk_size)
+            prefix_sha = digest.hexdigest()
+            current = os.fstat(writer.fileno())
+            if current.st_size != offset or current.st_mtime_ns != opened.st_mtime_ns:
+                raise ValueError("组件暂存文件已变化，未覆盖")
+            if prefix_sha == expected:
+                # A complete interrupted stage does not depend on its former source.
+                os.fsync(writer.fileno())
+                return
+            if not source.is_file() or source.samefile(partial):
+                raise ValueError("组件暂存要求独立的本地源文件")
+            reader = stack.enter_context(source.open("rb"))
+            if _scan_stage_prefix(reader, offset, chunk_size).hexdigest() != prefix_sha:
                 raise ValueError("组件暂存前缀与源文件不一致，未覆盖")
-            digest.update(block)
-            remaining -= len(block)
+            if os.fstat(writer.fileno()).st_mtime_ns != opened.st_mtime_ns:
+                raise ValueError("组件暂存文件已变化，未覆盖")
+            _require_stage_space(reader, partial.parent, offset)
         for block in iter(lambda: reader.read(chunk_size), b""):
             writer.write(block)
             digest.update(block)

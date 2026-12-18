@@ -415,6 +415,11 @@ def _run_tutorial(args: argparse.Namespace) -> None:
 
 @_register("templates")
 def _run_templates(args: argparse.Namespace) -> None:
+    if args.templates_command == "catalog-inventory":
+        from ..services.scenario_snapshot import template_catalog_inventory
+
+        _json(template_catalog_inventory(args.snapshot))
+        return
     if args.templates_command == "scenario-preview":
         from ..services.scenario_preview import preview_scenario
 

@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -20,23 +21,27 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...core.errors import ParameterValidationError
 from ...templates.parameters import validate_parameters
 from ..i18n import _
 
 
 class TemplateParametersDialog(QDialog):
-    def __init__(self, declarations: Mapping[str, Any], initial: Mapping[str, Any], parent: QWidget | None = None) -> None:
+    def __init__(self, declarations: Mapping[str, Any], initial: Mapping[str, Any], parent: QWidget | None = None, *,
+                 validate: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(_("模板参数"))
         self.setAccessibleName(_("模板参数与约束"))
         self.resize(560, 460)
         self.declarations = declarations
+        self.validate_method = validate
         self.inputs: dict[str, QLineEdit | QComboBox] = {}
         self.edited_names: set[str] = set()
         self._native_defaults: dict[str, Any] = {}
         outer = QVBoxLayout(self)
         outer.addWidget(QLabel(_("填写当前任务参数；通过校验后仍需检查组合预览和试跑。")))
         scroll = QScrollArea(self)
+        self._parameter_scroll = scroll
         scroll.setWidgetResizable(True)
         content = QWidget(scroll)
         form = QFormLayout(content)
@@ -45,7 +50,7 @@ class TemplateParametersDialog(QDialog):
         for name, declaration in declarations.items():
             spec = declaration if isinstance(declaration, Mapping) else {"default": declaration}
             label = spec.get("label")
-            display_name = label.strip() if isinstance(label, str) and label.strip() else name
+            display_name = _(label.strip()) if isinstance(label, str) and label.strip() else name
             default = initial.get(name, spec.get("default"))
             control: QLineEdit | QComboBox
             if "enum" in spec or spec.get("type") == "boolean":
@@ -92,12 +97,27 @@ class TemplateParametersDialog(QDialog):
                   for name, control in self.inputs.items()}
         for name in self._native_defaults.keys() - self.edited_names:
             values[name] = deepcopy(self._native_defaults[name])
-        return validate_parameters(self.declarations, values, strict=True)
+        validated = validate_parameters(self.declarations, values, strict=True)
+        return validated if self.validate_method is None else self.validate_method(validated)
 
     def _validate(self) -> None:
         try:
             self.values()
         except ValueError as exc:
             QMessageBox.warning(self, _("参数无效"), str(exc))
+            if self.validate_method is not None and isinstance(exc, ParameterValidationError):
+                target = self.inputs.get(exc.key)
+                if target is not None:
+                    # Run after the owned warning unwinds its nested Qt event loop.
+                    # If another app dialog owns focus, leave it undisturbed.
+                    def focus_error() -> None:
+                        active = QApplication.activeWindow()
+                        if self.isVisible() and (active is None or active is self or not active.isVisible()):
+                            if active is not self:
+                                self.activateWindow()
+                            self._parameter_scroll.ensureWidgetVisible(target)
+                            target.setFocus(Qt.FocusReason.OtherFocusReason)
+
+                    QTimer.singleShot(0, self, focus_error)
             return
         self.accept()

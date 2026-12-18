@@ -3013,3 +3013,72 @@ msgstr "Value type: Floating-point number"
 #: src/omnicrawler/gui/views/professional_review.py:631
 msgid "值类型：空文本"
 msgstr "Value type: Empty text"
+
+msgid "论文元数据配置结构无效。"
+msgstr "The paper metadata configuration has an invalid structure."
+
+msgid "论文元数据只支持一个已授权的只读 JSON 入口；不能启用解析器、附件下载、PDF 或 AI。"
+msgstr "Paper metadata accepts one authorized read-only JSON source; parsers, attachment downloads, PDF, and AI are not allowed."
+
+msgid "发布日期必须为有效的 YYYY-MM-DD 日期。"
+msgstr "Publication dates must be valid YYYY-MM-DD dates."
+
+msgid "论文 DOI 须为原始标识符，不能是网址。"
+msgstr "Use bare DOI identifiers, not URLs."
+
+msgid "须同时填写起止发布日期与 DOI 列表。"
+msgstr "Enter both publication dates and a DOI list."
+
+msgid "结束日期不能早于开始日期。"
+msgstr "The end date cannot be earlier than the start date."
+
+msgid "请输入 1 至 50 个互不重复的 DOI。"
+msgstr "Enter 1 to 50 distinct DOIs."
+
+msgid "未找到已声明的论文元数据列表。"
+msgstr "The declared paper metadata list was not found."
+
+msgid "论文元数据行不是对象。"
+msgstr "A paper metadata row is not an object."
+
+msgid "论文元数据缺少标题。"
+msgstr "A paper metadata row is missing its title."
+
+msgid "所选内置方法已变更，请重新选择。"
+msgstr "The selected built-in method has changed. Choose it again."
+
+msgid "列表或接口入口"
+msgstr "List or API URL"
+
+msgid "开始发布日期"
+msgstr "Publication date from"
+
+msgid "结束发布日期"
+msgstr "Publication date through"
+
+msgid "DOI 列表"
+msgstr "DOI list"
+
+msgid "论文元数据筛选（不下载附件）"
+msgstr "Filter paper metadata (no attachments)"
+
+msgid "商品结果分组"
+msgstr "Product result group"
+
+msgid "常规商品"
+msgstr "Regular products"
+
+msgid "促销商品"
+msgstr "Sale products"
+
+msgid "论文结果分组"
+msgstr "Paper result group"
+
+msgid "全部论文"
+msgstr "All papers"
+
+msgid "关注论文"
+msgstr "Selected papers"
+
+msgid "论文元数据入口未返回预期的 JSON 对象；未保存附件。"
+msgstr "The paper metadata source did not return the expected JSON object. No attachment was saved."

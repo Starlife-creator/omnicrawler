@@ -74,11 +74,17 @@ def batch_input_manifest(fingerprints: Iterable[str]) -> dict[str, int | str]:
 # Publication and an independent bundle reader must recognize the same source
 # receipts. Keep refused/failed rows in the selection, not only the successes.
 _PROJECTED_RECEIPTS = (
-    "SELECT CASE WHEN stage='projected_records' AND status='succeeded' AND json_valid(payload_json) "
-    "THEN json_extract(payload_json,'$.request_fingerprint') END AS fp, "
-    "CASE WHEN json_valid(payload_json) THEN json_array_length(payload_json,'$.record_ids') END AS records "
-    "FROM stage_checkpoints WHERE run_id=? AND stage IN ('plugin_batch_error','projected_records') "
-    "AND (stage='plugin_batch_error' OR idempotency_key LIKE 'plugin-v1:%')"
+    "SELECT CASE WHEN c.stage='projected_records' AND c.status='succeeded' AND json_valid(c.payload_json) "
+    "THEN json_extract(c.payload_json,'$.request_fingerprint') END AS fp, "
+    "CASE WHEN json_valid(c.payload_json) THEN "
+    "CASE WHEN json_type(c.payload_json,'$.record_ids')='array' AND "
+    "json_array_length(c.payload_json,'$.record_ids')=("
+    "SELECT COUNT(DISTINCT r.record_id) FROM json_each(c.payload_json,'$.record_ids') AS wanted "
+    "JOIN records AS r ON wanted.type='text' AND r.record_id=wanted.value AND r.run_id=c.run_id "
+    "AND r.request_fingerprint=json_extract(c.payload_json,'$.request_fingerprint')) "
+    "THEN json_array_length(c.payload_json,'$.record_ids') END END AS records "
+    "FROM stage_checkpoints AS c WHERE c.run_id=? AND c.stage IN ('plugin_batch_error','projected_records') "
+    "AND (c.stage='plugin_batch_error' OR c.idempotency_key LIKE 'plugin-v1:%')"
 )
 
 

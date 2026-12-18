@@ -110,12 +110,17 @@ class BrowserFetcher:
         require_owned_startup_budget(self.config)
         try:
             engine = resolve_browser_runtime(self.config).driver_kind
-            if (not self.config.trial and not isinstance(request, FieldRenderRequest)
-                    and urlsplit(request.url).scheme in {"http", "https"}
-                    and (self.egress.maximum_requests or self.egress.maximum_bytes
-                         or self.egress.runtime_deadline is not None)):
-                # Out of outer allowances: reject before the count-free
-                # authorization can resolve the target or launch a browser.
+            check_headroom = (
+                not self.config.trial and not isinstance(request, FieldRenderRequest)
+                and urlsplit(request.url).scheme in {"http", "https"}
+                and (self.egress.maximum_requests or self.egress.maximum_bytes
+                     or self.egress.runtime_deadline is not None)
+            )
+            if check_headroom:
+                # Host pacing is local (host string and monotonic sleep only).
+                # A stop during that wait wins over quota denial, while both
+                # still stop before target resolution or browser startup.
+                self.limiter.wait(request.url)
                 self.egress.require_request_headroom(request.url, purpose="browser")
             with self.egress.request(
                 request.url,
@@ -123,7 +128,8 @@ class BrowserFetcher:
                 headers=request.headers,
                 count_request=False,
             ):
-                self.limiter.wait(request.url)
+                if not check_headroom:
+                    self.limiter.wait(request.url)
                 if isinstance(request, FieldRenderRequest) and engine != "playwright":
                     raise PermissionError("只读字段补证需要 Playwright")
                 if self.config.trial and (engine != "playwright" or self.trial_resources is None
