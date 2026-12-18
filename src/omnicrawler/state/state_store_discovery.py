@@ -132,12 +132,26 @@ class DiscoveryMixin:
             queue = {row['status']: row['n'] for row in self.conn.execute('SELECT status, COUNT(*) n FROM frontier GROUP BY status')}
             # Extra inventories (e.g. processor-discovered links) cannot stand
             # in for the missing receipt of a different parent or another run.
+            # A positive inventory needs at least one durable edge, not an
+            # equal distinct count (several observations can share one edge).
             steps = self.conn.execute(
                 "SELECT COUNT(*), SUM(s.status!='succeeded'), COUNT(*) - COUNT(i.idempotency_key) "
                 "FROM stage_checkpoints s LEFT JOIN stage_checkpoints i ON i.run_id=s.run_id "
                 "AND i.stage='discovery_inventory' "
                 "AND s.idempotency_key GLOB 'step:?*' AND i.idempotency_key=substr(s.idempotency_key, 6) "
                 f"AND {_RECORDED_INVENTORY} "
+                "AND CASE WHEN json_valid(i.payload_json) THEN CASE "
+                "WHEN json_extract(i.payload_json, '$.observed_edges')=0 THEN 1 "
+                "ELSE EXISTS (SELECT 1 FROM stage_checkpoints witness "
+                "WHERE witness.run_id=i.run_id AND witness.stage='discovery_edge' "
+                "AND witness.idempotency_key>(i.idempotency_key||':') "
+                "AND witness.idempotency_key<(i.idempotency_key||';') "
+                "AND CASE WHEN json_valid(witness.payload_json) THEN "
+                "json_type(witness.payload_json,'$.parent_fingerprint')='text' "
+                "AND json_extract(witness.payload_json,'$.parent_fingerprint')=i.idempotency_key "
+                "AND json_type(witness.payload_json,'$.fingerprint')='text' "
+                "AND witness.idempotency_key=i.idempotency_key||':'||json_extract(witness.payload_json,'$.fingerprint') "
+                "ELSE 0 END) END ELSE 0 END "
                 "WHERE s.run_id=? AND s.stage='discover'", (run_id,),
             ).fetchone()
             pending = sum(queue.get(key, 0) for key in ('pending', 'in_progress', 'failed', 'blocked'))
