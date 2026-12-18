@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.field_display import descriptor_display_value
+from ...review.companion_field_display import inspect_display_field
 from ...review.field_trace import FieldTrace, inspect_field
 from ...review.review_workbench import ReviewField, ReviewItem
 from ...security.redaction import redact_log_text
@@ -517,7 +518,7 @@ class EvidenceView(QWidget):
         if item is None or self._raw_record is None or not 0 <= row < len(item.fields):
             return
         field = item.fields[row]
-        trace = inspect_field(self._raw_record, field.name, field.value)
+        trace = inspect_display_field(self._raw_record, field.name, field.value)
         self._left_header.setText(_("字段来源"))
         self._raw_btn.setEnabled(True)
         lines = [_("字段：{0}").format(field.name), _("证据级别：{0}").format(_trace_label(trace))]
@@ -628,7 +629,7 @@ class EvidenceView(QWidget):
             self._field_table.setItem(row, 0, name_item)
 
             # 值
-            trace = inspect_field(self._raw_record, field.name, field.value) if self._raw_record is not None else None
+            trace = inspect_display_field(self._raw_record, field.name, field.value) if self._raw_record is not None else None
             value_text = str(field.value) if field.value is not None else "null" if trace else "—"
             if trace and trace.level == "missing":
                 value_text = _("未提取")
