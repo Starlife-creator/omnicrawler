@@ -602,6 +602,13 @@ broker 请求授权数。并行进程不能重复领用；已交给传输层但�
 
 当原生只读 Playwright 导航尚未派发且共用请求额度已满，会按额度耗尽停止，不启动或派发浏览器任务。
 这不是预占额度；有余额时，导航和子请求仍须分别通过现有出口检查。
+常规浏览器的 `maximum_bytes` 是应用记账：最终送入管线的页面按序列化后的 DOM 字节计入；
+Playwright 启用 API 捕获时，纳入捕获的响应正文也单独计入。这不是线路字节硬上限，
+不能据此推断页面、脚本、样式和其他子请求的实际收发总量。
+同次导出的 `summary.json` 在记录了浏览器请求被预算拒绝时可出现
+`delivery.browser_egress_budget_blocked: true`。字段缺席不等于已证明该情况没有发生，
+也不替代普通页数或提交次数预算字段。
+
 Playwright 和 Selenium 均须对浏览器子请求执行出口检查。Selenium 未能建立 BiDi 拦截时拒绝导航；
 `allow_unintercepted_selenium` 已弃用，不会放行。用 `omnicrawler security-report -c <config>` 查看访问边界。
 

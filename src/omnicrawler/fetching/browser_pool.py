@@ -683,8 +683,8 @@ class PlaywrightPool:
                     total_limit = max(0, int(browser.get("max_api_capture_bytes", 10_000_000)))
                     captured = sum(int(item.get("captured_bytes", 0)) for item in output)
                     declared = response.headers.get("content-length", "")
-                    # S1.3.6：先在 content-length 上拒绝超大响应，并先计入预算，
-                    # 避免把超大响应整体读进内存。
+                    # 已知 Content-Length 超限时不提取应用副本。
+                    # 正文在捕获限额内实际提取后才记账；不是线路流量预留。
                     declared_len = int(declared) if declared.isdigit() else -1
                     if (
                         (declared_len > per_response and declared_len != -1)
