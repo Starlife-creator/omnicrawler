@@ -18,6 +18,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -336,34 +337,42 @@ class PlaywrightPool:
             api_candidates: list[dict[str, Any]] = []
             readiness_signal: list[dict[str, Any]] = []
             egress_budget_blocked = False
-            concurrency_leases: dict[int, Any] = {}
+            concurrency_leases: dict[int, int] = {}
             concurrency_limit = getattr(self.egress, "maximum_concurrency", 0)
             concurrency_enabled = (
                 not self.config.trial and not isinstance(request, FieldRenderRequest)
                 and isinstance(concurrency_limit, int) and concurrency_limit > 0
             )
 
-            def release_concurrency_lease(lease_request: Any, leases: dict[int, Any] = concurrency_leases) -> None:
-                if leases.pop(id(lease_request), None) is not None:
-                    self.egress.release_concurrency_slot()
+            redirecting: set[int] = set()
+            main_frame = getattr(page, "main_frame", None)
 
             try:
                 if isinstance(request, FieldRenderRequest):
                     page.route("**/*", lambda route: request.guard(route))
                 else:
                     if concurrency_enabled:
-                        page.on("requestfinished", release_concurrency_lease)
-                        page.on("requestfailed", release_concurrency_lease)
+                        page.on("response", partial(self._note_redirecting_response, redirecting=redirecting))
+                        page.on("request", partial(
+                            self._move_redirect_lease, leases=concurrency_leases, redirecting=redirecting,
+                        ))
+                        page.on("requestfinished", partial(
+                            self._settle_concurrency_lease, leases=concurrency_leases, redirecting=redirecting,
+                        ))
+                        page.on("requestfailed", partial(self._settle_concurrency_lease, leases=concurrency_leases))
 
                     route_leases = concurrency_leases if concurrency_enabled else None
 
-                    def observe_route(route: Any, *, leases: dict[int, Any] | None = route_leases) -> None:
+                    def observe_route(
+                        route: Any, *, leases: dict[int, int] | None = route_leases, frame: Any = main_frame,
+                    ) -> None:
                         nonlocal egress_budget_blocked
                         if self._guard_route(
                             route, target_url=request.url,
                             before_handoff=require_route_owner if discarded is not None or runtime_end is not None else None,
                             on_task_stop=mark_route_task_stopped,
                             concurrency_leases=leases,
+                            main_frame=frame,
                         ):
                             egress_budget_blocked = True
 
@@ -534,8 +543,9 @@ class PlaywrightPool:
                     LOGGER.debug("Browser cleanup error: %s", exc)
                 finally:
                     for lease_key in list(concurrency_leases):
-                        if concurrency_leases.pop(lease_key, None) is not None:
-                            self.egress.release_concurrency_slot()
+                        token = concurrency_leases.pop(lease_key, None)
+                        if token is not None:
+                            self.egress.release_concurrency_slot(token)
         raise RuntimeError("Unreachable browser retry state")
 
     def _context_key(self, request: CrawlRequest) -> str:
@@ -655,9 +665,64 @@ class PlaywrightPool:
         # U5（§11.8）：storage_state() 取 dict → 信封原子写（0600）。明文不落盘。
         session_crypto.save_storage_state(context.storage_state(), state_path)
 
+    def _note_redirecting_response(self, response: Any, *, redirecting: set[int]) -> None:
+        """Remember a redirect response until its successor request takes over the lease."""
+        try:
+            status = getattr(response, "status", 0)
+            headers = getattr(response, "headers", None)
+            location = headers.get("location") if isinstance(headers, dict) else None
+            if status in {301, 302, 303, 307, 308} and location:
+                request = getattr(response, "request", None)
+                if request is not None:
+                    redirecting.add(id(request))
+        except Exception:  # noqa: BLE001 — a malformed driver event must not decide custody
+            return
+
+    def _move_redirect_lease(
+        self, lease_request: Any, *, leases: dict[int, int], redirecting: set[int],
+    ) -> None:
+        """Move a child lease to the redirect target Playwright does not route again."""
+        predecessor = getattr(lease_request, "redirected_from", None)
+        if predecessor is None:
+            return
+        predecessor_key = id(predecessor)
+        token = leases.pop(predecessor_key, None)
+        if token is None:
+            return
+        redirecting.discard(predecessor_key)
+        target_key = id(lease_request)
+        if target_key in leases:
+            self.egress.release_concurrency_slot(token)
+        else:
+            leases[target_key] = token
+
+    def _settle_concurrency_lease(
+        self, lease_request: Any, *, leases: dict[int, int], redirecting: set[int] | None = None,
+    ) -> None:
+        """Hold a lease across redirects, releasing it only when the final request settles."""
+        key = id(lease_request)
+        if redirecting is not None and key in redirecting:
+            return
+        token = leases.pop(key, None)
+        if token is None:
+            return
+        redirected = getattr(lease_request, "redirected_to", None)
+        if redirected is not None:
+            target_key = id(redirected)
+            if target_key not in leases:
+                leases[target_key] = token
+                return
+        self.egress.release_concurrency_slot(token)
+
     @staticmethod
-    def _is_main_navigation_chain(request: Any, target_url: str) -> bool:
-        """The outer request() already holds one seat for the top-level navigation chain."""
+    def _is_main_navigation_chain(request: Any, target_url: str, main_frame: Any = None) -> bool:
+        """The outer request() holds one seat for the main frame's top-level navigation chain."""
+        if main_frame is not None:
+            if getattr(request, "resource_type", None) != "document":
+                return False
+            frame = getattr(request, "frame", None)
+            return frame is not None and frame == main_frame
+        # Fallback only for host test doubles without Playwright frame identity.
         if getattr(request, "resource_type", None) != "document":
             return False
         return (getattr(request, "url", None) == target_url
@@ -667,7 +732,8 @@ class PlaywrightPool:
         self, route: Any, *, target_url: str = "",
         before_handoff: Callable[[], None] | None = None,
         on_task_stop: Callable[[], None] | None = None,
-        concurrency_leases: dict[int, Any] | None = None,
+        concurrency_leases: dict[int, int] | None = None,
+        main_frame: Any = None,
     ) -> bool:
         """Return whether the online route was refused by the egress budget."""
         if self.config.trial:
@@ -686,14 +752,15 @@ class PlaywrightPool:
         lease_held = False
         lease_required = (
             concurrency_leases is not None and routed_request is not None
-            and not self._is_main_navigation_chain(routed_request, target_url)
+            and not self._is_main_navigation_chain(routed_request, target_url, main_frame)
         )
 
         def release_route_lease() -> None:
             nonlocal lease_held
             if lease_held and concurrency_leases is not None:
-                if concurrency_leases.pop(request_key, None) is not None:
-                    self.egress.release_concurrency_slot()
+                token = concurrency_leases.pop(request_key, None)
+                if token is not None:
+                    self.egress.release_concurrency_slot(token)
             lease_held = False
 
         def handoff() -> None:
@@ -702,11 +769,12 @@ class PlaywrightPool:
                 before_handoff()
             if lease_required:
                 assert concurrency_leases is not None
-                self.egress.acquire_concurrency_slot(str(getattr(routed_request, "url", "")), purpose="browser")
                 if concurrency_leases.get(request_key) is not None:
-                    self.egress.release_concurrency_slot()
-                    raise RuntimeError("浏览器请求并发租约重复")
-                concurrency_leases[request_key] = routed_request
+                    return
+                token = self.egress.acquire_concurrency_slot(
+                    str(getattr(routed_request, "url", "")), purpose="browser"
+                )
+                concurrency_leases[request_key] = token
                 lease_held = True
 
         try:

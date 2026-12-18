@@ -207,6 +207,8 @@ class EgressBroker:
         self._save_budget: Callable[[dict[str, Any]], None] | None = None
         self._cost = 0.0
         self._active = 0
+        self._next_concurrency_token = 0
+        self._concurrency_tokens: set[int] = set()
         self._task_disabled = threading.Event()
         self._lock = threading.RLock()
         self._audit_lock = threading.Lock()
@@ -611,8 +613,8 @@ class EgressBroker:
                 self._audit("blocked", url=url, purpose=purpose, reason="网络流量预算已用尽")
                 raise TaskQuotaExhaustedError("网络流量预算已用尽")
 
-    def acquire_concurrency_slot(self, url: str = "", *, purpose: str = "fetch") -> None:
-        """Reserve one active slot for a request whose lifetime is owned by a driver."""
+    def acquire_concurrency_slot(self, url: str = "", *, purpose: str = "fetch") -> int:
+        """Reserve one active slot and return its unique ownership token."""
         with self._lock:
             self._check_switches()
             try:
@@ -622,11 +624,18 @@ class EgressBroker:
             if self.maximum_concurrency and self._active >= self.maximum_concurrency:
                 self._audit("blocked", url=url, purpose=purpose, reason="网络并发预算已用尽")
                 raise EgressBudgetExceededError("网络并发预算已用尽")
+            self._next_concurrency_token += 1
+            token = self._next_concurrency_token
+            self._concurrency_tokens.add(token)
             self._active += 1
+            return token
 
-    def release_concurrency_slot(self) -> None:
-        """Release a driver-owned slot after its terminal request event."""
+    def release_concurrency_slot(self, token: int) -> None:
+        """Release the exact driver-owned slot; duplicate or foreign tokens are errors."""
         with self._lock:
+            if token not in self._concurrency_tokens:
+                raise ValueError("无效或已释放的网络并发租约")
+            self._concurrency_tokens.remove(token)
             self._active = max(0, self._active - 1)
 
     @contextmanager
