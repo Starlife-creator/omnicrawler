@@ -6,7 +6,7 @@ import json
 import pytest
 
 from omnicrawler.core.config import load_config
-from omnicrawler.core.models import CrawlRequest, FetchResult
+from omnicrawler.core.models import CrawlRequest, ExtractedRecord, FetchResult
 from omnicrawler.pipeline_ops.record_batch_delivery import (
     batch_input_manifest,
     checked_batch_export,
@@ -79,8 +79,11 @@ def test_seal_uses_selected_fingerprints_not_receipt_count_or_old_frontier(tmp_p
 
     def observe(state, run, request):
         state.save_response(run, FetchResult(request, request.url, 200, {}, b"synthetic", 0), None)
+        state.save_records(run, request, [ExtractedRecord(request.url, "item", {"id": "accepted"})])
+        record_id = state.rows("SELECT record_id FROM records WHERE run_id=? AND request_fingerprint=?",
+                               (run, request.fingerprint))[0]["record_id"]
         state.save_checkpoint(run, "projected_records", "plugin-v1:" + request.fingerprint,
-                              {"request_fingerprint": request.fingerprint, "record_ids": ["accepted"]})
+                              {"request_fingerprint": request.fingerprint, "record_ids": [record_id]})
 
     with StateStore(tmp_path / "state.sqlite3") as state:
         state.enqueue(other)  # old project-wide queue entry isn't part of this full input set

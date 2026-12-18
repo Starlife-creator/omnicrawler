@@ -40,7 +40,6 @@ def test_response_projection_reuses_owned_rows_without_changing_csv(tmp_path: Pa
     def observe_csv(handle, headers, rows):
         if Path(handle.name).name == "responses.csv":
             observed_csv.append(True)
-            assert rows is acquired[0]
         return original_write(handle, headers, rows)
 
     def observe_redaction(value):
@@ -63,21 +62,19 @@ def test_response_projection_reuses_owned_rows_without_changing_csv(tmp_path: Pa
                     " VALUES (?, ?, ?, ?, ?, ?, 3, 'owned-hash', NULL, 1, 0.1, 'owned-stamp')",
                     (run_id, f"owned-{index}", start_url, url, 200 + index, content_type),
                 )
-        original_rows = state.rows
+        original_stream = state.delivery_response_rows
 
-        def observe_query(sql, params=()):
-            rows = original_rows(sql, params)
-            if sql.startswith("SELECT final_url, status_code,"):
-                acquired.append(rows)
-            return rows
+        def observe_stream(selected_run):
+            acquired.append(selected_run)
+            return original_stream(selected_run)
 
-        monkeypatch.setattr(state, "rows", observe_query)
+        monkeypatch.setattr(state, "delivery_response_rows", observe_stream)
         delivery = exporters.export_all(config, state, run_id)
         assert state.conn.execute(
             "SELECT final_url FROM responses WHERE run_id=? ORDER BY id", (run_id,),
         ).fetchall()[0][0] == urls[0]
 
-    assert len(acquired) == len(observed_csv) == 1 and projected_urls == list(urls)
+    assert acquired == [run_id] and len(observed_csv) == 1 and projected_urls == list(urls)
     assert delivery["responses"] == delivery["delivery"]["pages_visited"] == 2
     assert delivery["records"] == 1 and {"quality_report_json", "error_center_json"} <= delivery["files"].keys()
     data = Path(delivery["files"]["responses_csv"]).read_bytes()
