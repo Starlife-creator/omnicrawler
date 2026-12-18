@@ -8,21 +8,25 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from ..core.run_state import SUCCESS_RUN_STATES
 from ..quality.delivery_privacy import KINDS, DeliveryPrivacy
 from ..security.redaction import redact_log_text
 
 _PRIVACY = DeliveryPrivacy(enabled=True, kinds=frozenset(KINDS))
 
 
-def _safe_url(value: object) -> str:
-    return str(_PRIVACY.sanitize({"source_url": redact_log_text(str(value or ""))})["source_url"])
+def _safe_url(value: object, policy: DeliveryPrivacy) -> str:
+    return str(policy.sanitize(redact_log_text(str(value or ""))))
 
 
-def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
+def record_dependency_report(
+    workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None,
+) -> dict[str, Any]:
     """Rebuild observation-to-delivery edges without writing an index."""
     from .occurrence_lineage import read_record_occurrences
     from .workspace_databases import stable_readonly_sqlite_uri
 
+    policy = privacy if privacy is not None else _PRIVACY
     path = workspace / "state.sqlite3"
     if not path.is_file() or path.is_symlink():
         raise FileNotFoundError("state.sqlite3")
@@ -53,9 +57,10 @@ def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
             except (TypeError, ValueError):
                 keys = []
             delivery = {"status": "published", "run_id": run_id, "file_keys": keys}
-        published = bool(delivery["status"] == "published" and run["status"] == "succeeded" and run["finished_at"])
-        if not published:
-            delivery = {"status": "not_published", "run_id": run_id, "why": "没有已完成运行的默认交付回执"}
+        delivered = bool(
+            delivery["status"] == "published" and run["status"] in SUCCESS_RUN_STATES and run["finished_at"]
+        )
+        omitted_reason = None if delivered else "no_finished_successful_default_delivery"
 
     records: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
@@ -63,7 +68,7 @@ def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
     for row in rows:
         trace = read_record_occurrences(workspace, run_id, row["record_id"])
         observations = trace.get("observations", []) if trace.get("status") == "verified" else []
-        source_url = _safe_url(row["source_url"])
+        source_url = _safe_url(row["source_url"], policy)
         record_summary = {
             "record_id": row["record_id"],
             "source_url": source_url,
@@ -77,7 +82,7 @@ def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
         if not observations:
             unverified.append({"record_id": row["record_id"], "reason": "no_verified_source_observation"})
             continue
-        if not published:
+        if not delivered:
             continue
         for observation in observations:
             source: dict[str, Any] = {
@@ -107,10 +112,10 @@ def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
                 edge["observation_disposition"] = observation["observation_disposition"]
             edges.append(edge)
 
-    missing = unverified if published else []
+    missing = unverified if delivered else []
     scope = ({"task_key": task_key} if task_key is not None else {"run_id": run_id})
     recompute_scope = {**scope, "authorization_checked": False} if missing else None
-    status = "not_delivered" if not published else ("complete" if not missing else "incomplete")
+    status = "not_delivered" if not delivered else ("complete" if not missing else "incomplete")
     return {
         "version": 1,
         "run_id": run_id,
@@ -119,6 +124,7 @@ def record_dependency_report(workspace: Path, run_id: str) -> dict[str, Any]:
         "scope_basis": "run_identities.task_key",
         "authorization_checked": False,
         "delivery": delivery,
+        "edges_omitted_reason": omitted_reason,
         "status": status,
         "records": records,
         "unverified_records": unverified,

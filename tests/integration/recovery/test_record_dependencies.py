@@ -138,3 +138,33 @@ def test_multi_record_report_order_matches_delivered_jsonl(tmp_path, monkeypatch
     assert {edge["record_id"] for edge in report["edges"]} == set(delivered_ids)
     assert all(record["observation_count"] == 1 for record in report["records"])
 
+
+def _partial_task(folder):
+    folder.mkdir()
+    (folder / "a.json").write_text(json.dumps({"row": {"lot": "LOT-007", "n": 29}}), encoding="utf-8")
+    path = folder / "task.json"
+    path.write_text(json.dumps({
+        "config_version": 2, "project": {"name": "dependencies-partial", "workspace": "work", "root": "."},
+        "source": {"kind": "file", "local_files": ["a.json", "missing.json"]},
+        "extract": {"mode": "json", "item_path": "$.row",
+                    "fields": {"lot": "$.lot", "n": "$.n"}, "deduplicate_by": ["lot"], "enrich": False},
+        "incremental": {"skip_unchanged": False},
+        "crawl": {"max_depth": 0, "max_pages": 3, "concurrency": 1},
+        "outputs": {"csv": True, "jsonl": True, "xlsx": False},
+    }), encoding="utf-8")
+    return path
+
+
+def test_partial_success_with_published_default_delivery_keeps_edges(tmp_path, monkeypatch):
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "partial"
+    config = _partial_task(folder)
+    result = ApplicationService(config).run()
+    assert result["status"] == "partial_success" and result["records"] == 1
+    report = ApplicationService(config).record_dependencies(result["run_id"])
+    assert report["run_status"] == "partial_success"
+    assert report["delivery"]["status"] == "published" and "jsonl" in report["delivery"]["file_keys"]
+    assert report["status"] == "complete" and report["edges_omitted_reason"] is None
+    assert len(report["edges"]) == 1 and report["records"][0]["status"] == "verified"
+    assert report["requires_full_recompute"] is False
+

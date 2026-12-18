@@ -291,9 +291,11 @@ class ApplicationService:
 
     def record_dependencies(self, run_id: str) -> dict[str, Any]:
         """Rebuild read-only observation-to-delivery edges from durable receipts."""
+        from ..quality.delivery_privacy import delivery_privacy
         from .record_dependencies import record_dependency_report
 
-        return record_dependency_report(self._ensure_config().workspace, run_id)
+        config = self._ensure_config()
+        return record_dependency_report(config.workspace, run_id, privacy=delivery_privacy(config))
 
     def export(self, run_id: str | None = None, *, retry_exporter: str | None = None) -> dict[str, Any]:
         config = self._ensure_config()
