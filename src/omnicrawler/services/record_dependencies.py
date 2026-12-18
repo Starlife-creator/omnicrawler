@@ -22,7 +22,17 @@ def _safe_url(value: object, policy: DeliveryPrivacy) -> str:
 def record_dependency_report(
     workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None,
 ) -> dict[str, Any]:
-    """Rebuild observation-to-delivery edges without writing an index."""
+    """Rebuild observation-to-delivery edges without writing an index.
+
+    delivery.status == "published" means a successful default export commit
+    exists. For those reports delivery.current_verified is the strict rolling
+    readback (verified_rolling_delivery): current files still match a terminal
+    succeeded receipt. It is false for replaced, corrupt or missing files and
+    for partial_success runs because strict readback accepts only succeeded;
+    status == "complete" describes dependency-edge completeness, not current
+    readability. This report uses separate read-only connections, not one
+    transaction snapshot, and active WAL may touch the SQLite shm sidecar.
+    """
     from .occurrence_lineage import read_record_occurrences
     from .workspace_databases import stable_readonly_sqlite_uri
 
