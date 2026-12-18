@@ -115,7 +115,7 @@ def compare(examples: Path, calibration: Path, holdout: Path, manual: Path, trut
             codes = {r["later"][binding["correction"]]: r["label"] != "correction" for r in rows}
         ids = _identities(rows, binding["direct"])
         _check(ids.isdisjoint(source_ids))
-        return _slots(_join(batch, rows[0], ids | source_ids, binding, codes, required))
+        return _slots(_join(batch, rows[0], ids | source_ids, binding, codes, required, {}))
 
     names = ["manual", "copied", "inferred"]
     predictions = {k: run(k) for k in names}
