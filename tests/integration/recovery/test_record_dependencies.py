@@ -354,3 +354,25 @@ def test_attachment_reused_run_receipt_is_in_graph(tmp_path, monkeypatch):
         assert state.conn.execute("SELECT count(*) FROM run_artifacts WHERE run_id=?", (second_run,)).fetchone()[0] == 1
     report = ApplicationService(config).record_dependencies(second_run)
     assert any(node["kind"] == "attachment" for node in report["dependency_graph"]["nodes"])
+
+
+
+def test_projection_graph_reads_real_record_ingress_receipt(tmp_path):
+    from omnicrawler.core.config import load_config
+    from omnicrawler.core.models import ExtractedRecord, ProjectedRecordRequest
+    from omnicrawler.pipeline import Pipeline
+    from omnicrawler.pipeline.record_ingress import accept_main_records
+
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    with Pipeline(load_config(config)) as pipe:
+        run_id = pipe.state.start_run("dependencies", str(config))
+        request = ProjectedRecordRequest("urn:example:projected", source_key="projection:one", record_keys=("one",))
+        row = ExtractedRecord(request.url, "page", {"slot": "one", "title": "accepted"})
+        assert accept_main_records(pipe, run_id, request, [row], processor="fixture",
+                                   deduplicate_by=("slot",), mirror_projected=True,
+                                   write_records=lambda *args: None) == 1
+    report = ApplicationService(config).record_dependencies(run_id)
+    graph = report["dependency_graph"]
+    assert any(node["kind"] == "projection" for node in graph["nodes"])
+    assert any(edge["kind"] == "projection_member" for edge in graph["edges"])
