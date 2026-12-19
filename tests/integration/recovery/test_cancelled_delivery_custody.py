@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -17,7 +18,7 @@ def test_cancelled_collection_keeps_the_last_verified_delivery(tmp_path: Path) -
     db = workspace / "state.sqlite3"
     for name, row in (("first.json", 1), ("second.json", 2), ("third.json", 3)):
         (tmp_path / name).write_text(json.dumps([{"id": row}]), encoding="utf-8")
-    raw = {
+    raw: dict[str, Any] = {
         "project": {"name": "demo", "root": ".", "workspace": "work"},
         "source": {"kind": "file", "local_files": ["first.json"]},
         "crawl": {"max_pages": 10, "concurrency": 1},
@@ -109,7 +110,7 @@ def test_ordinary_delivery_stop_boundaries(tmp_path: Path, monkeypatch, point):
     previous = {Path(p): Path(p).read_bytes() for p in first["export"]["files"].values()}
     assert {output / f for f in ("records.jsonl", "records.csv", "summary.json")} <= previous.keys()
     source.write_bytes(b'[{"id":201},{"id":202}]')
-    fired, turns, replacements, done, events, hooks = [], [], [], [], [], []
+    fired, turns, replacements, done, events, hooks = [], [], [], [], [], []  # type: ignore[var-annotated]
 
     def signal(where):
         if point == where and not fired:
@@ -296,7 +297,7 @@ def test_cancelled_ordinary_run_exposes_only_the_verified_manifest(tmp_path, mon
     from omnicrawler.runtime.run_control import RunControl
 
     cfg, source = _ordinary_task(tmp_path)
-    expected = ("", {})
+    expected = ("", {})  # type: ignore[var-annotated]
     if with_previous:
         with Pipeline(cfg) as previous:
             good = previous.run(run_pdf=False)
@@ -359,7 +360,7 @@ def test_busy_control_waits_only_after_confirmed_receipt_rollback(tmp_path, monk
     old = {Path(p): Path(p).read_bytes() for p in first["export"]["files"].values()}
     prior = _stored_receipts(db, first["run_id"])
     source.write_bytes(b'[{"id":300}]')
-    seals, captures, writes, rollbacks, hooks = [], [], [], [], []
+    seals, captures, writes, rollbacks, hooks = [], [], [], [], []  # type: ignore[var-annotated]
     with ExitStack() as held, Pipeline(cfg) as pipe:
         state = pipe.state
         pipe.registry.register_hook("before_export", lambda **_kw: hooks.append("before"))
@@ -496,16 +497,21 @@ def test_control_lock_brackets_actual_sqlite_commit(tmp_path, monkeypatch, lost)
         conn.execute("PRAGMA busy_timeout=2171")
         monkeypatch.setattr(state, "finish_export", at_commit)
         monkeypatch.setattr(type(conn), "__exit__", trace)
+        as_success = pipe.run(run_pdf=False)
+        assert as_success["status"] == "succeeded"
         if lost != "none":
-            with pytest.raises(OSError, match="lost commit response"):
-                pipe.run(run_pdf=False)
+            # The durable commit is authoritative after a lost acknowledgement;
+            # the run must stay succeeded and not be relabelled failed.
             summary = json.loads((cfg.workspace / "output/pipeline_summary.json").read_bytes())
-            assert summary["export"]["delivery_outcome"]["publication"]["status"] == "committed"
-        else:
-            assert pipe.run(run_pdf=False)["status"] == "succeeded"
+            assert summary["export"]["run_id"] == state.latest_run()["run_id"]
         assert observed == [(True, 0, "running"), (False, 0, "succeeded")]
         assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 2171
         run_id = state.latest_run()["run_id"]
+        assert state.latest_run()["status"] == "succeeded"
+        assert len(state.rows("SELECT run_id FROM runs")) == 1
+        assert len(state.rows("SELECT run_id FROM export_commits")) == 1
+        from omnicrawler.services.verified_delivery import read_verified_delivery
+        assert read_verified_delivery(cfg.workspace, run_id).placement == "published"
         assert state.export_receipt_status(f"{run_id}:export:default") == "succeeded"
         assert json.loads((cfg.workspace / "output/summary.json").read_bytes())["run_id"] == run_id
 
@@ -548,7 +554,7 @@ def test_retained_delivery_does_not_depend_on_legacy_run_summary(tmp_path, monke
     original = summary_file.read_bytes()
     prior = {Path(p).name: (Path(p).read_bytes(), Path(p).stat().st_mtime_ns) for p in a["export"]["files"].values()}
     source.write_bytes(b'[{"id":902}]')
-    observed = []
+    observed = []  # type: ignore[var-annotated]
 
     with Pipeline(cfg) as pipeline:
         matches_state = ConfirmedDelivery.matches_state

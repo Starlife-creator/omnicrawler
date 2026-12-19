@@ -447,7 +447,14 @@ class _PipelineExports(_PipelineBase):
                                 if active is not None:
                                     active.confirmed = receipt.candidate
                         if receipt.late_error is not None:
-                            raise receipt.late_error
+                            # The receipt was verified as durably committed after the
+                            # write acknowledgement was lost.  Keep the committed
+                            # success instead of relabelling the run failed and
+                            # letting an unchanged retry publish a second receipt.
+                            logging.getLogger(__name__).warning(
+                                "交付回执写入回读异常，已按持久化提交确认成功（%s）",
+                                type(receipt.late_error).__name__,
+                            )
                     elif guard is not None and name == primary:
                         value = guard.write_default(self.config, self.state)
                     else:
