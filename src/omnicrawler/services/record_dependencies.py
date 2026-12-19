@@ -17,8 +17,8 @@ _INDEX_STAGE = "dependency_index"
 _INDEX_KEY = "graph_v1"
 
 
-def _index_digest(edges: list[dict[str, Any]], missing: list[dict[str, str]]) -> str:
-    encoded = json.dumps({"edges": edges, "missing": missing}, sort_keys=True,
+def _index_digest(edges: list[dict[str, Any]], graph: dict[str, Any], missing: list[dict[str, str]]) -> str:
+    encoded = json.dumps({"edges": edges, "dependency_graph": graph, "missing": missing}, sort_keys=True,
                          ensure_ascii=False, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -73,9 +73,10 @@ def persist_dependency_index(workspace: Path, run_id: str, *, privacy: DeliveryP
     from ..state import StateStore
 
     report = record_dependency_report(workspace, run_id, privacy=privacy)
-    digest = _index_digest(report["edges"], report["missing"])
+    digest = _index_digest(report["edges"], report["dependency_graph"], report["missing"])
     payload = {"version": 1, "run_id": run_id, "task_key": report["task_key"],
-               "status": report["status"], "edges": report["edges"], "missing": report["missing"],
+               "status": report["status"], "edges": report["edges"],
+               "dependency_graph": report["dependency_graph"], "missing": report["missing"],
                "requires_full_recompute": report["requires_full_recompute"], "index_sha256": digest}
     with StateStore(workspace / "state.sqlite3") as state:
         state.save_checkpoint(run_id, _INDEX_STAGE, _INDEX_KEY, payload)
@@ -202,7 +203,8 @@ def record_dependency_report(
     scope = ({"task_key": task_key} if task_key is not None else {"run_id": run_id})
     recompute_scope = {**scope, "authorization_checked": False} if missing else None
     status = "not_delivered" if not delivered else ("complete" if not missing else "incomplete")
-    rebuilt_digest = _index_digest(edges, missing)
+    dependency_graph = _dependency_graph(run_id, edges, delivered)
+    rebuilt_digest = _index_digest(edges, dependency_graph, missing)
     stored_digest = None
     stored_status = None
     if persisted is not None:
@@ -229,7 +231,7 @@ def record_dependency_report(
         "records": records,
         "unverified_records": unverified,
         "edges": edges,
-        "dependency_graph": _dependency_graph(run_id, edges, delivered),
+        "dependency_graph": dependency_graph,
         "missing": missing,
         "requires_full_recompute": bool(missing),
         "recompute_scope": recompute_scope,
