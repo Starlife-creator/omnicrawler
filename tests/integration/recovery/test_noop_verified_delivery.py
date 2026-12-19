@@ -115,3 +115,18 @@ def test_page_markdown_combo_bypasses_noop_shortcut(tmp_path, monkeypatch):
     assert second["export"].get("delivery_outcome") is None
     assert "files" in second["export"]
 
+
+def test_same_task_and_config_digest_noop_across_gui_snapshot_paths(tmp_path, monkeypatch):
+    config = _task(tmp_path, monkeypatch)
+    source = tmp_path / "fixture.json"
+    source.write_text('[{"amount":"29"},{"amount":"17.5"}]', encoding="utf-8")
+    second_config = config.with_name("gui-snapshot-second.json")
+    second_config.write_bytes(config.read_bytes())
+    first = ApplicationService(config).run()
+    assert first["status"] == "succeeded"
+    second = ApplicationService(second_config).run()
+    assert second["status"] == "succeeded"
+    assert second["export"].get("delivery_outcome") == {
+        "status": "not_published", "reason": "no_business_change", "previous_run_id": first["run_id"],
+    }
+

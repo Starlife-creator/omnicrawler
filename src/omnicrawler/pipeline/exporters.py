@@ -582,7 +582,7 @@ def _verified_prior_run(state: StateStore, workspace: Path, run_id: str) -> str 
           FROM runs p JOIN run_identities pi ON p.run_id=pi.run_id
           JOIN run_identities ci ON ci.task_key=pi.task_key
           JOIN runs c ON ci.run_id=c.run_id
-         WHERE c.run_id=? AND p.rowid<c.rowid AND p.config_path=c.config_path
+         WHERE c.run_id=? AND p.rowid<c.rowid
            AND p.status='succeeded'
          ORDER BY p.rowid DESC
     """, (run_id,))
