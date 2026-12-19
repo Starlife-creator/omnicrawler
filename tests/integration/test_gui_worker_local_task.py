@@ -620,15 +620,17 @@ def test_gui_stop_is_effective_and_restart_recovers_without_duplicates(tmp_path:
         assert runner.state == "cancelled", f"取消应有独立终态 cancelled：{runner.state}"
         assert _finished and _finished[0][1] == 1, f"取消退出码应为 1：{_finished}"
 
-        # ③a 记录第一次运行已交付的来源，供"两次合起来是否全覆盖"使用
-        first_urls: set[str] = set()
-        records_file = workspace / "output" / "records.jsonl"
-        if records_file.is_file():
-            first_urls = {
-                json.loads(line)["source_url"]
-                for line in records_file.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            }
+        # ③a 取消不发布新交付（K16 语义），但已完成的工作仍在库里；
+        # 记录第一次运行已提交的来源（SQLite records），供"两次合起来是否全覆盖"使用。
+        from omnicrawler.state import StateStore
+
+        with StateStore(workspace / "state.sqlite3") as st:
+            cancelled_run = st.latest_run()
+            assert cancelled_run is not None and cancelled_run["status"] == "cancelled"
+            first_urls = {row["source_url"] for row in st.rows(
+                "SELECT source_url FROM records WHERE run_id=?", (cancelled_run["run_id"],)
+            )}
+            assert first_urls
 
         # ② 进程回收：shutdown 后子进程必须消失，不留后台残留
         with contextlib.suppress(Exception):
