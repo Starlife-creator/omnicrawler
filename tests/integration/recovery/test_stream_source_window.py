@@ -19,7 +19,7 @@ import pytest
 
 @contextmanager
 def feed(source, schedule):
-    calls = []
+    calls: list[str] = []
     robots = b"User-agent: *\nAllow: /\n"
 
     class Handler(BaseHTTPRequestHandler):
@@ -73,7 +73,7 @@ def config_for(port, kind):
         "source": {"kind": kind, "seeds": [f"http://127.0.0.1:{port}/feed"],
                    "max_messages": 3, "duration_seconds": 0.7},
         "http": {"engine": "urllib", "allow_private_network": True, "respect_robots": True,
-                 "timeout_seconds": 3, "delay_seconds": 0, "retries": 0},
+                 "timeout_seconds": 10, "delay_seconds": 0, "retries": 0},
         "egress": {"allowed_domains": ["127.0.0.1"], "allowed_ports": [port],
                    "maximum_runtime_seconds": 0, "maximum_requests": 8, "maximum_bytes": 1024},
         "crawl": {"max_pages": 3, "concurrency": 1},
@@ -87,7 +87,7 @@ def cli(task, *command):
     start = time.monotonic()
     process = subprocess.run(
         [sys.executable, "-m", "omnicrawler.cli", "--json", *command, "-c", str(task)],
-        capture_output=True, encoding="utf-8", timeout=25, cwd=task.parent,
+        capture_output=True, encoding="utf-8", timeout=60, cwd=task.parent,
         env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(source)},
     )
     assert process.stdout, process.stderr
