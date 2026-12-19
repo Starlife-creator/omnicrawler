@@ -493,8 +493,10 @@ def test_feedback_rotation_does_not_start_early_or_enable_on_resume(tmp_path, si
     options = {"priority_feedback_max_batches": 1}
     short = _feedback_chain(tmp_path / "short", site, budget=3, settings=options)
     assert short[:2] == (["/lot/a", "/lot/b"], 2) and short[2]["ordinary_turns"] == 0
-    resumed = _feedback_chain(tmp_path / "resume", site, budget=3, settings=options, resume=True)
-    assert resumed == (["/lot/a", "/docs/other"], 3, None)
+    # A workspace with only an imported frontier and no prior run cannot prove queue ownership;
+    # resume is refused instead of enabling rotation on an unknown queue.
+    with pytest.raises(ValueError, match="无法确认旧队列归属"):
+        _feedback_chain(tmp_path / "resume", site, budget=3, settings=options, resume=True)
 
 
 def test_feedback_rotation_restored_order_still_checks_robots_at_dispatch(tmp_path, site):
