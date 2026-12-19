@@ -23,7 +23,9 @@ def _index_digest(edges: list[dict[str, Any]], graph: dict[str, Any], missing: l
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool) -> dict[str, Any]:
+def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
+                      artifacts: list[dict[str, Any]] | None = None, *,
+                      privacy: DeliveryPrivacy | None = None) -> dict[str, Any]:
     """Canonical typed nodes/edges derived from delivered observation links."""
     nodes: dict[str, dict[str, Any]] = {}
     links: list[dict[str, Any]] = []
@@ -59,11 +61,21 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool)
             link("record_has_field", record_node, field_node, basis="field_coordinates")
             if isinstance(rule_sha, str) and rule_sha:
                 link("field_from_rule", rule_node, field_node, basis="field_rule_sha256")
+    policy = privacy if privacy is not None else _PRIVACY
+    for artifact in artifacts or []:
+        sha = artifact.get("sha256")
+        if not isinstance(sha, str) or not sha:
+            continue
+        artifact_node = "attachment:" + sha
+        node(artifact_node, "attachment", sha256=sha, size_bytes=artifact.get("size_bytes"),
+             content_type=artifact.get("content_type"), source_url=_safe_url(artifact.get("source_url"), policy))
     if delivered:
         delivery_node = f"delivery:{run_id}"
         node(delivery_node, "delivery", run_id=run_id)
         for record_id in sorted({str(edge["record_id"]) for edge in edges}):
             link("record_delivered", f"record:{run_id}:{record_id}", delivery_node, basis="default_export_receipt")
+        for attachment_node in sorted(key for key, item in nodes.items() if item["kind"] == "attachment"):
+            link("attachment_in_delivery", attachment_node, delivery_node, basis="artifact_run_receipt")
     return {"nodes": [nodes[key] for key in sorted(nodes)],
             "edges": sorted(links, key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False))}
 
@@ -74,6 +86,7 @@ def persist_dependency_index(workspace: Path, run_id: str, *, privacy: DeliveryP
 
     report = record_dependency_report(workspace, run_id, privacy=privacy)
     digest = _index_digest(report["edges"], report["dependency_graph"], report["missing"])
+    # graph includes run-scoped artifacts rebuilt by record_dependency_report
     payload = {"version": 1, "run_id": run_id, "task_key": report["task_key"],
                "status": report["status"], "edges": report["edges"],
                "dependency_graph": report["dependency_graph"], "missing": report["missing"],
@@ -162,6 +175,10 @@ def record_dependency_report(
             "SELECT status, payload_json FROM stage_checkpoints WHERE run_id=? AND stage=? AND idempotency_key=?",
             (run_id, _INDEX_STAGE, _INDEX_KEY),
         ).fetchone()
+        artifacts = [dict(row) for row in db.execute(
+            "SELECT sha256, source_url, content_type, size_bytes FROM artifacts WHERE run_id=? ORDER BY sha256, id",
+            (run_id,),
+        )]
         delivery: dict[str, Any] = {"status": "not_published", "run_id": run_id}
         if commit is not None and commit["status"] == "succeeded":
             try:
@@ -234,7 +251,7 @@ def record_dependency_report(
     scope = ({"task_key": task_key} if task_key is not None else {"run_id": run_id})
     recompute_scope = {**scope, "authorization_checked": False} if missing else None
     status = "not_delivered" if not delivered else ("complete" if not missing else "incomplete")
-    dependency_graph = _dependency_graph(run_id, edges, delivered)
+    dependency_graph = _dependency_graph(run_id, edges, delivered, artifacts, privacy=policy)
     rebuilt_digest = _index_digest(edges, dependency_graph, missing)
     stored_digest = None
     stored_status = None

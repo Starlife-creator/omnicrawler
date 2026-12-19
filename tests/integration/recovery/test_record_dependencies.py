@@ -229,3 +229,32 @@ def test_dependency_index_is_persisted_and_matches_rebuild(tmp_path, monkeypatch
     rebuilt = persist_dependency_index(folder / "work", result["run_id"])
     assert rebuilt["index_sha256"] == index["rebuilt_sha256"]
     assert ApplicationService(config).record_dependencies(result["run_id"])["dependency_index"]["matches_rebuild"] is True
+
+
+
+def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change(tmp_path, monkeypatch):
+    from omnicrawler.services.record_dependencies import persist_dependency_index
+    from omnicrawler.state import StateStore
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    result = ApplicationService(config).run()
+    run_id = result["run_id"]
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        state.conn.execute(
+            "INSERT INTO artifacts(run_id,request_fingerprint,source_url,local_path,content_type,size_bytes,sha256,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (run_id, "fingerprint", "https://example.test/a.pdf?token=secret", "a.pdf",
+             "application/pdf", 12, "a" * 64, "2026-12-19T00:00:00+00:00"),
+        )
+        state.conn.commit()
+    report = ApplicationService(config).record_dependencies(run_id)
+    graph = report["dependency_graph"]
+    attachments = [node for node in graph["nodes"] if node["kind"] == "attachment"]
+    assert len(attachments) == 1 and attachments[0]["sha256"] == "a" * 64
+    assert "secret" not in attachments[0]["source_url"]
+    assert any(edge["kind"] == "attachment_in_delivery" for edge in graph["edges"])
+    assert report["dependency_index"]["matches_rebuild"] is False
+    persist_dependency_index(folder / "work", run_id)
+    assert ApplicationService(config).record_dependencies(run_id)["dependency_index"]["matches_rebuild"] is True
