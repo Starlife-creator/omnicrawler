@@ -69,7 +69,7 @@ def _sample(task, capsys, *, required):
         "extract": {"mode": "json", "item_path": "$.items[*]", "deduplicate_by": ["id"], "fields": fields},
         "outputs": {"jsonl": True, "csv": True, "xlsx": False},
     }), encoding="utf-8")
-    code = 0
+    code: int | str | None = 0
     capsys.readouterr()
     try:
         main(["sample", "-c", str(path), "--pages", "1"])
@@ -188,13 +188,13 @@ def test_optional_question_only_changes_one_draft_rule_after_confirmation(task, 
     canvas.load_config(model)
     try:
         fingerprint = crawl_fingerprint(model)
-        before = to_yaml(model)
+        before = to_yaml(model, include_generated_header=False)
         canvas.set_trial_result(True, "read-only", sample, input_fingerprint=fingerprint)
         button = canvas._field_question_btn
         assert not button.isHidden() and canvas._run_btn.isEnabled()
         assert "price" in button.text() and "7" in button.text() and "1" in button.text()
         assert "example" not in button.text()
-        assert to_yaml(model) == before
+        assert to_yaml(model, include_generated_header=False) == before
         actions = []
         canvas.save_requested.connect(lambda: actions.append("save"))
         canvas.trial_run_requested.connect(lambda: actions.append("trial"))
@@ -204,7 +204,7 @@ def test_optional_question_only_changes_one_draft_rule_after_confirmation(task, 
         dialogs = []
 
         def respond():
-            box = app.activeModalWidget()
+            box = QApplication.activeModalWidget()
             if isinstance(box, QMessageBox):
                 dialogs.append((box.text(), box.defaultButton() is box.button(QMessageBox.StandardButton.Cancel)))
                 if answer == "stale":
@@ -228,14 +228,14 @@ def test_optional_question_only_changes_one_draft_rule_after_confirmation(task, 
         assert actions == (["edit"] if answer == "Yes" else [])
         if answer == "newer":
             assert canvas._trial_history[:-1] == history and canvas.trial_matches_fields()
-            assert not button.isHidden() and to_yaml(model) == before
+            assert not button.isHidden() and to_yaml(model, include_generated_header=False) == before
             return
         assert canvas._trial_history == history
         required = {f.name for f in model.fields if f.required}
         if answer != "Yes":
             assert required == {"id", "nullable"}
             if answer not in {"stale", "switched"}:
-                assert to_yaml(model) == before and canvas.trial_matches_fields()
+                assert to_yaml(model, include_generated_header=False) == before and canvas.trial_matches_fields()
                 assert button.isHidden()
                 canvas.set_trial_result(True, "again", {**sample, "run_id": "b" * 32}, input_fingerprint=fingerprint)
                 assert button.isHidden() is (answer == "No")
