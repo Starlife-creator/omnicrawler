@@ -25,6 +25,7 @@ def _index_digest(edges: list[dict[str, Any]], graph: dict[str, Any], missing: l
 
 def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
                       artifacts: list[dict[str, Any]] | None = None, *,
+                      projections: list[dict[str, Any]] | None = None,
                       privacy: DeliveryPrivacy | None = None) -> dict[str, Any]:
     """Canonical typed nodes/edges derived from delivered observation links."""
     nodes: dict[str, dict[str, Any]] = {}
@@ -69,6 +70,28 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
         artifact_node = "attachment:" + sha
         node(artifact_node, "attachment", sha256=sha, size_bytes=artifact.get("size_bytes"),
              content_type=artifact.get("content_type"), source_url=_safe_url(artifact.get("source_url"), policy))
+    projection_nodes: list[str] = []
+    for row in projections or []:
+        key = row.get("idempotency_key")
+        raw_payload = row.get("payload_json")
+        try:
+            payload = json.loads(raw_payload) if isinstance(raw_payload, str) else {}
+        except (TypeError, ValueError):
+            payload = {}
+        record_ids = payload.get("record_ids") if isinstance(payload, dict) else None
+        if not isinstance(key, str) or not key or not isinstance(record_ids, list):
+            continue
+        projection_id = "projection:" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+        members = sorted({str(item) for item in record_ids if isinstance(item, str)})
+        node(projection_id, "projection", source_key_sha256=hashlib.sha256(key.encode("utf-8")).hexdigest(),
+             member_count=len(members),
+             producer_sha256=payload.get("producer_sha256") if isinstance(payload, dict) else None,
+             request_fingerprint=payload.get("request_fingerprint") if isinstance(payload, dict) else None)
+        projection_nodes.append(projection_id)
+        for member in members:
+            member_node = f"record:{run_id}:{member}"
+            node(member_node, "record", record_id=member, record_type=None)
+            link("projection_member", member_node, projection_id, basis="projected_records_receipt")
     if delivered:
         delivery_node = f"delivery:{run_id}"
         node(delivery_node, "delivery", run_id=run_id)
@@ -76,6 +99,8 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             link("record_delivered", f"record:{run_id}:{record_id}", delivery_node, basis="default_export_receipt")
         for attachment_node in sorted(key for key, item in nodes.items() if item["kind"] == "attachment"):
             link("attachment_in_delivery", attachment_node, delivery_node, basis="artifact_run_receipt")
+        for projection_node in sorted(projection_nodes):
+            link("projection_in_delivery", projection_node, delivery_node, basis="projected_records_receipt")
     return {"nodes": [nodes[key] for key in sorted(nodes)],
             "edges": sorted(links, key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False))}
 
@@ -179,6 +204,11 @@ def record_dependency_report(
             "SELECT sha256, source_url, content_type, size_bytes FROM artifacts WHERE run_id=? ORDER BY sha256, id",
             (run_id,),
         )]
+        projection_rows = [dict(row) for row in db.execute(
+            "SELECT idempotency_key, payload_json FROM stage_checkpoints "
+            "WHERE run_id=? AND stage='projected_records' AND status='succeeded' ORDER BY idempotency_key",
+            (run_id,),
+        )]
         delivery: dict[str, Any] = {"status": "not_published", "run_id": run_id}
         if commit is not None and commit["status"] == "succeeded":
             try:
@@ -251,7 +281,7 @@ def record_dependency_report(
     scope = ({"task_key": task_key} if task_key is not None else {"run_id": run_id})
     recompute_scope = {**scope, "authorization_checked": False} if missing else None
     status = "not_delivered" if not delivered else ("complete" if not missing else "incomplete")
-    dependency_graph = _dependency_graph(run_id, edges, delivered, artifacts, privacy=policy)
+    dependency_graph = _dependency_graph(run_id, edges, delivered, artifacts, projections=projection_rows, privacy=policy)
     rebuilt_digest = _index_digest(edges, dependency_graph, missing)
     stored_digest = None
     stored_status = None

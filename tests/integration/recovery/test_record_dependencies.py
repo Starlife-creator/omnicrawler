@@ -258,3 +258,23 @@ def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change
     assert report["dependency_index"]["matches_rebuild"] is False
     persist_dependency_index(folder / "work", run_id)
     assert ApplicationService(config).record_dependencies(run_id)["dependency_index"]["matches_rebuild"] is True
+
+
+
+def test_projection_receipt_links_members_to_projection_and_delivery(tmp_path, monkeypatch):
+    from omnicrawler.state import StateStore
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    result = ApplicationService(config).run()
+    record_id = _record_id(folder)
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        state.save_checkpoint(result["run_id"], "projected_records", "projection-source-a",
+                              {"record_ids": [record_id], "producer_sha256": "b" * 64})
+    report = ApplicationService(config).record_dependencies(result["run_id"])
+    graph = report["dependency_graph"]
+    projections = [node for node in graph["nodes"] if node["kind"] == "projection"]
+    assert len(projections) == 1 and projections[0]["member_count"] == 1
+    assert {edge["kind"] for edge in graph["edges"]} >= {"projection_member", "projection_in_delivery"}
+    assert report["dependency_index"]["matches_rebuild"] is False
