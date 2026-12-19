@@ -30,6 +30,8 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
                       projections: list[dict[str, Any]] | None = None,
                       revisions: list[dict[str, Any]] | None = None,
                       record_fingerprints: dict[str, str] | None = None,
+                      dedup_fields: tuple[str, ...] = (),
+                      record_values: dict[str, dict[str, Any]] | None = None,
                       privacy: DeliveryPrivacy | None = None) -> dict[str, Any]:
     """Canonical typed nodes/edges derived from delivered observation links."""
     nodes: dict[str, dict[str, Any]] = {}
@@ -66,6 +68,21 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             link("field_belongs_to_record", field_node, record_node, basis="field_coordinates")
             if isinstance(rule_sha, str) and rule_sha:
                 link("field_from_rule", rule_node, field_node, basis="field_rule_sha256")
+    for rec_id, values in (record_values or {}).items():
+        for dedup_field in dedup_fields:
+            if dedup_field not in values:
+                continue
+            value = values.get(dedup_field)
+            value_sha = hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                                     separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+            key_node = f"dedup_key:{run_id}:{dedup_field}:{value_sha[:24]}"
+            node(key_node, "dedup_key", field=dedup_field, value_sha256=value_sha)
+            field_node = f"field:{run_id}:{rec_id}:{dedup_field}"
+            node(field_node, "field", record_id=rec_id, field=dedup_field)
+            record_node = f"record:{run_id}:{rec_id}"
+            node(record_node, "record", record_id=rec_id, record_type=None)
+            link("dedup_key_uses_field", field_node, key_node, basis="configured_deduplicate_by")
+            link("record_member_of_dedup_key", record_node, key_node, basis="configured_deduplicate_by")
     policy = privacy if privacy is not None else _PRIVACY
     for artifact in artifacts or []:
         sha = artifact.get("sha256")
@@ -134,7 +151,10 @@ def _capability_gaps(config: Any) -> list[dict[str, str]]:
     if config is None:
         return [{"reason": "config_capabilities_unverified"}]
     extract = config.section("extract")
-    if extract.get("deduplicate_by"):
+    dedup = extract.get("deduplicate_by") or []
+    fields = extract.get("fields")
+    if dedup and not (isinstance(dedup, list) and isinstance(fields, dict)
+                      and all(isinstance(name, str) and name in fields for name in dedup)):
         gaps.append({"reason": "deduplication_not_modeled"})
     if extract.get("enrich"):
         gaps.append({"reason": "enrichment_not_modeled"})
@@ -149,10 +169,14 @@ def _capability_gaps(config: Any) -> list[dict[str, str]]:
     if isinstance(raw, dict):
         if any(key in raw and raw[key] for key in ("transform", "transformers", "postprocess", "aggregation", "aggregate")):
             gaps.append({"reason": "aggregate_or_postprocess_not_modeled"})
-        if raw.get("processors"):
+        processors = config.section("processors")
+        if isinstance(processors, dict) and any(
+                isinstance(value, dict) and value.get("enabled") for value in processors.values()):
             gaps.append({"reason": "configured_processors_not_modeled"})
         plugins = config.section("plugins")
-        if plugins.get("paths") or plugins.get("enabled_market_plugins"):
+        if (plugins.get("enabled_market_plugins") or plugins.get("workspace_paths")
+                or plugins.get("approved_permissions") or plugins.get("permission_grants")
+                or plugins.get("trust_public_key")):
             gaps.append({"reason": "plugin_batch_dependencies_not_modeled"})
     return gaps
 
@@ -371,9 +395,26 @@ def record_dependency_report(
     status = "not_delivered" if not delivered else ("incomplete" if needs_full else "complete")
     record_fingerprints = {str(row["record_id"]): str(row["request_fingerprint"])
                            for row in rows if isinstance(row.get("request_fingerprint"), str)}
+    dedup_fields: tuple[str, ...] = ()
+    if config is not None:
+        raw_dedup = config.section("extract").get("deduplicate_by")
+        raw_fields = config.section("extract").get("fields")
+        if isinstance(raw_dedup, list) and isinstance(raw_fields, dict) and all(
+                isinstance(name, str) and name in raw_fields for name in raw_dedup):
+            dedup_fields = tuple(raw_dedup)
+    record_values: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        try:
+            parsed = json.loads(row.get("data_json") or "{}")
+        except (TypeError, ValueError):
+            parsed = {}
+        if isinstance(parsed, dict):
+            record_values[str(row["record_id"])] = parsed
     dependency_graph = _dependency_graph(run_id, edges, delivered, artifacts,
                                            projections=projection_rows, revisions=revisions,
-                                           record_fingerprints=record_fingerprints, privacy=policy)
+                                           record_fingerprints=record_fingerprints,
+                                           dedup_fields=dedup_fields, record_values=record_values,
+                                           privacy=policy)
     rebuilt_digest = _index_digest(edges, dependency_graph, missing, unresolved_relations)
     stored_digest = None
     stored_status = None
