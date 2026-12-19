@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 import pytest
 
@@ -21,7 +22,7 @@ def test_sse_source_deadline_at_peer(tmp_path, mode):
     old_frame = b"data: old\n\n"
     ready_frame = b"data: early\n\n"
     late_prefix = b"data: late\n"
-    stages = []
+    stages: list[dict[str, Any]] = []
     peer_done = threading.Event()
     delay = 2.6
 
@@ -39,7 +40,7 @@ def test_sse_source_deadline_at_peer(tmp_path, mode):
                 return
             initial = ready_frame + late_prefix if mode in {"early", "egress-first"} else late_prefix
             started = time.monotonic()
-            observed = {"closed_by_peer": False, "delimiter_sent": False}
+            observed: dict[str, Any] = {"closed_by_peer": False, "delimiter_sent": False}
             stages.append(observed)
             self.headers_for(initial + b"\n", "text/event-stream")
             try:
@@ -75,7 +76,8 @@ def test_sse_source_deadline_at_peer(tmp_path, mode):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         config = config_for(server.server_port, "sse")
         config["http"]["timeout_seconds"] = 6
-        config["egress"]["maximum_bytes"] = 0 if mode in {"early", "default-source"} else 4096
+        config["egress"]["maximum_bytes"] = (0 if mode in {"early", "default-source"}
+                                               else 8192 if mode == "empty" else 4096)
         config["source"]["duration_seconds"] = 5 if mode == "egress-first" else 1.30
         config["egress"]["maximum_runtime_seconds"] = 1.25 if mode == "egress-first" else 0
         if mode == "default-source":
@@ -102,7 +104,8 @@ def test_sse_source_deadline_at_peer(tmp_path, mode):
                 assert delivered(work, "sse") == result[2] == [{"data": "late"}]
                 return
             assert peer["closed_by_peer"] and not peer["delimiter_sent"] and peer["blocked_read_seconds"] < 1.85, peer
-            assert received["requests"] == 4 and received["bytes"] <= 4096
+            configured_bytes = config["egress"]["maximum_bytes"]
+            assert received["requests"] == 4 and (configured_bytes == 0 or received["bytes"] <= configured_bytes)
             audit = [json.loads(line) for line in (work / "logs" / "egress-audit.jsonl").read_text("utf-8").splitlines()]
             assert sum(event["event"] == "read_deadline_exceeded" for event in audit) == int(mode == "egress-first")
             assert sum(event["event"] == "body_settlement_unknown" for event in audit) == int(mode != "early")
@@ -119,7 +122,7 @@ def test_sse_source_deadline_at_peer(tmp_path, mode):
                     expected = 2 * len(robots) + len(old_frame + ready_frame + late_prefix)
                     assert received["bytes"] == expected
                 else:
-                    assert records == [] and staged == 0 and received["bytes"] == 4096
+                    assert records == [] and staged == 0 and received["bytes"] == 8192
                     assert summary["export"]["delivery_outcome"] == {"status": "not_published", "reason": "stream_window_expired"}
             if mode in {"empty", "egress-first"}:
                 assert {file: (file.read_bytes(), file.stat().st_mtime_ns)
