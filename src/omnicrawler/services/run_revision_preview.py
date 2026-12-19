@@ -172,10 +172,38 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
                         if not matches:
                             start = "review_full_scope"
 
+    dependency_scope: dict[str, Any] | None = None
+    if changed_fields or sections:
+        try:
+            from .record_dependencies import dependency_impact, record_dependency_report
+
+            report = record_dependency_report(base.workspace, run_id)
+            raw_graph = report.get("dependency_graph")
+            graph: dict[str, Any] = raw_graph if isinstance(raw_graph, dict) else {}
+            raw_nodes = graph.get("nodes")
+            field_nodes = [str(item.get("id")) for item in (raw_nodes if isinstance(raw_nodes, list) else [])
+                           if isinstance(item, dict) and item.get("kind") == "field" and item.get("field") in set(changed_fields)]
+            if field_nodes:
+                impact = dependency_impact(report, field_nodes)
+            else:
+                impact = {"impacted_nodes": [], "impacted_records": [], "requires_full_recompute": True,
+                          "unknown_changed_nodes": list(changed_fields), "authorization_checked": False,
+                          "recompute_scope": report.get("recompute_scope")}
+            dependency_scope = {
+                "index_complete": report.get("status") == "complete"
+                and report.get("dependency_index", {}).get("matches_rebuild") is True,
+                "index_matches_rebuild": report.get("dependency_index", {}).get("matches_rebuild") is True,
+                "impact": {**impact,
+                           "requires_full_recompute": bool(impact.get("requires_full_recompute")
+                                                           or sections - {"extract"})},
+            }
+        except (OSError, ValueError, KeyError, TypeError):
+            dependency_scope = None
     return redact_plan_output({
         "status": "finished_impact_preview", "run_id": run_id, "start_from": start,
         "changed_sections": sorted(sections), "changed_fields": changed_fields, "source_scope": source_scope,
         **({"local_request_links": links} if links else {}),
+        **({"dependency_scope": dependency_scope} if dependency_scope is not None else {}),
         "reuse_verified": False, "dependency_index_complete": False,
         "network_requests": 0, "applied": False,
         "note": "原件清单尚未验真；涉及去重、连接、聚合或未知边时须扩大核对，不凭这份预估复用或发布。",
