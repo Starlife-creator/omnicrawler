@@ -366,12 +366,12 @@ def pending_delivery_custody(
                   JOIN export_commits AS e ON e.run_id = r.run_id
                   JOIN stage_checkpoints AS c ON c.run_id = r.run_id AND c.idempotency_key = e.idempotency_key
                  WHERE r.rowid = (SELECT MAX(rowid) FROM runs)
-                   AND i.task_key = ? AND r.config_path = ?
+                   AND i.task_key = ?
                    AND r.status IN ('running','retrying') AND r.finished_at IS NULL
                    AND s.stage = 'setup' AND s.idempotency_key = 'setup' AND s.status = 'succeeded'
                    AND e.idempotency_key = r.run_id || ':export:default' AND e.exporter = 'default'
                    AND e.status = 'succeeded' AND c.stage = 'export_input' AND c.status = 'succeeded'
-            """, (_MAX_METADATA, _MAX_METADATA, _MAX_METADATA, "id:" + task_id, str(config.path))).fetchone()
+            """, (_MAX_METADATA, _MAX_METADATA, _MAX_METADATA, "id:" + task_id)).fetchone()
         if row is None or any(not isinstance(value, str) for value in row):
             return _pending_uncommitted_rollback(config, workspace, output, database, task_id, _snapshot)
         run_id, setup_raw, commit_raw, proof_raw, previous_run = row
@@ -385,7 +385,7 @@ def pending_delivery_custody(
         if not _rolling_matches(output, delivery, run_id):
             return None
         previous_run = _previous_rollback_delivery(
-            database, workspace, run_id, "id:" + task_id, str(config.path), _snapshot,
+            database, workspace, run_id, "id:" + task_id, setup.get("config_sha256"), _snapshot,
         )
         if previous_run is None:
             return None
@@ -395,7 +395,7 @@ def pending_delivery_custody(
 
 
 def _previous_rollback_delivery(
-    database: Path, workspace: Path, run_id: str, task_key: str, config_path: str,
+    database: Path, workspace: Path, run_id: str, task_key: str, expected_digest: object,
     snapshot: sqlite3.Connection | None,
 ) -> str | None:
     """Find the newest earlier succeeded predecessor with a verified rollback delivery.
@@ -406,15 +406,23 @@ def _previous_rollback_delivery(
     try:
         with _delivery_reader(database, snapshot) as conn:
             rows = conn.execute("""
-                SELECT p.run_id FROM runs AS p
+                SELECT p.run_id, s.payload_json FROM runs AS p
                   JOIN run_identities AS pi ON pi.run_id = p.run_id
+                  LEFT JOIN stage_checkpoints AS s ON s.run_id = p.run_id
+                    AND s.stage = 'setup' AND s.idempotency_key = 'setup' AND s.status = 'succeeded'
                  WHERE p.rowid < (SELECT rowid FROM runs WHERE run_id=?)
-                   AND pi.task_key = ? AND p.config_path = ? AND p.status = 'succeeded'
+                   AND pi.task_key = ? AND p.status = 'succeeded'
                  ORDER BY p.rowid DESC
-            """, (run_id, task_key, config_path)).fetchall()
+            """, (run_id, task_key)).fetchall()
         for row in rows:
             previous = str(row[0])
+            raw_setup = row[1]
             try:
+                if not isinstance(raw_setup, str):
+                    continue
+                setup = json.loads(raw_setup)
+                if not isinstance(setup, dict) or setup.get("config_sha256") != expected_digest:
+                    continue
                 if read_verified_delivery(workspace, previous, limit=1, _snapshot=snapshot).placement == "prior_receipt_in_rollback":
                     return previous
             except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
@@ -440,32 +448,26 @@ def _pending_uncommitted_rollback(
     try:
         with _delivery_reader(database, snapshot) as conn:
             row = conn.execute("""
-                SELECT r.run_id, s.payload_json,
-                       (SELECT p.run_id FROM runs AS p
-                          JOIN run_identities AS pi ON pi.run_id=p.run_id
-                         WHERE p.rowid < r.rowid AND pi.task_key = i.task_key
-                           AND p.config_path = r.config_path AND p.status = 'succeeded'
-                         ORDER BY p.rowid DESC LIMIT 1)
+                SELECT r.run_id, s.payload_json
                   FROM runs AS r
                   JOIN run_identities AS i ON i.run_id = r.run_id
                   JOIN stage_checkpoints AS s ON s.run_id = r.run_id
                  WHERE r.rowid = (SELECT MAX(rowid) FROM runs)
-                   AND i.task_key = ? AND r.config_path = ?
+                   AND i.task_key = ?
                    AND r.status IN ('running','retrying') AND r.finished_at IS NULL
                    AND s.stage = 'setup' AND s.idempotency_key = 'setup' AND s.status = 'succeeded'
-            """, ("id:" + task_id, str(config.path))).fetchone()
+            """, ("id:" + task_id,)).fetchone()
         if row is None or not isinstance(row[0], str) or not isinstance(row[1], str):
             return None
         run_id = str(row[0])
         setup_raw = row[1]
-        previous_run = row[2]
         setup = json.loads(setup_raw)
         if not isinstance(setup, dict) or setup.get("config_sha256") != config_digest(config):
             return None
         if not _backups(output):
             return None
         previous_run = _previous_rollback_delivery(
-            database, workspace, run_id, "id:" + task_id, str(config.path), snapshot,
+            database, workspace, run_id, "id:" + task_id, setup.get("config_sha256"), snapshot,
         )
         if previous_run is None:
             return None
