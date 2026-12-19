@@ -26,6 +26,7 @@ def _index_digest(edges: list[dict[str, Any]], graph: dict[str, Any], missing: l
 def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
                       artifacts: list[dict[str, Any]] | None = None, *,
                       projections: list[dict[str, Any]] | None = None,
+                      revisions: list[dict[str, Any]] | None = None,
                       privacy: DeliveryPrivacy | None = None) -> dict[str, Any]:
     """Canonical typed nodes/edges derived from delivered observation links."""
     nodes: dict[str, dict[str, Any]] = {}
@@ -92,6 +93,20 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             member_node = f"record:{run_id}:{member}"
             node(member_node, "record", record_id=member, record_type=None)
             link("projection_member", member_node, projection_id, basis="projected_records_receipt")
+    for revision in revisions or []:
+        rev_id = revision.get("revision_id")
+        rev_record_id = revision.get("record_id")
+        rev_field_name = revision.get("field_name")
+        if not all(isinstance(value, str) and value for value in (rev_id, rev_record_id, rev_field_name)):
+            continue
+        revision_node = "revision:" + str(rev_id)
+        field_node = f"field:{run_id}:{rev_record_id}:{rev_field_name}"
+        node(revision_node, "revision", revision_id=rev_id, record_id=rev_record_id,
+             field_name=rev_field_name, json_path=revision.get("json_path"),
+             base_sha256=revision.get("base_sha256"), cell_sha256=revision.get("cell_sha256"),
+             accepted_at=revision.get("accepted_at"))
+        node(field_node, "field", record_id=rev_record_id, field=rev_field_name)
+        link("revision_revises_field", revision_node, field_node, basis="column_revision_receipt")
     if delivered:
         delivery_node = f"delivery:{run_id}"
         node(delivery_node, "delivery", run_id=run_id)
@@ -209,6 +224,11 @@ def record_dependency_report(
             "WHERE run_id=? AND stage='projected_records' AND status='succeeded' ORDER BY idempotency_key",
             (run_id,),
         )]
+        revisions = [dict(row) for row in db.execute(
+            "SELECT revision_id, record_id, field_name, json_path, base_sha256, cell_sha256, accepted_at "
+            "FROM column_revisions WHERE run_id=? ORDER BY accepted_at, revision_id",
+            (run_id,),
+        )]
         delivery: dict[str, Any] = {"status": "not_published", "run_id": run_id}
         if commit is not None and commit["status"] == "succeeded":
             try:
@@ -281,7 +301,8 @@ def record_dependency_report(
     scope = ({"task_key": task_key} if task_key is not None else {"run_id": run_id})
     recompute_scope = {**scope, "authorization_checked": False} if missing else None
     status = "not_delivered" if not delivered else ("complete" if not missing else "incomplete")
-    dependency_graph = _dependency_graph(run_id, edges, delivered, artifacts, projections=projection_rows, privacy=policy)
+    dependency_graph = _dependency_graph(run_id, edges, delivered, artifacts,
+                                           projections=projection_rows, revisions=revisions, privacy=policy)
     rebuilt_digest = _index_digest(edges, dependency_graph, missing)
     stored_digest = None
     stored_status = None

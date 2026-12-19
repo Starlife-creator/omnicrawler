@@ -278,3 +278,27 @@ def test_projection_receipt_links_members_to_projection_and_delivery(tmp_path, m
     assert len(projections) == 1 and projections[0]["member_count"] == 1
     assert {edge["kind"] for edge in graph["edges"]} >= {"projection_member", "projection_in_delivery"}
     assert report["dependency_index"]["matches_rebuild"] is False
+
+
+
+def test_column_revision_links_to_field_dependency(tmp_path, monkeypatch):
+    from omnicrawler.state import StateStore
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    result = ApplicationService(config).run()
+    record_id = _record_id(folder)
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        state.conn.execute(
+            "INSERT INTO column_revisions(revision_id,run_id,record_id,field_name,json_path,base_sha256,cell_sha256,token,reason_sha256,accepted_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("rev-1", result["run_id"], record_id, "n", "$.n", "a" * 64, "b" * 64,
+             "token-1", "c" * 64, "2026-12-19T00:00:00+00:00"),
+        )
+        state.conn.commit()
+    report = ApplicationService(config).record_dependencies(result["run_id"])
+    graph = report["dependency_graph"]
+    assert any(node["kind"] == "revision" and node["field_name"] == "n" for node in graph["nodes"])
+    assert any(edge["kind"] == "revision_revises_field" for edge in graph["edges"])
+    assert report["dependency_index"]["matches_rebuild"] is False
