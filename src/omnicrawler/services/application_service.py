@@ -241,6 +241,12 @@ class ApplicationService:
                 else:
                     result = pipeline.run(resume=resume, retry_failed=retry_failed, max_pages=max_pages,
                                           callback=callback, retry_batch_from=retry_batch_from)
+            if result.get("status") in ("succeeded", "partial_success") and isinstance(result.get("run_id"), str):
+                try:
+                    from .record_dependencies import persist_dependency_index
+                    persist_dependency_index(config.workspace, result["run_id"])
+                except Exception:  # noqa: BLE001 - derived index must not fail a committed run
+                    pass
             self._write_binding(config, formal_plan_hash=plan.plan_hash)
             result_status = result.get("status")
             terminal["status"] = result_status if isinstance(result_status, str) else "unknown"

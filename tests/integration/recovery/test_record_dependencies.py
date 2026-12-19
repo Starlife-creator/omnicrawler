@@ -186,3 +186,28 @@ def test_current_verified_reflects_rolling_files_after_next_publish(tmp_path, mo
     assert old["delivery"]["status"] == "published" and old["delivery"]["current_verified"] is False
     assert new["delivery"]["status"] == "published" and new["delivery"]["current_verified"] is True
 
+
+
+
+def test_dependency_index_is_persisted_and_matches_rebuild(tmp_path, monkeypatch):
+    from omnicrawler.services.record_dependencies import persist_dependency_index
+    from omnicrawler.state import StateStore
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    result = ApplicationService(config).run()
+    report = ApplicationService(config).record_dependencies(result["run_id"])
+    index = report["dependency_index"]
+    assert index["persisted_status"] == "succeeded"
+    assert index["matches_rebuild"] is True
+    assert index["rebuilt_sha256"] == index["persisted_sha256"]
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        state.conn.execute("DELETE FROM stage_checkpoints WHERE stage='dependency_index'")
+        state.conn.commit()
+    missing = ApplicationService(config).record_dependencies(result["run_id"])
+    assert missing["dependency_index"]["matches_rebuild"] is False
+    assert missing["dependency_index"]["persisted_sha256"] is None
+    rebuilt = persist_dependency_index(folder / "work", result["run_id"])
+    assert rebuilt["index_sha256"] == index["rebuilt_sha256"]
+    assert ApplicationService(config).record_dependencies(result["run_id"])["dependency_index"]["matches_rebuild"] is True

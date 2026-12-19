@@ -13,6 +13,29 @@ from ..quality.delivery_privacy import KINDS, DeliveryPrivacy
 from ..security.redaction import redact_log_text
 
 _PRIVACY = DeliveryPrivacy(enabled=True, kinds=frozenset(KINDS))
+_INDEX_STAGE = "dependency_index"
+_INDEX_KEY = "graph_v1"
+
+
+def _index_digest(edges: list[dict[str, Any]], missing: list[dict[str, str]]) -> str:
+    encoded = json.dumps({"edges": edges, "missing": missing}, sort_keys=True,
+                         ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def persist_dependency_index(workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None) -> dict[str, Any]:
+    """Persist the current rebuildable graph as a derived checkpoint (never a source of truth)."""
+    from ..state import StateStore
+
+    report = record_dependency_report(workspace, run_id, privacy=privacy)
+    digest = _index_digest(report["edges"], report["missing"])
+    payload = {"version": 1, "run_id": run_id, "task_key": report["task_key"],
+               "status": report["status"], "edges": report["edges"], "missing": report["missing"],
+               "requires_full_recompute": report["requires_full_recompute"], "index_sha256": digest}
+    with StateStore(workspace / "state.sqlite3") as state:
+        state.save_checkpoint(run_id, _INDEX_STAGE, _INDEX_KEY, payload)
+    return {"run_id": run_id, "index_sha256": digest, "status": report["status"],
+            "requires_full_recompute": report["requires_full_recompute"]}
 
 
 def _safe_url(value: object, policy: DeliveryPrivacy) -> str:
@@ -57,6 +80,10 @@ def record_dependency_report(
         commit = db.execute(
             "SELECT status, result_json FROM export_commits WHERE run_id=? AND idempotency_key=? "
             "AND exporter='default'", (run_id, run_id + ":export:default"),
+        ).fetchone()
+        persisted = db.execute(
+            "SELECT status, payload_json FROM stage_checkpoints WHERE run_id=? AND stage=? AND idempotency_key=?",
+            (run_id, _INDEX_STAGE, _INDEX_KEY),
         ).fetchone()
         delivery: dict[str, Any] = {"status": "not_published", "run_id": run_id}
         if commit is not None and commit["status"] == "succeeded":
@@ -130,8 +157,22 @@ def record_dependency_report(
     scope = ({"task_key": task_key} if task_key is not None else {"run_id": run_id})
     recompute_scope = {**scope, "authorization_checked": False} if missing else None
     status = "not_delivered" if not delivered else ("complete" if not missing else "incomplete")
+    rebuilt_digest = _index_digest(edges, missing)
+    stored_digest = None
+    stored_status = None
+    if persisted is not None:
+        stored_status = persisted["status"]
+        try:
+            raw_index = json.loads(persisted["payload_json"])
+            if isinstance(raw_index, dict) and isinstance(raw_index.get("index_sha256"), str):
+                stored_digest = raw_index["index_sha256"]
+        except (TypeError, ValueError):
+            stored_digest = None
+    index_report = {"rebuilt_sha256": rebuilt_digest, "persisted_sha256": stored_digest,
+                    "persisted_status": stored_status, "matches_rebuild": stored_digest == rebuilt_digest}
     return {
         "version": 1,
+        "dependency_index": index_report,
         "run_id": run_id,
         "run_status": run["status"],
         "task_key": task_key,
