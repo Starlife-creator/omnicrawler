@@ -200,6 +200,16 @@ class EvidenceView(QWidget):
         self._reprocess_btn.clicked.connect(self._review_reprocess)
         self._reprocess_btn.setEnabled(False)
         top_bar.addWidget(self._reprocess_btn)
+        self._confirm_review_btn = QPushButton(_("确认缺证并关闭"))
+        self._confirm_review_btn.setToolTip(_("保留原始质量证据并记录已确认的缺证观察"))
+        self._confirm_review_btn.setEnabled(False)
+        self._confirm_review_btn.clicked.connect(lambda: self._resolve_review("confirmed"))
+        top_bar.addWidget(self._confirm_review_btn)
+        self._ignore_review_btn = QPushButton(_("忽略待核"))
+        self._ignore_review_btn.setToolTip(_("保留原始质量证据并记录忽略该待核项"))
+        self._ignore_review_btn.setEnabled(False)
+        self._ignore_review_btn.clicked.connect(lambda: self._resolve_review("ignored"))
+        top_bar.addWidget(self._ignore_review_btn)
         top_bar.addStretch()
 
         self._record_title = QLabel("")
@@ -435,6 +445,13 @@ class EvidenceView(QWidget):
         self._requested_capsule_run = run_id if isinstance(run_id, str) else None
         self._cap_run_combo.setCurrentIndex(self._cap_run_combo.findData(self._requested_capsule_run))
         self._reprocess_btn.setEnabled(bool(record.get("record_id")) and self._capsule_workspace is not None)
+        raw_evidence = record.get("evidence")
+        evidence: dict[str, Any] = raw_evidence if isinstance(raw_evidence, dict) else {}
+        raw_review = evidence.get("_review")
+        review: dict[str, Any] = raw_review if isinstance(raw_review, dict) else {}
+        pending = bool(record.get("record_id")) and self._capsule_workspace is not None and not review.get("resolution")
+        self._confirm_review_btn.setEnabled(pending)
+        self._ignore_review_btn.setEnabled(pending)
         self._render()
         if focus_field is not None:
             for row, field in enumerate(self._current_item.fields):
@@ -451,6 +468,28 @@ class EvidenceView(QWidget):
         self._capsule_store = None
         self.clear()
         self._capsule_box.setVisible(workspace is not None)
+
+    def _resolve_review(self, decision: str) -> None:
+        if self._capsule_workspace is None or self._raw_record is None:
+            return
+        database = self._capsule_workspace / "state.sqlite3"
+        if not database.is_file():
+            QMessageBox.information(self, _("无法复核"), _("当前工作区没有运行数据库。"))
+            return
+        from ..core.state_query_service import resolve_review_item
+        try:
+            resolution = resolve_review_item(database, str(self._raw_record.get("record_id", "")), decision,
+                                             actor="local-user", reason="manual review queue resolution")
+        except (KeyError, ValueError) as exc:
+            QMessageBox.information(self, _("无法处理待核"), str(exc))
+            return
+        updated = dict(self._raw_record)
+        evidence = dict(updated.get("evidence") or {})
+        review = dict(evidence.get("_review") or {})
+        review["resolution"] = resolution
+        evidence["_review"] = review
+        updated["evidence"] = evidence
+        self.show_record(updated)
 
     def _review_reprocess(self) -> None:
         from .reprocess_review import ReprocessReviewDialog
@@ -478,6 +517,8 @@ class EvidenceView(QWidget):
         self._requested_capsule_run = None
         self._cap_run_combo.setCurrentIndex(-1)
         self._reprocess_btn.setEnabled(False)
+        self._confirm_review_btn.setEnabled(False)
+        self._ignore_review_btn.setEnabled(False)
         self._render()
 
     def clear(self) -> None:
@@ -486,6 +527,8 @@ class EvidenceView(QWidget):
         self._raw_record = None
         self._requested_capsule_run = None
         self._reprocess_btn.setEnabled(False)
+        self._confirm_review_btn.setEnabled(False)
+        self._ignore_review_btn.setEnabled(False)
         self._record_title.setText("")
         self._info_record_id.setText("")
         self._info_source.setText("")

@@ -70,3 +70,10 @@ def load_run_selector_rows(db_path: Path, limit: int = 30) -> list[dict[str, Any
                 (limit,),
             )
         )
+
+
+def resolve_review_item(db_path: Path, record_id: str, decision: str, *, actor: str = "local-user", reason: str = "manual review queue resolution") -> dict[str, Any]:
+    """GUI adapter for the audited, non-destructive review queue resolution write."""
+    from ...state import StateStore
+    with StateStore(db_path) as state:
+        return state.resolve_review(record_id, decision, actor=actor, reason=reason)
