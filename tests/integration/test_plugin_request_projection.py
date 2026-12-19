@@ -13,7 +13,7 @@ from omnicrawler.core.plugin_record_batch import BatchProducer
 from omnicrawler.plugins import plugin_subprocess_adapter as adapter
 
 
-@pytest.mark.parametrize("body", [None, b"", b"\x00\xff" * 4096])
+@pytest.mark.parametrize("body", [None, b"", b"\x00\xff" * 4096], ids=["none", "empty", "binary"])
 @pytest.mark.parametrize("mode", ["fetch", "auth", "request_hook", "result_hook",
                                   "processor", "parser", "extractor", "batch"])
 def test_only_encode_bodies_the_adapter_actually_sends(tmp_path, monkeypatch, mode, body):

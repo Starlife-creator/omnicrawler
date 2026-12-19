@@ -53,8 +53,8 @@ def test_pdf_input_count_uses_negotiated_scope_not_unrelated_files(
     (root / "unrelated.PDF").write_bytes(b"not selected")
     project = SimpleNamespace(input_dir=root, database=cfg.workspace / "state.db",
                               work_dir=cfg.workspace, output_dir=cfg.workspace)
-    monkeypatch.setattr(pdf_integration, "_resolve_pdf_project", lambda _cfg: (task, False, root))
-    monkeypatch.setattr(document_facade, "load_pdf_config", lambda _path: project)
+    monkeypatch.setattr(pdf_integration, "_resolve_pdf_project", lambda _cfg, **_kwargs: (task, False, root))
+    monkeypatch.setattr(document_facade, "load_pdf_config", lambda _path, **_kwargs: project)
 
     def observe(_path, *, selected_sources, **kwargs):
         assert len(selected_sources) == 2  # Two provenance receipts, one selected file.
@@ -142,8 +142,13 @@ def test_existing_project_input_is_preserved_and_counted(
         return SimpleNamespace(input_dir=Path(yaml.safe_load(path.read_text(encoding="utf-8"))["input_dir"]))
 
     calls = []
+
+    def record_extraction(path, **_kwargs):
+        calls.append(path)
+        return {}
+
     monkeypatch.setattr(document_facade, "load_pdf_config", load_project)
-    monkeypatch.setattr(document_facade, "run_pdf_extraction", lambda path, **kwargs: calls.append(path) or {})
+    monkeypatch.setattr(document_facade, "run_pdf_extraction", record_extraction)
     result = ApplicationService(task).run()
     pdf = result["pdf"]
     assert calls == [project] and not pdf["project_created"]
