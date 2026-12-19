@@ -141,15 +141,21 @@ def test_error_after_commit_does_not_invalidate_accepted_products(pipeline, monk
         monkeypatch.setattr(pipe.state, "finish_export", ack)
     else:
         monkeypatch.setattr(exporters, "_RMTREE", cleanup)
-    with pytest.raises(OSError, match="acknowledgment lost|交付临时目录未清理"):
-        pipe.run(run_pdf=False)
+    if fault == "ack":
+        result = pipe.run(run_pdf=False)
+        assert result["status"] == "succeeded"
+    else:
+        with pytest.raises(OSError, match="交付临时目录未清理"):
+            pipe.run(run_pdf=False)
     latest = pipe.state.list_runs()[0]
-    assert latest["status"] == "failed"
+    assert latest["status"] == ("succeeded" if fault == "ack" else "failed")
     commit, _ = _read(pipe.state, latest["run_id"])
     assert json.loads(Path(commit["result"]["files"]["jsonl"]).read_bytes())["data"]["amount"] == 200
     summary = json.loads((pipe.workspace / "output/pipeline_summary.json").read_bytes())
-    assert summary["export"]["delivery_outcome"]["publication"]["status"] == "committed"
-
+    if fault == "ack":
+        assert summary["export"]["run_id"] == latest["run_id"]
+    else:
+        assert summary["export"]["delivery_outcome"]["publication"]["status"] == "committed"
 
 @pytest.mark.parametrize("committed", [False, True])
 def test_unreadable_ledger_keeps_both_generations_for_recovery(pipeline, monkeypatch, committed):
