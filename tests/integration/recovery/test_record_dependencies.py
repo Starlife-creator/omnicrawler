@@ -372,15 +372,25 @@ def test_projection_graph_reads_real_record_ingress_receipt(tmp_path):
     config = _task(folder)
     with Pipeline(load_config(config)) as pipe:
         run_id = pipe.state.start_run("dependencies", str(config))
-        request = ProjectedRecordRequest("urn:example:projected", source_key="projection:one", record_keys=("one",))
-        row = ExtractedRecord(request.url, "page", {"slot": "one", "title": "accepted"})
-        assert accept_main_records(pipe, run_id, request, [row], processor="fixture",
+        request = ProjectedRecordRequest("urn:example:projected", source_key="projection:one", record_keys=("one", "two"))
+        rows = [ExtractedRecord(request.url, "page", {"slot": "one", "title": "accepted"}),
+                ExtractedRecord(request.url, "page", {"slot": "two", "title": "accepted-two"})]
+        assert accept_main_records(pipe, run_id, request, rows, processor="fixture",
+                                   deduplicate_by=("slot",), mirror_projected=True,
+                                   write_records=lambda *args: None) == 2
+        report = ApplicationService(config).record_dependencies(run_id)
+        projection = next(node for node in report["dependency_graph"]["nodes"] if node["kind"] == "projection")
+        assert projection["member_count"] == 2
+        assert sum(edge["kind"] == "projection_member" for edge in report["dependency_graph"]["edges"]) == 2
+        grown = ProjectedRecordRequest("urn:example:projected", source_key="projection:one", record_keys=("one", "two", "three"))
+        added = ExtractedRecord(grown.url, "page", {"slot": "three", "title": "accepted-three"})
+        assert accept_main_records(pipe, run_id, grown, [rows[0], rows[1], added], processor="fixture",
                                    deduplicate_by=("slot",), mirror_projected=True,
                                    write_records=lambda *args: None) == 1
     report = ApplicationService(config).record_dependencies(run_id)
-    graph = report["dependency_graph"]
-    assert any(node["kind"] == "projection" for node in graph["nodes"])
-    assert any(edge["kind"] == "projection_member" for edge in graph["edges"])
+    projection = next(node for node in report["dependency_graph"]["nodes"] if node["kind"] == "projection")
+    assert projection["member_count"] == 3
+    assert sum(edge["kind"] == "projection_member" for edge in report["dependency_graph"]["edges"]) == 3
 
 
 
