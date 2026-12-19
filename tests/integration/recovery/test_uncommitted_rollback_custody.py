@@ -54,6 +54,12 @@ def test_public_switch_before_commit_is_pending_custody(tmp_path: Path) -> None:
     assert pending is not None
     assert pending.previous_run_id == a["run_id"]
     assert pending.run_id != a["run_id"]
+    alt = tmp_path / "task-alt.json"
+    alt.write_bytes(task.read_bytes())
+    alt_pending = pending_delivery_custody(load_config(alt))
+    assert alt_pending is not None
+    assert alt_pending.previous_run_id == a["run_id"]
+    assert alt_pending.run_id == pending.run_id
 
 
 @pytest.mark.parametrize("crash_target", ["finish_export", "finish_run"])
