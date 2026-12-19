@@ -447,6 +447,10 @@ class _PipelineExports(_PipelineBase):
                                 if active is not None:
                                     active.confirmed = receipt.candidate
                         if receipt.late_error is not None:
+                            if not isinstance(receipt.late_error, Exception):
+                                # Cancellation/interrupt is control flow, not a lost
+                                # acknowledgement; it must still reach the caller.
+                                raise receipt.late_error
                             # The receipt was verified as durably committed after the
                             # write acknowledgement was lost.  Keep the committed
                             # success instead of relabelling the run failed and
