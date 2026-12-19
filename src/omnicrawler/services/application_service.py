@@ -305,7 +305,7 @@ class ApplicationService:
         self, run_id: str, changed_nodes: list[str] | tuple[str, ...], *,
         authorization_scope: str | None = None,
     ) -> dict[str, Any]:
-        """Authorized K17 recompute entry; currently uses full task recompute as safe oracle."""
+        """Explicit scope-declared K17 recompute entry; auth_verified is false until host authorization is connected."""
         impact = self.dependency_impact(run_id, changed_nodes)
         if authorization_scope != "task":
             raise PermissionError("依赖变更重算需要显式 task 范围声明")

@@ -61,7 +61,6 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
         for field in sorted(field_hashes if isinstance(field_hashes, dict) else {}):
             field_node = f"field:{run_id}:{record_id}:{field}"
             node(field_node, "field", record_id=record_id, field=field)
-            link("record_has_field", record_node, field_node, basis="field_coordinates")
             link("field_belongs_to_record", field_node, record_node, basis="field_coordinates")
             if isinstance(rule_sha, str) and rule_sha:
                 link("field_from_rule", rule_node, field_node, basis="field_rule_sha256")
@@ -332,7 +331,7 @@ def record_dependency_report(
         except (TypeError, ValueError):
             stored_digest = None
     index_report = {"rebuilt_sha256": rebuilt_digest, "persisted_sha256": stored_digest,
-                    "payload_digest_valid": payload_digest == stored_digest,
+                    "payload_digest_valid": bool(stored_digest is not None and payload_digest == stored_digest),
                     "persisted_status": stored_status,
                     "matches_rebuild": payload_digest == stored_digest and stored_digest == rebuilt_digest}
     return {

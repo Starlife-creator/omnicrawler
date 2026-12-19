@@ -191,6 +191,10 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
                           "unknown_changed_nodes": list(changed_fields),
                           "recompute_scope": report.get("recompute_scope")}
             safe_impact = {key: value for key, value in impact.items() if key != "authorization_checked"}
+            raw_scope = safe_impact.pop("recompute_scope", None)
+            if isinstance(raw_scope, dict):
+                safe_impact["recompute_scope"] = {k: v for k, v in raw_scope.items() if k != "authorization_checked"}
+                safe_impact["recompute_scope"]["auth_verified"] = False
             dependency_scope = {
                 "index_complete": report.get("status") == "complete"
                 and report.get("dependency_index", {}).get("matches_rebuild") is True,

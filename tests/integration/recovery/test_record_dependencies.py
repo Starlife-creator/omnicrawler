@@ -55,7 +55,7 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
     graph = report["dependency_graph"]
     kinds = {item["kind"] for item in graph["edges"]}
     node_kinds = {item["kind"] for item in graph["nodes"]}
-    assert {"record_from_source", "record_has_field", "field_from_rule", "record_delivered"} <= kinds
+    assert {"record_from_source", "field_belongs_to_record", "field_from_rule", "record_delivered"} <= kinds
     assert {"source", "rule", "field", "record", "delivery"} <= node_kinds
     rule_node = next(item["id"] for item in graph["nodes"] if item["kind"] == "rule")
     impact = ApplicationService(config).dependency_impact(result["run_id"], [rule_node])
@@ -75,6 +75,7 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
         service.recompute_after_dependency_change(result["run_id"], [rule_node])
     recomputed = service.recompute_after_dependency_change(result["run_id"], [rule_node], authorization_scope="task")
     assert recomputed["scope_requirement_checked"] is True and recomputed["auth_verified"] is False
+    assert {node.rsplit(":", 1)[-1] for node in recomputed["impact"]["impacted_fields"]} == {"lot", "n"}
     assert recomputed["recompute_mode"] == "full_task"
     assert recomputed["status"] == "succeeded" and recomputed["run_id"] != result["run_id"]
 

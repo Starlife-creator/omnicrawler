@@ -40,6 +40,8 @@ def test_closed_run_changes_choose_different_recompute_start_points(tmp_path: Pa
     assert report["start_from"] == "verify_source_before_projection"
     assert report["source_scope"] == {"distinct_seen": 1, "records_seen": 3, "scan_truncated": False}
     assert report["reuse_verified"] is False
+    assert report["dependency_scope"]["auth_verified"] is False
+    assert "<redacted>" not in json.dumps(report)
 
     report = preview_finished_impact(base, proposed("scope", "crawl", "max_pages", 2), run)
     assert report["start_from"] == "review_full_scope"
