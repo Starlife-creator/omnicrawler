@@ -84,6 +84,7 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             node(record_node, "record", record_id=rec_id, record_type=None)
             link("dedup_key_uses_field", field_node, key_node, basis="configured_deduplicate_by")
             link("record_member_of_dedup_key", record_node, key_node, basis="configured_deduplicate_by")
+            link("dedup_key_contains_record", key_node, record_node, basis="configured_deduplicate_by")
     policy = privacy if privacy is not None else _PRIVACY
     for artifact in artifacts or []:
         sha = artifact.get("sha256")
@@ -175,7 +176,7 @@ def _capability_gaps(config: Any) -> list[dict[str, str]]:
     extract = config.section("extract")
     dedup = extract.get("deduplicate_by") or []
     fields = extract.get("fields")
-    if dedup and not (isinstance(dedup, list) and isinstance(fields, dict)
+    if dedup and not (isinstance(dedup, list) and len(dedup) == 1 and isinstance(fields, dict)
                       and all(isinstance(name, str) and name in fields for name in dedup)):
         gaps.append({"reason": "deduplication_not_modeled"})
     if extract.get("enrich"):
@@ -389,8 +390,7 @@ def record_dependency_report(
 
     missing = unverified if delivered else []
     unresolved_relations: list[dict[str, str]] = []
-    if config is not None:
-        unresolved_relations.extend(_capability_gaps(config))
+    unresolved_relations.extend(_capability_gaps(config))
     known_record_ids = {str(row["record_id"]) for row in rows}
     known_fingerprints = {str(row["request_fingerprint"]) for row in rows if isinstance(row.get("request_fingerprint"), str)}
     for artifact in artifacts:
@@ -426,8 +426,8 @@ def record_dependency_report(
     if config is not None:
         raw_dedup = config.section("extract").get("deduplicate_by")
         raw_fields = config.section("extract").get("fields")
-        if isinstance(raw_dedup, list) and isinstance(raw_fields, dict) and all(
-                isinstance(name, str) and name in raw_fields for name in raw_dedup):
+        if (isinstance(raw_dedup, list) and len(raw_dedup) == 1 and isinstance(raw_fields, dict)
+                and all(isinstance(name, str) and name in raw_fields for name in raw_dedup)):
             dedup_fields = tuple(raw_dedup)
     record_values: dict[str, dict[str, Any]] = {}
     for row in rows:

@@ -401,3 +401,23 @@ def test_record_deletion_tombstone_becomes_retraction_dependency(tmp_path, monke
     retractions = [node for node in nodes if node["kind"] == "retraction"]
     assert len(retractions) == 1 and "secret" not in retractions[0]["source_url"]
     assert any(edge["kind"] == "retraction_in_delivery" for edge in report["dependency_graph"]["edges"])
+
+
+
+def test_config_missing_and_composite_dedup_fail_closed(tmp_path, monkeypatch):
+    from omnicrawler.services.record_dependencies import record_dependency_report
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    result = ApplicationService(config).run()
+    no_config = record_dependency_report(folder / "work", result["run_id"])
+    assert no_config["status"] == "incomplete" and no_config["requires_full_recompute"] is True
+    assert any(item["reason"] == "config_capabilities_unverified" for item in no_config["unresolved_relations"])
+    raw = json.loads(config.read_text(encoding="utf-8"))
+    raw["extract"]["deduplicate_by"] = ["lot", "n"]
+    config.write_text(json.dumps(raw), encoding="utf-8")
+    composite = ApplicationService(config).record_dependencies(result["run_id"])
+    assert composite["status"] == "incomplete" and composite["requires_full_recompute"] is True
+    assert any(item["reason"] == "deduplication_not_modeled" for item in composite["unresolved_relations"])
+    assert not any(node["kind"] == "dedup_key" for node in composite["dependency_graph"]["nodes"])
