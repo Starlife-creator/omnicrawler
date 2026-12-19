@@ -23,6 +23,51 @@ def _index_digest(edges: list[dict[str, Any]], missing: list[dict[str, str]]) ->
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool) -> dict[str, Any]:
+    """Canonical typed nodes/edges derived from delivered observation links."""
+    nodes: dict[str, dict[str, Any]] = {}
+    links: list[dict[str, Any]] = []
+
+    def node(node_id: str, kind: str, **extra: Any) -> None:
+        nodes[node_id] = {"id": node_id, "kind": kind, **extra}
+
+    def link(kind: str, source: str, target: str, *, basis: str) -> None:
+        item = {"kind": kind, "from": source, "to": target, "basis": basis}
+        if item not in links:
+            links.append(item)
+
+    for edge in edges:
+        record_id = str(edge["record_id"])
+        record_node = f"record:{run_id}:{record_id}"
+        node(record_node, "record", record_id=record_id, record_type=edge.get("record_type"))
+        raw_origin = edge.get("from")
+        origin: dict[str, Any] = raw_origin if isinstance(raw_origin, dict) else {}
+        origin_encoded = json.dumps(origin, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+        source_node = "source:" + hashlib.sha256(origin_encoded.encode("utf-8")).hexdigest()[:24]
+        node(source_node, "source", basis=origin.get("basis"), source=origin.get("source"),
+             version_sha256=origin.get("version_sha256"))
+        link("record_from_source", source_node, record_node, basis=str(origin.get("basis") or "unknown"))
+        rule_sha = origin.get("rule_sha256")
+        if isinstance(rule_sha, str) and rule_sha:
+            rule_node = "rule:" + rule_sha
+            node(rule_node, "rule", sha256=rule_sha)
+            link("source_observed_with_rule", source_node, rule_node, basis="field_rule_sha256")
+        field_hashes = edge.get("field_sha256")
+        for field in sorted(field_hashes if isinstance(field_hashes, dict) else {}):
+            field_node = f"field:{run_id}:{record_id}:{field}"
+            node(field_node, "field", record_id=record_id, field=field)
+            link("record_has_field", record_node, field_node, basis="field_coordinates")
+            if isinstance(rule_sha, str) and rule_sha:
+                link("field_from_rule", rule_node, field_node, basis="field_rule_sha256")
+    if delivered:
+        delivery_node = f"delivery:{run_id}"
+        node(delivery_node, "delivery", run_id=run_id)
+        for record_id in sorted({str(edge["record_id"]) for edge in edges}):
+            link("record_delivered", f"record:{run_id}:{record_id}", delivery_node, basis="default_export_receipt")
+    return {"nodes": [nodes[key] for key in sorted(nodes)],
+            "edges": sorted(links, key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False))}
+
+
 def persist_dependency_index(workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None) -> dict[str, Any]:
     """Persist the current rebuildable graph as a derived checkpoint (never a source of truth)."""
     from ..state import StateStore
@@ -184,6 +229,7 @@ def record_dependency_report(
         "records": records,
         "unverified_records": unverified,
         "edges": edges,
+        "dependency_graph": _dependency_graph(run_id, edges, delivered),
         "missing": missing,
         "requires_full_recompute": bool(missing),
         "recompute_scope": recompute_scope,

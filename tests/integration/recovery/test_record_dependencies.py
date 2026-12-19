@@ -52,6 +52,11 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
     assert edge["from"]["source"] and edge["from"]["version_sha256"]
     assert set(edge["field_names"]) == {"lot", "n"}
     assert set(edge["field_sha256"]) == {"lot", "n"}
+    graph = report["dependency_graph"]
+    kinds = {item["kind"] for item in graph["edges"]}
+    node_kinds = {item["kind"] for item in graph["nodes"]}
+    assert {"record_from_source", "record_has_field", "field_from_rule", "record_delivered"} <= kinds
+    assert {"source", "rule", "field", "record", "delivery"} <= node_kinds
     assert edge["field_coordinates"]["lot"]["path"] == "$.lot"
     assert edge["field_coordinates"]["n"]["matches"] == 1
     assert report["scope_basis"] == "run_identities.task_key" and report["authorization_checked"] is False
