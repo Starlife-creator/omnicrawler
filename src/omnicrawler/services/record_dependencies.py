@@ -27,6 +27,7 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
                       artifacts: list[dict[str, Any]] | None = None, *,
                       projections: list[dict[str, Any]] | None = None,
                       revisions: list[dict[str, Any]] | None = None,
+                      record_fingerprints: dict[str, str] | None = None,
                       privacy: DeliveryPrivacy | None = None) -> dict[str, Any]:
     """Canonical typed nodes/edges derived from delivered observation links."""
     nodes: dict[str, dict[str, Any]] = {}
@@ -72,6 +73,12 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
         artifact_node = "attachment:" + sha
         node(artifact_node, "attachment", sha256=sha, size_bytes=artifact.get("size_bytes"),
              content_type=artifact.get("content_type"), source_url=_safe_url(artifact.get("source_url"), policy))
+        fingerprint = artifact.get("request_fingerprint")
+        if isinstance(fingerprint, str) and fingerprint:
+            for rec_id, rec_fp in (record_fingerprints or {}).items():
+                if rec_fp == fingerprint:
+                    link("attachment_for_record_request", artifact_node, f"record:{run_id}:{rec_id}",
+                         basis="matching_request_fingerprint")
     projection_nodes: list[str] = []
     for row in projections or []:
         key = row.get("idempotency_key")
@@ -205,7 +212,7 @@ def record_dependency_report(
         identity = db.execute("SELECT task_key FROM run_identities WHERE run_id=?", (run_id,)).fetchone()
         task_key = str(identity["task_key"]) if identity is not None else None
         rows = [dict(row) for row in db.execute(
-            "SELECT record_id, source_url, record_type, data_json FROM records WHERE run_id=? "
+            "SELECT record_id, source_url, record_type, data_json, request_fingerprint FROM records WHERE run_id=? "
             "ORDER BY created_at, record_id", (run_id,),
         )]
         commit = db.execute(
@@ -217,7 +224,7 @@ def record_dependency_report(
             (run_id, _INDEX_STAGE, _INDEX_KEY),
         ).fetchone()
         artifacts = [dict(row) for row in db.execute(
-            "SELECT sha256, source_url, content_type, size_bytes FROM run_artifacts WHERE run_id=? ORDER BY sha256, id",
+            "SELECT sha256, source_url, content_type, size_bytes, request_fingerprint FROM run_artifacts WHERE run_id=? ORDER BY sha256, id",
             (run_id,),
         )]
         projection_rows = [dict(row) for row in db.execute(
@@ -302,8 +309,11 @@ def record_dependency_report(
     scope = ({"task_key": task_key} if task_key is not None else {"run_id": run_id})
     recompute_scope = {**scope, "authorization_checked": False} if missing else None
     status = "not_delivered" if not delivered else ("complete" if not missing else "incomplete")
+    record_fingerprints = {str(row["record_id"]): str(row["request_fingerprint"])
+                           for row in rows if isinstance(row.get("request_fingerprint"), str)}
     dependency_graph = _dependency_graph(run_id, edges, delivered, artifacts,
-                                           projections=projection_rows, revisions=revisions, privacy=policy)
+                                           projections=projection_rows, revisions=revisions,
+                                           record_fingerprints=record_fingerprints, privacy=policy)
     rebuilt_digest = _index_digest(edges, dependency_graph, missing)
     stored_digest = None
     stored_status = None

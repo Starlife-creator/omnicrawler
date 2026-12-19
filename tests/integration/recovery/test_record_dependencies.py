@@ -243,10 +243,11 @@ def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change
     result = ApplicationService(config).run()
     run_id = result["run_id"]
     with StateStore(folder / "work" / "state.sqlite3") as state:
+        record_fp = state.conn.execute("SELECT request_fingerprint FROM records WHERE run_id=? LIMIT 1", (run_id,)).fetchone()[0]
         state.conn.execute(
             "INSERT INTO artifacts(run_id,request_fingerprint,source_url,local_path,content_type,size_bytes,sha256,created_at) "
             "VALUES(?,?,?,?,?,?,?,?)",
-            (run_id, "fingerprint", "https://example.test/a.pdf?token=secret", "a.pdf",
+            (run_id, record_fp, "https://example.test/a.pdf?token=secret", "a.pdf",
              "application/pdf", 12, "a" * 64, "2026-12-19T00:00:00+00:00"),
         )
         state.conn.commit()
@@ -256,6 +257,7 @@ def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change
     assert len(attachments) == 1 and attachments[0]["sha256"] == "a" * 64
     assert "secret" not in attachments[0]["source_url"]
     assert any(edge["kind"] == "attachment_in_delivery" for edge in graph["edges"])
+    assert any(edge["kind"] == "attachment_for_record_request" for edge in graph["edges"])
     assert report["dependency_index"]["matches_rebuild"] is False
     assert report["dependency_index"]["payload_digest_valid"] is True
     persist_dependency_index(folder / "work", run_id)
