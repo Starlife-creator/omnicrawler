@@ -328,3 +328,29 @@ def test_tampered_dependency_index_payload_does_not_match_rebuild(tmp_path, monk
     index = ApplicationService(config).record_dependencies(run_id)["dependency_index"]
     assert index["matches_rebuild"] is False
     assert index["payload_digest_valid"] is False
+
+
+
+def test_attachment_reused_run_receipt_is_in_graph(tmp_path, monkeypatch):
+    from omnicrawler.core.models import CrawlRequest, FetchResult
+    from omnicrawler.state import StateStore
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    first = ApplicationService(config).run()
+    ApplicationService(config).run()
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        second_run = state.latest_run()["run_id"]
+    request = CrawlRequest("https://example.test/file.pdf")
+    path = tmp_path / "file.pdf"
+    path.write_bytes(b"pdf-bytes")
+    result = FetchResult(request=request, final_url=request.url, status=200, headers={"content-type": "application/pdf"}, body=b"pdf-bytes", elapsed_seconds=0.01)
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        state.save_artifact(first["run_id"], result, path)
+        state.save_artifact(second_run, result, path)
+        assert state.conn.execute("SELECT count(*) FROM artifacts").fetchone()[0] == 1
+        assert state.conn.execute("SELECT count(*) FROM artifact_run_receipts").fetchone()[0] == 1
+        assert state.conn.execute("SELECT count(*) FROM run_artifacts WHERE run_id=?", (second_run,)).fetchone()[0] == 1
+    report = ApplicationService(config).record_dependencies(second_run)
+    assert any(node["kind"] == "attachment" for node in report["dependency_graph"]["nodes"])
