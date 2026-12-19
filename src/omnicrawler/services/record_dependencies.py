@@ -197,9 +197,11 @@ def _capability_gaps(config: Any) -> list[dict[str, str]]:
                 isinstance(value, dict) and value.get("enabled") for value in processors.values()):
             gaps.append({"reason": "configured_processors_not_modeled"})
         plugins = config.section("plugins")
-        if (plugins.get("enabled_market_plugins") or plugins.get("workspace_paths")
+        plugin_paths = plugins.get("paths") or []
+        extra_paths = [item for item in plugin_paths if item not in ("plugins/", "plugins_installed/")]
+        if (plugins.get("enabled_market_plugins") or plugins.get("workspace_paths") or extra_paths
                 or plugins.get("approved_permissions") or plugins.get("permission_grants")
-                or plugins.get("trust_public_key")):
+                or plugins.get("trust_public_key") or plugins.get("hook_options")):
             gaps.append({"reason": "plugin_batch_dependencies_not_modeled"})
     return gaps
 
