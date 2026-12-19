@@ -130,3 +130,43 @@ def test_same_task_and_config_digest_noop_across_gui_snapshot_paths(tmp_path, mo
         "status": "not_published", "reason": "no_business_change", "previous_run_id": first["run_id"],
     }
 
+
+@pytest.mark.parametrize("explicit_task_id", [True, False])
+def test_same_task_different_config_digest_still_publishes(tmp_path, monkeypatch, explicit_task_id):
+    config = _task(tmp_path, monkeypatch)
+    raw = json.loads(config.read_text(encoding="utf-8"))
+    if not explicit_task_id:
+        raw["project"].pop("task_id")
+        config.write_text(json.dumps(raw), encoding="utf-8")
+    source = tmp_path / "fixture.json"
+    source.write_text('[{"amount":"29"},{"amount":"17.5"}]', encoding="utf-8")
+    first = ApplicationService(config).run()
+    assert first["status"] == "succeeded"
+    second_config = config.with_name("gui-snapshot-different-digest.json")
+    changed = json.loads(config.read_text(encoding="utf-8"))
+    changed["outputs"]["verify_jsonl"] = False  # same rows and scope, different full config digest
+    second_config.write_text(json.dumps(changed), encoding="utf-8")
+    second = ApplicationService(second_config).run()
+    assert second["status"] == "succeeded"
+    assert second["export"].get("delivery_outcome") is None
+    assert "files" in second["export"]
+
+
+def test_same_task_and_digest_but_different_relative_input_directory_still_publishes(tmp_path, monkeypatch):
+    first_dir = tmp_path / "one"
+    first_dir.mkdir()
+    config = _task(first_dir, monkeypatch)
+    (first_dir / "fixture.json").write_text('[{"amount":"29"},{"amount":"17.5"}]', encoding="utf-8")
+    first = ApplicationService(config).run()
+    assert first["status"] == "succeeded"
+    second_dir = tmp_path / "two"
+    second_dir.mkdir()
+    second_config = second_dir / "task.json"
+    second_config.write_bytes(config.read_bytes())
+    (second_dir / "fixture.json").write_text('[{"amount":"29"},{"amount":"17.5"}]', encoding="utf-8")
+    second = ApplicationService(second_config).run()
+    assert second["status"] == "succeeded"
+    assert second["export"].get("delivery_outcome") is None
+    assert "files" in second["export"]
+    assert read_verified_delivery(second_dir / "work", second["run_id"]).records[0]["data"]["amount"] == "29"
+
