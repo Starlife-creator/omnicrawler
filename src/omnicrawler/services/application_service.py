@@ -300,6 +300,20 @@ class ApplicationService:
         from .record_dependencies import dependency_impact
         return dependency_impact(self.record_dependencies(run_id), changed_nodes)
 
+    def recompute_after_dependency_change(
+        self, run_id: str, changed_nodes: list[str] | tuple[str, ...], *,
+        authorization_scope: str | None = None,
+    ) -> dict[str, Any]:
+        """Authorized K17 recompute entry; currently uses full task recompute as safe oracle."""
+        impact = self.dependency_impact(run_id, changed_nodes)
+        if authorization_scope != "task":
+            raise PermissionError("依赖变更重算需要显式 task 授权范围")
+        if not impact["impacted_nodes"] and not impact["requires_full_recompute"]:
+            return {"authorization_checked": True, "impact": impact, "status": "no_impact"}
+        result = self.run()
+        return {"authorization_checked": True, "impact": impact, "recompute_mode": "full_task",
+                "status": result.get("status"), "run_id": result.get("run_id"), "result": result}
+
     def record_dependencies(self, run_id: str) -> dict[str, Any]:
         """Rebuild read-only observation-to-delivery edges from durable receipts."""
         from ..quality.delivery_privacy import delivery_privacy

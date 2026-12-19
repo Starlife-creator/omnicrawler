@@ -70,6 +70,13 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
              for p in work.iterdir() if p.is_file() and p.name.startswith("state.sqlite3")}
     assert after == before
 
+    service = ApplicationService(config)
+    with pytest.raises(PermissionError):
+        service.recompute_after_dependency_change(result["run_id"], [rule_node])
+    recomputed = service.recompute_after_dependency_change(result["run_id"], [rule_node], authorization_scope="task")
+    assert recomputed["authorization_checked"] is True and recomputed["recompute_mode"] == "full_task"
+    assert recomputed["status"] == "succeeded" and recomputed["run_id"] != result["run_id"]
+
 
 def test_missing_observation_edges_are_explicit_and_scoped_to_task(tmp_path, monkeypatch):
     monkeypatch.delenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", raising=False)
