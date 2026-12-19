@@ -57,6 +57,12 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
     node_kinds = {item["kind"] for item in graph["nodes"]}
     assert {"record_from_source", "record_has_field", "field_from_rule", "record_delivered"} <= kinds
     assert {"source", "rule", "field", "record", "delivery"} <= node_kinds
+    rule_node = next(item["id"] for item in graph["nodes"] if item["kind"] == "rule")
+    impact = ApplicationService(config).dependency_impact(result["run_id"], [rule_node])
+    assert impact["impacted_fields"] and impact["impacted_records"]
+    assert impact["requires_full_recompute"] is False and impact["authorization_checked"] is False
+    unknown = ApplicationService(config).dependency_impact(result["run_id"], ["rule:missing"])
+    assert unknown["requires_full_recompute"] is True and unknown["unknown_changed_nodes"] == ["rule:missing"]
     assert edge["field_coordinates"]["lot"]["path"] == "$.lot"
     assert edge["field_coordinates"]["n"]["matches"] == 1
     assert report["scope_basis"] == "run_identities.task_key" and report["authorization_checked"] is False

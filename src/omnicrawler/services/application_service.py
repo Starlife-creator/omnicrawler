@@ -295,6 +295,11 @@ class ApplicationService:
             self._ensure_config().workspace, run_id, record_id, business_fields=business_fields,
         )
 
+    def dependency_impact(self, run_id: str, changed_nodes: list[str] | tuple[str, ...]) -> dict[str, Any]:
+        """Report downstream affected K17 nodes; never executes a recomputation."""
+        from .record_dependencies import dependency_impact
+        return dependency_impact(self.record_dependencies(run_id), changed_nodes)
+
     def record_dependencies(self, run_id: str) -> dict[str, Any]:
         """Rebuild read-only observation-to-delivery edges from durable receipts."""
         from ..quality.delivery_privacy import delivery_privacy

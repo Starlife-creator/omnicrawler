@@ -88,6 +88,37 @@ def _safe_url(value: object, policy: DeliveryPrivacy) -> str:
     return str(policy.sanitize(redact_log_text(str(value or ""))))
 
 
+def dependency_impact(report: dict[str, Any], changed_nodes: list[str] | tuple[str, ...]) -> dict[str, Any]:
+    """Return downstream dependency closure for changed graph nodes (no execution)."""
+    raw_graph = report.get("dependency_graph")
+    graph: dict[str, Any] = raw_graph if isinstance(raw_graph, dict) else {}
+    raw_nodes = graph.get("nodes")
+    nodes = {str(item.get("id")): item for item in (raw_nodes if isinstance(raw_nodes, list) else []) if isinstance(item, dict)}
+    adjacency: dict[str, set[str]] = {}
+    raw_edges = graph.get("edges")
+    for edge in (raw_edges if isinstance(raw_edges, list) else []):
+        if isinstance(edge, dict):
+            adjacency.setdefault(str(edge.get("from")), set()).add(str(edge.get("to")))
+    unknown = [node for node in changed_nodes if node not in nodes]
+    remaining = list(changed_nodes)
+    visited: set[str] = set()
+    while remaining:
+        current = remaining.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        remaining.extend(adjacency.get(current, ()))
+    impacted_records = sorted(str(nodes[node].get("record_id")) for node in visited
+                              if node in nodes and nodes[node].get("kind") in {"record", "field"})
+    impacted_fields = sorted(node for node in visited if node in nodes and nodes[node].get("kind") == "field")
+    full = bool(unknown or report.get("missing") or report.get("requires_full_recompute"))
+    return {"changed_nodes": list(changed_nodes), "unknown_changed_nodes": unknown,
+            "impacted_nodes": sorted(visited), "impacted_records": sorted(set(impacted_records)),
+            "impacted_fields": impacted_fields, "requires_full_recompute": full,
+            "authorization_checked": False,
+            "recompute_scope": report.get("recompute_scope") if full else None}
+
+
 def record_dependency_report(
     workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None,
 ) -> dict[str, Any]:
