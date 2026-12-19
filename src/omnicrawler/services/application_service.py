@@ -309,10 +309,15 @@ class ApplicationService:
         impact = self.dependency_impact(run_id, changed_nodes)
         if authorization_scope != "task":
             raise PermissionError("依赖变更重算需要显式 task 范围声明")
+        from ..fetching.session_lease import session_lease
+        with session_lease(self._ensure_config().workspace):
+            pass  # real host exclusivity check; this is not a user authorization proof
         if not impact["impacted_nodes"] and not impact["requires_full_recompute"]:
-            return {"scope_requirement_checked": True, "auth_verified": False, "impact": impact, "status": "no_impact"}
+            return {"scope_requirement_checked": True, "auth_verified": False, "workspace_lease_acquired": True,
+                    "impact": impact, "status": "no_impact"}
         result = self.run()
-        return {"scope_requirement_checked": True, "auth_verified": False, "impact": impact, "recompute_mode": "full_task",
+        return {"scope_requirement_checked": True, "auth_verified": False, "workspace_lease_acquired": True,
+                "impact": impact, "recompute_mode": "full_task",
                 "status": result.get("status"), "run_id": result.get("run_id"), "result": result}
 
     def record_dependencies(self, run_id: str) -> dict[str, Any]:
