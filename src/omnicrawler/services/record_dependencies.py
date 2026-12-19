@@ -61,6 +61,7 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             field_node = f"field:{run_id}:{record_id}:{field}"
             node(field_node, "field", record_id=record_id, field=field)
             link("record_has_field", record_node, field_node, basis="field_coordinates")
+            link("field_belongs_to_record", field_node, record_node, basis="field_coordinates")
             if isinstance(rule_sha, str) and rule_sha:
                 link("field_from_rule", rule_node, field_node, basis="field_rule_sha256")
     policy = privacy if privacy is not None else _PRIVACY
@@ -216,7 +217,7 @@ def record_dependency_report(
             (run_id, _INDEX_STAGE, _INDEX_KEY),
         ).fetchone()
         artifacts = [dict(row) for row in db.execute(
-            "SELECT sha256, source_url, content_type, size_bytes FROM artifacts WHERE run_id=? ORDER BY sha256, id",
+            "SELECT sha256, source_url, content_type, size_bytes FROM run_artifacts WHERE run_id=? ORDER BY sha256, id",
             (run_id,),
         )]
         projection_rows = [dict(row) for row in db.execute(
@@ -306,16 +307,24 @@ def record_dependency_report(
     rebuilt_digest = _index_digest(edges, dependency_graph, missing)
     stored_digest = None
     stored_status = None
+    payload_digest = None
     if persisted is not None:
         stored_status = persisted["status"]
         try:
             raw_index = json.loads(persisted["payload_json"])
             if isinstance(raw_index, dict) and isinstance(raw_index.get("index_sha256"), str):
                 stored_digest = raw_index["index_sha256"]
+                stored_edges = raw_index.get("edges")
+                stored_graph = raw_index.get("dependency_graph")
+                stored_missing = raw_index.get("missing")
+                if isinstance(stored_edges, list) and isinstance(stored_graph, dict) and isinstance(stored_missing, list):
+                    payload_digest = _index_digest(stored_edges, stored_graph, stored_missing)
         except (TypeError, ValueError):
             stored_digest = None
     index_report = {"rebuilt_sha256": rebuilt_digest, "persisted_sha256": stored_digest,
-                    "persisted_status": stored_status, "matches_rebuild": stored_digest == rebuilt_digest}
+                    "payload_digest_valid": payload_digest == stored_digest,
+                    "persisted_status": stored_status,
+                    "matches_rebuild": payload_digest == stored_digest and stored_digest == rebuilt_digest}
     return {
         "version": 1,
         "dependency_index": index_report,

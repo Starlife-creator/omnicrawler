@@ -74,7 +74,8 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
     with pytest.raises(PermissionError):
         service.recompute_after_dependency_change(result["run_id"], [rule_node])
     recomputed = service.recompute_after_dependency_change(result["run_id"], [rule_node], authorization_scope="task")
-    assert recomputed["authorization_checked"] is True and recomputed["recompute_mode"] == "full_task"
+    assert recomputed["scope_requirement_checked"] is True and recomputed["auth_verified"] is False
+    assert recomputed["recompute_mode"] == "full_task"
     assert recomputed["status"] == "succeeded" and recomputed["run_id"] != result["run_id"]
 
 
@@ -256,6 +257,7 @@ def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change
     assert "secret" not in attachments[0]["source_url"]
     assert any(edge["kind"] == "attachment_in_delivery" for edge in graph["edges"])
     assert report["dependency_index"]["matches_rebuild"] is False
+    assert report["dependency_index"]["payload_digest_valid"] is True
     persist_dependency_index(folder / "work", run_id)
     assert ApplicationService(config).record_dependencies(run_id)["dependency_index"]["matches_rebuild"] is True
 
@@ -302,3 +304,23 @@ def test_column_revision_links_to_field_dependency(tmp_path, monkeypatch):
     assert any(node["kind"] == "revision" and node["field_name"] == "n" for node in graph["nodes"])
     assert any(edge["kind"] == "revision_revises_field" for edge in graph["edges"])
     assert report["dependency_index"]["matches_rebuild"] is False
+
+
+
+def test_tampered_dependency_index_payload_does_not_match_rebuild(tmp_path, monkeypatch):
+    from omnicrawler.state import StateStore
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    result = ApplicationService(config).run()
+    run_id = result["run_id"]
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        row = state.checkpoint(run_id, "dependency_index", "graph_v1")
+        payload = dict(row["payload"])
+        payload["edges"] = []
+        payload["dependency_graph"] = {"nodes": [], "edges": []}
+        state.save_checkpoint(run_id, "dependency_index", "graph_v1", payload)
+    index = ApplicationService(config).record_dependencies(run_id)["dependency_index"]
+    assert index["matches_rebuild"] is False
+    assert index["payload_digest_valid"] is False

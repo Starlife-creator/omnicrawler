@@ -243,8 +243,9 @@ class ApplicationService:
                                           callback=callback, retry_batch_from=retry_batch_from)
             if result.get("status") in ("succeeded", "partial_success") and isinstance(result.get("run_id"), str):
                 try:
+                    from ..quality.delivery_privacy import delivery_privacy
                     from .record_dependencies import persist_dependency_index
-                    persist_dependency_index(config.workspace, result["run_id"])
+                    persist_dependency_index(config.workspace, result["run_id"], privacy=delivery_privacy(config))
                 except Exception:  # noqa: BLE001 - derived index must not fail a committed run
                     pass
             self._write_binding(config, formal_plan_hash=plan.plan_hash)
@@ -307,11 +308,11 @@ class ApplicationService:
         """Authorized K17 recompute entry; currently uses full task recompute as safe oracle."""
         impact = self.dependency_impact(run_id, changed_nodes)
         if authorization_scope != "task":
-            raise PermissionError("依赖变更重算需要显式 task 授权范围")
+            raise PermissionError("依赖变更重算需要显式 task 范围声明")
         if not impact["impacted_nodes"] and not impact["requires_full_recompute"]:
-            return {"authorization_checked": True, "impact": impact, "status": "no_impact"}
+            return {"scope_requirement_checked": True, "auth_verified": False, "impact": impact, "status": "no_impact"}
         result = self.run()
-        return {"authorization_checked": True, "impact": impact, "recompute_mode": "full_task",
+        return {"scope_requirement_checked": True, "auth_verified": False, "impact": impact, "recompute_mode": "full_task",
                 "status": result.get("status"), "run_id": result.get("run_id"), "result": result}
 
     def record_dependencies(self, run_id: str) -> dict[str, Any]:

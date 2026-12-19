@@ -175,9 +175,10 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
     dependency_scope: dict[str, Any] | None = None
     if changed_fields or sections:
         try:
+            from ..quality.delivery_privacy import delivery_privacy
             from .record_dependencies import dependency_impact, record_dependency_report
 
-            report = record_dependency_report(base.workspace, run_id)
+            report = record_dependency_report(base.workspace, run_id, privacy=delivery_privacy(base))
             raw_graph = report.get("dependency_graph")
             graph: dict[str, Any] = raw_graph if isinstance(raw_graph, dict) else {}
             raw_nodes = graph.get("nodes")
@@ -187,13 +188,16 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
                 impact = dependency_impact(report, field_nodes)
             else:
                 impact = {"impacted_nodes": [], "impacted_records": [], "requires_full_recompute": True,
-                          "unknown_changed_nodes": list(changed_fields), "authorization_checked": False,
+                          "unknown_changed_nodes": list(changed_fields),
                           "recompute_scope": report.get("recompute_scope")}
+            safe_impact = {key: value for key, value in impact.items() if key != "authorization_checked"}
             dependency_scope = {
                 "index_complete": report.get("status") == "complete"
                 and report.get("dependency_index", {}).get("matches_rebuild") is True,
                 "index_matches_rebuild": report.get("dependency_index", {}).get("matches_rebuild") is True,
-                "impact": {**impact,
+                "auth_verified": False,
+                "impact": {**safe_impact,
+                           "auth_verified": False,
                            "requires_full_recompute": bool(impact.get("requires_full_recompute")
                                                            or sections - {"extract"})},
             }
