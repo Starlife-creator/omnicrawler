@@ -174,3 +174,45 @@ def test_conditional_cross_field_anomaly_and_persisted_rule_stats(tmp_path) -> N
         assert stats["maximum"]["total"] == 10
         assert stats["maximum"]["anomalies"] == 2
         assert stats["maximum"]["completeness"] == 1.0
+
+
+def test_resolve_review_closes_queue_without_rewriting_quality(tmp_path) -> None:
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run_id = state.start_run("review", "project.yaml")
+        request = CrawlRequest("https://example.org/item")
+        record = ExtractedRecord(request.url, "item", {"id": "fixture-002", "label": "unchanged"},
+                                 {"_quality": {"review_required": True, "missing_required": ["amount"]}})
+        state.save_records(run_id, request, [record])
+        rid = state.review_queue(run_id)[0]["record_id"]
+        resolution = state.resolve_review(rid, "confirmed", actor="reviewer", reason="missing amount acknowledged")
+        assert resolution["decision"] == "confirmed" and resolution["missing_required"] == ["amount"]
+        assert state.review_queue(run_id) == [] and state.review_queue() == []
+        saved = state.rows("SELECT data_json, evidence_json FROM records WHERE record_id=?", (rid,))[0]
+        evidence = json.loads(saved["evidence_json"])
+        assert json.loads(saved["data_json"]) == {"id": "fixture-002", "label": "unchanged"}
+        assert evidence["_quality"] == {"review_required": True, "missing_required": ["amount"]}
+        assert evidence["_review"]["resolution"]["decision"] == "confirmed"
+        audit = state.rows("SELECT action, actor, details_json FROM audit_events WHERE action='review_queue_resolution'")
+        assert len(audit) == 1 and audit[0]["actor"] == "reviewer"
+        assert json.loads(audit[0]["details_json"])["record_id"] == rid
+
+
+def test_resolve_review_rejects_unknown_decision_and_nonpending_record(tmp_path) -> None:
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run_id = state.start_run("review", "project.yaml")
+        request = CrawlRequest("https://example.org/item")
+        pending = ExtractedRecord(request.url, "item", {"id": "1"},
+                                  {"_quality": {"review_required": True, "missing_required": ["amount"]}})
+        clean = ExtractedRecord(request.url, "item", {"id": "2"},
+                                {"_quality": {"review_required": False}})
+        state.save_records(run_id, request, [pending, clean])
+        ids = {item["record_id"]: item["data"]["id"] for item in state.review_queue(run_id)}
+        rid = next(record_id for record_id, value in ids.items() if value == "1")
+        with pytest.raises(ValueError):
+            state.resolve_review(rid, "whatever")
+        row = state.rows("SELECT record_id FROM records WHERE data_json LIKE '%\"id\": \"2\"%'")[0]
+        with pytest.raises(ValueError):
+            state.resolve_review(row["record_id"], "ignored")
+        assert len(state.review_queue(run_id)) == 1
+        state.resolve_review(rid, "ignored", actor="reviewer")
+        assert state.review_queue(run_id) == []

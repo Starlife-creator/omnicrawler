@@ -117,6 +117,9 @@ class QualityMixin:
                     quality = evidence.get("_quality", {}) if isinstance(evidence, dict) else {}
                     if not quality.get("review_required"):
                         continue
+                    resolution = evidence.get("_review", {}).get("resolution") if isinstance(evidence.get("_review"), dict) else None
+                    if isinstance(resolution, dict) and resolution.get("decision") in {"confirmed", "ignored"}:
+                        continue
                     priority = (3 if quality.get("dimensions", {}).get("conflicts") == "present" else
                                 2 if quality.get("evidence_issues") or quality.get("validation_errors") or quality.get("missing_required") else 1)
                     item = {
@@ -139,6 +142,49 @@ class QualityMixin:
         if limit is not None:
             return [item for _priority, _position, item in sorted(ranked, reverse=True)]
         return sorted(queue, key=lambda item: -item["review_priority"])
+
+    def resolve_review(
+        self, record_id: str, decision: str, *, actor: str = "local-user", reason: str = "manual review",
+    ) -> dict[str, Any]:
+        """Close one pending review_queue item without altering the raw data or quality evidence.
+
+        ``confirmed`` acknowledges the missing/low-confidence observation; ``ignored`` dismisses
+        it. The original ``_quality`` assessment stays immutable for audit; a resolution is
+        recorded under ``_review.resolution`` and an audit event is appended. Later changes
+        that need another review should create a new record/run instead of silently clearing it.
+        """
+        if decision not in {"confirmed", "ignored"}:
+            raise ValueError("review decision must be confirmed or ignored")
+        with self._lock, self.conn:
+            row = self.conn.execute(
+                "SELECT run_id, evidence_json FROM records WHERE record_id=?", (record_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown record: {record_id}")
+            evidence = json.loads(row["evidence_json"])
+            quality = evidence.get("_quality", {}) if isinstance(evidence, dict) else {}
+            if not isinstance(quality, dict) or not quality.get("review_required"):
+                raise ValueError("record is not pending review")
+            created_at = utcnow()
+            resolution = {
+                "decision": decision, "actor": actor, "reason": reason, "created_at": created_at,
+                "missing_required": list(quality.get("missing_required", [])),
+            }
+            evidence.setdefault("_review", {})["resolution"] = resolution
+            self.conn.execute(
+                "UPDATE records SET evidence_json=? WHERE record_id=?",
+                (json_text(evidence), record_id),
+            )
+            count = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM audit_events WHERE action='review_queue_resolution' "
+                "AND json_extract(details_json, '$.record_id')=?", (record_id,),
+            ).fetchone()["n"]
+            details = {"record_id": record_id, **resolution, "version": int(count) + 1}
+            self.conn.execute(
+                "INSERT INTO audit_events(run_id, action, actor, details_json, created_at) VALUES(?,?,?,?,?)",
+                (row["run_id"], "review_queue_resolution", actor, json_text(details), created_at),
+            )
+        return resolution
 
     def edit_record(
         self,
