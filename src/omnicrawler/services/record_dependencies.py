@@ -32,6 +32,7 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
                       record_fingerprints: dict[str, str] | None = None,
                       dedup_fields: tuple[str, ...] = (),
                       record_values: dict[str, dict[str, Any]] | None = None,
+                      retractions: list[dict[str, Any]] | None = None,
                       privacy: DeliveryPrivacy | None = None) -> dict[str, Any]:
     """Canonical typed nodes/edges derived from delivered observation links."""
     nodes: dict[str, dict[str, Any]] = {}
@@ -133,6 +134,25 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
              accepted_at=revision.get("accepted_at"))
         node(field_node, "field", record_id=rev_record_id, field=rev_field_name)
         link("revision_revises_field", revision_node, field_node, basis="column_revision_receipt")
+    retraction_nodes: list[str] = []
+    for item in retractions or []:
+        key = item.get("idempotency_key")
+        raw_payload = item.get("payload_json")
+        try:
+            payload = json.loads(raw_payload) if isinstance(raw_payload, str) else {}
+        except (TypeError, ValueError):
+            payload = {}
+        if not isinstance(key, str) or not key:
+            continue
+        retraction_id = "retraction:" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+        identity = payload.get("identity") if isinstance(payload, dict) else None
+        node(retraction_id, "retraction",
+             record_type=payload.get("record_type") if isinstance(payload, dict) else None,
+             identity_sha256=(hashlib.sha256(str(identity).encode("utf-8")).hexdigest()
+                              if isinstance(identity, str) else None),
+             source_url=_safe_url(payload.get("source_url"), policy) if isinstance(payload, dict) else "",
+             before_run=payload.get("before_run") if isinstance(payload, dict) else None)
+        retraction_nodes.append(retraction_id)
     if delivered:
         delivery_node = f"delivery:{run_id}"
         node(delivery_node, "delivery", run_id=run_id)
@@ -142,6 +162,8 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             link("attachment_in_delivery", attachment_node, delivery_node, basis="artifact_run_receipt")
         for projection_node in sorted(projection_nodes):
             link("projection_in_delivery", projection_node, delivery_node, basis="projected_records_receipt")
+        for retraction_node in sorted(retraction_nodes):
+            link("retraction_in_delivery", retraction_node, delivery_node, basis="record_deletion_tombstone")
     return {"nodes": [nodes[key] for key in sorted(nodes)],
             "edges": sorted(links, key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False))}
 
@@ -292,6 +314,11 @@ def record_dependency_report(
             "FROM column_revisions WHERE run_id=? ORDER BY accepted_at, revision_id",
             (run_id,),
         )]
+        retractions = [dict(row) for row in db.execute(
+            "SELECT idempotency_key, payload_json FROM stage_checkpoints "
+            "WHERE run_id=? AND stage='record_deletion' AND status='succeeded' ORDER BY idempotency_key",
+            (run_id,),
+        )]
         delivery: dict[str, Any] = {"status": "not_published", "run_id": run_id}
         if commit is not None and commit["status"] == "succeeded":
             try:
@@ -414,7 +441,7 @@ def record_dependency_report(
                                            projections=projection_rows, revisions=revisions,
                                            record_fingerprints=record_fingerprints,
                                            dedup_fields=dedup_fields, record_values=record_values,
-                                           privacy=policy)
+                                           retractions=retractions, privacy=policy)
     rebuilt_digest = _index_digest(edges, dependency_graph, missing, unresolved_relations)
     stored_digest = None
     stored_status = None

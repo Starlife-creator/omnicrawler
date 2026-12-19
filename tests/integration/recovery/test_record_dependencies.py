@@ -381,3 +381,23 @@ def test_projection_graph_reads_real_record_ingress_receipt(tmp_path):
     graph = report["dependency_graph"]
     assert any(node["kind"] == "projection" for node in graph["nodes"])
     assert any(edge["kind"] == "projection_member" for edge in graph["edges"])
+
+
+
+def test_record_deletion_tombstone_becomes_retraction_dependency(tmp_path, monkeypatch):
+    from omnicrawler.state import StateStore
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    result = ApplicationService(config).run()
+    run_id = result["run_id"]
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        state.save_checkpoint(run_id, "record_deletion", "entity:tombstone",
+                              {"record_type": "item", "identity": "L-1",
+                               "source_url": "http://127.0.0.1/x?token=secret", "before_run": "previous"})
+    report = ApplicationService(config).record_dependencies(run_id)
+    nodes = report["dependency_graph"]["nodes"]
+    retractions = [node for node in nodes if node["kind"] == "retraction"]
+    assert len(retractions) == 1 and "secret" not in retractions[0]["source_url"]
+    assert any(edge["kind"] == "retraction_in_delivery" for edge in report["dependency_graph"]["edges"])
