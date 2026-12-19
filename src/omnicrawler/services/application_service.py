@@ -245,7 +245,7 @@ class ApplicationService:
                 try:
                     from ..quality.delivery_privacy import delivery_privacy
                     from .record_dependencies import persist_dependency_index
-                    persist_dependency_index(config.workspace, result["run_id"], privacy=delivery_privacy(config))
+                    persist_dependency_index(config.workspace, result["run_id"], privacy=delivery_privacy(config), config=config)
                 except Exception:  # noqa: BLE001 - derived index must not fail a committed run
                     pass
             self._write_binding(config, formal_plan_hash=plan.plan_hash)
@@ -321,7 +321,7 @@ class ApplicationService:
         from .record_dependencies import record_dependency_report
 
         config = self._ensure_config()
-        return record_dependency_report(config.workspace, run_id, privacy=delivery_privacy(config))
+        return record_dependency_report(config.workspace, run_id, privacy=delivery_privacy(config), config=config)
 
     def export(self, run_id: str | None = None, *, retry_exporter: str | None = None) -> dict[str, Any]:
         config = self._ensure_config()

@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from omnicrawler.core.config import load_config
 from omnicrawler.services.application_service import ApplicationService
 
 
@@ -40,8 +41,8 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
     before = {p.name: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
               for p in work.iterdir() if p.is_file() and p.name.startswith("state.sqlite3")}
     report = ApplicationService(config).record_dependencies(result["run_id"])
-    assert report["status"] == "complete" and report["requires_full_recompute"] is False
-    assert report["recompute_scope"] is None and report["delivery"]["status"] == "published"
+    assert report["status"] == "incomplete" and report["requires_full_recompute"] is True
+    assert report["recompute_scope"] is not None and report["delivery"]["status"] == "published"
     assert "jsonl" in report["delivery"]["file_keys"]
     record = report["records"][0]
     assert record["record_id"] == _record_id(folder)
@@ -60,7 +61,7 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
     rule_node = next(item["id"] for item in graph["nodes"] if item["kind"] == "rule")
     impact = ApplicationService(config).dependency_impact(result["run_id"], [rule_node])
     assert impact["impacted_fields"] and impact["impacted_records"]
-    assert impact["requires_full_recompute"] is False and impact["authorization_checked"] is False
+    assert impact["requires_full_recompute"] is True and impact["authorization_checked"] is False
     unknown = ApplicationService(config).dependency_impact(result["run_id"], ["rule:missing"])
     assert unknown["requires_full_recompute"] is True and unknown["unknown_changed_nodes"] == ["rule:missing"]
     assert edge["field_coordinates"]["lot"]["path"] == "$.lot"
@@ -112,19 +113,19 @@ def test_not_published_and_running_runs_never_produce_delivered_edges(tmp_path, 
     config = _task(folder)
     result = ApplicationService(config).run()
     work = folder / "work"
-    assert ApplicationService(config).record_dependencies(result["run_id"])["status"] == "complete"
+    assert ApplicationService(config).record_dependencies(result["run_id"])["status"] == "incomplete"
     with StateStore(work / "state.sqlite3") as state:
         state.conn.execute("DELETE FROM export_commits WHERE run_id=? AND exporter='default'", (result["run_id"],))
         state.conn.commit()
         running = state.start_run("dependencies", "fixture.json")
     no_delivery = ApplicationService(config).record_dependencies(result["run_id"])
     assert no_delivery["status"] == "not_delivered" and no_delivery["edges"] == []
-    assert no_delivery["requires_full_recompute"] is False and no_delivery["delivery"]["status"] == "not_published"
+    assert no_delivery["requires_full_recompute"] is True and no_delivery["delivery"]["status"] == "not_published"
     # Verified observations may exist, but without a finished default export they are not delivered edges.
     assert no_delivery["records"][0]["status"] == "verified"
     in_progress = ApplicationService(config).record_dependencies(running)
     assert in_progress["status"] == "not_delivered" and in_progress["run_status"] == "running"
-    assert in_progress["edges"] == [] and in_progress["requires_full_recompute"] is False
+    assert in_progress["edges"] == [] and in_progress["requires_full_recompute"] is True
 
 
 def _multi_task(folder):
@@ -153,7 +154,7 @@ def test_multi_record_report_order_matches_delivered_jsonl(tmp_path, monkeypatch
     lines = (folder / "work" / "output" / "records.jsonl").read_text(encoding="utf-8").splitlines()
     delivered_ids = [json.loads(line)["record_id"] for line in lines if line.strip()]
     report = ApplicationService(config).record_dependencies(result["run_id"])
-    assert report["status"] == "complete" and len(delivered_ids) == 2
+    assert report["status"] == "incomplete" and len(delivered_ids) == 2
     assert [item["record_id"] for item in report["records"]] == delivered_ids
     assert {edge["record_id"] for edge in report["edges"]} == set(delivered_ids)
     assert all(record["observation_count"] == 1 for record in report["records"])
@@ -187,9 +188,9 @@ def test_partial_success_with_published_default_delivery_keeps_edges(tmp_path, m
     # Strict read_verified_delivery / verified_rolling_delivery currently accepts only succeeded runs,
     # not partial_success, even when its default export commit succeeded.
     assert report["delivery"]["current_verified"] is False
-    assert report["status"] == "complete" and report["edges_omitted_reason"] is None
+    assert report["status"] == "incomplete" and report["edges_omitted_reason"] is None
     assert len(report["edges"]) == 1 and report["records"][0]["status"] == "verified"
-    assert report["requires_full_recompute"] is False
+    assert report["requires_full_recompute"] is True
 
 
 def test_current_verified_reflects_rolling_files_after_next_publish(tmp_path, monkeypatch):
@@ -228,7 +229,7 @@ def test_dependency_index_is_persisted_and_matches_rebuild(tmp_path, monkeypatch
     missing = ApplicationService(config).record_dependencies(result["run_id"])
     assert missing["dependency_index"]["matches_rebuild"] is False
     assert missing["dependency_index"]["persisted_sha256"] is None
-    rebuilt = persist_dependency_index(folder / "work", result["run_id"])
+    rebuilt = persist_dependency_index(folder / "work", result["run_id"], config=load_config(config))
     assert rebuilt["index_sha256"] == index["rebuilt_sha256"]
     assert ApplicationService(config).record_dependencies(result["run_id"])["dependency_index"]["matches_rebuild"] is True
 
@@ -263,8 +264,8 @@ def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change
     assert any(edge["kind"] == "attachment_for_record_request" for edge in graph["edges"])
     assert report["dependency_index"]["matches_rebuild"] is False
     assert report["dependency_index"]["payload_digest_valid"] is True
-    assert report["status"] == "complete" and report["requires_full_recompute"] is False
-    persist_dependency_index(folder / "work", run_id, privacy=delivery_privacy(load_config(config)))
+    assert report["status"] == "incomplete" and report["requires_full_recompute"] is True
+    persist_dependency_index(folder / "work", run_id, privacy=delivery_privacy(load_config(config)), config=load_config(config))
     assert ApplicationService(config).record_dependencies(run_id)["dependency_index"]["matches_rebuild"] is True
 
 

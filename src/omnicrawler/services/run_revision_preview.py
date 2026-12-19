@@ -178,7 +178,7 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
             from ..quality.delivery_privacy import delivery_privacy
             from .record_dependencies import dependency_impact, record_dependency_report
 
-            report = record_dependency_report(base.workspace, run_id, privacy=delivery_privacy(base))
+            report = record_dependency_report(base.workspace, run_id, privacy=delivery_privacy(base), config=base)
             raw_graph = report.get("dependency_graph")
             graph: dict[str, Any] = raw_graph if isinstance(raw_graph, dict) else {}
             raw_nodes = graph.get("nodes")

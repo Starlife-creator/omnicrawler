@@ -129,11 +129,29 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             "edges": sorted(links, key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False))}
 
 
-def persist_dependency_index(workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None) -> dict[str, Any]:
+def _capability_gaps(config: Any) -> list[dict[str, str]]:
+    gaps: list[dict[str, str]] = []
+    extract = config.section("extract")
+    if extract.get("deduplicate_by"):
+        gaps.append({"reason": "deduplication_not_modeled"})
+    if extract.get("enrich"):
+        gaps.append({"reason": "enrichment_not_modeled"})
+    if config.section("download").get("enabled"):
+        gaps.append({"reason": "downloaded_attachment_consumption_not_modeled"})
+    updates = config.section("updates")
+    if updates.get("enabled") or updates.get("notifications", {}).get("include_removed"):
+        gaps.append({"reason": "update_or_retraction_semantics_not_modeled"})
+    raw = getattr(config, "raw", {})
+    if isinstance(raw, dict) and any(key in raw for key in ("transform", "postprocess", "aggregation", "aggregate")):
+        gaps.append({"reason": "aggregate_or_postprocess_not_modeled"})
+    return gaps
+
+
+def persist_dependency_index(workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None, config: Any = None) -> dict[str, Any]:
     """Persist the current rebuildable graph as a derived checkpoint (never a source of truth)."""
     from ..state import StateStore
 
-    report = record_dependency_report(workspace, run_id, privacy=privacy)
+    report = record_dependency_report(workspace, run_id, privacy=privacy, config=config)
     digest = _index_digest(report["edges"], report["dependency_graph"], report["missing"],
                            report.get("unresolved_relations"))
     # graph includes run-scoped artifacts rebuilt by record_dependency_report
@@ -184,7 +202,7 @@ def dependency_impact(report: dict[str, Any], changed_nodes: list[str] | tuple[s
 
 
 def record_dependency_report(
-    workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None,
+    workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None, config: Any = None,
 ) -> dict[str, Any]:
     """Rebuild observation-to-delivery edges without writing an index.
 
@@ -310,6 +328,8 @@ def record_dependency_report(
 
     missing = unverified if delivered else []
     unresolved_relations: list[dict[str, str]] = []
+    if config is not None:
+        unresolved_relations.extend(_capability_gaps(config))
     known_record_ids = {str(row["record_id"]) for row in rows}
     known_fingerprints = {str(row["request_fingerprint"]) for row in rows if isinstance(row.get("request_fingerprint"), str)}
     for artifact in artifacts:
