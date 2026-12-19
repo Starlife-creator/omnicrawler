@@ -373,7 +373,7 @@ def pending_delivery_custody(
                    AND e.status = 'succeeded' AND c.stage = 'export_input' AND c.status = 'succeeded'
             """, (_MAX_METADATA, _MAX_METADATA, _MAX_METADATA, "id:" + task_id, str(config.path))).fetchone()
         if row is None or any(not isinstance(value, str) for value in row):
-            return None
+            return _pending_uncommitted_rollback(config, workspace, output, database, task_id, _snapshot)
         run_id, setup_raw, commit_raw, proof_raw, previous_run = row
         setup, commit, proof = (json.loads(value) for value in (setup_raw, commit_raw, proof_raw))
         if (not all(isinstance(value, dict) for value in (setup, commit, proof))
@@ -385,6 +385,53 @@ def pending_delivery_custody(
         if not _rolling_matches(output, delivery, run_id):
             return None
         if read_verified_delivery(workspace, previous_run, limit=1, _snapshot=_snapshot).placement != "prior_receipt_in_rollback":
+            return None
+        return PendingDeliveryCustody(run_id, previous_run)
+    except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
+        return None
+
+
+def _pending_uncommitted_rollback(
+    config: AppConfig, workspace: Path, output: Path, database: Path, task_id: str,
+    snapshot: sqlite3.Connection | None,
+) -> PendingDeliveryCustody | None:
+    """Recognize a crash between switching public files and the export commit.
+
+    The ordinary path swaps staged files into place before confirming the receipt. A
+    hard exit in that window leaves the new public files, the old receipt in
+    ``.rollback`` and a running export commit. The succeeded-commit query above cannot
+    see it; without this fallback a new writer would not be warned to preserve custody.
+    """
+    from ..templates.capture import config_digest
+
+    try:
+        with _delivery_reader(database, snapshot) as conn:
+            row = conn.execute("""
+                SELECT r.run_id, s.payload_json,
+                       (SELECT p.run_id FROM runs AS p
+                          JOIN run_identities AS pi ON pi.run_id=p.run_id
+                         WHERE p.rowid < r.rowid AND pi.task_key = i.task_key
+                           AND p.config_path = r.config_path AND p.status = 'succeeded'
+                         ORDER BY p.rowid DESC LIMIT 1)
+                  FROM runs AS r
+                  JOIN run_identities AS i ON i.run_id = r.run_id
+                  JOIN stage_checkpoints AS s ON s.run_id = r.run_id
+                 WHERE r.rowid = (SELECT MAX(rowid) FROM runs)
+                   AND i.task_key = ? AND r.config_path = ?
+                   AND r.status IN ('running','retrying') AND r.finished_at IS NULL
+                   AND s.stage = 'setup' AND s.idempotency_key = 'setup' AND s.status = 'succeeded'
+            """, ("id:" + task_id, str(config.path))).fetchone()
+        if row is None or not isinstance(row[0], str) or not isinstance(row[1], str):
+            return None
+        run_id = str(row[0])
+        setup_raw = row[1]
+        previous_run = row[2]
+        setup = json.loads(setup_raw)
+        if not isinstance(setup, dict) or setup.get("config_sha256") != config_digest(config):
+            return None
+        if not isinstance(previous_run, str) or not _backups(output):
+            return None
+        if read_verified_delivery(workspace, previous_run, limit=1, _snapshot=snapshot).placement != "prior_receipt_in_rollback":
             return None
         return PendingDeliveryCustody(run_id, previous_run)
     except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
