@@ -131,6 +131,8 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
 
 def _capability_gaps(config: Any) -> list[dict[str, str]]:
     gaps: list[dict[str, str]] = []
+    if config is None:
+        return [{"reason": "config_capabilities_unverified"}]
     extract = config.section("extract")
     if extract.get("deduplicate_by"):
         gaps.append({"reason": "deduplication_not_modeled"})
@@ -141,9 +143,17 @@ def _capability_gaps(config: Any) -> list[dict[str, str]]:
     updates = config.section("updates")
     if updates.get("enabled") or updates.get("notifications", {}).get("include_removed"):
         gaps.append({"reason": "update_or_retraction_semantics_not_modeled"})
+    if any(extract.get(key) for key in ("parser", "extractor", "embedded_json", "json_columnar", "plugin_batch")):
+        gaps.append({"reason": "extract_processors_not_modeled"})
     raw = getattr(config, "raw", {})
-    if isinstance(raw, dict) and any(key in raw for key in ("transform", "postprocess", "aggregation", "aggregate")):
-        gaps.append({"reason": "aggregate_or_postprocess_not_modeled"})
+    if isinstance(raw, dict):
+        if any(key in raw and raw[key] for key in ("transform", "transformers", "postprocess", "aggregation", "aggregate")):
+            gaps.append({"reason": "aggregate_or_postprocess_not_modeled"})
+        if raw.get("processors"):
+            gaps.append({"reason": "configured_processors_not_modeled"})
+        plugins = config.section("plugins")
+        if plugins.get("paths") or plugins.get("enabled_market_plugins"):
+            gaps.append({"reason": "plugin_batch_dependencies_not_modeled"})
     return gaps
 
 
