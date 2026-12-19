@@ -234,6 +234,8 @@ def test_dependency_index_is_persisted_and_matches_rebuild(tmp_path, monkeypatch
 
 
 def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change(tmp_path, monkeypatch):
+    from omnicrawler.core.config import load_config
+    from omnicrawler.quality.delivery_privacy import delivery_privacy
     from omnicrawler.services.record_dependencies import persist_dependency_index
     from omnicrawler.state import StateStore
 
@@ -247,7 +249,7 @@ def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change
         state.conn.execute(
             "INSERT INTO artifacts(run_id,request_fingerprint,source_url,local_path,content_type,size_bytes,sha256,created_at) "
             "VALUES(?,?,?,?,?,?,?,?)",
-            (run_id, record_fp, "https://example.test/a.pdf?token=secret", "a.pdf",
+            (run_id, record_fp, "http://127.0.0.1:8080/a.pdf?token=secret", "a.pdf",
              "application/pdf", 12, "a" * 64, "2026-12-19T00:00:00+00:00"),
         )
         state.conn.commit()
@@ -260,7 +262,7 @@ def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change
     assert any(edge["kind"] == "attachment_for_record_request" for edge in graph["edges"])
     assert report["dependency_index"]["matches_rebuild"] is False
     assert report["dependency_index"]["payload_digest_valid"] is True
-    persist_dependency_index(folder / "work", run_id)
+    persist_dependency_index(folder / "work", run_id, privacy=delivery_privacy(load_config(config)))
     assert ApplicationService(config).record_dependencies(run_id)["dependency_index"]["matches_rebuild"] is True
 
 
