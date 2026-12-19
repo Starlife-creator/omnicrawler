@@ -17,8 +17,10 @@ _INDEX_STAGE = "dependency_index"
 _INDEX_KEY = "graph_v1"
 
 
-def _index_digest(edges: list[dict[str, Any]], graph: dict[str, Any], missing: list[dict[str, str]]) -> str:
-    encoded = json.dumps({"edges": edges, "dependency_graph": graph, "missing": missing}, sort_keys=True,
+def _index_digest(edges: list[dict[str, Any]], graph: dict[str, Any], missing: list[dict[str, str]],
+                  unresolved: list[dict[str, str]] | None = None) -> str:
+    encoded = json.dumps({"edges": edges, "dependency_graph": graph, "missing": missing,
+                          "unresolved_relations": unresolved or []}, sort_keys=True,
                          ensure_ascii=False, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -132,11 +134,13 @@ def persist_dependency_index(workspace: Path, run_id: str, *, privacy: DeliveryP
     from ..state import StateStore
 
     report = record_dependency_report(workspace, run_id, privacy=privacy)
-    digest = _index_digest(report["edges"], report["dependency_graph"], report["missing"])
+    digest = _index_digest(report["edges"], report["dependency_graph"], report["missing"],
+                           report.get("unresolved_relations"))
     # graph includes run-scoped artifacts rebuilt by record_dependency_report
     payload = {"version": 1, "run_id": run_id, "task_key": report["task_key"],
                "status": report["status"], "edges": report["edges"],
                "dependency_graph": report["dependency_graph"], "missing": report["missing"],
+               "unresolved_relations": report.get("unresolved_relations", []),
                "requires_full_recompute": report["requires_full_recompute"], "index_sha256": digest}
     with StateStore(workspace / "state.sqlite3") as state:
         state.save_checkpoint(run_id, _INDEX_STAGE, _INDEX_KEY, payload)
@@ -305,15 +309,42 @@ def record_dependency_report(
             edges.append(edge)
 
     missing = unverified if delivered else []
+    unresolved_relations: list[dict[str, str]] = []
+    known_record_ids = {str(row["record_id"]) for row in rows}
+    known_fingerprints = {str(row["request_fingerprint"]) for row in rows if isinstance(row.get("request_fingerprint"), str)}
+    for artifact in artifacts:
+        fingerprint = artifact.get("request_fingerprint")
+        if not isinstance(fingerprint, str) or fingerprint not in known_fingerprints:
+            unresolved_relations.append({"reason": "attachment_without_matching_record_request",
+                                         "sha256": str(artifact.get("sha256") or "")})
+    for row in projection_rows:
+        raw_projection = row.get("payload_json")
+        try:
+            payload = json.loads(raw_projection) if isinstance(raw_projection, str) else {}
+        except (TypeError, ValueError):
+            payload = {}
+        members = payload.get("record_ids") if isinstance(payload, dict) else None
+        if not isinstance(members, list):
+            unresolved_relations.append({"reason": "projection_receipt_without_member_list",
+                                         "source_key_sha256": hashlib.sha256(str(row.get("idempotency_key") or "").encode()).hexdigest()[:24]})
+        else:
+            for member in members:
+                if isinstance(member, str) and member not in known_record_ids:
+                    unresolved_relations.append({"reason": "projection_member_without_record", "record_id": member})
+    for revision in revisions:
+        if str(revision.get("record_id") or "") not in known_record_ids:
+            unresolved_relations.append({"reason": "revision_without_record",
+                                         "revision_id": str(revision.get("revision_id") or "")})
     scope = ({"task_key": task_key} if task_key is not None else {"run_id": run_id})
-    recompute_scope = {**scope, "authorization_checked": False} if missing else None
-    status = "not_delivered" if not delivered else ("complete" if not missing else "incomplete")
+    needs_full = bool(missing or unresolved_relations)
+    recompute_scope = {**scope, "authorization_checked": False} if needs_full else None
+    status = "not_delivered" if not delivered else ("incomplete" if needs_full else "complete")
     record_fingerprints = {str(row["record_id"]): str(row["request_fingerprint"])
                            for row in rows if isinstance(row.get("request_fingerprint"), str)}
     dependency_graph = _dependency_graph(run_id, edges, delivered, artifacts,
                                            projections=projection_rows, revisions=revisions,
                                            record_fingerprints=record_fingerprints, privacy=policy)
-    rebuilt_digest = _index_digest(edges, dependency_graph, missing)
+    rebuilt_digest = _index_digest(edges, dependency_graph, missing, unresolved_relations)
     stored_digest = None
     stored_status = None
     payload_digest = None
@@ -326,8 +357,10 @@ def record_dependency_report(
                 stored_edges = raw_index.get("edges")
                 stored_graph = raw_index.get("dependency_graph")
                 stored_missing = raw_index.get("missing")
-                if isinstance(stored_edges, list) and isinstance(stored_graph, dict) and isinstance(stored_missing, list):
-                    payload_digest = _index_digest(stored_edges, stored_graph, stored_missing)
+                stored_unresolved = raw_index.get("unresolved_relations")
+                if (isinstance(stored_edges, list) and isinstance(stored_graph, dict)
+                        and isinstance(stored_missing, list) and isinstance(stored_unresolved, list)):
+                    payload_digest = _index_digest(stored_edges, stored_graph, stored_missing, stored_unresolved)
         except (TypeError, ValueError):
             stored_digest = None
     index_report = {"rebuilt_sha256": rebuilt_digest, "persisted_sha256": stored_digest,
@@ -350,6 +383,7 @@ def record_dependency_report(
         "edges": edges,
         "dependency_graph": dependency_graph,
         "missing": missing,
-        "requires_full_recompute": bool(missing),
+        "unresolved_relations": unresolved_relations,
+        "requires_full_recompute": needs_full,
         "recompute_scope": recompute_scope,
     }
