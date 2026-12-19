@@ -384,11 +384,44 @@ def pending_delivery_custody(
         delivery = _parse_receipt_products(output, commit, proof, None)
         if not _rolling_matches(output, delivery, run_id):
             return None
-        if read_verified_delivery(workspace, previous_run, limit=1, _snapshot=_snapshot).placement != "prior_receipt_in_rollback":
+        previous_run = _previous_rollback_delivery(
+            database, workspace, run_id, "id:" + task_id, str(config.path), _snapshot,
+        )
+        if previous_run is None:
             return None
         return PendingDeliveryCustody(run_id, previous_run)
     except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
         return None
+
+
+def _previous_rollback_delivery(
+    database: Path, workspace: Path, run_id: str, task_key: str, config_path: str,
+    snapshot: sqlite3.Connection | None,
+) -> str | None:
+    """Find the newest earlier succeeded predecessor with a verified rollback delivery.
+
+    A no-op succeeded run has no export receipt and cannot be read back; it must not
+    mask an older published generation kept in rollback custody.
+    """
+    try:
+        with _delivery_reader(database, snapshot) as conn:
+            rows = conn.execute("""
+                SELECT p.run_id FROM runs AS p
+                  JOIN run_identities AS pi ON pi.run_id = p.run_id
+                 WHERE p.rowid < (SELECT rowid FROM runs WHERE run_id=?)
+                   AND pi.task_key = ? AND p.config_path = ? AND p.status = 'succeeded'
+                 ORDER BY p.rowid DESC
+            """, (run_id, task_key, config_path)).fetchall()
+        for row in rows:
+            previous = str(row[0])
+            try:
+                if read_verified_delivery(workspace, previous, limit=1, _snapshot=snapshot).placement == "prior_receipt_in_rollback":
+                    return previous
+            except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
+                continue
+    except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
+        return None
+    return None
 
 
 def _pending_uncommitted_rollback(
@@ -429,9 +462,12 @@ def _pending_uncommitted_rollback(
         setup = json.loads(setup_raw)
         if not isinstance(setup, dict) or setup.get("config_sha256") != config_digest(config):
             return None
-        if not isinstance(previous_run, str) or not _backups(output):
+        if not _backups(output):
             return None
-        if read_verified_delivery(workspace, previous_run, limit=1, _snapshot=snapshot).placement != "prior_receipt_in_rollback":
+        previous_run = _previous_rollback_delivery(
+            database, workspace, run_id, "id:" + task_id, str(config.path), snapshot,
+        )
+        if previous_run is None:
             return None
         return PendingDeliveryCustody(run_id, previous_run)
     except (OSError, ValueError, sqlite3.Error, csv.Error, RecursionError):
