@@ -263,6 +263,7 @@ def test_attachment_artifact_is_a_delivery_dependency_and_rebuild_detects_change
     assert any(edge["kind"] == "attachment_for_record_request" for edge in graph["edges"])
     assert report["dependency_index"]["matches_rebuild"] is False
     assert report["dependency_index"]["payload_digest_valid"] is True
+    assert report["status"] == "complete" and report["requires_full_recompute"] is False
     persist_dependency_index(folder / "work", run_id, privacy=delivery_privacy(load_config(config)))
     assert ApplicationService(config).record_dependencies(run_id)["dependency_index"]["matches_rebuild"] is True
 
@@ -355,6 +356,8 @@ def test_attachment_reused_run_receipt_is_in_graph(tmp_path, monkeypatch):
         assert state.conn.execute("SELECT count(*) FROM run_artifacts WHERE run_id=?", (second_run,)).fetchone()[0] == 1
     report = ApplicationService(config).record_dependencies(second_run)
     assert any(node["kind"] == "attachment" for node in report["dependency_graph"]["nodes"])
+    assert report["status"] == "incomplete" and report["requires_full_recompute"] is True
+    assert any(item["reason"] == "attachment_without_matching_record_request" for item in report["unresolved_relations"])
 
 
 
