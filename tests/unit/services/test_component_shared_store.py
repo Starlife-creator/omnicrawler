@@ -858,3 +858,60 @@ def test_low_disk_error_reports_exact_missing_bytes(tmp_path, monkeypatch):
     assert caught.value.missing_bytes == len(data) - 6
     assert str(len(data) - 6) in str(caught.value)
     assert partial.read_bytes() == b"abc"
+
+
+def test_gc_does_not_delete_assembly_between_publish_and_ref(tmp_path, monkeypatch):
+    import threading
+
+    from omnicrawler.services import component_install as install_module
+    from omnicrawler.services.component_install import install_catalog_recipe, uninstall_catalog_recipe
+    from omnicrawler.services.component_market_receipts import list_catalog_installs
+    from omnicrawler.services.component_shared_store import component_assembly_key
+
+    source_b, recipe_b, expected_b, zip_b = _local_recipe(tmp_path / "b", b"b-bytes" * 8)
+    source_a, recipe_a, expected_a, zip_a = _local_recipe(tmp_path / "a", b"a-bytes" * 8)
+    shared = tmp_path / "shared"
+    project_b = tmp_path / "project-b"
+    install_catalog_recipe(
+        str(source_b), "components/fake-ocr/recipe.json", expected_b, project_b,
+        downloader=_writes(zip_b), shared_store=shared,
+    )
+    b_info = list_catalog_installs(project_b)[0]
+    a_key = component_assembly_key(recipe_a, catalog_id="fake-ocr")
+    gate, reached = threading.Event(), threading.Event()
+    original_atomic = install_module.atomic_write
+
+    def blocking_atomic(path, payload):
+        if Path(path).name == "shared-store.json":
+            reached.set()
+            assert gate.wait(15)
+        return original_atomic(path, payload)
+
+    monkeypatch.setattr(install_module, "atomic_write", blocking_atomic)
+    results, errors = [], []
+
+    def install_a():
+        try:
+            results.append(install_catalog_recipe(
+                str(source_a), "components/fake-ocr/recipe.json", expected_a, tmp_path / "project-a",
+                downloader=_writes(zip_a), shared_store=shared,
+            ))
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+
+    thread = threading.Thread(target=install_a)
+    thread.start()
+    assert reached.wait(15)
+    # Project A has published the assembly, but no ref/receipt exists yet.
+    gc = uninstall_catalog_recipe(project_b, b_info["receipt_id"], expected_b, confirmed=True)
+    store = open_component_store(shared)
+    assert verify_assembly(store, a_key) is not None, "GC must not remove a publishing assembly"
+    assert gc["gc"]["removed_assemblies"] == 1  # only the unreferenced project-B assembly
+    gate.set()
+    thread.join(20)
+    assert not errors and not thread.is_alive()
+    assert len(results) == 1 and results[0]["assembly_key"] == a_key
+    listed = list_catalog_installs(tmp_path / "project-a")
+    assert len(listed) == 1 and listed[0]["assembly_key"] == a_key
+    assert verify_assembly(open_component_store(shared), a_key) is not None
+    assert list((shared / "leases").glob("*.json")) == []

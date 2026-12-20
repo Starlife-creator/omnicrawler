@@ -147,7 +147,9 @@ def test_known_revocation_in_cached_catalog_blocks_that_capability(tmp_path):
     catalog_url = settings["catalog_url"]
     cache = installed / ".catalog-cache" / f"catalog-{hashlib.sha256(catalog_url.encode()).hexdigest()[:24]}.json"
     cached = json.loads(cache.read_text(encoding="utf-8"))
-    cached["tombstones"] = [{"id": "url-canonicalizer", "reason": "security advisory"}]
+    cached["plugins"] = [p for p in cached["plugins"] if p.get("id") != "url-canonicalizer"]
+    cached["tombstones"] = [{"id": "url-canonicalizer", "version": "1.0.3", "removed_at": "2026-12-20",
+                             "reason": "security advisory"}]
     cache.write_text(json.dumps(cached), encoding="utf-8")
     task = _task(tmp_path, plugins=settings, transformers=[{"name": "url-canonicalizer"}])
     config = load_config(task)
@@ -176,9 +178,36 @@ def test_revoked_plugin_blocks_the_formal_run_before_fetch(tmp_path):
     cache = (installed / ".catalog-cache"
              / f"catalog-{hashlib.sha256(settings['catalog_url'].encode()).hexdigest()[:24]}.json")
     cached = json.loads(cache.read_text(encoding="utf-8"))
-    cached["tombstones"] = [{"id": "url-canonicalizer", "reason": "security advisory"}]
+    cached["plugins"] = [p for p in cached["plugins"] if p.get("id") != "url-canonicalizer"]
+    cached["tombstones"] = [{"id": "url-canonicalizer", "version": "1.0.3", "removed_at": "2026-12-20",
+                             "reason": "security advisory"}]
     cache.write_text(json.dumps(cached), encoding="utf-8")
     task = _task(tmp_path, plugins=settings, transformers=[{"name": "url-canonicalizer"}])
     with pytest.raises(ValueError, match="撤销"):
         ApplicationService(task).run()
     assert not (tmp_path / "work").exists()
+
+
+def test_tombstone_only_catalog_blocks_whole_id_and_only_that_id(tmp_path):
+    """A real tombstones.json removes the entry; the tombstone alone must still block."""
+    import hashlib
+
+    installed, grant = _install_signed(tmp_path, "url-canonicalizer")
+    settings = _settings(tmp_path, [grant])
+    cache = (installed / ".catalog-cache"
+             / f"catalog-{hashlib.sha256(settings['catalog_url'].encode()).hexdigest()[:24]}.json")
+    cached = json.loads(cache.read_text(encoding="utf-8"))
+    cached["plugins"] = [p for p in cached["plugins"] if p.get("id") != "url-canonicalizer"]
+    cached["tombstones"] = [{"id": "url-canonicalizer", "removed_at": "2026-12-20", "reason": "malicious"}]
+    cache.write_text(json.dumps(cached), encoding="utf-8")
+    task = _task(tmp_path, plugins=settings, transformers=[{"name": "url-canonicalizer"}])
+    config = load_config(task)
+    report = resolve_local_dependencies(config)
+    assert report["ok"] is False and report["blocking"] == ["url-canonicalizer"]
+    (dep,) = report["dependencies"]
+    assert dep["status"] == "revoked" and "malicious" in dep["detail"]
+    # A tombstone for a different id must not block this installed plugin.
+    cached["tombstones"] = [{"id": "some-other-plugin", "removed_at": "2026-12-20", "reason": "other"}]
+    cache.write_text(json.dumps(cached), encoding="utf-8")
+    other = resolve_local_dependencies(config)
+    assert other["ok"] is True and other["dependencies"][0]["status"] == "ready"

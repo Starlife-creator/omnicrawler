@@ -306,6 +306,22 @@ def lease_assembly(
         collect_garbage(store)
 
 
+def pending_lease_payload(
+    store: ComponentStore, assembly_key: str, *, ttl_seconds: int = 600
+) -> tuple[str, dict[str, Any]]:
+    """Lease protecting a just-published assembly until its first project ref exists."""
+    lease_id = uuid.uuid4().hex
+    payload = {
+        "schema": 1,
+        "store_id": store.store_id,
+        "lease_id": lease_id,
+        "assembly_key": assembly_key,
+        "pending": True,
+        "expires_at": datetime.fromtimestamp(datetime.now(UTC).timestamp() + ttl_seconds, UTC).isoformat(),
+    }
+    return lease_id, payload
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:

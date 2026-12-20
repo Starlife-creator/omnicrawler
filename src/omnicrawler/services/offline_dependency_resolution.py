@@ -93,6 +93,18 @@ def _cached_revocation(catalogs: list[dict[str, Any]], name: str, version: str) 
 
     for catalog in catalogs:
         tombstones = catalog.get("tombstones")
+        # The market generator forbids tombstones and live entries together: a
+        # revoked item is removed from plugins/templates/components. Check the
+        # top-level tombstones by themselves, never gated on finding an entry.
+        if isinstance(tombstones, list) and tombstones:
+            try:
+                tomb_ok, tomb_reason = check_revocation(
+                    {}, version or None, tombstones=tombstones, plugin_id=name
+                )
+            except (TypeError, ValueError):
+                tomb_ok, tomb_reason = True, ""
+            if not tomb_ok:
+                return str(tomb_reason)
         for key in ("plugins", "templates", "components"):
             entries = catalog.get(key)
             if not isinstance(entries, list):

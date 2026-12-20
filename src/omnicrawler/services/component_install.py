@@ -335,6 +335,7 @@ def _install_shared_catalog_recipe(
         component_assembly_key,
         create_component_store,
         ensure_shared_blob,
+        pending_lease_payload,
         tree_digest,
         verify_assembly,
     )
@@ -375,7 +376,20 @@ def _install_shared_catalog_recipe(
                 if time.monotonic() >= deadline:
                     raise RecipeInstallError("共享装配正由其他项目安装，等待超时；请稍后重试") from exc
                 time.sleep(0.05)
-        tree = verify_assembly(shared, key)
+        pending_ids: list[str] = []
+
+        def _protect_published(tree_path: Path | None) -> None:
+            """Called under the shared-root lock: GC must keep this tree until ref exists."""
+            if tree_path is None:
+                return
+            lease_id, payload = pending_lease_payload(shared, key)
+            _atomic(shared.root / "leases" / f"{lease_id}.json", payload)
+            pending_ids.append(lease_id)
+
+        with registry_lock(shared.root):
+            tree = verify_assembly(shared, key)
+            if tree is not None:
+                _protect_published(tree)
         if tree is None:
             destination = shared.root / "assemblies" / key / "tree"
             if destination.exists() or destination.parent.exists():
@@ -418,56 +432,67 @@ def _install_shared_catalog_recipe(
                     tree = verify_assembly(shared, key)
                     if tree is None:
                         raise RecipeInstallError("共享装配发布后校验失败")
+                    _protect_published(tree)
             finally:
                 shutil.rmtree(tmp_root, ignore_errors=True)
-        token = uuid4().hex
-        receipt: dict[str, Any] = {
-            "schema": 3,
-            "receipt_id": token,
-            "id": component_id,
-            "name": recipe["name"],
-            "version": version,
-            "recipe_digest": expected_digest,
-            "store_id": shared.store_id,
-            "assembly_key": key,
-            "tree_sha256": tree_digest(tree),
-        }
-        if component_id == "extract-article":
-            try:
-                receipt[ARTICLE_WHEEL_LOCK_FIELD] = article_wheel_lock_sha256(
-                    expected_digest, check_compatibility(recipe)
-                )
-            except RecipeError as exc:
-                raise RecipeInstallError(f"正文组件项目依赖锁无效：{exc}") from exc
-        root.mkdir(parents=True, exist_ok=True)
-        store.mkdir(exist_ok=True)
-        atomic_write(
-            store / "shared-store.json",
-            json.dumps(
-                {"schema": 1, "store_id": shared.store_id, "root": str(shared.root)}, ensure_ascii=False
-            ).encode(),
-        )
-        # Project lock then shared lock, same order as uninstall/GC. Revoke, ref
-        # and project receipt publish together as one terminal action.
-        with registry_lock(store):
-            if _revocation_info(root, store, component_id, version) is not None:
-                raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
-            with registry_lock(shared.root):
-                if verify_assembly(shared, key) is None:
-                    raise RecipeInstallError("共享装配缺失或摘要不符")
-                ref = {
-                    "schema": 1,
-                    "store_id": shared.store_id,
-                    "project_key": _project_key(root),
-                    "project_root": str(root),
-                    "receipt_id": token,
-                    "id": component_id,
-                    "version": version,
-                    "recipe_digest": expected_digest,
-                    "assembly_key": key,
-                }
-                _atomic(shared.root / "refs" / _project_key(root) / f"{token}.json", ref)
-            atomic_write(store / f"{token}.json", json.dumps(receipt, ensure_ascii=False).encode())
+        try:
+            token = uuid4().hex
+            receipt: dict[str, Any] = {
+                "schema": 3,
+                "receipt_id": token,
+                "id": component_id,
+                "name": recipe["name"],
+                "version": version,
+                "recipe_digest": expected_digest,
+                "store_id": shared.store_id,
+                "assembly_key": key,
+                "tree_sha256": tree_digest(tree),
+            }
+            if component_id == "extract-article":
+                try:
+                    receipt[ARTICLE_WHEEL_LOCK_FIELD] = article_wheel_lock_sha256(
+                        expected_digest, check_compatibility(recipe)
+                    )
+                except RecipeError as exc:
+                    raise RecipeInstallError(f"正文组件项目依赖锁无效：{exc}") from exc
+            root.mkdir(parents=True, exist_ok=True)
+            store.mkdir(exist_ok=True)
+            atomic_write(
+                store / "shared-store.json",
+                json.dumps(
+                    {"schema": 1, "store_id": shared.store_id, "root": str(shared.root)}, ensure_ascii=False
+                ).encode(),
+            )
+            # Project lock then shared lock, same order as uninstall/GC. Revoke, ref
+            # and project receipt publish together as one terminal action.
+            with registry_lock(store):
+                if _revocation_info(root, store, component_id, version) is not None:
+                    raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
+                with registry_lock(shared.root):
+                    if verify_assembly(shared, key) is None:
+                        raise RecipeInstallError("共享装配缺失或摘要不符")
+                    ref = {
+                        "schema": 1,
+                        "store_id": shared.store_id,
+                        "project_key": _project_key(root),
+                        "project_root": str(root),
+                        "receipt_id": token,
+                        "id": component_id,
+                        "version": version,
+                        "recipe_digest": expected_digest,
+                        "assembly_key": key,
+                    }
+                    _atomic(shared.root / "refs" / _project_key(root) / f"{token}.json", ref)
+                atomic_write(store / f"{token}.json", json.dumps(receipt, ensure_ascii=False).encode())
+        finally:
+            if pending_ids:
+                with registry_lock(shared.root):
+                    for lease_id in pending_ids:
+                        try:
+                            (shared.root / "leases" / f"{lease_id}.json").unlink()
+                        except FileNotFoundError:
+                            pass
+
     return {
         "name": recipe["name"],
         "version": version,
