@@ -103,3 +103,32 @@ def test_expired_lease_collected_on_reopen(tmp_path):
     )
     reopened = open_component_store(tmp_path / "shared")
     assert collect_garbage(reopened, now=datetime.now(UTC))["removed_assemblies"] == 1 and not tree.exists()
+
+
+def test_schema3_receipt_lists_only_with_valid_shared_tree_and_pointer(tmp_path):
+    from omnicrawler.services.component_market_receipts import list_catalog_installs
+
+    store = _store(tmp_path)
+    key = "e" * 64
+    tree = _publish(store, key)
+    project = tmp_path / "project"
+    project_store = project / ".market-installs"
+    project_store.mkdir(parents=True)
+    token = "c" * 32
+    pointer = {"schema": 1, "store_id": store.store_id, "root": str(store.root)}
+    (project_store / "shared-store.json").write_text(json.dumps(pointer), encoding="utf-8")
+    receipt = {
+        "schema": 3,
+        "receipt_id": token,
+        "id": "x",
+        "name": "X",
+        "version": "1",
+        "recipe_digest": "b" * 64,
+        "store_id": store.store_id,
+        "assembly_key": key,
+        "tree_sha256": tree_digest(tree),
+    }
+    (project_store / f"{token}.json").write_text(json.dumps(receipt), encoding="utf-8")
+    assert list_catalog_installs(project)[0]["path"] == str(tree)
+    (tree / "a.txt").write_text("tampered", encoding="utf-8")
+    assert list_catalog_installs(project) == []

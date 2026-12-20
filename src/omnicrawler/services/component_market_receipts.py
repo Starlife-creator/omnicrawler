@@ -1,4 +1,5 @@
 """Local market-install ownership evidence; independent from installers and network clients."""
+
 from __future__ import annotations
 
 import hashlib
@@ -35,16 +36,27 @@ def article_wheel_lock_sha256(recipe_digest: str, artifacts: list[dict[str, Any]
     wheels: list[tuple[str, int]] = []
     for artifact in artifacts:
         digest, size = artifact.get("sha256"), artifact.get("size")
-        if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                or type(size) is not int or not 0 < size <= MAX_ARTICLE_WHEEL_BYTES
-                or artifact.get("format") != "whl" or artifact.get("extract_to") != "site-packages"
-                or str(artifact.get("source") or "remote").lower() != "remote"):
+        if (
+            not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or type(size) is not int
+            or not 0 < size <= MAX_ARTICLE_WHEEL_BYTES
+            or artifact.get("format") != "whl"
+            or artifact.get("extract_to") != "site-packages"
+            or str(artifact.get("source") or "remote").lower() != "remote"
+        ):
             raise RecipeError("正文组件的项目依赖锁需要明确且有界的原始 wheel 摘要和大小")
         wheels.append((digest, size))
     if not wheels or len({digest for digest, _ in wheels}) != len(wheels):
         raise RecipeError("正文组件的项目依赖锁没有唯一的原始 wheel 集合")
-    payload = ("omnicrawler.extract-article-wheel-lock/v1", recipe_digest,
-               current_platform(), current_architecture(), current_abi(), sorted(wheels))
+    payload = (
+        "omnicrawler.extract-article-wheel-lock/v1",
+        recipe_digest,
+        current_platform(),
+        current_architecture(),
+        current_abi(),
+        sorted(wheels),
+    )
     return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -84,15 +96,24 @@ def _revocation_info(root: Path, store: Path, component_id: str, version: str) -
         data = read_document(marker)
     except (OSError, ValueError) as exc:
         raise RecipeInstallError("组件撤销标记损坏，按已撤销处理") from exc
-    if (not isinstance(data, dict) or data.get("id") != component_id
-            or data.get("version") != version or not str(data.get("reason", "")).strip()):
+    if (
+        not isinstance(data, dict)
+        or data.get("id") != component_id
+        or data.get("version") != version
+        or not str(data.get("reason", "")).strip()
+    ):
         raise RecipeInstallError("组件撤销标记与安装身份不一致，按已撤销处理")
     return data
 
 
-def revoke_catalog_installation(component_root: str | Path, receipt_id: str,
-                                expected_digest: str, *, reason: str,
-                                actor: str = "local-user") -> dict[str, Any]:
+def revoke_catalog_installation(
+    component_root: str | Path,
+    receipt_id: str,
+    expected_digest: str,
+    *,
+    reason: str,
+    actor: str = "local-user",
+) -> dict[str, Any]:
     """Persist an id+version revocation across uninstall/reinstall and restart."""
     if not reason.strip() or not actor.strip():
         raise RecipeInstallError("撤销需要明确理由与操作者")
@@ -105,10 +126,16 @@ def revoke_catalog_installation(component_root: str | Path, receipt_id: str,
         if existing is not None:
             return {"status": "already_revoked", **existing}
         marker = _revocation_path(store, str(info["id"]), str(info["version"]))
-        payload = {"id": info["id"], "version": info["version"],
-                   "recipe_digest": expected_digest, "reason": reason.strip(),
-                   "actor": actor.strip(), "revoked_at": __import__("datetime").datetime.now(
-                       __import__("datetime").timezone.utc).isoformat(timespec="seconds")}
+        payload = {
+            "id": info["id"],
+            "version": info["version"],
+            "recipe_digest": expected_digest,
+            "reason": reason.strip(),
+            "actor": actor.strip(),
+            "revoked_at": __import__("datetime")
+            .datetime.now(__import__("datetime").timezone.utc)
+            .isoformat(timespec="seconds"),
+        }
         store.mkdir(exist_ok=True)
         fd, temp = tempfile.mkstemp(dir=store, prefix=".revoked-", suffix=".tmp")
         try:
@@ -124,6 +151,32 @@ def revoke_catalog_installation(component_root: str | Path, receipt_id: str,
         return {"status": "revoked", **payload}
 
 
+def _shared_tree(root: Path, store: Path, info: dict[str, Any]) -> Path | None:
+    """Resolve a schema3 project receipt through its pinned shared store."""
+    pointer = store / "shared-store.json"
+    if _linked(pointer) or not pointer.is_file() or pointer.stat().st_size > 4096:
+        return None
+    try:
+        ref = read_document(pointer)
+        if ref.get("schema") != 1 or ref.get("store_id") != info.get("store_id"):
+            return None
+        from .component_shared_store import open_component_store, verify_assembly
+
+        shared = open_component_store(Path(str(ref.get("root", ""))))
+        if shared.store_id != ref.get("store_id"):
+            return None
+        key = str(info.get("assembly_key", ""))
+        tree = verify_assembly(shared, key)
+        if tree is None:
+            return None
+        manifest = read_document(shared.root / "assemblies" / key / "manifest.json")
+        if manifest.get("tree_sha256") != info.get("tree_sha256"):
+            return None
+        return tree
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _installed_receipt(root: Path, store: Path, token: str) -> dict[str, Any] | None:
     if not re.fullmatch(r"[0-9a-f]{32}", token):
         return None
@@ -132,27 +185,49 @@ def _installed_receipt(root: Path, store: Path, token: str) -> dict[str, Any] | 
         return None
     info = read_document(record)
     schema = info.get("schema")
-    if (type(schema) is not int or schema not in {1, 2} or info.get("receipt_id") != token
-            or not re.fullmatch(r"[0-9a-f]{64}", str(info.get("recipe_digest", "")))):
+    if (
+        type(schema) is not int
+        or schema not in {1, 2, 3}
+        or info.get("receipt_id") != token
+        or not re.fullmatch(r"[0-9a-f]{64}", str(info.get("recipe_digest", "")))
+    ):
         return None
     component_id = safe_identifier(str(info.get("id", "")))
-    if schema == 2:
+    if schema == 2 or (schema == 3 and component_id == "extract-article"):
         lock = info.get(ARTICLE_WHEEL_LOCK_FIELD)
-        if (component_id != "extract-article" or not isinstance(lock, str)
-                or not re.fullmatch(r"[0-9a-f]{64}", lock)):
+        if (
+            component_id != "extract-article"
+            or not isinstance(lock, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", lock)
+        ):
             return None
     elif ARTICLE_WHEEL_LOCK_FIELD in info:
         return None  # Do not confuse a damaged new record with a legacy record.
     version = safe_identifier(str(info.get("version", "")))
-    target = root / recipe_directory_name(component_id, version)
-    marker = target / _OWNER
-    if (_linked(target) or not target.is_dir() or _linked(marker) or not marker.is_file()
-            or marker.stat().st_size != len(token) or marker.read_bytes() != token.encode("ascii")):
-        return None
+    if schema == 3:
+        target = _shared_tree(root, store, info)
+        if target is None:
+            return None
+    else:
+        target = root / recipe_directory_name(component_id, version)
+        marker = target / _OWNER
+        if (
+            _linked(target)
+            or not target.is_dir()
+            or _linked(marker)
+            or not marker.is_file()
+            or marker.stat().st_size != len(token)
+            or marker.read_bytes() != token.encode("ascii")
+        ):
+            return None
     revoked = _revocation_info(root, store, component_id, version)
     if revoked is not None:
-        return {**info, "path": str(target), "revoked": True,
-                "revocation_reason": str(revoked.get("reason", ""))}
+        return {
+            **info,
+            "path": str(target),
+            "revoked": True,
+            "revocation_reason": str(revoked.get("reason", "")),
+        }
     return {**info, "path": str(target)}
 
 
