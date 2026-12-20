@@ -83,13 +83,22 @@ def create_component_store(root: str | Path | None = None) -> ComponentStore:
     marker = target / "store.json"
     if _linked(marker):
         raise ValueError("共享组件存储标识不能是链接")
-    try:
-        descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        pass
-    else:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump({"schema": 1, "store_id": uuid.uuid4().hex}, handle, sort_keys=True)
+    if not marker.exists():
+        descriptor, temporary = tempfile.mkstemp(dir=target, prefix=".store-", suffix=".tmp")
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump({"schema": 1, "store_id": uuid.uuid4().hex}, handle, sort_keys=True)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(temporary, marker)  # atomic exclusive publish; readers never see a partial marker
+            except FileExistsError:
+                pass
+        finally:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
     return open_component_store(target)
 
 
@@ -150,7 +159,13 @@ def verify_assembly(store: ComponentStore, assembly_key: str) -> Path | None:
         return None
     base = store.root / "assemblies" / assembly_key
     manifest_path, tree = base / "manifest.json", base / "tree"
-    if _linked(base) or _linked(tree) or not manifest_path.is_file() or not tree.is_dir():
+    if (
+        _linked(base)
+        or _linked(tree)
+        or _linked(manifest_path)
+        or not manifest_path.is_file()
+        or not tree.is_dir()
+    ):
         return None
     try:
         manifest = read_document(manifest_path)

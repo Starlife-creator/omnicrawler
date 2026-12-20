@@ -379,3 +379,13 @@ def test_slow_shared_build_does_not_block_unrelated_lease(tmp_path):
         gate.set()
         worker.join(15)
     assert not worker.is_alive() and path.exists() is True
+
+
+def test_concurrent_store_init_never_returns_divergent_ids_or_partial_json(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    root = tmp_path / "shared"
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        stores = list(pool.map(lambda _index: create_component_store(root), range(64)))
+    assert len({store.store_id for store in stores}) == 1
+    assert open_component_store(root).store_id == stores[0].store_id
