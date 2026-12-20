@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
-from .edit_intents import EditIntentLedger, EffectiveView
+from .edit_intents import EditIntentLedger, EffectiveView, StaleReviewError
 
 _MAX_BYTES = 4 * 1024 * 1024
 _MAX_ROWS = 5000
@@ -104,20 +104,33 @@ def compare_versions(old: XmlVersion, new: XmlVersion) -> dict[str, Any]:
 class XmlReviewWorkbench:
     """Persist review intent over XML versions; never mutates either XML file."""
 
-    def __init__(self, ledger: EditIntentLedger, old: XmlVersion, new: XmlVersion):
+    def __init__(self, ledger: EditIntentLedger, old: XmlVersion, new: XmlVersion,
+                 *, activate: bool = True):
         self.ledger = ledger
         self.old = old
         self.new = new
         self.diff = compare_versions(old, new)
         self.project = "xml:" + old.project
-        self._activate(current=False)
-        self._activate(current=True)
+        if activate:
+            current = ledger.current_version(self.project)
+            old_key, new_key = self._version_key(old), self._version_key(new)
+            if current is None:
+                self._activate(current=False)
+                self._activate(current=True)
+            elif current == old_key:
+                self._activate(current=True)
+            elif current != new_key:
+                raise StaleReviewError("XML 版本或内容已变化，旧建议不能提交")
+
+    @staticmethod
+    def _version_key(doc: XmlVersion) -> str:
+        return f"{doc.version}:{doc.digest[:16]}"
 
     def _activate(self, *, current: bool) -> None:
         doc = self.new if current else self.old
         snapshot = {"project": doc.project, "version": doc.version,
                     "records": {item.record_id: item.values for item in doc.records}}
-        self.ledger.activate(self.project, doc.version, snapshot=snapshot, actor="xml-review")
+        self.ledger.activate(self.project, self._version_key(doc), snapshot=snapshot, actor="xml-review")
 
     def switch_to_old(self) -> None:
         self._activate(current=False)
@@ -138,7 +151,7 @@ class XmlReviewWorkbench:
         if kind == "batch" and not targets:
             raise ValueError("frozen batch targets are required")
         return self.ledger.propose(op_id=op_id, kind=kind, project=self.project,
-                                   base_version=self.new.version, actor=actor, reason=reason,
+                                   base_version=self._version_key(self.new), actor=actor, reason=reason,
                                    field=field, targets=(record_id,) if kind == "cell" else tuple(targets),
                                    value=value, rule=rule)
 

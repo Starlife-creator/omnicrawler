@@ -112,3 +112,60 @@ def commit_review_intent(db_path: Path, *, source: Path, project: str,
         result = ledger.write_effective_csv(project=project, source=str(source),
                                             target=str(target), scope_field=scope_field)
     return result
+
+
+def _xml_snapshot_from(ledger: Any, old_path: Path, new_path: Path) -> dict[str, Any]:
+    from ...review.xml_versions import XmlReviewWorkbench, read_xml_version
+
+    workbench = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path), activate=False)
+    events = [item for item in ledger.events(workbench.project)
+              if item["kind"] not in {"activate", "revoke"}]
+    revoked = {item["target_op"] for item in ledger.events(workbench.project) if item["kind"] == "revoke"}
+    return {"project": workbench.project, "old_version": workbench.old.version,
+            "new_version": workbench.new.version, "old_digest": workbench.old.digest,
+            "new_digest": workbench.new.digest,
+            "changed": [dict(item) for item in workbench.diff["changed"]],
+            "withdrawn": list(workbench.diff["withdrawn"]),
+            "cells": [{"record_id": cell.record_id, "field": cell.field, "value": cell.value,
+                       "state": cell.state, "changed": cell.changed, "withdrawn": cell.withdrawn}
+                      for cell in workbench.cells()],
+            "revisable": [{"event_id": item["event_id"], "kind": item["kind"],
+                           "field": item["field"], "targets": list(item["targets"]),
+                           "value": item["value"]}
+                          for item in events if item["event_id"] not in revoked]}
+
+
+def xml_review_snapshot(db_path: Path, old_path: Path, new_path: Path) -> dict[str, Any]:
+    """Read-only GUI adapter for the dual-version XML review state."""
+    from ...state import StateStore
+    if not db_path.is_file():
+        raise ValueError("缺少工作区状态库，请先运行任务")
+    with StateStore(db_path) as state:
+        from ...review.edit_intents import EditIntentLedger
+        return _xml_snapshot_from(EditIntentLedger(state), old_path, new_path)
+
+
+def commit_xml_review_intent(db_path: Path, old_path: Path, new_path: Path, *,
+                             action: str = "propose", event_id: str = "", target_op: str = "",
+                             kind: str = "cell", record_id: str = "", field: str = "",
+                             value: str = "", targets: tuple[str, ...] = (),
+                             actor: str = "xml-review-gui", reason: str = "") -> dict[str, Any]:
+    """Persist one explicit XML review intent/revoke and return the replayed snapshot."""
+    from ...review.edit_intents import EditIntentLedger
+    from ...review.xml_versions import XmlReviewWorkbench, read_xml_version
+    from ...state import StateStore
+    if not db_path.is_file():
+        raise ValueError("缺少工作区状态库，请先运行任务")
+    with StateStore(db_path) as state:
+        ledger = EditIntentLedger(state)
+        workbench = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path))
+        if action == "revoke":
+            workbench.revoke(event_id=event_id, target_op=target_op, actor=actor, reason=reason)
+        elif action == "propose":
+            if not event_id:
+                event_id = f"xml:{kind}:{len(ledger.events(workbench.project))}"
+            workbench.propose(op_id=event_id, kind=kind, record_id=record_id, field=field,
+                              value=value, actor=actor, reason=reason, targets=targets)
+        else:
+            raise ValueError("unknown XML review action")
+        return _xml_snapshot_from(ledger, old_path, new_path)

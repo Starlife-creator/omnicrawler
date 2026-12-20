@@ -1,7 +1,9 @@
 """Toolbar construction delegate."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
+from pathlib import Path
+
+from PySide6.QtWidgets import QComboBox, QFileDialog, QLabel, QPushButton
 
 from ..i18n import _
 from ._base import _BaseDelegate
@@ -52,6 +54,26 @@ class ToolbarManager(_BaseDelegate):
         template_btn.clicked.connect(mw._show_template_library)
         template_btn.setToolTip(_("打开模板库 ({0})").format(shortcuts["open_templates"]))
         toolbar.addWidget(template_btn)
+
+        xml_btn = QPushButton(_("XML 双版复核"))
+        xml_btn.setToolTip(_("选择同项目两版 XML：核对变更、补采、待核、人工与永久规则"))
+        xml_btn.setAccessibleName(_("打开 XML 双版本复核工作台"))
+        xml_btn.setObjectName("xmlReviewButton")
+
+        def open_xml_review() -> None:
+            old, _selected = QFileDialog.getOpenFileName(mw, _("选择旧版 XML"),
+                                                         str(Path(str(mw._config.workspace))), "XML (*.xml)")
+            if not old:
+                return
+            new, _selected = QFileDialog.getOpenFileName(mw, _("选择新版 XML"),
+                                                         str(Path(old).parent), "XML (*.xml)")
+            if not new:
+                return
+            from ..views.xml_review import XmlReviewDialog
+            XmlReviewDialog(mw, Path(str(mw._config.workspace)) / "state.sqlite3", Path(old), Path(new)).exec()
+
+        xml_btn.clicked.connect(open_xml_review)
+        toolbar.addWidget(xml_btn)
 
         preflight_btn = QPushButton(_("✓ 试跑检查"))
         preflight_btn.clicked.connect(mw._show_preflight)
