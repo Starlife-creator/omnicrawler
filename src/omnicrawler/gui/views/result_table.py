@@ -744,6 +744,7 @@ class ResultTable(WorkerOwnedWidget):
         view_switch.addWidget(self._save_gap_button)
         self._lesson: GuidedRepair | None = None
         self._intent_editor: IntentEditor | None = None
+        self._intent_origin: Path | None = None
         self._review_evidence: dict[str, tuple[str, str, str]] = {}
         self._review_field = ""
         self._original: tuple[CsvGaps, tuple[str, Path | None]] | None = None
@@ -1073,15 +1074,20 @@ class ResultTable(WorkerOwnedWidget):
         self._lesson.show()
 
     def _can_edit_intent(self, index: QModelIndex) -> bool:
-        if not index.isValid() or not self._delivery_evidence or not self._filepath:
+        if not index.isValid() or not self._filepath:
             return False
-        return (self._filepath.name == "records.csv" and self._filepath.parent.name == "output"
-                and 0 <= index.column() < len(self._model.headers)
-                and self._model.headers[index.column()] not in {"record_id", "source_url"})
+        if 0 > index.column() or index.column() >= len(self._model.headers):
+            return False
+        if self._model.headers[index.column()] in {"record_id", "source_url"}:
+            return False
+        formal = bool(self._delivery_evidence) and self._filepath.name == "records.csv" and self._filepath.parent.name == "output"
+        effective = (self._intent_origin is not None and self._filepath.parent == self._intent_origin.parent
+                     and self._filepath.name.startswith("effective-") and self._filepath.suffix == ".csv")
+        return formal or effective
 
     def _start_intent(self) -> None:
         current = self._table.currentIndex()
-        if not self._can_edit_intent(current) or not self._filepath or not self._delivery_evidence:
+        if not self._can_edit_intent(current) or not self._filepath:
             return
         try:
             self._model.gaps.verify() if self._model.gaps is not None else None
@@ -1092,17 +1098,31 @@ class ResultTable(WorkerOwnedWidget):
         if not row or not row.get("record_id"):
             return
         field = self._model.headers[current.column()]
-        scope_field = next((name for name in ("scope", "segment", "label_type") if name in row), "scope")
-        editor = IntentEditor(self, self._filepath, row["record_id"], field,
+        base_path = self._intent_origin or self._filepath
+        base_row: dict[str, str] | None = None
+        if self._intent_origin is not None:
+            with base_path.open(encoding="utf-8-sig", newline="") as stream:
+                base_row = next((item for item in csv.DictReader(stream)
+                                 if item.get("record_id") == row["record_id"]), None)
+        source_row = base_row or row
+        scope_field = next((name for name in ("scope", "segment", "label_type") if name in source_row), "scope")
+        editor = IntentEditor(self, base_path, row["record_id"], field,
                               "" if row.get(field) is None else str(row.get(field)),
-                              str(row.get(scope_field, "")), scope_field)
+                              str(source_row.get(scope_field, "")), scope_field,
+                              base_value=str(source_row.get(field, "")))
         self._intent_editor = editor
         editor.effective_ready.connect(self._show_effective)
         editor.show()
 
     def _show_effective(self, path: str) -> None:
+        origin = self._intent_origin
+        if origin is None and self._filepath is not None and self._filepath.name == "records.csv":
+            origin = self._filepath
+        if origin is None:
+            return
+        self._intent_origin = origin
         self._search.clear()
-        if self.load_csv(Path(path)):
+        if self.load_csv(Path(path), delivery_evidence=None):
             self._info_label.setText(_("有效视图已重放；封存原件未改"))
 
     def _lesson_closed(self, panel: GuidedRepair) -> None:
@@ -1295,6 +1315,10 @@ class ResultTable(WorkerOwnedWidget):
         if not filepath.is_file():
             self.clear(_("未找到结果文件，请确认爬虫已正确输出。点击【手动刷新】重试。"))
             return False
+        if (self._intent_origin is not None and not
+                (filepath.parent == self._intent_origin.parent and filepath.name.startswith("effective-")
+                 and filepath.suffix == ".csv")):
+            self._intent_origin = None
         if self._filepath is not None and self._filepath != filepath:
             self.clear("")
         self._filepath = filepath

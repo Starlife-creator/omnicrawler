@@ -70,7 +70,7 @@ class XmlReviewDialog(QDialog):
         self.export.clicked.connect(self._export)
         revoke_row.addWidget(self.export)
         layout.addLayout(revoke_row)
-        self._last_submission: tuple[str, str, str, str] | None = None
+        self._last_submission: tuple[object, ...] | None = None
         self.value.textChanged.connect(self._invalidate_submission)
         self.table.currentCellChanged.connect(self._invalidate_submission)
         self.status = QLabel(self)
@@ -100,6 +100,7 @@ class XmlReviewDialog(QDialog):
         self.revoke.setEnabled(self.revocable.count() > 0)
 
     def reload(self) -> None:
+        self._last_submission = None
         try:
             self._set_snapshot(xml_review_snapshot(self.db_path, self.old_path, self.new_path))
         except Exception as exc:
@@ -126,10 +127,6 @@ class XmlReviewDialog(QDialog):
             return
         # The third column is current value; the second column is field name.
         kind = str(self.intent.currentData())
-        submission = (kind, record_id, field.text(), self.value.text())
-        if submission == self._last_submission:
-            self.status.setText(_("重复点击已忽略"))
-            return
         selected: set[str] = set()
         for model_index in self.table.selectedIndexes():
             cell = self.table.item(model_index.row(), 0)
@@ -137,13 +134,17 @@ class XmlReviewDialog(QDialog):
                 selected.add(cell.text())
         selected_rows = sorted(selected)
         targets = tuple(selected_rows) if kind == "batch" else ()
-        self._last_submission = submission
+        submission = (kind, record_id, field.text(), self.value.text(), targets)
+        if submission == self._last_submission:
+            self.status.setText(_("重复点击已忽略"))
+            return
         try:
             snapshot = commit_xml_review_intent(self.db_path, self.old_path, self.new_path,
                                                 action="propose", kind=kind, record_id=record_id,
                                                 field=field.text(), value=self.value.text(), targets=targets,
                                                 reason="explicit review intent")
             self._set_snapshot(snapshot)
+            self._last_submission = submission
             self.status.setText(_("已应用 {0}；封存 XML 原件未改").format(kind))
         except Exception as exc:
             self._last_submission = None
@@ -168,6 +169,7 @@ class XmlReviewDialog(QDialog):
             snapshot = commit_xml_review_intent(self.db_path, self.old_path, self.new_path,
                                                 action="revoke", target_op=str(target),
                                                 event_id="gui-revoke:" + uuid.uuid4().hex)
+            self._last_submission = None
             self._set_snapshot(snapshot)
             self.status.setText(_("已追加撤回事件；人工值和其他操作保持"))
         except Exception as exc:

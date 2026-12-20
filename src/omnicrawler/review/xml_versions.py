@@ -115,16 +115,18 @@ class XmlReviewWorkbench:
         self.new = new
         self.diff = compare_versions(old, new)
         self.project = "xml:" + old.project
-        if activate:
-            current = ledger.current_version(self.project)
-            old_key, new_key = self._version_key(old), self._version_key(new)
-            if current is None:
-                self._activate(current=False)
-                self._activate(current=True)
-            elif current == old_key:
-                self._activate(current=True)
-            elif current != new_key:
-                raise StaleReviewError("XML 版本或内容已变化，旧建议不能提交")
+        current = ledger.current_version(self.project)
+        old_key, new_key = self._version_key(old), self._version_key(new)
+        if not activate:
+            if current is not None and current != new_key:
+                raise StaleReviewError("XML 版本或内容已变化，旧建议不能读取或导出")
+        elif current is None:
+            self._activate(current=False)
+            self._activate(current=True)
+        elif current == old_key:
+            self._activate(current=True)
+        elif current != new_key:
+            raise StaleReviewError("XML 版本或内容已变化，旧建议不能提交")
 
     @staticmethod
     def _version_key(doc: XmlVersion) -> str:
@@ -182,11 +184,22 @@ class XmlReviewWorkbench:
                 continue
             manual += len(effective.manual_fields)
             rule += len(effective.rule_fields)
+            changed = set(effective.manual_fields) | set(effective.rule_fields)
+            present: set[str] = set()
             for child in list(item):
                 name = child.tag.split("}")[-1]
+                present.add(name)
                 if name in effective.values:
                     value = effective.values[name]
                     child.text = "" if value is None else str(value)
+            # A supplement (previously missing field) or a rule can legitimately
+            # materialize a field absent from the new XML version.
+            for name in sorted(changed - present):
+                if name not in effective.values:
+                    continue
+                child = ElementTree.SubElement(item, name)
+                value = effective.values[name]
+                child.text = "" if value is None else str(value)
         output = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         handle = tempfile.NamedTemporaryFile(dir=target.parent, delete=False, suffix=".xml.tmp")

@@ -66,6 +66,12 @@ def test_xml_review_dialog_states_four_intents_rule_revoke_and_stale(tmp_path, q
     dialog.revoke.click()
     assert dialog.table.item(_row(dialog, "S1", "note"), 3).text() == "稳定"
     assert dialog.table.item(_row(dialog, "S2", "deadline"), 2).text() == "2026-03-01"
+    # A legitimate retry after withdraw is not swallowed by the double-click guard.
+    dialog.table.setCurrentCell(_row(dialog, "S1", "note"), 1)
+    dialog.intent.setCurrentIndex(dialog.intent.findData("rule"))
+    dialog.value.setText("RULE-N1")
+    dialog.apply.click()
+    assert dialog.table.item(_row(dialog, "S1", "note"), 3).text() == "规则"
     assert old.read_bytes() == before_old and new.read_bytes() == before_new
     exported = tmp_path / "effective.xml"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(exported), "XML (*.xml)"))
@@ -79,6 +85,13 @@ def test_xml_review_dialog_states_four_intents_rule_revoke_and_stale(tmp_path, q
     new.write_text(_NEW.replace("2026-01-07", "2026-01-08"), encoding="utf-8")
     stale.apply.click()
     assert "StaleReviewError" in stale.status.text()
+    stale.reload()
+    assert "StaleReviewError" in stale.status.text()
+    blocked = tmp_path / "must-not-export.xml"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(blocked), "XML (*.xml)"))
+    stale.export.click()
+    assert "StaleReviewError" in stale.status.text()
+    assert not blocked.exists()
     from omnicrawler.review.edit_intents import StaleReviewError
     with pytest.raises(StaleReviewError):
         commit_xml_review_intent(db, old, new, action="propose", kind="candidate",

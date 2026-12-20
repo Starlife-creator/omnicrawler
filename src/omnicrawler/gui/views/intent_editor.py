@@ -30,7 +30,8 @@ class IntentEditor(QDialog):
     effective_ready = Signal(str)
 
     def __init__(self, parent: QWidget | None, path: Path, record_id: str, field: str,
-                 value: str, scope: str = "", scope_field: str = "scope") -> None:
+                 value: str, scope: str = "", scope_field: str = "scope",
+                 base_value: str | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(_("选择更正方式"))
         self.setWindowModality(Qt.WindowModality.WindowModal)
@@ -39,7 +40,9 @@ class IntentEditor(QDialog):
         self.path = path.resolve()
         self.record_id = record_id
         self.field = field
-        self.original = value
+        # `value` is what the effective view displays; `base_value` is the
+        # immutable source CSV value checked against the state store.
+        self.original = value if base_value is None else base_value
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(_("记录 {0} · 字段 {1}").format(record_id, field), self))
         form = QFormLayout()

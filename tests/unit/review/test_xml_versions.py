@@ -74,3 +74,41 @@ def test_xml_four_intents_states_and_rule_withdrawal_keep_manual(tmp_path):
         path3.write_text(without_s3, encoding="utf-8")
         wb = XmlReviewWorkbench(ledger, new, read_xml_version(path3))
         assert any(cell.record_id == "S3" and cell.state == "撤回" for cell in wb.cells())
+
+
+def test_xml_missing_supplement_field_is_exported(tmp_path):
+    old_text = _A
+    new_missing = """<notice project="P-2026" version="v2"><record id="S1"><deadline>2026-01-02</deadline><note>N1</note></record><record id="S2"><deadline>2026-02-05</deadline><note>N2</note></record><record id="S3"><deadline>2026-01-07</deadline></record></notice>"""
+    old_path, new_path = tmp_path / "old.xml", tmp_path / "new.xml"
+    old_path.write_text(old_text, encoding="utf-8")
+    new_path.write_text(new_missing, encoding="utf-8")
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        ledger = EditIntentLedger(state)
+        wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path))
+        assert next(cell for cell in wb.cells() if cell.record_id == "S3" and cell.field == "note").state == "补采"
+        wb.propose(op_id="supply", kind="cell", record_id="S3", field="note", value="SUPPLIED", actor="alice")
+        cell = next(cell for cell in wb.cells() if cell.record_id == "S3" and cell.field == "note")
+        assert cell.value == "SUPPLIED" and cell.state == "人工"
+        target = tmp_path / "supplemented.xml"
+        out = wb.write_effective_xml(target)
+        assert out["manual_fields"] == 1
+        reread = read_xml_version(target)
+        assert reread.by_id["S3"].values["note"] == "SUPPLIED"
+        assert reread.by_id["S3"].values["deadline"] == "2026-01-07"
+        assert old_path.read_text(encoding="utf-8") == old_text
+        assert new_path.read_text(encoding="utf-8") == new_missing
+
+
+def test_xml_changed_digest_stale_for_commit_and_readonly_export(tmp_path):
+    old_path, new_path = tmp_path / "old.xml", tmp_path / "new.xml"
+    old_path.write_text(_A, encoding="utf-8")
+    new_path.write_text(_B, encoding="utf-8")
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        ledger = EditIntentLedger(state)
+        wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path))
+        wb.propose(op_id="old-edit", kind="cell", record_id="S2", field="deadline", value="OLD-DRAFT-EDIT", actor="alice")
+        new_path.write_text(_B.replace("2026-02-05", "2026-04-05").replace('version="v2"', 'version="v3"'), encoding="utf-8")
+        with pytest.raises(StaleReviewError):
+            XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path), activate=False)
+        with pytest.raises(StaleReviewError):
+            XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path), activate=True)

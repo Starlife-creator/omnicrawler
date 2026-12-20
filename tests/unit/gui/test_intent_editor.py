@@ -105,5 +105,19 @@ def test_result_table_button_opens_editor_and_loads_effective_view(tmp_path, qap
         wait(lambda: table.current_path == target and table._model.has_index)
         assert table._model.page_rows[1][2] == "2026-09-01"
         assert table._model.page_rows[0][2] == "2026-01-02"
+        # Continue with a second intent from the effective view in the same session.
+        table._table.setCurrentIndex(table._proxy.index(0, 3))
+        qapp.processEvents()
+        wait(lambda: table._edit_intent.isEnabled())
+        table._edit_intent.click()
+        second = table._intent_editor
+        assert second is not None and second.path == path.resolve()
+        second.value.setText("NEIGHBOR-CHANGED")
+        second.intent.setCurrentIndex(second.intent.findData("cell"))
+        second.save.click()
+        wait(lambda: table._model.page_rows and table._model.page_rows[0][3] == "NEIGHBOR-CHANGED")
+        assert table._model.page_rows[1][3] == "N2"
+        assert table._model.page_rows[1][2] == "2026-09-01"
+        assert path.read_text(encoding="utf-8-sig").splitlines()[1].endswith("2026-01-02,N1")
     finally:
         table.close()

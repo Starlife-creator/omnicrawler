@@ -118,3 +118,26 @@ def test_materialize_csv_is_a_new_file_and_matches_replay(tmp_path):
         with pytest.raises(ValueError, match="must not overwrite"):
             ledger.write_effective_csv(project="purchase", source=str(tmp_path / "effective-a.csv"),
                                        target=str(tmp_path / "effective-a.csv"))
+
+
+def test_cell_and_batch_do_not_leak_into_new_version(tmp_path):
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        ledger = EditIntentLedger(state)
+        v1 = {"r1": {"deadline": "2026-01-02", "neighbor": "N1"},
+              "r2": {"deadline": "2026-01-05", "neighbor": "N2"}}
+        v2 = {"r1": {"deadline": "2026-02-02", "neighbor": "N1NEW"},
+              "r2": {"deadline": "2026-02-05", "neighbor": "N2NEW"}}
+        ledger.activate("p", "v1", snapshot=v1)
+        ledger.propose(op_id="cell-v1", kind="cell", project="p", base_version="v1",
+                       field="deadline", targets=("r1",), value="MANUAL-V1", actor="alice")
+        ledger.propose(op_id="batch-v1", kind="batch", project="p", base_version="v1",
+                       field="neighbor", targets=("r1", "r2"), value="BATCH-V1", actor="alice")
+        assert ledger.view("p", v1).records["r1"].values["deadline"] == "MANUAL-V1"
+        ledger.activate("p", "v2", snapshot=v2)
+        after = ledger.view("p", v2)
+        assert after.records["r1"].values == {"deadline": "2026-02-02", "neighbor": "N1NEW"}
+        assert after.records["r2"].values == {"deadline": "2026-02-05", "neighbor": "N2NEW"}
+        assert not after.records["r1"].manual_fields
+        ledger.propose(op_id="cell-v2", kind="cell", project="p", base_version="v2",
+                       field="deadline", targets=("r2",), value="MANUAL-V2", actor="bob")
+        assert ledger.view("p", v2).records["r2"].values["deadline"] == "MANUAL-V2"

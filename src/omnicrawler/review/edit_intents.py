@@ -202,6 +202,10 @@ class EditIntentLedger:
             if row["event_id"] in revoked and row["kind"] != "revoke":
                 continue
             if row["kind"] in {"cell", "batch"}:
+                # Cell edits and frozen batches belong only to the version they were
+                # reviewed against; switching versions must not carry them over.
+                if row["base_version"] != version:
+                    continue
                 for record_id in row["targets"]:
                     if record_id in base_records:
                         manual.setdefault(record_id, {})[row["field"]] = copy.deepcopy(row["value"])
