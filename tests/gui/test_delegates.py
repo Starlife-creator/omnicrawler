@@ -109,3 +109,13 @@ def test_run_controller_binds_when_project_loaded(main_window, tmp_path) -> None
     assert isinstance(main_window._run_controller, ServiceRunController)
     # GUI 委托层的 RunDelegate 以 MainWindow 为宿主，回指主窗口
     assert main_window._run_delegate._mw is main_window
+
+
+def test_toolbar_exposes_xml_dual_version_review_button(main_window) -> None:  # type: ignore[no-untyped-def]
+    from PySide6.QtWidgets import QPushButton
+
+    button = main_window.findChild(QPushButton, "xmlReviewButton")
+    assert button is not None
+    assert button.text() == "XML 双版复核"
+    assert button.accessibleName() == "打开 XML 双版本复核工作台"
+    assert button.isEnabled()
