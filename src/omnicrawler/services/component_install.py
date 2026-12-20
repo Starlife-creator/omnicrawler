@@ -325,6 +325,7 @@ def _install_recipe(
     work_dir: str | Path | None = None,
     catalog_id: str | None = None,
     publish: Any = None,
+    destination: Path | None = None,
 ) -> dict[str, Any]:
     digest = recipe_digest(recipe)
 
@@ -352,6 +353,7 @@ def _install_recipe(
             work_dir=Path(work_dir) if work_dir else None,
             catalog_id=catalog_id,
             publish=publish,
+            destination=destination,
         )
     except RecipeError as exc:
         raise RecipeInstallError(f"组件装配失败：{exc}") from exc

@@ -163,21 +163,23 @@ ALLOWED_ARTIFACT_KEYS = frozenset(
 #: 有意义** —— 此时 `entry.path` 指向装配器生成的声明文件，真正的入口是 `module`。
 #: 声明的是**组件自身依赖**里的模块，不是本仓提供的脚本（与 asset_trust 的
 #: 「recipe 不得含可执行钩子」不冲突：那是"不能带脚本进来"，这是"指个已有模块"）。
-ALLOWED_ENTRY_KEYS = frozenset({
-    "path",
-    "protocol",
-    "engine",
-    "runner",
-    "module",
-    # 平台专属入口：`{"windows": "browser/firefox/firefox.exe", "linux": "..."}`。
-    #
-    # 有些组件的可执行文件在不同平台**不仅扩展名不同，目录结构也不同**：
-    # Firefox 解压后是 `firefox/firefox`（Linux）与 `firefox/firefox.exe`（Windows），
-    # WebKit 是 `Playwright.exe` 与 `pw_run.sh`。单一个 `path` 表达不了，
-    # 而在 `platform_matrix` 里塞 `entry` 会被判「不允许的键」——
-    # 所以给它一个显式的顶层字段。
-    "path_by_platform",
-})
+ALLOWED_ENTRY_KEYS = frozenset(
+    {
+        "path",
+        "protocol",
+        "engine",
+        "runner",
+        "module",
+        # 平台专属入口：`{"windows": "browser/firefox/firefox.exe", "linux": "..."}`。
+        #
+        # 有些组件的可执行文件在不同平台**不仅扩展名不同，目录结构也不同**：
+        # Firefox 解压后是 `firefox/firefox`（Linux）与 `firefox/firefox.exe`（Windows），
+        # WebKit 是 `Playwright.exe` 与 `pw_run.sh`。单一个 `path` 表达不了，
+        # 而在 `platform_matrix` 里塞 `entry` 会被判「不允许的键」——
+        # 所以给它一个显式的顶层字段。
+        "path_by_platform",
+    }
+)
 
 
 class RecipeError(ValueError):
@@ -269,9 +271,7 @@ def validate_recipe(recipe: dict[str, Any]) -> dict[str, Any]:
         for artifact in artifacts
         if isinstance(artifact.get("platforms"), (list, str))
         for platform in (
-            [artifact["platforms"]]
-            if isinstance(artifact["platforms"], str)
-            else artifact["platforms"]
+            [artifact["platforms"]] if isinstance(artifact["platforms"], str) else artifact["platforms"]
         )
     ]
     if platform_specific:
@@ -443,9 +443,7 @@ def _validate_platform_architectures(recipe: dict[str, Any], artifacts: list[Any
     union: set[str] = set()
     for platform, archs in declared.items():
         archs_ok = (
-            isinstance(archs, list)
-            and bool(archs)
-            and all(isinstance(a, str) and a.strip() for a in archs)
+            isinstance(archs, list) and bool(archs) and all(isinstance(a, str) and a.strip() for a in archs)
         )
         _require(archs_ok, f"platform_architectures[{platform}] 必须是非空字符串列表")
         normalized = {normalize_architecture(a) for a in archs}
@@ -457,8 +455,7 @@ def _validate_platform_architectures(recipe: dict[str, Any], artifacts: list[Any
         # 推导依据比文件名更精确 —— 所以这里跳过文件名反推，不跳过校验。
         platform_artifacts = artifacts_for_platform(recipe, platform)
         if platform_artifacts and all(
-            str(a.get("source") or "remote").lower() == "builtin"
-            for a in platform_artifacts
+            str(a.get("source") or "remote").lower() == "builtin" for a in platform_artifacts
         ):
             union |= normalized
             continue
@@ -519,8 +516,7 @@ def _validate_platform_matrix(recipe: dict[str, Any]) -> None:
     legacy = recipe.get("platform_architectures")
     _require(
         not (matrix is not None and legacy is not None),
-        "platform_matrix 与 platform_architectures 不能同时出现 —— "
-        "v2 已用 matrix 取代过渡字段，不保留双写",
+        "platform_matrix 与 platform_architectures 不能同时出现 —— v2 已用 matrix 取代过渡字段，不保留双写",
     )
     if matrix is None:
         return
@@ -562,7 +558,8 @@ def _validate_platform_matrix(recipe: dict[str, Any]) -> None:
             )
             supported_abis = detail.get("abi")
             _require(
-                supported_abis is None or (
+                supported_abis is None
+                or (
                     isinstance(supported_abis, list)
                     and all(isinstance(abi, str) and abi for abi in supported_abis)
                 ),
@@ -652,9 +649,7 @@ def _validate_requires(recipe: dict[str, Any]) -> None:
     if isinstance(requires, str):
         requires = [requires]
     # 两种形态都合法：列表（只要包名）或对象（包名 → 版本约束）
-    ok = (isinstance(requires, list) and bool(requires)) or (
-        isinstance(requires, dict) and bool(requires)
-    )
+    ok = (isinstance(requires, list) and bool(requires)) or (isinstance(requires, dict) and bool(requires))
     _require(
         ok,
         "requires 必须是非空字符串列表（或 {包名: 版本约束} 的对象）",
@@ -790,39 +785,52 @@ def _wheel_platform(filename: str) -> str | None:
 
 
 def compatible_artifacts(
-    recipe: dict[str, Any], platform: str, architecture: str, abi: str,
+    recipe: dict[str, Any],
+    platform: str,
+    architecture: str,
+    abi: str,
 ) -> list[dict[str, Any]]:
     wanted_arch = normalize_architecture(architecture)
     matrix = recipe.get("platform_matrix")
     legacy_matrix = recipe.get("platform_architectures")
     if matrix:
         details = matrix.get(platform, {})
-        detail = next((value for key, value in details.items() if normalize_architecture(key) == wanted_arch), None)
+        detail = next(
+            (value for key, value in details.items() if normalize_architecture(key) == wanted_arch), None
+        )
         _require(detail is not None, f"此组件不支持 {platform}/{architecture}")
         assert detail is not None
         target_abis = detail.get("abi") or []
         _require(not target_abis or abi in target_abis, f"此组件不支持 {platform}/{architecture}/{abi}")
         indexes = detail.get("artifacts")
-        target_recipe = {**recipe, "artifacts": [recipe["artifacts"][index] for index in indexes]} if indexes else recipe
+        target_recipe = (
+            {**recipe, "artifacts": [recipe["artifacts"][index] for index in indexes]} if indexes else recipe
+        )
     else:
         allowed_arches = (legacy_matrix or {}).get(platform)
         _require(
-            allowed_arches is None or wanted_arch in {normalize_architecture(arch) for arch in allowed_arches},
+            allowed_arches is None
+            or wanted_arch in {normalize_architecture(arch) for arch in allowed_arches},
             f"此组件不支持 {platform}/{architecture}",
         )
         target_recipe = recipe
     candidates = artifacts_for_platform(target_recipe, platform)
-    selected = [artifact for artifact in artifacts_for_platform(target_recipe, platform, architecture=architecture)
-                if _wheel_platform(_wheel_filename(artifact)) in {None, platform}
-                and _supports_wheel_abi(_wheel_filename(artifact), abi)]
+    selected = [
+        artifact
+        for artifact in artifacts_for_platform(target_recipe, platform, architecture=architecture)
+        if _wheel_platform(_wheel_filename(artifact)) in {None, platform}
+        and _supports_wheel_abi(_wheel_filename(artifact), abi)
+    ]
     if component_kind(recipe) == "wheel-pack":
+
         def packages(artifacts: list[dict[str, Any]]) -> set[str]:
             filenames = (_wheel_filename(artifact) for artifact in artifacts)
             # Python 3 provides these modules itself. Legacy recipes contain
             # Python 2 backports that must not be installed or required on 3.x.
             obsolete = {"enum34", "typing"} if abi.startswith("cp3") else set()
-            return {name.split("-", 1)[0].replace("_", "-").lower() for name in filenames
-                    if name.endswith(".whl")} - obsolete
+            return {
+                name.split("-", 1)[0].replace("_", "-").lower() for name in filenames if name.endswith(".whl")
+            } - obsolete
 
         missing = packages(candidates) - packages(selected)
         _require(
@@ -1079,7 +1087,9 @@ def check_compatibility(
     # 而 `current_platform()` 返回 `macos` ⇒ 明明支持却被判「不支持当前平台」。
     # 2026-11-22 CI macOS 实测因此红了多条。
     _platform_aliases = {"darwin": "macos", "osx": "macos", "win32": "windows"}
-    normalized_platforms = {_platform_aliases.get(str(x).strip().lower(), str(x).strip().lower()) for x in platforms}
+    normalized_platforms = {
+        _platform_aliases.get(str(x).strip().lower(), str(x).strip().lower()) for x in platforms
+    }
     normalized_target = _platform_aliases.get(target_platform, target_platform)
     _require(
         normalized_target in normalized_platforms,
@@ -1101,9 +1111,7 @@ def check_compatibility(
         # 早先写成 `str(required_abi) == target_abi`，把 `["cp313"]` 变成
         # 字符串 `"['cp313']"` 再比较，与当前 ABI 永远不相等 —— 连"完全匹配"
         # 也会被判成不符（真实 CI 实测：需要 ['cp313']，当前 cp313，仍被拒）。
-        accepted = (
-            [required_abi] if isinstance(required_abi, str) else list(required_abi)
-        )
+        accepted = [required_abi] if isinstance(required_abi, str) else list(required_abi)
         _require(
             target_abi in accepted,
             f"组件要求的 Python ABI 与当前不符：需要 {accepted}，当前 {target_abi}。"
@@ -1333,7 +1341,6 @@ def extract_artifact(
         # 合并语义与 pip 解 wheel 到 site-packages 一致：同路径文件后写覆盖，
         # 不同路径各自保留。
         if target.exists():
-
             for item in staging_path.iterdir():
                 destination_item = target / item.name
                 if item.is_dir() and destination_item.is_dir():
@@ -1414,17 +1421,13 @@ def _resolve_builtin_source(builtin_path: str) -> Path:
         try:
             resolved.relative_to(root)
         except ValueError as exc:
-            raise RecipeError(
-                f"builtin_path 逃出了安装根：{builtin_path!r}（解析为 {resolved}）"
-            ) from exc
+            raise RecipeError(f"builtin_path 逃出了安装根：{builtin_path!r}（解析为 {resolved}）") from exc
         # **文件或目录都算存在**：浏览器内核是 310 个文件的目录。
         if resolved.is_file() or resolved.is_dir():
             return resolved
 
     raise RecipeError(
-        f"内置构件不存在：{builtin_path}（已查找："
-        + "；".join(str(c) for c in candidates)
-        + "）"
+        f"内置构件不存在：{builtin_path}（已查找：" + "；".join(str(c) for c in candidates) + "）"
     )
 
 
@@ -1461,6 +1464,7 @@ def install_from_recipe(
     work_dir: Path | None = None,
     catalog_id: str | None = None,
     publish: Any = None,
+    destination: Path | None = None,
 ) -> dict[str, Any]:
     """按 recipe 下载并装配组件（**本地组装**，字节来自上游）。
 
@@ -1478,8 +1482,7 @@ def install_from_recipe(
     # 全 `source: builtin` 的配方（如内置浏览器内核）字节已在安装根里，
     # 一个字节都不用拉 —— 强求下载器会把「零网络装配」堵死。
     needs_download = any(
-        str(a.get("source") or "remote").lower() != "builtin"
-        for a in (recipe.get("artifacts") or [])
+        str(a.get("source") or "remote").lower() != "builtin" for a in (recipe.get("artifacts") or [])
     )
     if needs_download:
         _require(
@@ -1499,7 +1502,11 @@ def install_from_recipe(
     # **避免版本号重复**：有些组件 id 本身已含版本（`webkit-2395` 且
     # version 也是 `2395`），再拼一次会得到 `webkit-2395-2395` —— 难看且
     # 让用户困惑。id 已以 `-<version>` 结尾时直接用 id。
-    destination = component_root / recipe_directory_name(install_id, version)
+    destination = (
+        Path(destination)
+        if destination is not None
+        else component_root / recipe_directory_name(install_id, version)
+    )
     # 按**当前平台 + 当前架构**筛构件：一份 recipe 可以给不同平台配不同轮子
     # （paddle 的 win_amd64 / manylinux1_x86_64 / macosx_11_0_arm64）。
     #
@@ -1513,9 +1520,7 @@ def install_from_recipe(
     # 不能边下边解压到 destination：多构件时若第二个构件坏了，
     # 第一个已经落盘，留下**半装目录**——那比"没装"更难排查
     # （用户看到目录存在，以为装好了）。
-    with tempfile.TemporaryDirectory(
-        dir=work_dir or component_root, prefix=".recipe-"
-    ) as staging:
+    with tempfile.TemporaryDirectory(dir=work_dir or component_root, prefix=".recipe-") as staging:
         staging_path = Path(staging)
         downloaded = staging_path / "downloads"
         assembled = staging_path / "assembled"
@@ -1548,9 +1553,12 @@ def install_from_recipe(
             else:
                 downloader(artifact["url"], archive)
                 _require(archive.is_file(), f"下载失败：{artifact['url']}")
-                if (catalog_id and component_kind(recipe) == "wheel-pack"
-                        and infer_artifact_format(artifact) == "whl"
-                        and (size := artifact.get("size")) is not None):
+                if (
+                    catalog_id
+                    and component_kind(recipe) == "wheel-pack"
+                    and infer_artifact_format(artifact) == "whl"
+                    and (size := artifact.get("size")) is not None
+                ):
                     _require(archive.stat().st_size == size, "锁定 wheel 文件与配方声明大小不一致")
             digest = hashlib.sha256()
             with archive.open("rb") as handle:
@@ -1564,8 +1572,7 @@ def install_from_recipe(
             )
             _require(
                 actual == artifact["sha256"],
-                f"构件哈希不符（{label}）：期望 "
-                f"{artifact['sha256'][:16]}…，实际 {actual[:16]}…",
+                f"构件哈希不符（{label}）：期望 {artifact['sha256'][:16]}…，实际 {actual[:16]}…",
             )
 
         # 阶段二：逐个解压到**暂存区**（不是 destination）
@@ -1639,11 +1646,7 @@ def install_from_recipe(
         # 运行阶段只能去猜形态，报「缺少 site-packages」（真实 CI 踩到）。
         _is_native = str(entry.get("runner")) == "native"
         if builtin_entry_ok or _is_native:
-            source_dir = (
-                next(iter(builtin_dirs.values()))
-                if builtin_dirs
-                else assembled
-            )
+            source_dir = next(iter(builtin_dirs.values())) if builtin_dirs else assembled
             # **入口路径的两种形态**：
             #   * 内置：指向安装根里的真实文件（绝对路径，字节不复制）
             #   * 普通 native：写**相对组件目录**的路径 —— 装配完成后
@@ -1684,11 +1687,7 @@ def install_from_recipe(
                         # 「不信任装配时校验过」的纪律，每启动前重算一遍。
                         # 内置组件的字节在组件目录外，files 只能为空，
                         # 其完整性由随配方签名的 files.lock.json 保证。
-                        "files": (
-                            {}
-                            if builtin_entry_ok
-                            else _hash_tree(assembled)
-                        ),
+                        "files": ({} if builtin_entry_ok else _hash_tree(assembled)),
                         **({"external_root": str(source_dir)} if builtin_entry_ok else {}),
                     },
                     ensure_ascii=False,
@@ -1770,9 +1769,7 @@ def install_from_recipe(
     # 统一取入口路径（`path` 或 `path_by_platform[当前平台]`）
     _final_entry = recipe["entry"].get("path")
     if not _final_entry:
-        _final_entry = (recipe["entry"].get("path_by_platform") or {}).get(
-            current_platform()
-        )
+        _final_entry = (recipe["entry"].get("path_by_platform") or {}).get(current_platform())
     _require(bool(_final_entry), f"entry 没有当前平台（{current_platform()}）的入口路径")
     entry_path = destination / PurePosixPath(str(_final_entry))
     if not builtin_entry_ok:
