@@ -168,3 +168,86 @@ def test_schema3_lease_and_uninstall_release_ref_gc(tmp_path):
     assert len(list((store.root / "leases").glob("*.json"))) == 0
     result = uninstall_catalog_recipe(project, token, "b" * 64, confirmed=True)
     assert result["shared"] is True and not tree.exists()
+
+
+def _local_recipe(tmp_path):
+    import hashlib
+    import io
+    import zipfile
+
+    from omnicrawler.services.component_recipe import current_architecture, current_platform, recipe_digest
+
+    payload = b"traineddata-bytes" * 4
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("chi_sim.traineddata", payload)
+    zip_bytes = archive.getvalue()
+    digest = hashlib.sha256(zip_bytes).hexdigest()
+    recipe = {
+        "schema": 1,
+        "kind": "wheel-pack",
+        "smoke": {"expect": ["ok"]},
+        "name": "Shared Pack",
+        "version": "0.0.1",
+        "description": "shared fixture",
+        "platforms": [current_platform()],
+        "architectures": [current_architecture()],
+        "python_abi": [],
+        "artifacts": [
+            {
+                "url": "http://127.0.0.1:1/shared.zip",
+                "sha256": digest,
+                "size": len(zip_bytes),
+                "extract_to": "tessdata",
+                "include": ["chi_sim.traineddata"],
+            }
+        ],
+        "entry": {
+            "path": "tessdata/chi_sim.traineddata",
+            "protocol": "ocr-file-v1",
+            "engine": "tesseract",
+            "runner": "worker-wheelpack",
+        },
+    }
+    source = tmp_path / "market"
+    recipe_file = source / "components" / "fake-ocr" / "recipe.json"
+    recipe_file.parent.mkdir(parents=True)
+    recipe_file.write_text(json.dumps(recipe), encoding="utf-8")
+    return source, recipe, recipe_digest(recipe), zip_bytes
+
+
+def test_install_shared_recipe_downloads_once_and_lists_two_projects(tmp_path):
+    from omnicrawler.services.component_install import install_catalog_recipe
+    from omnicrawler.services.component_market_receipts import list_catalog_installs
+
+    source, _recipe, expected, zip_bytes = _local_recipe(tmp_path)
+    calls = []
+
+    def downloader(url, destination):
+        calls.append(url)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(zip_bytes)
+
+    shared = tmp_path / "shared-store"
+    first = install_catalog_recipe(
+        str(source),
+        "components/fake-ocr/recipe.json",
+        expected,
+        tmp_path / "a",
+        downloader=downloader,
+        shared_store=shared,
+    )
+    second = install_catalog_recipe(
+        str(source),
+        "components/fake-ocr/recipe.json",
+        expected,
+        tmp_path / "b",
+        downloader=downloader,
+        shared_store=shared,
+    )
+    assert len(calls) == 1
+    assert first["shared"] is True and second["shared"] is True
+    assert first["path"] == second["path"]
+    a_list = list_catalog_installs(tmp_path / "a")
+    b_list = list_catalog_installs(tmp_path / "b")
+    assert a_list and b_list and a_list[0]["path"] == b_list[0]["path"]

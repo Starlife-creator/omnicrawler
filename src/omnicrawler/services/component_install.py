@@ -201,6 +201,7 @@ def install_catalog_recipe(
     downloader: Any = None,
     expected_id: str | None = None,
     expected_version: str | None = None,
+    shared_store: str | Path | None = None,
 ) -> dict[str, Any]:
     """装配来自已验证市场条目的 recipe，下载构件前先核对配方摘要。"""
     from ..plugins.market_client import fetch_resource
@@ -238,6 +239,19 @@ def install_catalog_recipe(
     revoked = _revocation_info(root, store, component_id, version)
     if revoked is not None:
         raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
+    if shared_store is not None:
+        return _install_shared_catalog_recipe(
+            shared_store,
+            root,
+            store,
+            recipe,
+            component_id,
+            version,
+            expected_digest,
+            egress=egress,
+            downloader=downloader,
+            recipe_file=recipe_file,
+        )
     target = root / recipe_directory_name(component_id, version)
     _require_absent(target)
     token = uuid4().hex
@@ -289,6 +303,126 @@ def install_catalog_recipe(
     )
     result["receipt_id"] = token
     result["recipe_file"] = recipe_file
+    return result
+
+
+def _install_shared_catalog_recipe(
+    shared_store: str | Path,
+    root: Path,
+    store: Path,
+    recipe: dict[str, Any],
+    component_id: str,
+    version: str,
+    expected_digest: str,
+    *,
+    egress: Any = None,
+    downloader: Any = None,
+    recipe_file: str = "",
+) -> dict[str, Any]:
+    """First slice: publish/reuse a content-keyed shared assembly and bind a project receipt."""
+    from .component_market_receipts import _revocation_info
+    from .component_shared_store import (
+        _atomic,
+        _project_key,
+        component_assembly_key,
+        create_component_store,
+        tree_digest,
+        verify_assembly,
+    )
+
+    shared = create_component_store(shared_store)
+    key = component_assembly_key(recipe, catalog_id=component_id)
+    tree = verify_assembly(shared, key)
+    if tree is None:
+        destination = shared.root / "assemblies" / key / "tree"
+        if destination.exists():
+            raise RecipeInstallError("共享装配目录存在但摘要/清单无效，不自动覆盖")
+        (shared.root / "tmp").mkdir(parents=True, exist_ok=True)
+        with registry_lock(shared.root):
+            tree = verify_assembly(shared, key)
+            if tree is None:
+                if destination.exists():
+                    raise RecipeInstallError("共享装配目录存在但摘要/清单无效，不自动覆盖")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                _install_recipe(
+                    recipe,
+                    shared.root,
+                    egress=egress,
+                    downloader=downloader,
+                    work_dir=shared.root / "tmp",
+                    catalog_id=component_id,
+                    destination=destination,
+                )
+                manifest = {
+                    "schema": 1,
+                    "store_id": shared.store_id,
+                    "assembly_key": key,
+                    "tree_sha256": tree_digest(destination),
+                    "name": recipe["name"],
+                    "version": version,
+                    "recipe_digest": expected_digest,
+                }
+                atomic_write(
+                    destination.parent / "manifest.json", json.dumps(manifest, ensure_ascii=False).encode()
+                )
+                tree = destination
+                if _revocation_info(root, store, component_id, version) is not None:
+                    raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
+    token = uuid4().hex
+    receipt: dict[str, Any] = {
+        "schema": 3,
+        "receipt_id": token,
+        "id": component_id,
+        "name": recipe["name"],
+        "version": version,
+        "recipe_digest": expected_digest,
+        "store_id": shared.store_id,
+        "assembly_key": key,
+        "tree_sha256": tree_digest(tree),
+    }
+    if component_id == "extract-article":
+        try:
+            receipt[ARTICLE_WHEEL_LOCK_FIELD] = article_wheel_lock_sha256(
+                expected_digest, check_compatibility(recipe)
+            )
+        except RecipeError as exc:
+            raise RecipeInstallError(f"正文组件项目依赖锁无效：{exc}") from exc
+    root.mkdir(parents=True, exist_ok=True)
+    store.mkdir(exist_ok=True)
+    atomic_write(
+        store / "shared-store.json",
+        json.dumps(
+            {"schema": 1, "store_id": shared.store_id, "root": str(shared.root)}, ensure_ascii=False
+        ).encode(),
+    )
+    # Keep ref and receipt publication under the shared lock after revoke recheck.
+    with registry_lock(shared.root):
+        if _revocation_info(root, store, component_id, version) is not None:
+            raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
+        if verify_assembly(shared, key) is None:
+            raise RecipeInstallError("共享装配缺失或摘要不符")
+        ref = {
+            "schema": 1,
+            "store_id": shared.store_id,
+            "project_key": _project_key(root),
+            "project_root": str(root),
+            "receipt_id": token,
+            "id": component_id,
+            "version": version,
+            "recipe_digest": expected_digest,
+            "assembly_key": key,
+        }
+        _atomic(shared.root / "refs" / _project_key(root) / f"{token}.json", ref)
+    atomic_write(store / f"{token}.json", json.dumps(receipt, ensure_ascii=False).encode())
+    result = {
+        "name": recipe["name"],
+        "version": version,
+        "path": str(tree),
+        "recipe_digest": expected_digest,
+        "receipt_id": token,
+        "recipe_file": recipe_file,
+        "shared": True,
+    }
     return result
 
 
