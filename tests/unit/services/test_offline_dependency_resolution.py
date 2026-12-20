@@ -164,3 +164,21 @@ def test_known_revocation_in_cached_catalog_blocks_that_capability(tmp_path):
     task.write_text(json.dumps({**json.loads(task.read_text(encoding="utf-8")), "plugins": settings}), encoding="utf-8")
     disabled = resolve_local_dependencies(load_config(task))
     assert disabled["dependencies"][0]["revocation"] == "unknown_offline"
+
+
+def test_revoked_plugin_blocks_the_formal_run_before_fetch(tmp_path):
+    import hashlib
+
+    from omnicrawler.services.application_service import ApplicationService
+
+    installed, grant = _install_signed(tmp_path, "url-canonicalizer")
+    settings = _settings(tmp_path, [grant])
+    cache = (installed / ".catalog-cache"
+             / f"catalog-{hashlib.sha256(settings['catalog_url'].encode()).hexdigest()[:24]}.json")
+    cached = json.loads(cache.read_text(encoding="utf-8"))
+    cached["tombstones"] = [{"id": "url-canonicalizer", "reason": "security advisory"}]
+    cache.write_text(json.dumps(cached), encoding="utf-8")
+    task = _task(tmp_path, plugins=settings, transformers=[{"name": "url-canonicalizer"}])
+    with pytest.raises(ValueError, match="撤销"):
+        ApplicationService(task).run()
+    assert not (tmp_path / "work").exists()

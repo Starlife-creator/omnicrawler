@@ -186,6 +186,16 @@ class ApplicationService:
                 raise ValueError("已验模板启动仅支持新任务")
         plan = compile_task_plan(TaskIR.from_config(config.raw))
         self._require_runnable(plan)
+        from .offline_dependency_resolution import resolve_local_dependencies
+
+        local = resolve_local_dependencies(config)
+        revoked = [
+            d for d in local.get("dependencies", [])
+            if d.get("status") == "revoked" and d.get("required")
+        ]
+        if revoked:
+            raise ValueError("本地已知撤销阻止所需能力（未访问市场）："
+                             + "；".join(f"{d['id']}: {d['detail']}" for d in revoked))
         from ..templates.evidence import requires_formal_trial
 
         require_sample_match = requires_formal_trial(config.raw) or require_sample_match
