@@ -330,3 +330,52 @@ def test_schema3_live_lease_survives_both_project_uninstalls_until_exit(tmp_path
             uninstall_catalog_recipe(project, info["receipt_id"], info["recipe_digest"], confirmed=True)
         assert tree.is_dir()
     assert not tree.exists()
+
+
+def test_slow_shared_build_does_not_block_unrelated_lease(tmp_path):
+    import threading
+
+    from omnicrawler.services.component_install import install_catalog_recipe
+    from omnicrawler.services.component_market_receipts import leased_catalog_receipt, list_catalog_installs
+
+    source_b, _rb, exp_b, zip_b = _local_recipe(tmp_path / "b", b"ready-bytes" * 8)
+    source_a, _ra, exp_a, zip_a = _local_recipe(tmp_path / "a", b"slow-bytes" * 8)
+    shared = tmp_path / "shared"
+    project_b = tmp_path / "project-b"
+    install_catalog_recipe(
+        str(source_b),
+        "components/fake-ocr/recipe.json",
+        exp_b,
+        project_b,
+        downloader=lambda u, d: (d.parent.mkdir(parents=True, exist_ok=True), d.write_bytes(zip_b)),
+        shared_store=shared,
+    )
+    expected_b = list_catalog_installs(project_b)[0]
+    started, gate = threading.Event(), threading.Event()
+
+    def slow_download(_url, destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        started.set()
+        assert gate.wait(10)
+        destination.write_bytes(zip_a)
+
+    def slow_install():
+        install_catalog_recipe(
+            str(source_a),
+            "components/fake-ocr/recipe.json",
+            exp_a,
+            tmp_path / "project-a",
+            downloader=slow_download,
+            shared_store=shared,
+        )
+
+    worker = threading.Thread(target=slow_install)
+    worker.start()
+    assert started.wait(10)
+    try:
+        with leased_catalog_receipt(project_b, expected_b) as path:
+            assert path.exists()
+    finally:
+        gate.set()
+        worker.join(15)
+    assert not worker.is_alive() and path.exists() is True
