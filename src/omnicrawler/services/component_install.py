@@ -247,6 +247,12 @@ def install_catalog_recipe(
         _market_paths(root)  # Recheck after a potentially long download.
         store.mkdir(exist_ok=True)
         with registry_lock(store):
+            # A revocation may land while bytes are downloading. Recheck under
+            # the same lock as publication so a revoked id/version cannot be
+            # resurrected by a racing install.
+            from .component_market_receipts import _revocation_info
+            if _revocation_info(root, store, component_id, version) is not None:
+                raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
             _require_absent(target)
             # Exclusive mkdir does not overwrite even an empty user directory.
             # The host receipt and owner marker are both required to list/remove.

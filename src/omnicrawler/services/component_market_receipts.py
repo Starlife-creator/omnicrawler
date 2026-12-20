@@ -165,8 +165,8 @@ def list_catalog_installs(component_root: str | Path) -> list[dict[str, Any]]:
     for record in sorted(store.glob("*.json")):
         try:
             info = _installed_receipt(root, store, record.stem)
-        except (OSError, ValueError):
-            continue  # A stale or corrupt receipt cannot authorize a mutation.
+        except (OSError, ValueError, RecipeInstallError):
+            continue  # A stale/corrupt receipt or marker is isolated from healthy installs.
         if info is not None:
             result.append(info)
     return result

@@ -170,7 +170,7 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         "action",
         help="组件动作：见 --help 输出（install/list/verify/run 等）",
         choices=[
-            "list", "inspect", "verify", "stage", "import", "uninstall", "rollback",
+            "list", "inspect", "verify", "stage", "import", "uninstall", "rollback", "revoke",
             # recipe 装配：市场只托管声明（几十 KB），字节从上游拉、本地组装。
             # 与 `import` 的区别：import 装的是用户已下载的整包 zip，
             # install-recipe 按声明去上游下载并**在本地组装**。
@@ -193,6 +193,9 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         help="期望的包/制品 sha256 十六进制摘要（install 时用于校验来源，不匹配即拒绝）",
     )
     components.add_argument("--allow-unsigned", action="store_true", help="仅用于本地开发包")
+    components.add_argument("--receipt-id", default="", help="revoke 用的已安装组件 host receipt id")
+    components.add_argument("--reason", default="", help="revoke 的明确理由（必填）")
+    components.add_argument("--actor", default="local-user", help="revoke 的操作者标识")
     components.add_argument("--apply", "--yes", action="store_true", help="执行破坏性操作（uninstall/rollback 需要）")
     components.add_argument("--recipe", default="", help="recipe JSON 路径（inspect-recipe / install-recipe）")
     components.add_argument(

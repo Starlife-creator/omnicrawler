@@ -62,6 +62,8 @@ def verified_language_data(receipt: dict[str, Any], entry: dict[str, Any]) -> bo
     Only this *data* capability can be satisfied this way. Wheel-pack hashes cover
     archives, not expanded files or their imports, models, or native OCR protocol.
     """
+    if receipt.get("revoked") is True:
+        return False
     if (entry.get("id") != "tesseract-chi-sim" or entry.get("kind") != "data"
             or "text.ocr-language-chi-sim" not in (entry.get("provides") or [])
             or not matches_catalog(receipt, entry)):

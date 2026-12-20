@@ -769,6 +769,17 @@ def _run_components(args: argparse.Namespace) -> None:
         _run_component_in_subprocess(args)
         return
 
+    if args.action == "revoke":
+        require_explicit_apply("components revoke")
+        from ..core.runtime_paths import portable_data_root
+        from ..services.component_market_receipts import revoke_catalog_installation
+
+        if not args.receipt_id or not args.sha256 or not args.reason.strip():
+            raise ValueError("components revoke 需要 --receipt-id、--sha256（当前收据摘要）和 --reason")
+        root = Path(args.component_root) if args.component_root else portable_data_root() / "components"
+        _json(revoke_catalog_installation(root, args.receipt_id, args.sha256,
+                                           reason=args.reason, actor=args.actor))
+        return
     if args.action in {"uninstall", "rollback"}:
         require_explicit_apply(f"components {args.action}")
     result = cmd_components.execute(
