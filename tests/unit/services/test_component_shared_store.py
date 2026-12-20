@@ -424,3 +424,45 @@ def test_shared_blob_resume_sends_range_and_validates(tmp_path):
     blob = ensure_shared_blob(store, artifact, opener=opener)
     assert seen[0] == ("https://example.invalid/a", {"Range": "bytes=3-"})
     assert blob.read_bytes() == data
+
+
+def test_shared_blob_range_ignored_truncates_and_bad_partial_restarts(tmp_path):
+    import hashlib
+    from contextlib import contextmanager
+
+    from omnicrawler.services.component_shared_store import ensure_shared_blob
+
+    store = _store(tmp_path)
+    data = b"abcdef"
+    sha = hashlib.sha256(data).hexdigest()
+    artifact = {"sha256": sha, "size": len(data), "url": "https://example.invalid/a"}
+    partial = store.root / "partials" / f"{sha}.part"
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"abc")
+
+    class Response:
+        def __init__(self, body, status):
+            self.body, self.status = body, status
+
+        def read(self, _n=-1):
+            body, self.body = self.body, b""
+            return body
+
+    @contextmanager
+    def ignores_range(_url, headers=None):
+        assert headers == {"Range": "bytes=3-"}
+        yield Response(data, 200)
+
+    assert ensure_shared_blob(store, artifact, opener=ignores_range).read_bytes() == data
+    (store.root / "blobs" / "sha256" / sha).unlink()
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    partial.write_bytes(b"badbad")
+    calls = []
+
+    @contextmanager
+    def fresh(_url, headers=None):
+        calls.append(headers)
+        yield Response(data, 206 if headers else 200)
+
+    assert ensure_shared_blob(store, artifact, opener=fresh).read_bytes() == data
+    assert calls == [None]  # full-length bad partial is discarded before any Range request

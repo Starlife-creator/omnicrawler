@@ -325,8 +325,12 @@ def ensure_shared_blob(
     partial = partial_dir / f"{expected}.part"
     if _linked(partial):
         raise ValueError("共享 blob 断点文件不能是链接")
-    if partial.exists() and partial.stat().st_size > size:
-        partial.unlink()
+    if partial.exists():
+        if partial.stat().st_size == size and _valid(partial):
+            partial.replace(blob)
+            return blob
+        if partial.stat().st_size >= size:
+            partial.unlink()
     for _attempt in range(2):
         have = partial.stat().st_size if partial.is_file() else 0
         headers = {"Range": f"bytes={have}-"} if have else None
