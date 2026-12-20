@@ -77,3 +77,38 @@ def resolve_review_item(db_path: Path, record_id: str, decision: str, *, actor: 
     from ...state import StateStore
     with StateStore(db_path) as state:
         return state.resolve_review(record_id, decision, actor=actor, reason=reason)
+
+
+def commit_review_intent(db_path: Path, *, source: Path, project: str,
+                         headers: list[str], rows: list[dict[str, str]], version: str,
+                         record_id: str, field: str, original: str, kind: str,
+                         value: str, scope_field: str, scope_value: str,
+                         reason: str, actor: str = "gui-intent-editor") -> dict[str, Any]:
+    """Persist one GUI intent and materialize a new CSV; never touches the frozen source."""
+    from ...review.edit_intents import EditIntentLedger
+    from ...state import StateStore
+
+    row = next((item for item in rows if item.get("record_id") == record_id), None)
+    if row is None:
+        raise ValueError("当前正式交付中已没有所选记录")
+    if str(row.get(field, "")) != original:
+        raise ValueError("所选值已变化，旧建议不能覆盖新稿")
+    targets = (record_id,) if kind == "cell" else tuple(
+        str(item["record_id"]) for item in rows if str(item.get(scope_field, "")) == scope_value)
+    if kind in {"batch", "rule"} and record_id not in targets:
+        raise ValueError("范围值与所选记录不匹配")
+    if not db_path.is_file():
+        raise ValueError("缺少本工作区状态库")
+    snapshot = {"headers": headers, "rows": rows}
+    with StateStore(db_path) as state:
+        ledger = EditIntentLedger(state)
+        ledger.activate(project, version, snapshot=snapshot, actor=actor)
+        op_id = f"gui:{kind}:{version}:{record_id}:{field}:{len(ledger.events(project))}"
+        rule = {"scope": scope_value, "where": {scope_field: scope_value}} if kind in {"candidate", "rule"} else None
+        ledger.propose(op_id=op_id, kind=kind, project=project, base_version=version,
+                       actor=actor, reason=reason, field=field, targets=targets,
+                       value=value, rule=rule)
+        target = source.with_name(f"effective-{kind}.csv")
+        result = ledger.write_effective_csv(project=project, source=str(source),
+                                            target=str(target), scope_field=scope_field)
+    return result

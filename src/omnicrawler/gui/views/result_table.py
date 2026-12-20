@@ -58,6 +58,7 @@ from ..core.workers import ROWS_PER_PAGE, CsvIndexWorker, JsonlSearchWorker, Rec
 from ..design_system import repolish_widget
 from ..i18n import _
 from .guided_repair import GuidedRepair
+from .intent_editor import IntentEditor
 from .result_facets_dialog import ResultFacetsDialog
 
 #: 证据缓存上限。每条是一整条记录的证据 JSON（含字段来源与质量分），
@@ -742,6 +743,7 @@ class ResultTable(WorkerOwnedWidget):
         self._save_gap_button.clicked.connect(lambda: self._save_gaps())
         view_switch.addWidget(self._save_gap_button)
         self._lesson: GuidedRepair | None = None
+        self._intent_editor: IntentEditor | None = None
         self._review_evidence: dict[str, tuple[str, str, str]] = {}
         self._review_field = ""
         self._original: tuple[CsvGaps, tuple[str, Path | None]] | None = None
@@ -867,6 +869,12 @@ class ResultTable(WorkerOwnedWidget):
         self._teach.setEnabled(False)
         self._teach.clicked.connect(self._start_lesson)
         evidence_container_layout.addWidget(self._teach)
+        self._edit_intent = QPushButton(_("更正方式…"))
+        self._edit_intent.setToolTip(_("选择仅改单格、本版批量、只存候选或长期规则；原交付不改。"))
+        self._edit_intent.setAccessibleName(_("打开更正方式"))
+        self._edit_intent.setEnabled(False)
+        self._edit_intent.clicked.connect(self._start_intent)
+        evidence_container_layout.addWidget(self._edit_intent)
 
         copy_actions_layout = QHBoxLayout()
         self._copy_row_json_btn = QPushButton(_("复制当前行 JSON"))
@@ -1014,6 +1022,7 @@ class ResultTable(WorkerOwnedWidget):
         self._copy_cell_btn.setEnabled(valid)
         self._copy_row_json_btn.setEnabled(valid)
         self._teach.setEnabled(valid and self._can_teach(current))
+        self._edit_intent.setEnabled(valid and self._can_edit_intent(current))
         if valid and self._model.headers and 0 <= current.column() < len(self._model.headers):
             col_idx = current.column()
             col_name = self._model.headers[col_idx]
@@ -1062,6 +1071,39 @@ class ResultTable(WorkerOwnedWidget):
         panel = self._lesson
         panel.destroyed.connect(lambda: self._lesson_closed(panel))
         self._lesson.show()
+
+    def _can_edit_intent(self, index: QModelIndex) -> bool:
+        if not index.isValid() or not self._delivery_evidence or not self._filepath:
+            return False
+        return (self._filepath.name == "records.csv" and self._filepath.parent.name == "output"
+                and 0 <= index.column() < len(self._model.headers)
+                and self._model.headers[index.column()] not in {"record_id", "source_url"})
+
+    def _start_intent(self) -> None:
+        current = self._table.currentIndex()
+        if not self._can_edit_intent(current) or not self._filepath or not self._delivery_evidence:
+            return
+        try:
+            self._model.gaps.verify() if self._model.gaps is not None else None
+        except (OSError, ValueError) as exc:
+            self._gap_error(str(exc))
+            return
+        row = self._row_dict_for_source_row(self._proxy.mapToSource(current).row())
+        if not row or not row.get("record_id"):
+            return
+        field = self._model.headers[current.column()]
+        scope_field = next((name for name in ("scope", "segment", "label_type") if name in row), "scope")
+        editor = IntentEditor(self, self._filepath, row["record_id"], field,
+                              "" if row.get(field) is None else str(row.get(field)),
+                              str(row.get(scope_field, "")), scope_field)
+        self._intent_editor = editor
+        editor.effective_ready.connect(self._show_effective)
+        editor.show()
+
+    def _show_effective(self, path: str) -> None:
+        self._search.clear()
+        if self.load_csv(Path(path)):
+            self._info_label.setText(_("有效视图已重放；封存原件未改"))
 
     def _lesson_closed(self, panel: GuidedRepair) -> None:
         if self._lesson is panel:
@@ -1211,6 +1253,10 @@ class ResultTable(WorkerOwnedWidget):
             self._lesson.close()
             self._lesson = None
         self._teach.setEnabled(False)
+        self._edit_intent.setEnabled(False)
+        if self._intent_editor is not None:
+            self._intent_editor.close()
+            self._intent_editor = None
         self._cancel_fulltext_search()
         if self._gap_worker is not None:
             self._gap_worker.requestInterruption()
@@ -1231,6 +1277,7 @@ class ResultTable(WorkerOwnedWidget):
         self._selected_row_dict = self._current_evidence_record = None
         self._selected_evidence_field = None
         self._teach.setEnabled(False)
+        self._edit_intent.setEnabled(False)
         self._open_evidence_btn.setEnabled(False)
         self._copy_row_json_btn.setEnabled(False)
         self._copy_cell_btn.setEnabled(False)
@@ -1277,6 +1324,7 @@ class ResultTable(WorkerOwnedWidget):
     def _on_indexing_finished(self, _total_rows: int) -> None:
         """索引任务完成：更新信息栏与分页控件。"""
         self._teach.setEnabled(self._can_teach(self._table.currentIndex()))
+        self._edit_intent.setEnabled(self._can_edit_intent(self._table.currentIndex()))
         gaps = self._model.gaps
         if gaps is not None:
             if gaps.overflow:
@@ -1404,6 +1452,7 @@ class ResultTable(WorkerOwnedWidget):
     def _show_evidence(self, proxy_index: QModelIndex, _previous: QModelIndex) -> None:
         self._clear_row_inspector()  # Includes cache hits, rows without an ID, and empty filters.
         self._teach.setEnabled(self._can_teach(proxy_index))
+        self._edit_intent.setEnabled(self._can_edit_intent(proxy_index))
         if not proxy_index.isValid():
             return
         source_index = self._proxy.mapToSource(proxy_index)
