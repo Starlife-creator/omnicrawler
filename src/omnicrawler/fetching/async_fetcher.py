@@ -355,7 +355,11 @@ class HTTPXAsyncFetcher:
         # S2.5.48：单/批统一同一限速器（to_thread 桥接同步等待）
         await asyncio.to_thread(self.limiter.wait, request.url)
         try:
-            result = await self._request(client, request)
+            if self.egress.maximum_bytes:
+                with self.egress.byte_request_scope(url=request.url):
+                    result = await self._request(client, request)
+            else:
+                result = await self._request(client, request)
         except Exception as exc:
             if mirror_canonical and mirror_picked_host:
                 try:
