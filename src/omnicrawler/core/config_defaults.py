@@ -430,17 +430,9 @@ DEFAULTS: dict[str, Any] = {
         "allow_degraded_sandbox": False,
         # 额外信任根公钥列表（企业私有市场/自建根场景，G1 联动 catalog 签名）。
         "trust_roots": [],
-        # ★ 2026-11-29 更正：**当前不生效**（不是「启动时检查」）。
-        #
-        # 吊销裁决本身已实现且有效——``catalog_trust.check_revocation`` 在
-        # **安装/更新时**（market_client 的四处调用点）fail-closed 拒装，
-        # 包括顶层墓碑。缺的是**启动期**对「已装插件」的回扫：
-        # 已装的插件在目录被吊销后不会在下次启动时被拦下。
-        #
-        # 保留这个键而不是删掉，是因为它描述的语义是对的、只差接线；
-        # 接线需要「启动期读本地缓存 catalog + 比对已装版本」这条链路，
-        # 而它会引入启动时的 IO 与失败模式（缓存缺失/损坏时怎么办），
-        # 属需要单独决策的改动。登记在 check_config_key_consumption 里。
+        # 启动期对已装市场插件的回扫（K56）：services.offline_dependency_resolution
+        # 在运行预检时用**本机已保存的签名目录缓存**比对已装版本与墓碑；不改安装/更新时
+        # 的拒装裁决。缓存缺失/损坏只算未知，明确报告不声称知道离线期间的新撤销。
         "revocation_check": True,
         # 会话调用超时；冻结冷启动握手单独放宽 60s（onefile 自解压，C1）。
         "subprocess_timeout_seconds": 30,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -593,3 +594,267 @@ def test_shared_blob_http416_discards_bad_partial_and_retries_without_range(tmp_
 
     assert ensure_shared_blob(store, artifact, opener=opener).read_bytes() == data
     assert calls == [{"Range": "bytes=3-"}, None]
+
+
+def _variant_recipe(tmp_path, *, version, payload):
+    import hashlib
+    import io
+    import zipfile
+
+    from omnicrawler.services.component_recipe import current_architecture, current_platform, recipe_digest
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("chi_sim.traineddata", payload)
+    zip_bytes = archive.getvalue()
+    recipe = {
+        "schema": 1, "kind": "wheel-pack", "smoke": {"expect": ["ok"]},
+        "name": "Shared Pack", "version": version, "description": "shared fixture",
+        "platforms": [current_platform()], "architectures": [current_architecture()],
+        "python_abi": [],
+        "artifacts": [{
+            "url": "http://127.0.0.1:1/" + version + ".zip",
+            "sha256": hashlib.sha256(zip_bytes).hexdigest(), "size": len(zip_bytes),
+            "extract_to": "tessdata", "include": ["chi_sim.traineddata"],
+        }],
+        "entry": {"path": "tessdata/chi_sim.traineddata", "protocol": "ocr-file-v1",
+                  "engine": "tesseract", "runner": "worker-wheelpack"},
+    }
+    source = tmp_path / ("market-" + version)
+    path = source / "components" / "fake-ocr" / "recipe.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(recipe), encoding="utf-8")
+    return source, recipe, recipe_digest(recipe), zip_bytes
+
+
+def _writes(payload):
+    def downloader(_url, destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(payload)
+    return downloader
+
+
+def test_concurrent_two_project_first_install_downloads_once_and_reuses(tmp_path):
+    import threading
+
+    from omnicrawler.services.component_install import install_catalog_recipe, uninstall_catalog_recipe
+    from omnicrawler.services.component_market_receipts import leased_catalog_receipt, list_catalog_installs
+
+    source, _recipe, expected, zip_bytes = _local_recipe(tmp_path)
+    shared = tmp_path / "shared"
+    calls, lock = [], threading.Lock()
+    started, gate = threading.Event(), threading.Event()
+
+    def downloader(url, destination):
+        with lock:
+            calls.append(url)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        started.set()
+        assert gate.wait(15)
+        destination.write_bytes(zip_bytes)
+
+    results, errors = {}, []
+
+    def install(name):
+        try:
+            results[name] = install_catalog_recipe(
+                str(source), "components/fake-ocr/recipe.json", expected, tmp_path / name,
+                downloader=downloader, shared_store=shared,
+            )
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+
+    first = threading.Thread(target=install, args=("project-a",))
+    first.start()
+    assert started.wait(15)
+    second = threading.Thread(target=install, args=("project-b",))
+    second.start()
+    assert gate.wait(0.6) is False and second.is_alive()  # poll across short lock waits
+    gate.set()
+    first.join(20)
+    second.join(20)
+    assert not errors and not first.is_alive() and not second.is_alive()
+    assert len(calls) == 1
+    assert results["project-a"]["path"] == results["project-b"]["path"]
+    assert results["project-a"]["assembly_key"] == results["project-b"]["assembly_key"]
+    a_info = list_catalog_installs(tmp_path / "project-a")[0]
+    b_info = list_catalog_installs(tmp_path / "project-b")[0]
+    assert a_info["receipt_id"] != b_info["receipt_id"] and a_info["path"] == b_info["path"]
+    uninstall_catalog_recipe(tmp_path / "project-a", a_info["receipt_id"], expected, confirmed=True)
+    reopened = open_component_store(shared)
+    assert verify_assembly(reopened, results["project-b"]["assembly_key"]) is not None
+    b_after = list_catalog_installs(tmp_path / "project-b")
+    assert len(b_after) == 1
+    with leased_catalog_receipt(tmp_path / "project-b", b_after[0]) as path:
+        assert path.exists()
+    uninstall_catalog_recipe(tmp_path / "project-b", b_info["receipt_id"], expected, confirmed=True)
+    assert verify_assembly(reopened, results["project-b"]["assembly_key"]) is None
+
+
+def test_two_versions_coexist_and_uninstall_one_keeps_the_other_readable(tmp_path):
+    from omnicrawler.services.component_install import install_catalog_recipe, uninstall_catalog_recipe
+    from omnicrawler.services.component_market_receipts import leased_catalog_receipt, list_catalog_installs
+
+    shared = tmp_path / "shared"
+    source1, _r1, expected1, zip1 = _variant_recipe(tmp_path, version="1.0.0", payload=b"version-one")
+    source2, _r2, expected2, zip2 = _variant_recipe(tmp_path, version="2.0.0", payload=b"version-two")
+    first = install_catalog_recipe(
+        str(source1), "components/fake-ocr/recipe.json", expected1, tmp_path / "project-a",
+        downloader=_writes(zip1), shared_store=shared,
+    )
+    second = install_catalog_recipe(
+        str(source2), "components/fake-ocr/recipe.json", expected2, tmp_path / "project-b",
+        downloader=_writes(zip2), shared_store=shared,
+    )
+    assert first["path"] != second["path"]
+    uninstall_catalog_recipe(tmp_path / "project-a", first["receipt_id"], expected1, confirmed=True)
+    reopened = open_component_store(shared)
+    assert verify_assembly(reopened, first["assembly_key"]) is None
+    b_after = list_catalog_installs(tmp_path / "project-b")
+    assert len(b_after) == 1 and b_after[0]["version"] == "2.0.0"
+    with leased_catalog_receipt(tmp_path / "project-b", b_after[0]) as path:
+        assert path == Path(second["path"])
+        assert (path / "tessdata" / "chi_sim.traineddata").read_bytes() == b"version-two"
+
+
+def test_shared_install_rejects_corrupt_zip_and_leaves_no_usable_receipt(tmp_path):
+    import hashlib
+    import json as json_module
+
+    from omnicrawler.services.component_install import install_catalog_recipe
+    from omnicrawler.services.component_market_receipts import RecipeInstallError, list_catalog_installs
+    from omnicrawler.services.component_recipe import current_architecture, current_platform, recipe_digest
+
+    bad_bytes = b"this is not a zip archive"
+    recipe = {
+        "schema": 1, "kind": "wheel-pack", "smoke": {"expect": ["ok"]},
+        "name": "Broken Pack", "version": "0.0.1", "description": "bad archive fixture",
+        "platforms": [current_platform()], "architectures": [current_architecture()],
+        "python_abi": [],
+        "artifacts": [{
+            "url": "http://127.0.0.1:1/broken.zip",
+            "sha256": hashlib.sha256(bad_bytes).hexdigest(), "size": len(bad_bytes),
+            "extract_to": "tessdata", "include": ["chi_sim.traineddata"],
+        }],
+        "entry": {"path": "tessdata/chi_sim.traineddata", "protocol": "ocr-file-v1",
+                  "engine": "tesseract", "runner": "worker-wheelpack"},
+    }
+    source = tmp_path / "market-broken"
+    path = source / "components" / "fake-ocr" / "recipe.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json_module.dumps(recipe), encoding="utf-8")
+    shared = tmp_path / "shared"
+    with pytest.raises(RecipeInstallError, match="装配失败"):
+        install_catalog_recipe(
+            str(source), "components/fake-ocr/recipe.json", recipe_digest(recipe), tmp_path / "project",
+            downloader=_writes(bad_bytes), shared_store=shared,
+        )
+    assert list_catalog_installs(tmp_path / "project") == []
+    assemblies = shared / "assemblies"
+    assert not assemblies.exists() or not list(assemblies.iterdir())
+    assert list((shared / "tmp").iterdir()) == [] if (shared / "tmp").exists() else True
+
+
+def test_shared_install_rejects_mismatched_platform_and_bad_tree_blocks_reuse(tmp_path):
+    import json as json_module
+
+    from omnicrawler.services.component_install import install_catalog_recipe
+    from omnicrawler.services.component_market_receipts import RecipeInstallError, list_catalog_installs
+    from omnicrawler.services.component_recipe import (
+        current_platform,
+        recipe_digest,
+    )
+
+    platform = current_platform()
+    other = "linux" if platform == "windows" else "windows"
+    source, recipe, _expected, zip_bytes = _local_recipe(tmp_path)
+    recipe = {**recipe, "platforms": [other]}
+    path = source / "components" / "fake-ocr" / "recipe.json"
+    path.write_text(json_module.dumps(recipe), encoding="utf-8")
+    with pytest.raises(RecipeInstallError):
+        install_catalog_recipe(
+            str(source), "components/fake-ocr/recipe.json", recipe_digest(recipe), tmp_path / "project",
+            downloader=_writes(zip_bytes), shared_store=tmp_path / "shared",
+        )
+    assert list_catalog_installs(tmp_path / "project") == []
+
+    source2, recipe2, expected2, zip2 = _local_recipe(tmp_path / "ok")
+    first = install_catalog_recipe(
+        str(source2), "components/fake-ocr/recipe.json", expected2, tmp_path / "project-a",
+        downloader=_writes(zip2), shared_store=tmp_path / "shared",
+    )
+    tree = Path(first["path"])
+    (tree / "tessdata" / "chi_sim.traineddata").write_bytes(b"tampered")
+    assert list_catalog_installs(tmp_path / "project-a") == []
+    with pytest.raises(RecipeInstallError, match="不自动覆盖"):
+        install_catalog_recipe(
+            str(source2), "components/fake-ocr/recipe.json", expected2, tmp_path / "project-b",
+            downloader=_writes(zip2), shared_store=tmp_path / "shared",
+        )
+    assert tree.is_dir()  # a damaged tree with a live ref is never silently repaired
+
+
+def test_shared_revocation_survives_uninstall_and_reopen_then_reinstall_refused(tmp_path):
+    from omnicrawler.services.component_install import install_catalog_recipe, uninstall_catalog_recipe
+    from omnicrawler.services.component_market_receipts import (
+        RecipeInstallError,
+        list_catalog_installs,
+        revoke_catalog_installation,
+    )
+
+    source, _recipe, expected, zip_bytes = _local_recipe(tmp_path)
+    shared = tmp_path / "shared"
+    project = tmp_path / "project"
+    first = install_catalog_recipe(
+        str(source), "components/fake-ocr/recipe.json", expected, project,
+        downloader=_writes(zip_bytes), shared_store=shared,
+    )
+    revoke_catalog_installation(project, first["receipt_id"], expected, reason="bad model", actor="reviewer")
+    uninstall_catalog_recipe(project, first["receipt_id"], expected, confirmed=True)
+    assert list_catalog_installs(project) == []
+    assert verify_assembly(open_component_store(shared), first["assembly_key"]) is None
+    with pytest.raises(RecipeInstallError, match="撤销"):
+        install_catalog_recipe(
+            str(source), "components/fake-ocr/recipe.json", expected, project,
+            downloader=_writes(zip_bytes), shared_store=shared,
+        )
+
+
+def test_low_disk_error_reports_exact_missing_bytes(tmp_path, monkeypatch):
+    import hashlib
+    from contextlib import contextmanager
+
+    from omnicrawler.services import component_shared_store as store_module
+    from omnicrawler.services.component_shared_store import SharedBlobDiskSpaceError, ensure_shared_blob
+
+    store = _store(tmp_path)
+    data = b"abcdefghij"
+    sha = hashlib.sha256(data).hexdigest()
+    artifact = {"sha256": sha, "size": len(data), "url": "https://example.invalid/a"}
+    partial = store.root / "partials" / f"{sha}.part"
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"abc")
+    layout = store_module.shutil.disk_usage(partial.parent)
+    monkeypatch.setattr(store_module.shutil, "disk_usage", lambda _path: layout._replace(free=3))
+
+    class Response:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def read(self, _n=-1):
+            body, self.body = self.body, b""
+            return body
+
+    @contextmanager
+    def opener(_url, headers=None):
+        yield Response(data[3:])
+
+    with pytest.raises(SharedBlobDiskSpaceError) as caught:
+        ensure_shared_blob(store, artifact, opener=opener)
+    assert caught.value.needed_bytes == len(data) - 3
+    assert caught.value.free_bytes == 3
+    assert caught.value.missing_bytes == len(data) - 6
+    assert str(len(data) - 6) in str(caught.value)
+    assert partial.read_bytes() == b"abc"

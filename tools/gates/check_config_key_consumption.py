@@ -13,7 +13,7 @@
 | --- | --- |
 | ``plugins.subprocess_memory_mb`` | 注释写「Job Object / rlimit 内存上限」，而 sandbox 模块自述「AppContainer 资源限额注入仍待实现」 |
 | ``plugins.session_restart_on_error`` | 语义是「崩溃后是否重 spawn」，而适配器**刻意**不自动重启（确定性） |
-| ``plugins.revocation_check`` | 声明「启动时拉 catalog 检查吊销」，无读取点 |
+| ``plugins.revocation_check`` | 已于 K56 接线：运行预检用本机已保存签名目录缓存回扫已装插件 |
 | ``plugins.trust_roots`` | 声明「额外信任根」，签名校验未消费 |
 
 ## 判据
@@ -49,11 +49,6 @@ if str(_ROOT) not in sys.path:
 #: 已声明但**尚未被消费**的键：值是「它现在到底是干什么的」。
 #: 每一条都必须能让读者判断「这算不算缺陷」。不写原因的登记等于没登记。
 _NOT_YET_CONSUMED = {
-    "plugins.revocation_check": (
-        "「启动时检查已装插件是否被吊销」。吊销裁决本身有效（安装/更新时 fail-closed，"
-        "含墓碑），缺的是**启动期对已装插件的回扫** —— 已装插件在目录被吊销后"
-        "不会在下次启动时被拦下。接线要引入启动期 IO 与缓存失败模式，需单独决策。"
-    ),
     "tuning.adaptive_window": (
         "自适应闭环的信号历史窗口。唯一的消费者是 runtime/auto_pilot.py 的 "
         "SignalHistory。★ AutoPilot **类**在生产代码里零调用（模块只被 "
@@ -375,11 +370,16 @@ def _read_section_key_pairs(source_root: Path) -> tuple[dict[tuple[str, str], li
             key = _key_of(node)
             if key is None:
                 continue
-            receiver = node.func.value if isinstance(node, ast.Call) else node.value
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                receiver = node.func.value
+            elif isinstance(node, ast.Subscript):
+                receiver = node.value
+            else:
+                continue
             section = _resolve_section(receiver, tracked)
             if section is None:
                 continue
-            pairs.setdefault((section, key), []).append(f"{rel}:{node.lineno}")
+            pairs.setdefault((section, key), []).append(f"{rel}:{getattr(node, 'lineno', 0)}")
     return pairs, sections
 
 

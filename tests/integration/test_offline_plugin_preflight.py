@@ -40,11 +40,12 @@ def _probe(path: Path) -> dict[str, dict[str, Any]]:
     assert not cfg.workspace.exists()
     assert path.read_bytes() == content
     rows = [row for row in report["checks"] if row["code"].startswith("plugin_data_")]
+    local = [row for row in report["checks"] if row["code"] == "local_dependencies"]
     assert len(rows) == len({row["code"] for row in rows})
     rendered = json.dumps(rows, ensure_ascii=False)
     assert _METHOD not in rendered and "private-directory" not in rendered
     assert path.parent.name not in rendered and all(row["fix"] is None for row in rows)
-    assert report["ok"] == (not any(row["status"] == "error" for row in rows))
+    assert report["ok"] == (not any(row["status"] == "error" for row in rows + local))
     return {row["code"]: row for row in rows}
 
 

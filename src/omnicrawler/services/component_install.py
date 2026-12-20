@@ -41,6 +41,8 @@ from __future__ import annotations
 import json
 import math
 import re
+import tarfile
+import zipfile
 from http.client import HTTPResponse
 from pathlib import Path
 from typing import Any, cast
@@ -72,6 +74,10 @@ from .component_recipe import (
     validate_recipe,
 )
 from .component_registry import registry_lock, safe_identifier
+
+#: Wait for another project's first build of the same assembly (large models
+#: legitimately download longer than the short registry-lock default).
+_SHARED_BUILD_WAIT_SECONDS = 900.0
 
 
 def _copy_pinned_wheel(url: str, destination: Path, *, expected: int, egress: Any) -> None:
@@ -354,7 +360,21 @@ def _install_shared_catalog_recipe(
     key = component_assembly_key(recipe, catalog_id=component_id)
     lock_root = shared.root / "locks" / key
     lock_root.mkdir(parents=True, exist_ok=True)
-    with registry_lock(lock_root):
+    import time
+    from contextlib import ExitStack
+
+    from ..core.file_lock import FileLockBusyError
+
+    with ExitStack() as stack:
+        deadline = time.monotonic() + _SHARED_BUILD_WAIT_SECONDS
+        while True:
+            try:
+                stack.enter_context(registry_lock(lock_root, timeout=0.25))
+                break
+            except FileLockBusyError as exc:
+                if time.monotonic() >= deadline:
+                    raise RecipeInstallError("共享装配正由其他项目安装，等待超时；请稍后重试") from exc
+                time.sleep(0.05)
         tree = verify_assembly(shared, key)
         if tree is None:
             destination = shared.root / "assemblies" / key / "tree"
@@ -545,6 +565,8 @@ def _install_recipe(
         )
     except RecipeError as exc:
         raise RecipeInstallError(f"组件装配失败：{exc}") from exc
+    except (zipfile.BadZipFile, tarfile.TarError, EOFError) as exc:
+        raise RecipeInstallError(f"组件装配失败：坏归档或截断输入：{exc}") from exc
 
     result = dict(summary) if isinstance(summary, dict) else {"summary": summary}
     # 引擎已返回 recipe_digest；仅在缺失时补算，避免覆盖它算出的值。

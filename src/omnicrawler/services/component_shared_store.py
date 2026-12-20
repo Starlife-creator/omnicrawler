@@ -22,6 +22,20 @@ from .component_recipe import current_abi, current_architecture, current_platfor
 from .component_registry import read_document, registry_lock
 
 
+class SharedBlobDiskSpaceError(OSError):
+    """Low disk for one shared blob; the numbers are the actual preflight arithmetic."""
+
+    def __init__(self, *, needed_bytes: int, free_bytes: int) -> None:
+        self.needed_bytes = int(needed_bytes)
+        self.free_bytes = int(free_bytes)
+        self.missing_bytes = max(0, self.needed_bytes - self.free_bytes)
+        super().__init__(
+            errno.ENOSPC,
+            f"共享 blob 可用磁盘空间不足：还需 {self.needed_bytes} 字节，可用 {self.free_bytes} 字节，"
+            f"缺少 {self.missing_bytes} 字节",
+        )
+
+
 def _linked(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
 
@@ -334,9 +348,10 @@ def _ensure_shared_blob_unlocked(
             partial.unlink()
     for _attempt in range(2):
         have = partial.stat().st_size if partial.is_file() else 0
+        needed = max(0, size - have)
         free = shutil.disk_usage(partial_dir).free
-        if free < max(0, size - have):
-            raise OSError(errno.ENOSPC, "共享 blob 可用磁盘空间不足")
+        if free < needed:
+            raise SharedBlobDiskSpaceError(needed_bytes=needed, free_bytes=free)
         headers = {"Range": f"bytes={have}-"} if have else None
         try:
             with opener(str(url or artifact.get("url") or ""), headers=headers) as response:

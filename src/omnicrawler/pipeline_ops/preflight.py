@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
-import stat
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -19,7 +17,6 @@ from ..plugins.plugin_dependency_check import (
 )
 from ..runtime.resource_profiles import profile_for
 from ..security.security_audit import scan_config_file
-from .task_ir import DEFAULT_PLUGIN_SEARCH_PATHS
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,35 +58,9 @@ def _check_chromium_asset(config: AppConfig) -> PreflightCheck | None:
 
 
 def _plugin_search_gap(config: AppConfig) -> str:
-    """Only prove a gap in the actual loader's configured roots, never system-wide absence."""
-    paths = config.section("plugins").get("paths", [])
-    if not isinstance(paths, list):
-        return ""
-    if not paths:
-        return "plugins.paths 为空，正式任务未选择插件加载路径。"
-    if config.root.drive.startswith("\\\\"):
-        return ""
-    for entry in paths:
-        if not isinstance(entry, str) or entry not in DEFAULT_PLUGIN_SEARCH_PATHS:
-            return ""
-        # Do not follow links, inspect files or recursively scan for possible providers.
-        path = config.root / entry
-        try:
-            metadata = path.lstat()
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return ""
-        if (not stat.S_ISDIR(metadata.st_mode)
-                or getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            return ""
-        try:
-            with os.scandir(path) as children:
-                if next(children, None) is not None:
-                    return ""
-        except OSError:
-            return ""
-    return "本任务配置的默认插件目录均为空或不存在。"
+    from ..services.plugin_search_gap import plugin_search_gap
+
+    return plugin_search_gap(config)
 
 
 def _check_data_plugins(config: AppConfig) -> list[PreflightCheck]:
@@ -132,6 +103,38 @@ def _check_data_plugins(config: AppConfig) -> list[PreflightCheck]:
             + "。本检查不联网确认最新撤销状态，正式运行仍须通过原有校验。",
         ))
     return checks
+
+
+def _check_local_dependencies(config: AppConfig) -> PreflightCheck | None:
+    from ..services.offline_dependency_resolution import resolve_local_dependencies
+
+    try:
+        report = resolve_local_dependencies(config)
+    except Exception as exc:  # noqa: BLE001 - an unproved local check never grants use
+        return PreflightCheck(
+            "local_dependencies", "warning", "本地依赖解析",
+            f"本地依赖解析未完成：{type(exc).__name__}；未访问市场。正式运行仍须通过原有校验。",
+        )
+    if not report["dependencies"]:
+        return None
+    marker = report["revocation_freshness"]
+    tail = (
+        " 撤销状态来自本机已保存目录（"
+        + str(marker.get("catalog_generated_at") or "无缓存")
+        + "），不声称知道离线期间新增的撤销。"
+    )
+    if report["blocking"]:
+        rows = [d for d in report["dependencies"] if d["id"] in report["blocking"]]
+        message = "；".join(f"{d['id']}: {d['status']} {d['detail']}" for d in rows) + "。" + tail
+        return PreflightCheck("local_dependencies", "error", "本地依赖未就绪", message)
+    if report["warnings"]:
+        rows = [d for d in report["dependencies"] if d["id"] in report["warnings"]]
+        message = "；".join(f"{d['id']}: {d['status']}" for d in rows) + "。" + tail
+        return PreflightCheck("local_dependencies", "warning", "可选依赖缺失", message)
+    ready = "、".join(f"{d['id']} {d['version']}" for d in report["dependencies"])
+    times = [str(d["last_verified_at"]) for d in report["dependencies"] if d.get("last_verified_at")]
+    message = f"本机解析就绪：{ready}。" + tail + ((" 上次验证：" + max(times)) if times else "")
+    return PreflightCheck("local_dependencies", "ok", "本地依赖就绪", message)
 
 
 def run_preflight(config: AppConfig) -> dict[str, Any]:
@@ -238,6 +241,10 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
                 checks.append(asset)
     if not errors:
         checks.extend(_check_data_plugins(config))
+    if not errors:
+        local_dependencies = _check_local_dependencies(config)
+        if local_dependencies is not None:
+            checks.append(local_dependencies)
     # 插件声明依赖（#75 §D）：manifest 声明的是依赖**全集**，不等于本次配置一定都用到
     # （实测 playwright 只在 level 3 需要）⇒ 预检这里报 warning + 明确清单 + 安装选项。
     #
