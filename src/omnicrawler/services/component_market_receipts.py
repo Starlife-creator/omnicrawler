@@ -262,4 +262,16 @@ def leased_catalog_receipt(component_root: Path, expected: dict[str, Any]) -> It
             raise RecipeInstallError("已选市场组件已被撤销，不再授予新的使用引用")
         if observed != expected:
             raise RecipeInstallError("已选市场组件的安装凭据已变，请刷新")
-        yield Path(observed["path"])
+        if observed.get("schema") != 3:
+            yield Path(observed["path"])
+            return
+        shared_info = observed
+    pointer = read_document(store / "shared-store.json")
+    from .component_shared_store import lease_assembly, open_component_store, verify_assembly
+
+    shared = open_component_store(Path(str(pointer.get("root", ""))))
+    key = str(shared_info.get("assembly_key", ""))
+    if shared.store_id != shared_info.get("store_id") or verify_assembly(shared, key) is None:
+        raise RecipeInstallError("共享组件装配已丢失或摘要不符")
+    with lease_assembly(shared, root, shared_info):
+        yield Path(shared_info["path"])

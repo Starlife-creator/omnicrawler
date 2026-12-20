@@ -303,6 +303,25 @@ def uninstall_catalog_recipe(
         info = _installed_receipt(root, store, receipt_id)
         if not info or info["recipe_digest"] != expected_digest:
             raise RecipeInstallError("组件安装凭据已变化，未卸载；请刷新列表")
+        if info.get("schema") == 3:
+            from .component_registry import read_document
+
+            pointer = read_document(store / "shared-store.json")
+            from .component_shared_store import collect_garbage, open_component_store, release_reference
+
+            shared = open_component_store(Path(str(pointer.get("root", ""))))
+            record = store / f"{receipt_id}.json"
+            release_reference(shared, root, receipt_id)
+            if record.is_file():
+                record.unlink()
+            gc = collect_garbage(shared)
+            return {
+                "name": info["name"],
+                "version": info["version"],
+                "recoverable_from": "",
+                "shared": True,
+                "gc": gc,
+            }
         retained = store / f"{receipt_id}.removed"
         _require_absent(retained)
         Path(info["path"]).rename(retained)

@@ -132,3 +132,39 @@ def test_schema3_receipt_lists_only_with_valid_shared_tree_and_pointer(tmp_path)
     assert list_catalog_installs(project)[0]["path"] == str(tree)
     (tree / "a.txt").write_text("tampered", encoding="utf-8")
     assert list_catalog_installs(project) == []
+
+
+def test_schema3_lease_and_uninstall_release_ref_gc(tmp_path):
+    from omnicrawler.services.component_install import uninstall_catalog_recipe
+    from omnicrawler.services.component_market_receipts import leased_catalog_receipt, list_catalog_installs
+
+    store = _store(tmp_path)
+    key = "f" * 64
+    tree = _publish(store, key)
+    project = tmp_path / "project"
+    project_store = project / ".market-installs"
+    project_store.mkdir(parents=True)
+    token = "d" * 32
+    (project_store / "shared-store.json").write_text(
+        json.dumps({"schema": 1, "store_id": store.store_id, "root": str(store.root)}), encoding="utf-8"
+    )
+    receipt = {
+        "schema": 3,
+        "receipt_id": token,
+        "id": "x",
+        "name": "X",
+        "version": "1",
+        "recipe_digest": "b" * 64,
+        "store_id": store.store_id,
+        "assembly_key": key,
+        "tree_sha256": tree_digest(tree),
+    }
+    (project_store / f"{token}.json").write_text(json.dumps(receipt), encoding="utf-8")
+    expected = list_catalog_installs(project)[0]
+    bind_reference(store, project, expected)
+    with leased_catalog_receipt(project, expected) as path:
+        assert path == tree and tree.is_dir()
+        assert len(list((store.root / "leases").glob("*.json"))) == 1
+    assert len(list((store.root / "leases").glob("*.json"))) == 0
+    result = uninstall_catalog_recipe(project, token, "b" * 64, confirmed=True)
+    assert result["shared"] is True and not tree.exists()
