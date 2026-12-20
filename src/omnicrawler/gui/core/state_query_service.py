@@ -169,3 +169,16 @@ def commit_xml_review_intent(db_path: Path, old_path: Path, new_path: Path, *,
         else:
             raise ValueError("unknown XML review action")
         return _xml_snapshot_from(ledger, old_path, new_path)
+
+
+def export_xml_review(db_path: Path, old_path: Path, new_path: Path, target: Path) -> dict[str, Any]:
+    """Materialize reviewed XML through the GUI state adapter; source XML is immutable."""
+    from ...review.edit_intents import EditIntentLedger
+    from ...review.xml_versions import XmlReviewWorkbench, read_xml_version
+    from ...state import StateStore
+    if not db_path.is_file():
+        raise ValueError("缺少工作区状态库，请先运行任务")
+    with StateStore(db_path) as state:
+        ledger = EditIntentLedger(state)
+        workbench = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path), activate=False)
+        return workbench.write_effective_xml(target)

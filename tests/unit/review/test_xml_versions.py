@@ -42,6 +42,16 @@ def test_xml_four_intents_states_and_rule_withdrawal_keep_manual(tmp_path):
         cells = {c.record_id: c for c in workbench.cells() if c.field == "deadline"}
         assert cells["S2"].value == "2026-03-01" and cells["S2"].state == "人工"
         assert cells["S1"].value == "2026-01-02" and cells["S3"].value == "2026-01-07"
+        old_before = (old_path.read_bytes(), new_path.read_bytes())
+        exported = workbench.write_effective_xml(tmp_path / "effective.xml")
+        reread = read_xml_version(tmp_path / "effective.xml")
+        assert reread.by_id["S2"].values["deadline"] == "2026-03-01"
+        assert reread.by_id["S1"].values["deadline"] == "2026-01-02"
+        assert reread.by_id["S3"].values["deadline"] == "2026-01-07"
+        assert old_before == (old_path.read_bytes(), new_path.read_bytes())
+        assert exported["manual_fields"] == 1
+        with pytest.raises(ValueError, match="must not overwrite"):
+            workbench.write_effective_xml(new_path)
         assert len(workbench.ledger.view(workbench.project, {r.record_id: r.values for r in new.records}).candidates) == 1
         workbench.revoke(event_id="rev-rule", target_op="rule-1", actor="alice")
         cells = {c.record_id: c for c in workbench.cells() if c.field == "deadline"}

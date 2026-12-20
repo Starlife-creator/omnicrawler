@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.state_query_service import commit_xml_review_intent, xml_review_snapshot
+from ..core.state_query_service import commit_xml_review_intent, export_xml_review, xml_review_snapshot
 from ..i18n import _
 
 
@@ -65,6 +66,9 @@ class XmlReviewDialog(QDialog):
         self.revoke.clicked.connect(self._revoke)
         revoke_row.addWidget(self.revocable, 1)
         revoke_row.addWidget(self.revoke)
+        self.export = QPushButton(_("导出有效 XML…"), self)
+        self.export.clicked.connect(self._export)
+        revoke_row.addWidget(self.export)
         layout.addLayout(revoke_row)
         self._last_submission: tuple[str, str, str, str] | None = None
         self.value.textChanged.connect(self._invalidate_submission)
@@ -143,6 +147,17 @@ class XmlReviewDialog(QDialog):
             self.status.setText(_("已应用 {0}；封存 XML 原件未改").format(kind))
         except Exception as exc:
             self._last_submission = None
+            self.status.setText(f"{type(exc).__name__}: {exc}")
+
+    def _export(self) -> None:
+        target, _selected = QFileDialog.getSaveFileName(
+            self, _("导出有效 XML"), str(self.new_path.with_name("effective.xml")), "XML (*.xml)")
+        if not target:
+            return
+        try:
+            result = export_xml_review(self.db_path, self.old_path, self.new_path, Path(target))
+            self.status.setText(_("已导出有效 XML：{0}（原件未改）").format(result["target"]))
+        except Exception as exc:
             self.status.setText(f"{type(exc).__name__}: {exc}")
 
     def _revoke(self) -> None:

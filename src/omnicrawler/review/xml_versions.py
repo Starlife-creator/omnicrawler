@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,8 @@ class XmlVersion:
     version: str
     records: tuple[XmlRecord, ...]
     digest: str
+    raw: bytes = b""
+    path: Path | None = None
 
     @property
     def by_id(self) -> dict[str, XmlRecord]:
@@ -73,7 +77,7 @@ def read_xml_version(path: Path, *, required_fields: tuple[str, ...] = ("deadlin
             raise ValueError("too many XML review records")
     if not records:
         raise ValueError("XML version has no records")
-    return XmlVersion(project, version, tuple(records), hashlib.sha256(data).hexdigest())
+    return XmlVersion(project, version, tuple(records), hashlib.sha256(data).hexdigest(), data, path.resolve())
 
 
 def compare_versions(old: XmlVersion, new: XmlVersion) -> dict[str, Any]:
@@ -158,6 +162,47 @@ class XmlReviewWorkbench:
     def revoke(self, *, event_id: str, target_op: str, actor: str = "reviewer", reason: str = "") -> dict[str, Any]:
         return self.ledger.revoke(event_id=event_id, project=self.project, target_op=target_op,
                                   actor=actor, reason=reason)
+
+    def write_effective_xml(self, target: Path) -> dict[str, Any]:
+        """Write the effective post-review XML to a new regular path; originals stay frozen."""
+        target = Path(target).resolve()
+        if self.new.path is not None and target == self.new.path.resolve():
+            raise ValueError("effective XML must not overwrite the new frozen version")
+        if self.old.path is not None and target == self.old.path.resolve():
+            raise ValueError("effective XML must not overwrite the old frozen version")
+        if not self.new.raw:
+            raise ValueError("new XML version has no raw bytes")
+        root = ElementTree.fromstring(self.new.raw)
+        view = self.view()
+        manual = rule = 0
+        for item in list(root):
+            record_id = (item.get("id") or "").strip()
+            effective = view.records.get(record_id)
+            if effective is None:
+                continue
+            manual += len(effective.manual_fields)
+            rule += len(effective.rule_fields)
+            for child in list(item):
+                name = child.tag.split("}")[-1]
+                if name in effective.values:
+                    value = effective.values[name]
+                    child.text = "" if value is None else str(value)
+        output = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle = tempfile.NamedTemporaryFile(dir=target.parent, delete=False, suffix=".xml.tmp")
+        temp = handle.name
+        try:
+            with handle:
+                handle.write(output)
+            os.replace(temp, target)
+        except BaseException:
+            try:
+                os.unlink(temp)
+            except FileNotFoundError:
+                pass
+            raise
+        return {"target": str(target), "digest": hashlib.sha256(output).hexdigest(),
+                "rows": len(self.new.records), "manual_fields": manual, "rule_fields": rule}
 
     def cells(self) -> tuple[XmlCellView, ...]:
         view = self.view()

@@ -28,8 +28,11 @@ def _row(dialog, record: str, field: str) -> int:
     raise AssertionError((record, field))
 
 
-def test_xml_review_dialog_states_four_intents_rule_revoke_and_stale(tmp_path, qapp):
+def test_xml_review_dialog_states_four_intents_rule_revoke_and_stale(tmp_path, qapp, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
     from omnicrawler.gui.views.xml_review import XmlReviewDialog
+    from omnicrawler.review.xml_versions import read_xml_version
 
     db, old, new = _files(tmp_path)
     before_old, before_new = old.read_bytes(), new.read_bytes()
@@ -63,6 +66,11 @@ def test_xml_review_dialog_states_four_intents_rule_revoke_and_stale(tmp_path, q
     dialog.revoke.click()
     assert dialog.table.item(_row(dialog, "S1", "note"), 3).text() == "稳定"
     assert dialog.table.item(_row(dialog, "S2", "deadline"), 2).text() == "2026-03-01"
+    assert old.read_bytes() == before_old and new.read_bytes() == before_new
+    exported = tmp_path / "effective.xml"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(exported), "XML (*.xml)"))
+    dialog.export.click()
+    assert exported.is_file() and read_xml_version(exported).by_id["S2"].values["deadline"] == "2026-03-01"
     assert old.read_bytes() == before_old and new.read_bytes() == before_new
     # An already-open dialog becomes stale when XML bytes change before submit.
     stale = XmlReviewDialog(None, db, old, new)
