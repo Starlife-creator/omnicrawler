@@ -290,3 +290,43 @@ def test_shared_same_id_version_different_digest_coexist_and_uninstall_one(tmp_p
     uninstall_catalog_recipe(project, first["receipt_id"], expected1, confirmed=True)
     assert (tmp_path / "shared" / "assemblies" / first["assembly_key"] / "tree").exists() is False
     assert (tmp_path / "shared" / "assemblies" / second["assembly_key"] / "tree").exists() is True
+
+
+def test_schema3_live_lease_survives_both_project_uninstalls_until_exit(tmp_path):
+    from omnicrawler.services.component_install import uninstall_catalog_recipe
+    from omnicrawler.services.component_market_receipts import leased_catalog_receipt, list_catalog_installs
+
+    store = _store(tmp_path)
+    key = "9" * 64
+    tree = _publish(store, key)
+    projects = []
+    expected = []
+    for index, token in enumerate(("1" * 32, "2" * 32)):
+        project = tmp_path / f"p{index}"
+        ps = project / ".market-installs"
+        ps.mkdir(parents=True)
+        (ps / "shared-store.json").write_text(
+            json.dumps({"schema": 1, "store_id": store.store_id, "root": str(store.root)}), encoding="utf-8"
+        )
+        receipt = {
+            "schema": 3,
+            "receipt_id": token,
+            "id": "x",
+            "name": "X",
+            "version": "1",
+            "recipe_digest": "b" * 64,
+            "store_id": store.store_id,
+            "assembly_key": key,
+            "tree_sha256": tree_digest(tree),
+        }
+        (ps / f"{token}.json").write_text(json.dumps(receipt), encoding="utf-8")
+        info = list_catalog_installs(project)[0]
+        bind_reference(store, project, info)
+        projects.append(project)
+        expected.append(info)
+    with leased_catalog_receipt(projects[0], expected[0]) as path:
+        assert path == tree
+        for project, info in zip(projects, expected, strict=True):
+            uninstall_catalog_recipe(project, info["receipt_id"], info["recipe_digest"], confirmed=True)
+        assert tree.is_dir()
+    assert not tree.exists()
