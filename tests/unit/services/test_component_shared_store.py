@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from omnicrawler.services.component_shared_store import (
+    bind_reference,
+    collect_garbage,
+    component_assembly_key,
+    create_component_store,
+    lease_assembly,
+    open_component_store,
+    release_reference,
+    tree_digest,
+    verify_assembly,
+)
+
+
+def _store(tmp_path):
+    return create_component_store(tmp_path / "shared")
+
+
+def _publish(store, key, text="payload"):
+    base = store.root / "assemblies" / key
+    tree = base / "tree"
+    tree.mkdir(parents=True)
+    (tree / "a.txt").write_text(text, encoding="utf-8")
+    (base / "manifest.json").write_text(
+        json.dumps(
+            {"schema": 1, "store_id": store.store_id, "assembly_key": key, "tree_sha256": tree_digest(tree)}
+        ),
+        encoding="utf-8",
+    )
+    return tree
+
+
+def _receipt(key, token="a" * 32):
+    return {"receipt_id": token, "id": "x", "version": "1", "recipe_digest": "b" * 64, "assembly_key": key}
+
+
+def test_same_name_different_digest_gets_distinct_keys(tmp_path):
+    a = {
+        "id": "x",
+        "name": "X",
+        "version": "1",
+        "kind": "wheel-pack",
+        "entry": {"path": "a"},
+        "artifacts": [{"sha256": "1" * 64, "size": 1}],
+    }
+    b = {**a, "artifacts": [{"sha256": "2" * 64, "size": 1}]}
+    assert component_assembly_key(a) != component_assembly_key(b)
+    assert component_assembly_key(a) == component_assembly_key({**a})
+
+
+def test_refs_keep_tree_lease_keeps_after_uninstall_and_last_release_gc(tmp_path):
+    store = _store(tmp_path)
+    key = "a" * 64
+    tree = _publish(store, key)
+    assert verify_assembly(store, key) == tree
+    a, b = tmp_path / "project-a", tmp_path / "project-b"
+    ra, rb = _receipt(key, "a" * 32), _receipt(key, "b" * 32)
+    bind_reference(store, a, ra)
+    bind_reference(store, b, rb)
+    with lease_assembly(store, a, ra) as leased:
+        assert leased == tree and tree.is_dir()
+        release_reference(store, a, "a" * 32)
+        release_reference(store, b, "b" * 32)
+        assert collect_garbage(store)["removed_assemblies"] == 0 and tree.is_dir()
+    assert tree.exists() is False
+    assert collect_garbage(store)["removed_assemblies"] == 0
+
+
+def test_bad_ref_lease_fails_closed_without_deleting_tree(tmp_path):
+    store = _store(tmp_path)
+    key = "c" * 64
+    tree = _publish(store, key)
+    bad = store.root / "refs" / "bad" / "bad.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("{", encoding="utf-8")
+    with pytest.raises(ValueError):
+        collect_garbage(store)
+    assert tree.is_dir()
+
+
+def test_expired_lease_collected_on_reopen(tmp_path):
+    store = _store(tmp_path)
+    key = "d" * 64
+    tree = _publish(store, key)
+    path = store.root / "leases" / "old.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "store_id": store.store_id,
+                "assembly_key": key,
+                "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    reopened = open_component_store(tmp_path / "shared")
+    assert collect_garbage(reopened, now=datetime.now(UTC))["removed_assemblies"] == 1 and not tree.exists()

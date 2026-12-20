@@ -35,6 +35,7 @@ CLI:  omnicrawler components install-recipe <recipe.json>
 市场只托管 recipe——这正是维护者 2026-11-18 确认的分工：
 「**下载从上游拉，需要组装就在本地组装，本项目只维护组装方式。**」
 """
+
 from __future__ import annotations
 
 import json
@@ -89,7 +90,9 @@ def _copy_pinned_wheel(url: str, destination: Path, *, expected: int, egress: An
             # For EOF/chunk-framed bodies, reserve one extra byte to prove that
             # the remote body actually ends at the exact signed size.
             maximum = max(1, expected if framed else expected + 1)
-            with egress.body_grant(maximum, length=expected if framed else None, url=response.geturl()) as ticket:
+            with egress.body_grant(
+                maximum, length=expected if framed else None, url=response.geturl()
+            ) as ticket:
                 seen = 0
                 with destination.open("xb") as output:
                     while seen < ticket.limit:
@@ -115,9 +118,11 @@ def _copy_pinned_wheel(url: str, destination: Path, *, expected: int, egress: An
 def _pinned_wheel_sizes(recipe: dict[str, Any]) -> dict[str, int]:
     sizes: dict[str, int] = {}
     for artifact in check_compatibility(recipe):
-        if (str(artifact.get("source") or "remote").lower() == "builtin"
-                or infer_artifact_format(artifact) != "whl"
-                or (size := artifact.get("size")) is None):
+        if (
+            str(artifact.get("source") or "remote").lower() == "builtin"
+            or infer_artifact_format(artifact) != "whl"
+            or (size := artifact.get("size")) is None
+        ):
             continue
         if sizes.setdefault(artifact["url"], size) != size:
             raise RecipeError("同一锁定 wheel 的配方声明大小不一致")
@@ -176,7 +181,11 @@ def install_recipe_file(
         raise RecipeInstallError(f"recipe 校验失败：{exc}") from exc
 
     result = _install_recipe(
-        recipe, component_root, egress=egress, downloader=downloader, work_dir=work_dir,
+        recipe,
+        component_root,
+        egress=egress,
+        downloader=downloader,
+        work_dir=work_dir,
     )
     result["recipe_file"] = str(path)
     return result
@@ -217,24 +226,34 @@ def install_catalog_recipe(
 
     component_id = safe_identifier(recipe_file.split("/")[-2])
     version = safe_identifier(recipe["version"])
-    if ((recipe.get("id") is not None and recipe["id"] != component_id)
-            or (expected_id is not None and expected_id != component_id)
-            or (expected_version is not None and expected_version != version)):
+    if (
+        (recipe.get("id") is not None and recipe["id"] != component_id)
+        or (expected_id is not None and expected_id != component_id)
+        or (expected_version is not None and expected_version != version)
+    ):
         raise RecipeInstallError("所选市场条目的 ID 或版本与配方不一致")
     root, store = _market_paths(component_root)
     from .component_market_receipts import _revocation_info
+
     revoked = _revocation_info(root, store, component_id, version)
     if revoked is not None:
         raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
     target = root / recipe_directory_name(component_id, version)
     _require_absent(target)
     token = uuid4().hex
-    receipt = {"schema": 1, "receipt_id": token, "id": component_id, "name": recipe["name"],
-               "version": version, "recipe_digest": expected_digest}
+    receipt = {
+        "schema": 1,
+        "receipt_id": token,
+        "id": component_id,
+        "name": recipe["name"],
+        "version": version,
+        "recipe_digest": expected_digest,
+    }
     if component_id == "extract-article":
         try:
             receipt[ARTICLE_WHEEL_LOCK_FIELD] = article_wheel_lock_sha256(
-                expected_digest, check_compatibility(recipe),
+                expected_digest,
+                check_compatibility(recipe),
             )
             receipt["schema"] = 2
         except RecipeError as exc:
@@ -251,6 +270,7 @@ def install_catalog_recipe(
             # the same lock as publication so a revoked id/version cannot be
             # resurrected by a racing install.
             from .component_market_receipts import _revocation_info
+
             if _revocation_info(root, store, component_id, version) is not None:
                 raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
             _require_absent(target)
@@ -264,15 +284,17 @@ def install_catalog_recipe(
             with (destination / _OWNER).open("x", encoding="ascii") as marker:
                 marker.write(token)
 
-    result = _install_recipe(recipe, root, egress=egress, downloader=downloader,
-                             catalog_id=component_id, publish=publish)
+    result = _install_recipe(
+        recipe, root, egress=egress, downloader=downloader, catalog_id=component_id, publish=publish
+    )
     result["receipt_id"] = token
     result["recipe_file"] = recipe_file
     return result
 
 
-def uninstall_catalog_recipe(component_root: str | Path, receipt_id: str,
-                             expected_digest: str, *, confirmed: bool = False) -> dict[str, Any]:
+def uninstall_catalog_recipe(
+    component_root: str | Path, receipt_id: str, expected_digest: str, *, confirmed: bool = False
+) -> dict[str, Any]:
     """Deactivate exactly the reviewed market install. Never recursively delete user data."""
     root, store = _market_paths(component_root)
     if not confirmed or not store.is_dir():
@@ -285,6 +307,13 @@ def uninstall_catalog_recipe(component_root: str | Path, receipt_id: str,
         _require_absent(retained)
         Path(info["path"]).rename(retained)
         return {"name": info["name"], "version": info["version"], "recoverable_from": str(retained)}
+
+
+def default_shared_component_store_root() -> Path:
+    """Resolve the opt-in shared store root (wiring point for the K56 GUI path)."""
+    from .component_shared_store import default_component_store_root
+
+    return default_component_store_root()
 
 
 def _install_recipe(
@@ -312,14 +341,17 @@ def _install_recipe(
     try:
         engine = downloader
         if engine is None:
-            sizes = _pinned_wheel_sizes(recipe) if catalog_id and component_kind(recipe) == "wheel-pack" else None
+            sizes = (
+                _pinned_wheel_sizes(recipe) if catalog_id and component_kind(recipe) == "wheel-pack" else None
+            )
             engine = default_downloader(egress, wheel_sizes=sizes)
         summary = install_from_recipe(
             recipe,
             root,
             downloader=engine,
             work_dir=Path(work_dir) if work_dir else None,
-            catalog_id=catalog_id, publish=publish,
+            catalog_id=catalog_id,
+            publish=publish,
         )
     except RecipeError as exc:
         raise RecipeInstallError(f"组件装配失败：{exc}") from exc
@@ -340,8 +372,7 @@ _COMPRESSION_RATIO = 2
 
 def _declared_raw_bytes(artifacts: list[dict[str, Any]]) -> int | None:
     """已声明的 raw 输入小计。未提供大小不能作为零字节。"""
-    sizes = [int(a["size"]) for a in artifacts
-             if a.get("format") == "raw" and a.get("size") is not None]
+    sizes = [int(a["size"]) for a in artifacts if a.get("format") == "raw" and a.get("size") is not None]
     return sum(sizes) if sizes else None
 
 
@@ -454,6 +485,7 @@ def dumps_summary(summary: dict[str, Any]) -> str:
 
 def summary_json(summary: dict[str, Any]) -> str:
     return json.dumps(summary, ensure_ascii=False, indent=2)
+
 
 def components_size_summary(component_root: Path) -> dict[str, int | str]:
     """已装组件的**总占用**（按磁盘上的实际字节数统计）。
