@@ -557,3 +557,39 @@ def test_concurrent_same_blob_different_assemblies_downloads_once(tmp_path):
         thread.join(10)
     assert not errors and len(results) == 16 and all(path.read_bytes() == data for path in results)
     assert calls == [None]  # blob-level lock makes only one writer fetch; others reuse CAS
+
+
+def test_shared_blob_http416_discards_bad_partial_and_retries_without_range(tmp_path):
+    import hashlib
+    from contextlib import contextmanager
+
+    from omnicrawler.services.component_shared_store import ensure_shared_blob
+
+    store = _store(tmp_path)
+    data = b"abcdef"
+    sha = hashlib.sha256(data).hexdigest()
+    artifact = {"sha256": sha, "size": len(data), "url": "https://example.invalid/a"}
+    partial = store.root / "partials" / f"{sha}.part"
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"abc")
+    calls = []
+
+    class Response:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def read(self, _n=-1):
+            body, self.body = self.body, b""
+            return body
+
+    @contextmanager
+    def opener(_url, headers=None):
+        calls.append(headers)
+        if headers:
+            raise type("Http416", (Exception,), {"code": 416})()
+        yield Response(data)
+
+    assert ensure_shared_blob(store, artifact, opener=opener).read_bytes() == data
+    assert calls == [{"Range": "bytes=3-"}, None]

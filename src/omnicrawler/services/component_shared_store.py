@@ -338,15 +338,28 @@ def _ensure_shared_blob_unlocked(
         if free < max(0, size - have):
             raise OSError(errno.ENOSPC, "共享 blob 可用磁盘空间不足")
         headers = {"Range": f"bytes={have}-"} if have else None
-        with opener(str(url or artifact.get("url") or ""), headers=headers) as response:
-            status = getattr(response, "status", None) or getattr(response, "code", 200)
-            if have and status != 206:
-                have = 0
-            with partial.open("ab" if have else "wb") as out:
-                while chunk := response.read(1024 * 1024):
-                    out.write(chunk)
-                    if out.tell() > size:
-                        break
+        try:
+            with opener(str(url or artifact.get("url") or ""), headers=headers) as response:
+                status = getattr(response, "status", None) or getattr(response, "code", 200)
+                if have and status == 206:
+                    content_range = str(getattr(response, "headers", {}).get("Content-Range", ""))
+                    if content_range and not content_range.startswith(f"bytes {have}-"):
+                        raise ValueError("共享 blob Range 响应起点不匹配")
+                if have and status != 206:
+                    have = 0
+                with partial.open("ab" if have else "wb") as out:
+                    while chunk := response.read(1024 * 1024):
+                        remaining = size - out.tell()
+                        if remaining <= 0:
+                            break
+                        out.write(chunk[:remaining])
+                        if len(chunk) > remaining:
+                            break
+        except Exception as exc:
+            if getattr(exc, "code", None) == 416 and have:
+                partial.unlink(missing_ok=True)
+                continue
+            raise
         if _valid(partial):
             partial.replace(blob)
             return blob
