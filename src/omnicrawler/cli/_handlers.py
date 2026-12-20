@@ -116,6 +116,50 @@ def _run_repair(args: argparse.Namespace) -> None:
                   candidate_id=args.candidate_id, deadline_annotation=args.review_deadline))
 
 
+@_register("xml-review")
+def _run_xml_review(args: argparse.Namespace) -> None:
+    """Model-free CLI replay of persisted four-intent XML review operations."""
+    from ..review.edit_intents import EditIntentLedger
+    from ..review.xml_versions import XmlReviewWorkbench, read_xml_version
+    from ..state import StateStore
+
+    old_path, new_path = Path(args.old_xml), Path(args.new_xml)
+    db_path = Path(args.db)
+    with StateStore(db_path) as state:
+        ledger = EditIntentLedger(state)
+        if args.action == "revoke":
+            wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path))
+            wb.revoke(event_id=args.op_id or f"cli-revoke:{len(ledger.events(wb.project))}",
+                      target_op=args.target_op, actor=args.actor, reason=args.reason)
+        elif args.action == "export":
+            if not args.output:
+                raise ValueError("xml-review export requires --output")
+            wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path), activate=False)
+            exported = wb.write_effective_xml(Path(args.output))
+            _json({"ok": True, "action": "export", "exported": exported,
+                   "cells": [{"record_id": c.record_id, "field": c.field, "value": c.value,
+                              "state": c.state} for c in wb.cells()]})
+            return
+        elif args.action == "show":
+            wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path), activate=False)
+        else:
+            if not args.record_id or not args.field:
+                raise ValueError("xml-review intent requires --record-id and --field")
+            wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path))
+            targets = tuple(args.targets)
+            if args.action == "batch" and not targets:
+                raise ValueError("xml-review batch requires frozen --targets")
+            wb.propose(op_id=args.op_id or f"cli:{args.action}:{len(ledger.events(wb.project))}",
+                       kind=args.action, record_id=args.record_id, field=args.field,
+                       value=args.value, actor=args.actor, reason=args.reason, targets=targets)
+        _json({"ok": True, "action": args.action, "project": wb.project,
+               "old_version": wb.old.version, "new_version": wb.new.version,
+               "changed": [dict(item) for item in wb.diff["changed"]],
+               "withdrawn": list(wb.diff["withdrawn"]),
+               "cells": [{"record_id": c.record_id, "field": c.field, "value": c.value,
+                          "state": c.state} for c in wb.cells()]})
+
+
 @_register("analyze-archive")
 def _run_archive_analysis(args: argparse.Namespace) -> None:
     from ..services.archive_analysis import execute
