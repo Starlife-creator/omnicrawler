@@ -71,15 +71,17 @@ def _open_resource(
     *,
     timeout: float = DEFAULT_TIMEOUT,
     egress: EgressBroker | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Iterator[BinaryIO]:
     if _is_remote(url_or_path):
-        request = urllib.request.Request(url_or_path, headers={"User-Agent": _USER_AGENT})
+        request_headers = {"User-Agent": _USER_AGENT}
+        if headers:
+            request_headers.update(headers)
+        request = urllib.request.Request(url_or_path, headers=request_headers)
         if egress is None:
             # B01-011：egress=None 时拒绝出网（fail-closed）——市场下载必须显式
             # 提供出口策略，杜绝裸 urlopen 绕过策略/预算/审计边界。
-            err = PolicyBlockedError(
-                f"市场下载缺少出口策略，已阻止访问: {url_or_path}"
-            )
+            err = PolicyBlockedError(f"市场下载缺少出口策略，已阻止访问: {url_or_path}")
             err.suggestion = "请通过 GUI 市场面板发起下载（内部会构建 EgressBroker）"
             raise err
         # 走与任务抓取同一条出口（#74 §1）：
@@ -98,7 +100,10 @@ def _open_resource(
 
 
 def _read(
-    url_or_path: str, *, timeout: float = DEFAULT_TIMEOUT, egress: EgressBroker | None = None,
+    url_or_path: str,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    egress: EgressBroker | None = None,
 ) -> bytes:
     with _open_resource(url_or_path, timeout=timeout, egress=egress) as stream:
         return stream.read()
@@ -124,11 +129,15 @@ def fetch_resource(
 
 @contextmanager
 def open_resource(
-    catalog_url: str, rel: str, *, timeout: float = DEFAULT_TIMEOUT,
+    catalog_url: str,
+    rel: str,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
     egress: EgressBroker | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Iterator[BinaryIO]:
     """Stream a resource through the same transport policy as fetch_resource."""
-    with _open_resource(_join(catalog_url, rel), timeout=timeout, egress=egress) as stream:
+    with _open_resource(_join(catalog_url, rel), timeout=timeout, egress=egress, headers=headers) as stream:
         yield stream
 
 
@@ -147,7 +156,6 @@ def fetch_catalog(
     if not isinstance(data.get("plugins"), list):
         raise ValueError("catalog.json 缺少 plugins 数组")
     return data
-
 
 
 #: 信任信号三级（#77 设计要点 6）：进 UI/CLI 徽标，避免用户误以为"都经官方审核"。
@@ -207,8 +215,14 @@ def aggregate_catalogs(
         #
         #   同一个字符串走四条出口，必须用**严格的那个**。
         source_report.append(
-            {"url": redact_log_text(url), "kind": kind, "trust": trust_level(kind),
-             "ok": ok, "error": error, "count": count}
+            {
+                "url": redact_log_text(url),
+                "kind": kind,
+                "trust": trust_level(kind),
+                "ok": ok,
+                "error": error,
+                "count": count,
+            }
         )
 
     for source_index, raw_source in enumerate(sources):
@@ -225,9 +239,7 @@ def aggregate_catalogs(
             catalog = fetch_catalog_verified(
                 url,
                 trust,
-                cache_path=(
-                    catalog_cache_path(cache_root, url) if cache_root is not None else None
-                ),
+                cache_path=(catalog_cache_path(cache_root, url) if cache_root is not None else None),
                 timeout=timeout,
                 egress=egress,
             )
@@ -263,8 +275,11 @@ def aggregate_catalogs(
                     # A shared publisher name is not identity. Old entries stay source-bound;
                     # a different recipe under the same id/signing key stays independently selectable.
                     digest = str(entry.get("recipe_digest") or "").strip()
-                    verified = (len(fingerprint) == 32 and len(digest) == 64
-                                and all(c in "0123456789abcdef" for c in fingerprint + digest))
+                    verified = (
+                        len(fingerprint) == 32
+                        and len(digest) == 64
+                        and all(c in "0123456789abcdef" for c in fingerprint + digest)
+                    )
                     identity = (fingerprint, digest) if verified else ("unverified", url, digest)
                     labelled["_creator_known"] = verified
                 key = (package_type, entry_id, identity)
@@ -345,9 +360,7 @@ def fetch_catalog_verified(
     )
 
     raw = fetch_resource(catalog_url, "catalog.json", timeout=timeout, egress=egress)
-    signature = fetch_resource(
-        catalog_url, "catalog.json.sig", timeout=timeout, egress=egress
-    )
+    signature = fetch_resource(catalog_url, "catalog.json.sig", timeout=timeout, egress=egress)
     if not verify_catalog_signature(raw, signature, trust_source):
         raise PermissionError("catalog.json 签名校验失败（fail-closed）")
     try:
@@ -459,9 +472,7 @@ def _verify_install_meta(dest_dir: Path, *, main_name: str) -> tuple[bool, str]:
     """
     meta_path = dest_dir / _INSTALL_META
     if not meta_path.is_file():
-        LOGGER.info(
-            "安装元数据不存在（旧版安装或无锁文件），退化为纯签名校验: %s", dest_dir
-        )
+        LOGGER.info("安装元数据不存在（旧版安装或无锁文件），退化为纯签名校验: %s", dest_dir)
         return True, ""
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -567,9 +578,7 @@ def _download_manifest_package(
         }
         for name, rel in signatures.items():
             if rel:
-                (staging / name).write_bytes(
-                    fetch_resource(catalog_url, rel, timeout=timeout, egress=egress)
-                )
+                (staging / name).write_bytes(fetch_resource(catalog_url, rel, timeout=timeout, egress=egress))
         for rel in sorted(files):
             safe = PurePosixPath(str(rel))
             if safe.is_absolute() or ".." in safe.parts or "\\" in str(rel):
@@ -606,9 +615,7 @@ def _download_manifest_package(
             plugin_id=plugin_id or str(entry.get("id", "")),
         )
         if not allowed:
-            raise PermissionError(
-                f"插件 {entry.get('id')} 拒绝安装: {revocation_reason}（fail-closed 拒装）"
-            )
+            raise PermissionError(f"插件 {entry.get('id')} 拒绝安装: {revocation_reason}（fail-closed 拒装）")
         if revocation_reason:
             LOGGER.warning("插件 %s: %s", entry.get("id"), revocation_reason)
 
@@ -629,8 +636,11 @@ def _download_manifest_package(
                     "installed_at": datetime.now(UTC).isoformat(),
                     "package_manifest_sha256": verified.manifest_sha256,
                     "market_origin": _market_install_origin(origin_catalog_url or catalog_url, trust_source),
-                    **({"catalog_content_sha256": catalog_content_sha256}
-                       if catalog_content_sha256 is not None else {}),
+                    **(
+                        {"catalog_content_sha256": catalog_content_sha256}
+                        if catalog_content_sha256 is not None
+                        else {}
+                    ),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -713,12 +723,12 @@ def download_and_verify(
 
     tombstones = catalog.get("tombstones")
     allowed, revocation_reason = check_revocation(
-        entry, tombstones=tombstones, plugin_id=plugin_id,
+        entry,
+        tombstones=tombstones,
+        plugin_id=plugin_id,
     )
     if not allowed:
-        raise PermissionError(
-            f"插件 {plugin_id} 拒绝安装: {revocation_reason}（fail-closed 拒装）"
-        )
+        raise PermissionError(f"插件 {plugin_id} 拒绝安装: {revocation_reason}（fail-closed 拒装）")
     if revocation_reason:
         LOGGER.warning("插件 %s: %s", plugin_id, revocation_reason)
     from .market_eligibility import require_catalog_compatibility
@@ -759,7 +769,9 @@ def download_and_verify(
     # G2：吊销/弃用状态裁决——命中吊销禁安装（优先级最高）。入口已裁决一次，
     # 此处纵深复核 tombstone/条目级状态，避免跨源聚合后条目被替换。
     allowed, revocation_reason = check_revocation(
-        entry, tombstones=tombstones, plugin_id=plugin_id,
+        entry,
+        tombstones=tombstones,
+        plugin_id=plugin_id,
     )
     if not allowed:
         raise PermissionError(f"插件 {plugin_id} 拒绝安装: {revocation_reason}")
@@ -768,9 +780,7 @@ def download_and_verify(
 
     dest_dir = Path(dest_root) / plugin_id
     if (dest_dir / "package.manifest.json").is_file():
-        raise PermissionError(
-            f"插件 {plugin_id} 已安装完整签名包，拒绝用旧式单文件目录覆盖"
-        )
+        raise PermissionError(f"插件 {plugin_id} 已安装完整签名包，拒绝用旧式单文件目录覆盖")
     origin = _market_install_origin(catalog_url, trust_source)
     dest_dir.mkdir(parents=True, exist_ok=True)
     plugin_path = dest_dir / "plugin.py"
@@ -779,8 +789,10 @@ def download_and_verify(
     # B01-003：可选下载创作者轨（creator.sig + creator.identity），保留作者归属信息。
     # 字段缺失时不影响安装（向后兼容）；下载失败仅告警，作者展示降级为不可用。
     extra_files: dict[str, bytes] = {}
-    for field, filename in (("creator_signature_file", "creator.sig"),
-                            ("creator_identity_file", "creator.identity")):
+    for field, filename in (
+        ("creator_signature_file", "creator.sig"),
+        ("creator_identity_file", "creator.identity"),
+    ):
         rel = entry.get(field)
         if not rel:
             continue
@@ -811,7 +823,10 @@ def download_and_verify(
 
 
 def _verify_manifest_installation(
-    dest_dir: Path, package_id: str, package_type: str, trust_source: str,
+    dest_dir: Path,
+    package_id: str,
+    package_type: str,
+    trust_source: str,
 ) -> tuple[bool, str]:
     from ..i18n import _
 
@@ -888,7 +903,9 @@ def download_template_and_verify(
 
     tombstones = catalog.get("tombstones")
     allowed, revocation_reason = check_revocation(
-        entry, tombstones=tombstones, plugin_id=template_id,
+        entry,
+        tombstones=tombstones,
+        plugin_id=template_id,
     )
     if not allowed:
         raise PermissionError(f"模板 {template_id} 拒绝安装: {revocation_reason}（fail-closed 拒装）")
@@ -917,9 +934,7 @@ def download_template_and_verify(
 
     dest_dir = Path(dest_root) / template_id
     if (dest_dir / "package.manifest.json").is_file():
-        raise PermissionError(
-            f"模板 {template_id} 已安装完整签名包，拒绝用旧式单文件目录覆盖"
-        )
+        raise PermissionError(f"模板 {template_id} 已安装完整签名包，拒绝用旧式单文件目录覆盖")
     origin = _market_install_origin(catalog_url, trust_source)
     dest_dir.mkdir(parents=True, exist_ok=True)
     template_path = dest_dir / "template.yaml"
@@ -1000,17 +1015,20 @@ def verify_market_installation(
         # Configured entries take precedence over implicit sources, including
         # disabled entries. The receipt can never specify a key or key path.
         configured = [
-            item for item in configured_sources
+            item
+            for item in configured_sources
             if _sha256(str(item.get("url") or "").strip().encode("utf-8")) == origin["catalog_sha256"]
         ]
         if configured:
             candidates = [
                 (str(item.get("url") or "").strip(), str(item.get("trust") or "").strip() or default_trust)
-                for item in configured if item.get("enabled", True)
+                for item in configured
+                if item.get("enabled", True)
             ]
         else:
             candidates = [
-                (url, default_trust) for url in default_sources
+                (url, default_trust)
+                for url in default_sources
                 if url and _sha256(url.encode("utf-8")) == origin["catalog_sha256"]
             ]
         for url, trust in candidates:

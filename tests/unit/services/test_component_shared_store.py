@@ -389,3 +389,38 @@ def test_concurrent_store_init_never_returns_divergent_ids_or_partial_json(tmp_p
         stores = list(pool.map(lambda _index: create_component_store(root), range(64)))
     assert len({store.store_id for store in stores}) == 1
     assert open_component_store(root).store_id == stores[0].store_id
+
+
+def test_shared_blob_resume_sends_range_and_validates(tmp_path):
+    import hashlib
+    from contextlib import contextmanager
+
+    from omnicrawler.services.component_shared_store import ensure_shared_blob
+
+    store = _store(tmp_path)
+    data = b"abcdef"
+    sha = hashlib.sha256(data).hexdigest()
+    artifact = {"sha256": sha, "size": len(data), "url": "https://example.invalid/a"}
+    partial = store.root / "partials" / f"{sha}.part"
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"abc")
+    seen = []
+
+    class Response:
+        status = 206
+
+        def __init__(self, body):
+            self.body = body
+
+        def read(self, _n=-1):
+            body, self.body = self.body, b""
+            return body
+
+    @contextmanager
+    def opener(url, headers=None):
+        seen.append((url, headers))
+        yield Response(data[3:] if headers and headers.get("Range") == "bytes=3-" else data)
+
+    blob = ensure_shared_blob(store, artifact, opener=opener)
+    assert seen[0] == ("https://example.invalid/a", {"Range": "bytes=3-"})
+    assert blob.read_bytes() == data

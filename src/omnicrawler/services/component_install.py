@@ -328,11 +328,29 @@ def _install_shared_catalog_recipe(
         _project_key,
         component_assembly_key,
         create_component_store,
+        ensure_shared_blob,
         tree_digest,
         verify_assembly,
     )
 
     shared = create_component_store(shared_store)
+    if downloader is None:
+        from ..plugins.market_client import _open_resource
+
+        selected = check_compatibility(recipe)
+
+        def shared_downloader(url: str, destination: Path) -> None:
+            index = int(destination.stem.rsplit("-", 1)[-1])
+            blob = ensure_shared_blob(
+                shared,
+                selected[index],
+                url=url,
+                opener=lambda target, headers=None: _open_resource(target, egress=egress, headers=headers),
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(blob, destination)
+
+        downloader = shared_downloader
     key = component_assembly_key(recipe, catalog_id=component_id)
     lock_root = shared.root / "locks" / key
     lock_root.mkdir(parents=True, exist_ok=True)

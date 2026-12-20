@@ -289,3 +289,59 @@ def lease_assembly(
             if lease.exists():
                 lease.unlink()
         collect_garbage(store)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_shared_blob(
+    store: ComponentStore, artifact: dict[str, Any], *, opener: Any, url: str | None = None
+) -> Path:
+    """Fetch one artifact into blobs/sha256, resuming an owned partial by Range."""
+    expected = str(artifact.get("sha256", ""))
+    size = artifact.get("size")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected) or type(size) is not int or size <= 0:
+        raise ValueError("共享 blob 缺少有效摘要或大小")
+    blob = store.root / "blobs" / "sha256" / expected
+
+    def _valid(path: Path) -> bool:
+        return path.is_file() and path.stat().st_size == size and _sha256_file(path) == expected
+
+    if _valid(blob):
+        return blob
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    if blob.exists() or _linked(blob):
+        try:
+            blob.unlink()
+        except OSError:
+            pass
+    partial_dir = store.root / "partials"
+    partial_dir.mkdir(exist_ok=True)
+    partial = partial_dir / f"{expected}.part"
+    if _linked(partial):
+        raise ValueError("共享 blob 断点文件不能是链接")
+    if partial.exists() and partial.stat().st_size > size:
+        partial.unlink()
+    for _attempt in range(2):
+        have = partial.stat().st_size if partial.is_file() else 0
+        headers = {"Range": f"bytes={have}-"} if have else None
+        with opener(str(url or artifact.get("url") or ""), headers=headers) as response:
+            status = getattr(response, "status", None) or getattr(response, "code", 200)
+            if have and status != 206:
+                have = 0
+            with partial.open("ab" if have else "wb") as out:
+                while chunk := response.read(1024 * 1024):
+                    out.write(chunk)
+                    if out.tell() > size:
+                        break
+        if _valid(partial):
+            partial.replace(blob)
+            return blob
+        if partial.exists():
+            partial.unlink()  # bad complete/overlong partial: retry once from scratch
+    raise ValueError("共享 blob 摘要不符，已丢弃坏断点")
