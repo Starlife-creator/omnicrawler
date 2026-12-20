@@ -10,7 +10,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from omnicrawler.core.config import DEFAULTS, AppConfig, validate_config
-from omnicrawler.core.errors import CredentialScopeError, EgressBudgetExceededError, EgressDisabledError
+from omnicrawler.core.errors import (
+    CredentialScopeError,
+    EgressBudgetExceededError,
+    EgressDisabledError,
+    TaskQuotaExhaustedError,
+)
 from omnicrawler.fetching.browser_fetcher import BrowserFetcher
 from omnicrawler.pipeline import build_registry
 from omnicrawler.security.egress import EgressBroker, redact_url_for_audit
@@ -415,3 +420,24 @@ def test_ai_provider_is_fail_closed_without_broker_and_audited_with_it(tmp_path:
     assert result.text == "ok"
     audit = broker.audit_path.read_text(encoding="utf-8")
     assert "never-log-ai-key" not in audit and '"purpose": "ai"' in audit
+
+
+def test_byte_budget_hold_blocks_concurrent_request_until_settlement(tmp_path: Path) -> None:
+    broker = EgressBroker(_config(tmp_path, maximum_requests=4, maximum_bytes=10), policy=_Policy())
+    # A same-thread redirect chain may authorize again while owning the hold.
+    broker.authorize("https://api.example.com/one")
+    broker.authorize("https://api.example.com/redirected")
+    denied: list[BaseException] = []
+
+    def competing() -> None:
+        try:
+            broker.authorize("https://api.example.com/two")
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            denied.append(exc)
+
+    worker = threading.Thread(target=competing)
+    worker.start()
+    worker.join(5)
+    assert len(denied) == 1 and isinstance(denied[0], TaskQuotaExhaustedError)
+    broker.record_response(8)
+    broker.authorize("https://api.example.com/three")
