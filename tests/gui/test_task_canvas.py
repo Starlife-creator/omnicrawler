@@ -1119,12 +1119,14 @@ def test_file_round_trip_rejects_pending_ai_plan_for_same_request(monkeypatch):
     canvas = Canvas()
     for name in ("_url_edit", "_desc_edit", "_plan_card", "_plan_title", "_plan_source_label",
                  "_plan_text", "_draft_section", "_collapse_section", "_clear_dirty",
-                 "_set_trial_state", "_reset_recommendation", "_rebuild_from_config"):
+                 "_set_trial_state", "_reset_recommendation", "_rebuild_from_config",
+                 "_sync_method_parameters_button"):
         setattr(canvas, name, Mock())
     url = "https://example.invalid/news"
     canvas._url_edit.text.return_value = url
     canvas._desc_edit.text.return_value = "headlines"
     canvas._project_root = None
+    canvas._trial_input_generation = 0
     canvas._ai_plan_enabled = True
     canvas._ai_plan_draft = canvas._plan_worker = None
     web = SimpleNamespace(source_kind="static_html", passthrough={"source": {"kind": "http"}})
