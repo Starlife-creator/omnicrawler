@@ -83,3 +83,27 @@ def test_xml_review_dialog_states_four_intents_rule_revoke_and_stale(tmp_path, q
     with pytest.raises(StaleReviewError):
         commit_xml_review_intent(db, old, new, action="propose", kind="candidate",
                                  record_id="S3", field="deadline", value="probe")
+
+
+def test_xml_review_dialog_frozen_batch_only_selected_rows(tmp_path, qapp):
+    from PySide6.QtWidgets import QTableWidgetSelectionRange
+
+    from omnicrawler.gui.views.xml_review import XmlReviewDialog
+
+    db, old, new = _files(tmp_path)
+    dialog = XmlReviewDialog(None, db, old, new)
+    first = _row(dialog, "S1", "deadline")
+    last = _row(dialog, "S3", "deadline")
+    dialog.table.setCurrentCell(first, 1)
+    dialog.table.setRangeSelected(QTableWidgetSelectionRange(first, 0, first, 4), True)
+    dialog.table.setRangeSelected(QTableWidgetSelectionRange(last, 0, last, 4), True)
+    dialog.intent.setCurrentIndex(dialog.intent.findData("batch"))
+    dialog.value.setText("2026-06-01")
+    dialog.apply.click()
+    assert dialog.table.item(_row(dialog, "S1", "deadline"), 2).text() == "2026-06-01"
+    assert dialog.table.item(_row(dialog, "S1", "deadline"), 3).text() == "人工"
+    assert dialog.table.item(_row(dialog, "S3", "deadline"), 2).text() == "2026-06-01"
+    assert dialog.table.item(_row(dialog, "S3", "deadline"), 3).text() == "人工"
+    # Frozen members did not include the unselected S2 row.
+    assert dialog.table.item(_row(dialog, "S2", "deadline"), 2).text() == "2026-02-05"
+    assert dialog.table.item(_row(dialog, "S2", "deadline"), 3).text() == "待核"
