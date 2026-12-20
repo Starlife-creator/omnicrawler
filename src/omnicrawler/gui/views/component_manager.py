@@ -1,4 +1,3 @@
-
 """组件管理面板（条目 10）：把散落两处的组件入口合并成一个可复用控件。
 
 为什么需要它
@@ -39,6 +38,7 @@
 『组件包没有可用的受信签名密钥』」。**该阻塞已解除**：信任根现已存在
 （`configs/component_trust.pub.pem`），离线通道可正常验签。
 """
+
 from __future__ import annotations
 
 import json
@@ -419,7 +419,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         if self._base is not None:
             bundled = self._base / self._bundled_catalog_dir if self._bundled_catalog_dir else None
             fallback = (
-                bundled if bundled is not None and bundled.is_dir()
+                bundled
+                if bundled is not None and bundled.is_dir()
                 else self._base.parent / "OmniCrawler-market"
             )
         worker = _ComponentWorker(
@@ -527,7 +528,10 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             if token in listed_receipts:
                 continue
             name = str(info["name"])
-            if query.strip().casefold() not in f"{name} {info.get('id', '')} {info.get('version', '')}".casefold():
+            if (
+                query.strip().casefold()
+                not in f"{name} {info.get('id', '')} {info.get('version', '')}".casefold()
+            ):
                 continue
             channel = _("市场配方") if token else _("离线 .ocp")
             revoked = info.get("revoked") is True
@@ -537,8 +541,11 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, f"receipt:{token}" if token else f"ocp:{name}")
             item.setData(Qt.ItemDataRole.UserRole + 1, info)
-            item.setToolTip((channel + _("；已撤销：{0}").format(info.get("revocation_reason", "")))
-                            if revoked else channel)
+            item.setToolTip(
+                (channel + _("；已撤销：{0}").format(info.get("revocation_reason", "")))
+                if revoked
+                else channel
+            )
             self._market_list.addItem(item)
         self._market_list.blockSignals(False)
         self._on_component_selected(self._market_list.currentItem())
@@ -550,9 +557,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
                     _("匹配 {n} / {total} 个组件。").format(n=len(visible), total=total)
                 )
             elif total:
-                self._market_status.setText(
-                    _("共 {n} 个组件。选中可查看上游域名与下载量。").format(n=total)
-                )
+                self._market_status.setText(_("共 {n} 个组件。选中可查看上游域名与下载量。").format(n=total))
 
     def _selected_installed_info(self) -> dict[str, Any] | None:
         """当前选中项对应的「已安装」记录（没有则 None）。"""
@@ -563,7 +568,6 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             return None
         return item.data(Qt.ItemDataRole.UserRole + 1) or None
 
-
     def _selected_entry(self) -> Any:
         if self._market_list is None:
             return None
@@ -572,7 +576,9 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             return None
         component_id = item.data(Qt.ItemDataRole.UserRole)
         for entry in self._entries:
-            if entry.id == component_id and entry.selection_key == tuple(item.data(Qt.ItemDataRole.UserRole + 2) or ()):
+            if entry.id == component_id and entry.selection_key == tuple(
+                item.data(Qt.ItemDataRole.UserRole + 2) or ()
+            ):
                 return entry
         return None
 
@@ -601,8 +607,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
 
             blockers, warnings = pre_install_checks(entry)
             parts = [
-                f"{entry.size_text} · "
-                f"{_('上游：')}{(', '.join(entry.origin_labels.values()) or _('无上游'))}"
+                f"{entry.size_text} · {_('上游：')}{(', '.join(entry.origin_labels.values()) or _('无上游'))}"
             ]
             if warnings:
                 parts.append("；".join(warnings))
@@ -619,11 +624,15 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             blocked = bool(blockers)
         elif installed_info is not None:
             if installed_info.get("revoked") is True:
-                self._market_detail.setText(_("已撤销的市场配方：{0}").format(
-                    installed_info.get("revocation_reason", "")))
+                self._market_detail.setText(
+                    _("已撤销的市场配方：{0}").format(installed_info.get("revocation_reason", ""))
+                )
             else:
-                self._market_detail.setText(_("已安装的市场配方。") if installed_info.get("receipt_id")
-                                            else _("本地导入的离线 .ocp 组件。"))
+                self._market_detail.setText(
+                    _("已安装的市场配方。")
+                    if installed_info.get("receipt_id")
+                    else _("本地导入的离线 .ocp 组件。")
+                )
             self._detail_title.setText(
                 f"{installed_info.get('name', '')} {installed_info.get('version', '')}".strip()
             )
@@ -639,8 +648,11 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         if self._market_install is not None:
             self._market_install.setEnabled(installed_info is None and not blocked)
         if installed_info and installed_info.get("receipt_id"):
-            self._details.setPlainText(_("安装通道：市场配方\n位置：{0}\n配方摘要：{1}").format(
-                installed_info["path"], installed_info["recipe_digest"]))
+            self._details.setPlainText(
+                _("安装通道：市场配方\n位置：{0}\n配方摘要：{1}").format(
+                    installed_info["path"], installed_info["recipe_digest"]
+                )
+            )
         self._set_write_enabled()
 
     def _install_from_market(self) -> None:
@@ -653,9 +665,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
 
         blockers, _warnings = pre_install_checks(entry)
         if blockers:
-            QMessageBox.warning(
-                self, _("无法安装"), "\n".join(blockers)
-            )
+            QMessageBox.warning(self, _("无法安装"), "\n".join(blockers))
             return
 
         recipe_rel = entry.recipe_file
@@ -670,7 +680,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         # workspace or the system-wide offline .ocp registry.
         component_root = self._base / "components"
         destination = _("安装通道：市场配方\n位置：{0}\n配方摘要：{1}").format(
-            component_root, entry.recipe_digest)
+            component_root, entry.recipe_digest
+        )
         reply = QMessageBox.question(
             self,
             _("确认下载并安装"),
@@ -683,16 +694,19 @@ class ComponentManagerPanel(WorkerOwnedWidget):
 
         from ...services.component_shared_store import default_component_store_root
 
-        self._run_worker("market_install", {
-            "source": entry.source,
-            "recipe_file": recipe_rel,
-            "expected_digest": entry.recipe_digest,
-            "expected_id": entry.id,
-            "expected_version": entry.version,
-            "component_root": component_root,
-            "shared_store": default_component_store_root(),
-            "egress": _market_egress(self._base),
-        })
+        self._run_worker(
+            "market_install",
+            {
+                "source": entry.source,
+                "recipe_file": recipe_rel,
+                "expected_digest": entry.recipe_digest,
+                "expected_id": entry.id,
+                "expected_version": entry.version,
+                "component_root": component_root,
+                "shared_store": default_component_store_root(),
+                "egress": _market_egress(self._base),
+            },
+        )
 
     def _set_write_enabled(self, _enabled: bool = True) -> None:
         """按**当前真实前置条件**刷新按钮可用性。
@@ -701,8 +715,9 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         （导入要"已检查且兼容"，卸载要"有注册表 + 选中行"，回滚要"本会话卸载过"）。
         用单一开关会让用户点了才发现条件不满足。
         """
-        self._import_btn.setEnabled(bool(self._preview.get("compatible")
-                                        and self._preview.get("package_sha256")))
+        self._import_btn.setEnabled(
+            bool(self._preview.get("compatible") and self._preview.get("package_sha256"))
+        )
         # 卸载的前置条件：注册表已加载 **且** 当前选中项是「已装」的那一个。
         selected = self._selected_installed_info()
         market = bool(selected and selected.get("receipt_id"))
@@ -762,21 +777,34 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             detail = _describe(preview.get("component") or {})
         elif operation == "revoke":
             info = self._selected_installed_info()
-            if info is None or not info.get("receipt_id") or info.get("revoked") is True or self._base is None:
+            if (
+                info is None
+                or not info.get("receipt_id")
+                or info.get("revoked") is True
+                or self._base is None
+            ):
                 self._status.setText(_("请选择一个未撤销的已安装市场组件。"))
                 return
             reason, accepted = QInputDialog.getText(
-                self, _("撤销组件版本"),
+                self,
+                _("撤销组件版本"),
                 _("撤销 {0} {1}：此后不能重装该版本，撤销跨重启持久有效。请填写理由：").format(
-                    info["name"], info["version"]))
+                    info["name"], info["version"]
+                ),
+            )
             if not accepted or not reason.strip():
                 return
             operation = "market_revoke"
-            arguments = {"component_root": self._base / "components", "receipt_id": info["receipt_id"],
-                         "expected_digest": info["recipe_digest"], "reason": reason.strip(),
-                         "actor": "component-manager-gui"}
+            arguments = {
+                "component_root": self._base / "components",
+                "receipt_id": info["receipt_id"],
+                "expected_digest": info["recipe_digest"],
+                "reason": reason.strip(),
+                "actor": "component-manager-gui",
+            }
             detail = _("确认撤销 {0} {1}？不能通过重装复活；已授予的旧引用不受影响。").format(
-                info["name"], info["version"])
+                info["name"], info["version"]
+            )
         elif operation == "uninstall":
             info = self._selected_installed_info()
             if info is None or (not info.get("receipt_id") and not self._registry_sha):
@@ -786,10 +814,20 @@ class ComponentManagerPanel(WorkerOwnedWidget):
                 if self._base is None:
                     return
                 operation = "market_uninstall"
-                arguments = {"component_root": self._base / "components", "receipt_id": info["receipt_id"],
-                             "expected_digest": info["recipe_digest"], "confirmed": True}
-                detail = _("移除市场组件 {0} {1}？此版本将停用，文件会保留，不释放磁盘空间。").format(
-                    info["name"], info["version"])
+                arguments = {
+                    "component_root": self._base / "components",
+                    "receipt_id": info["receipt_id"],
+                    "expected_digest": info["recipe_digest"],
+                    "confirmed": True,
+                }
+                if info.get("schema") == 3:
+                    detail = _(
+                        "移除市场组件 {0} {1}？共享引用会释放；无其他引用或租约时内容将回收，且不能在本会话恢复。"
+                    ).format(info["name"], info["version"])
+                else:
+                    detail = _("移除市场组件 {0} {1}？此版本将停用，文件会保留，不释放磁盘空间。").format(
+                        info["name"], info["version"]
+                    )
             else:
                 arguments = {"name": info["name"], "registry_sha256": self._registry_sha, "confirmed": True}
                 detail = _describe(info)
@@ -804,11 +842,16 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             }
             detail = _("恢复刚刚卸载的保留版本：{0}").format(self._uninstalled)
 
-        if QMessageBox.question(
-            self, _("确认组件操作"), detail,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
+        if (
+            QMessageBox.question(
+                self,
+                _("确认组件操作"),
+                detail,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
             return
         self._run_worker(operation, arguments)
 
@@ -817,8 +860,14 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self._status.setText(_("上一个组件操作还未完成，请稍候。"))
             return
         self._status.setText(_("正在执行组件操作：{0}…").format(operation))
-        for button in (self._inspect_btn, self._import_btn, self._reload_btn,
-                       self._uninstall_btn, self._revoke_btn, self._rollback_btn):
+        for button in (
+            self._inspect_btn,
+            self._import_btn,
+            self._reload_btn,
+            self._uninstall_btn,
+            self._revoke_btn,
+            self._rollback_btn,
+        ):
             button.setEnabled(False)
         worker = _ComponentWorker(operation, arguments, parent=self)
         worker.succeeded.connect(lambda result: self._apply(operation, result))
@@ -831,8 +880,14 @@ class ComponentManagerPanel(WorkerOwnedWidget):
     def _reset_buttons(self) -> None:
         """终态后复位按钮（成功/失败/取消三条路径都会到这里）。"""
         self._worker = None
-        for button in (self._inspect_btn, self._import_btn, self._reload_btn,
-                       self._uninstall_btn, self._revoke_btn, self._rollback_btn):
+        for button in (
+            self._inspect_btn,
+            self._import_btn,
+            self._reload_btn,
+            self._uninstall_btn,
+            self._revoke_btn,
+            self._rollback_btn,
+        ):
             button.setEnabled(True)
         self._set_write_enabled(True)
 
@@ -855,7 +910,9 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self._preview = dict(result)
             self._status.setText(
                 _("签名受信；兼容性：{0}").format(
-                    _("通过") if result.get("compatible") else (result.get("compatibility_reason") or _("不兼容"))
+                    _("通过")
+                    if result.get("compatible")
+                    else (result.get("compatibility_reason") or _("不兼容"))
                 )
             )
             self._details.setPlainText(_describe(result.get("component") or {}))
@@ -867,7 +924,9 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             if result.get("shared"):
                 self._inventory_notice = _("共享引用已释放；无人使用的共享内容会按引用回收。")
             else:
-                self._inventory_notice = _("市场组件已卸载；文件保留在 {0}。").format(result["recoverable_from"])
+                self._inventory_notice = _("市场组件已卸载；文件保留在 {0}。").format(
+                    result["recoverable_from"]
+                )
             self.refresh()
         elif operation == "market_revoke":
             self._inventory_notice = _("组件已撤销：{0}").format(result.get("reason", ""))
@@ -876,8 +935,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self._status.setText(_("校验通过。") if result.get("ok") else _("校验未通过，请查看详情。"))
             self._details.setPlainText(dumps(result))
         elif operation == "import":
-            self._status.setText(_("已安装组件：{0}").format(
-                (result.get("component") or {}).get("name", "")))
+            self._status.setText(_("已安装组件：{0}").format((result.get("component") or {}).get("name", "")))
             self._preview.clear()
             self.refresh()
         elif operation == "uninstall":
@@ -904,10 +962,12 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             for info in (result.get("market_components") or [])
         }
         self._reload_catalog_filtered()
-        count = (sum(information.get("revoked") is not True for information in self._installed.values())
-                 + sum(information.get("revoked") is not True for information in self._market_installed.values()))
-        revoked_count = (sum(information.get("revoked") is True for information in self._installed.values())
-                         + sum(information.get("revoked") is True for information in self._market_installed.values()))
+        count = sum(information.get("revoked") is not True for information in self._installed.values()) + sum(
+            information.get("revoked") is not True for information in self._market_installed.values()
+        )
+        revoked_count = sum(
+            information.get("revoked") is True for information in self._installed.values()
+        ) + sum(information.get("revoked") is True for information in self._market_installed.values())
         if count or revoked_count:
             self._status.setText(_("已安装 {0} 个组件；已撤销 {1} 个。").format(count, revoked_count))
         else:
@@ -934,8 +994,11 @@ def _describe(info: dict[str, Any]) -> str:
         "组件：{0} {1}\n用途：{2}\n磁盘需求（字节）：{3}\n核心版本要求：{4}\n"
         "系统：{5}\n架构：{6}\n依赖：{7}\n卸载影响：{8}"
     ).format(
-        info.get("name", ""), info.get("version", ""), info.get("purpose", ""),
-        info.get("disk_bytes", 0), info.get("core_version") or _("未限定"),
+        info.get("name", ""),
+        info.get("version", ""),
+        info.get("purpose", ""),
+        info.get("disk_bytes", 0),
+        info.get("core_version") or _("未限定"),
         ", ".join(info.get("platforms") or []) or _("未限定"),
         ", ".join(info.get("architectures") or []) or _("未限定"),
         ", ".join(info.get("dependencies") or []) or _("无"),

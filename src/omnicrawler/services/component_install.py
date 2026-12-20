@@ -679,8 +679,22 @@ def components_size_summary(component_root: Path) -> dict[str, int | str]:
                         total += path.stat().st_size
                 except OSError:
                     continue
+    shared_paths: set[Path] = set()
+    for info in list_catalog_installs(root):
+        if info.get("schema") == 3:
+            shared_paths.add(Path(info["path"]))
+    shared_bytes = 0
+    for tree in sorted(shared_paths):
+        for path in tree.rglob("*"):
+            try:
+                if path.is_file():
+                    shared_bytes += path.stat().st_size
+            except OSError:
+                continue
     return {
         "components": count,
         "installed_bytes": total,
-        "human": format_bytes(total),
+        "shared_store_bytes": shared_bytes,
+        "shared_assemblies": len(shared_paths),
+        "human": format_bytes(total + shared_bytes),
     }
