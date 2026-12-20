@@ -300,7 +300,7 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def ensure_shared_blob(
+def _ensure_shared_blob_unlocked(
     store: ComponentStore, artifact: dict[str, Any], *, opener: Any, url: str | None = None
 ) -> Path:
     """Fetch one artifact into blobs/sha256, resuming an owned partial by Range."""
@@ -353,3 +353,16 @@ def ensure_shared_blob(
         if partial.exists():
             partial.unlink()  # bad complete/overlong partial: retry once from scratch
     raise ValueError("共享 blob 摘要不符，已丢弃坏断点")
+
+
+def ensure_shared_blob(
+    store: ComponentStore, artifact: dict[str, Any], *, opener: Any, url: str | None = None
+) -> Path:
+    """Serialize every writer for one content digest, across differing assemblies."""
+    expected = str(artifact.get("sha256", ""))
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError("共享 blob 缺少有效摘要")
+    lock_root = store.root / "locks" / f"blob-{expected}"
+    lock_root.mkdir(parents=True, exist_ok=True)
+    with registry_lock(lock_root):
+        return _ensure_shared_blob_unlocked(store, artifact, opener=opener, url=url)

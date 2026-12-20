@@ -510,3 +510,50 @@ def test_shared_blob_corrupt_cache_rebuilt_and_low_disk_keeps_partial(tmp_path, 
     else:
         raise AssertionError("low disk must fail before writing")
     assert partial.read_bytes() == b"abc"
+
+
+def test_concurrent_same_blob_different_assemblies_downloads_once(tmp_path):
+    import hashlib
+    import threading
+    from contextlib import contextmanager
+
+    from omnicrawler.services.component_shared_store import ensure_shared_blob
+
+    store = _store(tmp_path)
+    data = b"abcdef"
+    sha = hashlib.sha256(data).hexdigest()
+    artifact = {"sha256": sha, "size": len(data), "url": "https://example.invalid/a"}
+    calls = []
+    lock = threading.Lock()
+
+    class Response:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def read(self, _n=-1):
+            body, self.body = self.body, b""
+            return body
+
+    @contextmanager
+    def opener(_url, headers=None):
+        with lock:
+            calls.append(headers)
+        yield Response(data)
+
+    results, errors = [], []
+
+    def worker():
+        try:
+            results.append(ensure_shared_blob(store, artifact, opener=opener))
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(16)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert not errors and len(results) == 16 and all(path.read_bytes() == data for path in results)
+    assert calls == [None]  # blob-level lock makes only one writer fetch; others reuse CAS
