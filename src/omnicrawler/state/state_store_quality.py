@@ -239,6 +239,82 @@ class QualityMixin:
                 ),
             )
 
+    def reassess_record(
+        self, record_id: str, fields: dict[str, Any], *, threshold: float = 0.8,
+        review_policy: str = "contract", review_low_confidence: bool = True,
+        actor: str = "local-user", reason: str = "manual review",
+    ) -> dict[str, Any]:
+        """Re-run the field contract on the current data after a manual correction.
+
+        The previous quality assessment is kept in evidence._review.reassessments;
+        the new _quality is computed from the corrected data only. Any previous
+        manual resolution is superseded (removed) because the corrected record
+        needs a fresh decision if it still requires review. The data is not
+        changed here - callers use edit_record / correct_record first.
+        """
+        from ..core.models import ExtractedRecord
+        from ..quality.quality import assess_record
+
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError("extract.fields cannot be empty for reassessment")
+        with self._lock, self.conn:
+            row = self.conn.execute(
+                "SELECT run_id, source_url, record_type, data_json, evidence_json FROM records WHERE record_id=?",
+                (record_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown record: {record_id}")
+            data = json.loads(row["data_json"])
+            evidence = json.loads(row["evidence_json"])
+            record = ExtractedRecord(row["source_url"], row["record_type"], data, evidence)
+            quality = assess_record(
+                record, fields, threshold, review_policy=review_policy,
+                review_low_confidence=review_low_confidence,
+            )
+            created_at = utcnow()
+            review = evidence.get("_review")
+            if not isinstance(review, dict):
+                review = {}
+                evidence["_review"] = review
+            review.setdefault("reassessments", []).append({
+                "actor": actor, "reason": reason, "created_at": created_at,
+                "previous_quality": review.get("quality_history", [])[-1]["quality"]
+                if review.get("quality_history") else evidence.get("_quality"),
+                "decision_superseded": review.pop("resolution", None),
+            })
+            review.setdefault("quality_history", []).append({
+                "actor": actor, "reason": reason, "created_at": created_at, "quality": quality,
+            })
+            evidence["_quality"] = quality
+            self.conn.execute(
+                "UPDATE records SET evidence_json=? WHERE record_id=?",
+                (json_text(evidence), record_id),
+            )
+            count = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM audit_events WHERE action='review_reassessment' "
+                "AND json_extract(details_json, '$.record_id')=?", (record_id,),
+            ).fetchone()["n"]
+            self.conn.execute(
+                "INSERT INTO audit_events(run_id, action, actor, details_json, created_at) VALUES(?,?,?,?,?)",
+                (row["run_id"], "review_reassessment", actor,
+                 json_text({"record_id": record_id, "review_required": bool(quality.get("review_required")),
+                            "missing_required": list(quality.get("missing_required", [])),
+                            "reason": reason, "version": int(count) + 1}), created_at),
+            )
+        return quality
+
+    def correct_record(
+        self, record_id: str, field_name: str, new_value: Any, fields: dict[str, Any], *,
+        threshold: float = 0.8, review_policy: str = "contract", review_low_confidence: bool = True,
+        actor: str = "local-user", reason: str = "manual review",
+    ) -> dict[str, Any]:
+        """Apply one top-level correction, then re-assess against the current field contract."""
+        self.edit_record(record_id, field_name, new_value, actor=actor, reason=reason)
+        return self.reassess_record(
+            record_id, fields, threshold=threshold, review_policy=review_policy,
+            review_low_confidence=review_low_confidence, actor=actor, reason=reason,
+        )
+
     def add_error(self, run_id: str | None, request: CrawlRequest | None, stage: str, exc: Exception, retryable: bool = True) -> None:
         with self._lock, self.conn:
             self.conn.execute(

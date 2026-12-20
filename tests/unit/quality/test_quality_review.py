@@ -216,3 +216,53 @@ def test_resolve_review_rejects_unknown_decision_and_nonpending_record(tmp_path)
         assert len(state.review_queue(run_id)) == 1
         state.resolve_review(rid, "ignored", actor="reviewer")
         assert state.review_queue(run_id) == []
+
+
+def test_correct_record_reassesses_and_closes_review_queue(tmp_path) -> None:
+    fields = {"id": {"required": True}, "amount": {"required": True, "type": "number"}, "label": {"required": True}}
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run_id = state.start_run("review", "project.yaml")
+        request = CrawlRequest("https://example.org/item")
+        record = ExtractedRecord(request.url, "item", {"id": "fixture-002", "label": "unchanged"},
+                                 {"_quality": {"review_required": True, "missing_required": ["amount"]}})
+        state.save_records(run_id, request, [record])
+        rid = state.review_queue(run_id)[0]["record_id"]
+        quality = state.correct_record(rid, "amount", 17.5, fields, actor="reviewer", reason="filled from two sources")
+        assert quality["review_required"] is False and quality["missing_required"] == []
+        assert state.review_queue(run_id) == []
+        saved = state.rows("SELECT data_json, evidence_json FROM records WHERE record_id=?", (rid,))[0]
+        assert json.loads(saved["data_json"])["amount"] == 17.5
+        evidence = json.loads(saved["evidence_json"])
+        assert evidence["_quality"]["review_required"] is False
+        assert evidence["_review"]["edits"][0]["field"] == "amount"
+        assert evidence["_review"]["reassessments"][0]["previous_quality"]["review_required"] is True
+        assert len(evidence["_review"]["quality_history"]) == 1
+        edits = state.rows("SELECT field_name, actor FROM record_edits")
+        assert edits == [{"field_name": "amount", "actor": "reviewer"}]
+        audit = state.rows("SELECT action, actor, details_json FROM audit_events WHERE action='review_reassessment'")
+        assert len(audit) == 1 and audit[0]["actor"] == "reviewer"
+        assert json.loads(audit[0]["details_json"])["record_id"] == rid
+
+
+def test_reassessment_keeps_still_missing_record_in_queue_and_supersedes_resolution(tmp_path) -> None:
+    fields = {"id": {"required": True}, "amount": {"required": True, "type": "number"}, "label": {"required": True}}
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run_id = state.start_run("review", "project.yaml")
+        request = CrawlRequest("https://example.org/item")
+        record = ExtractedRecord(request.url, "item", {"id": "fixture-002", "label": "unchanged"},
+                                 {"_quality": {"review_required": True, "missing_required": ["amount"]}})
+        state.save_records(run_id, request, [record])
+        rid = state.review_queue(run_id)[0]["record_id"]
+        state.resolve_review(rid, "confirmed", actor="reviewer")
+        assert state.review_queue(run_id) == []
+        # Correcting another field does not fake a pass for the still-missing required field.
+        quality = state.correct_record(rid, "label", "changed", fields, actor="reviewer")
+        assert quality["review_required"] is True and "amount" in quality["missing_required"]
+        queued = state.review_queue(run_id)
+        assert len(queued) == 1 and queued[0]["record_id"] == rid
+        saved = json.loads(state.rows("SELECT evidence_json FROM records WHERE record_id=?", (rid,))[0]["evidence_json"])
+        assert "resolution" not in saved["_review"]
+        assert saved["_review"]["reassessments"][0]["decision_superseded"]["decision"] == "confirmed"
+        # A wrong type is a validation failure, not a silent pass.
+        bad = state.correct_record(rid, "amount", "not-a-number", fields, actor="reviewer")
+        assert bad["review_required"] is True and any("amount" in e for e in bad["validation_errors"])
