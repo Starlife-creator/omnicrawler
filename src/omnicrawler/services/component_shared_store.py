@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.runtime_paths import portable_data_root
-from .component_recipe import current_abi, current_architecture, current_platform
+from .component_recipe import current_abi, current_architecture, current_platform, recipe_digest
 from .component_registry import read_document, registry_lock
 
 
@@ -80,8 +81,15 @@ def create_component_store(root: str | Path | None = None) -> ComponentStore:
         raise ValueError("共享组件存储根不能是链接")
     target.mkdir(parents=True, exist_ok=True)
     marker = target / "store.json"
-    if not marker.exists():
-        _atomic(marker, {"schema": 1, "store_id": uuid.uuid4().hex})
+    if _linked(marker):
+        raise ValueError("共享组件存储标识不能是链接")
+    try:
+        descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump({"schema": 1, "store_id": uuid.uuid4().hex}, handle, sort_keys=True)
     return open_component_store(target)
 
 
@@ -108,7 +116,8 @@ def component_assembly_key(recipe: dict[str, Any], *, catalog_id: str | None = N
             }
         )
     inputs = {
-        "generator": "omnicrawler.component-assembly/v1",
+        "generator": "omnicrawler.component-assembly/v2",
+        "recipe_digest": recipe_digest(recipe),
         "id": recipe.get("id") or catalog_id,
         "name": recipe.get("name"),
         "version": recipe.get("version"),
@@ -137,7 +146,7 @@ def tree_digest(tree: Path) -> str:
 
 
 def verify_assembly(store: ComponentStore, assembly_key: str) -> Path | None:
-    if not isinstance(assembly_key, str) or len(assembly_key) != 64:
+    if not isinstance(assembly_key, str) or not re.fullmatch(r"[0-9a-f]{64}", assembly_key):
         return None
     base = store.root / "assemblies" / assembly_key
     manifest_path, tree = base / "manifest.json", base / "tree"
@@ -242,9 +251,6 @@ def lease_assembly(
     store: ComponentStore, project_root: str | Path, receipt: dict[str, Any], *, ttl_seconds: int = 600
 ) -> Iterator[Path]:
     key = str(receipt.get("assembly_key", ""))
-    tree = verify_assembly(store, key)
-    if tree is None:
-        raise ValueError("共享装配缺失或摘要不符")
     lease_id = uuid.uuid4().hex
     payload = {
         "schema": 1,
@@ -256,6 +262,9 @@ def lease_assembly(
         "expires_at": datetime.fromtimestamp(datetime.now(UTC).timestamp() + ttl_seconds, UTC).isoformat(),
     }
     with registry_lock(store.root):
+        tree = verify_assembly(store, key)
+        if tree is None:
+            raise ValueError("共享装配缺失或摘要不符")
         _atomic(store.root / "leases" / f"{lease_id}.json", payload)
     try:
         yield tree

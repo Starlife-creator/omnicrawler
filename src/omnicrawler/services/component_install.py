@@ -352,6 +352,7 @@ def _install_shared_catalog_recipe(
                     work_dir=shared.root / "tmp",
                     catalog_id=component_id,
                     destination=destination,
+                    publish=lambda assembled, target: assembled.replace(target),
                 )
                 manifest = {
                     "schema": 1,
@@ -395,25 +396,27 @@ def _install_shared_catalog_recipe(
             {"schema": 1, "store_id": shared.store_id, "root": str(shared.root)}, ensure_ascii=False
         ).encode(),
     )
-    # Keep ref and receipt publication under the shared lock after revoke recheck.
-    with registry_lock(shared.root):
+    # Project lock first, then shared lock: same order as uninstall/GC. Revoke
+    # recheck, ref and project receipt are then one terminal publication.
+    with registry_lock(store):
         if _revocation_info(root, store, component_id, version) is not None:
             raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
-        if verify_assembly(shared, key) is None:
-            raise RecipeInstallError("共享装配缺失或摘要不符")
-        ref = {
-            "schema": 1,
-            "store_id": shared.store_id,
-            "project_key": _project_key(root),
-            "project_root": str(root),
-            "receipt_id": token,
-            "id": component_id,
-            "version": version,
-            "recipe_digest": expected_digest,
-            "assembly_key": key,
-        }
-        _atomic(shared.root / "refs" / _project_key(root) / f"{token}.json", ref)
-    atomic_write(store / f"{token}.json", json.dumps(receipt, ensure_ascii=False).encode())
+        with registry_lock(shared.root):
+            if verify_assembly(shared, key) is None:
+                raise RecipeInstallError("共享装配缺失或摘要不符")
+            ref = {
+                "schema": 1,
+                "store_id": shared.store_id,
+                "project_key": _project_key(root),
+                "project_root": str(root),
+                "receipt_id": token,
+                "id": component_id,
+                "version": version,
+                "recipe_digest": expected_digest,
+                "assembly_key": key,
+            }
+            _atomic(shared.root / "refs" / _project_key(root) / f"{token}.json", ref)
+        atomic_write(store / f"{token}.json", json.dumps(receipt, ensure_ascii=False).encode())
     result = {
         "name": recipe["name"],
         "version": version,
