@@ -422,6 +422,8 @@ def _install_shared_catalog_recipe(
         "receipt_id": token,
         "recipe_file": recipe_file,
         "shared": True,
+        "store_id": shared.store_id,
+        "assembly_key": key,
     }
     return result
 

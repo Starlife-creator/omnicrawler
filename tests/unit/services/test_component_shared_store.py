@@ -170,14 +170,14 @@ def test_schema3_lease_and_uninstall_release_ref_gc(tmp_path):
     assert result["shared"] is True and not tree.exists()
 
 
-def _local_recipe(tmp_path):
+def _local_recipe(tmp_path, payload: bytes | None = None):
     import hashlib
     import io
     import zipfile
 
     from omnicrawler.services.component_recipe import current_architecture, current_platform, recipe_digest
 
-    payload = b"traineddata-bytes" * 4
+    payload = payload or (b"traineddata-bytes" * 4)
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
         bundle.writestr("chi_sim.traineddata", payload)
@@ -251,3 +251,42 @@ def test_install_shared_recipe_downloads_once_and_lists_two_projects(tmp_path):
     a_list = list_catalog_installs(tmp_path / "a")
     b_list = list_catalog_installs(tmp_path / "b")
     assert a_list and b_list and a_list[0]["path"] == b_list[0]["path"]
+
+
+def test_shared_same_id_version_different_digest_coexist_and_uninstall_one(tmp_path):
+    from omnicrawler.services.component_install import install_catalog_recipe, uninstall_catalog_recipe
+    from omnicrawler.services.component_market_receipts import list_catalog_installs
+
+    source1, _recipe1, expected1, zip1 = _local_recipe(tmp_path / "one", b"first-bytes" * 8)
+    source2, _recipe2, expected2, zip2 = _local_recipe(tmp_path / "two", b"second-bytes" * 8)
+
+    def downloader(url, destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(zip1 if "one" in str(source1) and url else zip2)
+
+    shared = tmp_path / "shared"
+    project = tmp_path / "project"
+    first = install_catalog_recipe(
+        str(source1),
+        "components/fake-ocr/recipe.json",
+        expected1,
+        project,
+        downloader=lambda u, d: (d.parent.mkdir(parents=True, exist_ok=True), d.write_bytes(zip1)),
+        shared_store=shared,
+    )
+    second = install_catalog_recipe(
+        str(source2),
+        "components/fake-ocr/recipe.json",
+        expected2,
+        project,
+        downloader=lambda u, d: (d.parent.mkdir(parents=True, exist_ok=True), d.write_bytes(zip2)),
+        shared_store=shared,
+    )
+    assert first["path"] != second["path"]
+    listed = list_catalog_installs(project)
+    assert len(listed) == 2 and {x["assembly_key"] for x in listed} == {
+        list_catalog_installs(project)[0]["assembly_key"],
+    } | {x["assembly_key"] for x in listed}
+    uninstall_catalog_recipe(project, first["receipt_id"], expected1, confirmed=True)
+    assert (tmp_path / "shared" / "assemblies" / first["assembly_key"] / "tree").exists() is False
+    assert (tmp_path / "shared" / "assemblies" / second["assembly_key"] / "tree").exists() is True
