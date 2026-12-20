@@ -681,6 +681,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        from ...services.component_shared_store import default_component_store_root
+
         self._run_worker("market_install", {
             "source": entry.source,
             "recipe_file": recipe_rel,
@@ -688,6 +690,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             "expected_id": entry.id,
             "expected_version": entry.version,
             "component_root": component_root,
+            "shared_store": default_component_store_root(),
             "egress": _market_egress(self._base),
         })
 
@@ -861,7 +864,10 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self._market_status.setText(_("已安装：{path}").format(path=result.get("path", "?")))
             self.refresh()
         elif operation == "market_uninstall":
-            self._inventory_notice = _("市场组件已卸载；文件保留在 {0}。").format(result["recoverable_from"])
+            if result.get("shared"):
+                self._inventory_notice = _("共享引用已释放；无人使用的共享内容会按引用回收。")
+            else:
+                self._inventory_notice = _("市场组件已卸载；文件保留在 {0}。").format(result["recoverable_from"])
             self.refresh()
         elif operation == "market_revoke":
             self._inventory_notice = _("组件已撤销：{0}").format(result.get("reason", ""))
