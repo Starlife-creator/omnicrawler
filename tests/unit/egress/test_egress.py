@@ -266,9 +266,11 @@ def test_selenium_bidi_guard_allows_or_fails_each_subrequest(tmp_path: Path) -> 
     )
     assert handlers[0][0] == "before_request"
     handlers[0][1](request)
-    fetcher.egress.authorize.assert_called_once_with(
-        request.url, purpose="browser", headers=request.headers
-    )
+    call_args = fetcher.egress.authorize.call_args
+    assert call_args.args == (request.url,)
+    assert call_args.kwargs["purpose"] == "browser"
+    assert call_args.kwargs["headers"] == request.headers
+    assert callable(call_args.kwargs["_before_handoff"])
     request.fail.assert_not_called()
     request.continue_request.assert_called_once_with()
 
@@ -483,3 +485,62 @@ def test_byte_request_scope_separates_coroutines_on_same_loop_thread(tmp_path: P
         return result
 
     assert asyncio.run(exercise()) == "denied"
+
+
+def test_selenium_bidi_guard_enforces_concurrency_and_records_response_bytes(tmp_path: Path) -> None:
+    from omnicrawler.security.egress import EgressBroker
+
+    fetcher = BrowserFetcher.__new__(BrowserFetcher)
+    config = _config(
+        tmp_path, experimental_selenium_bidi_guard=True, maximum_concurrency=1,
+        allowed_domains=["127.0.0.1"],
+    )
+    config.raw["http"]["allow_private_network"] = True
+    config.raw["source"]["seeds"] = ["http://127.0.0.1:1/"]
+    fetcher.config = config
+    fetcher.egress = EgressBroker(fetcher.config)
+    request_handlers = []
+    event_handlers = {}
+
+    def add_request_handler(handler):
+        request_handlers.append(handler)
+
+    def add_event_handler(event, handler):
+        event_handlers[event] = handler
+
+    driver = SimpleNamespace(
+        network=SimpleNamespace(add_request_handler=add_request_handler, add_event_handler=add_event_handler,
+                               clear_request_handlers=lambda: None)
+    )
+    fetcher._install_selenium_guard(driver)
+    assert request_handlers and "response_completed" in event_handlers
+
+    first = SimpleNamespace(url="http://127.0.0.1:1/a", headers={},
+                            fail=MagicMock(), continue_request=MagicMock())
+    request_handlers[0](first)
+    assert first.continue_request.call_count == 1 and first.fail.call_count == 0
+    assert fetcher.egress.snapshot().active == 1 and fetcher.egress.snapshot().requests == 1
+
+    # A second concurrent request is refused at the concurrency gate; its
+    # already-issued request charge is withdrawn, so it is not overcounted.
+    second = SimpleNamespace(url="http://127.0.0.1:1/b", headers={},
+                             fail=MagicMock(), continue_request=MagicMock())
+    request_handlers[0](second)
+    assert second.fail.call_count == 1 and second.continue_request.call_count == 0
+    assert fetcher.egress.snapshot().requests == 1
+
+    event = SimpleNamespace(response={"url": "http://127.0.0.1:1/a", "bodySize": 1234})
+    event_handlers["response_completed"](event)
+    snap = fetcher.egress.snapshot()
+    assert snap.active == 0 and snap.response_bytes == 1234
+    assert fetcher.egress.snapshot().requests == 1
+
+    third = SimpleNamespace(url="http://127.0.0.1:1/c", headers={},
+                            fail=MagicMock(), continue_request=MagicMock())
+    request_handlers[0](third)
+    assert third.continue_request.call_count == 1 and third.fail.call_count == 0
+    assert fetcher.egress.snapshot().requests == 2 and fetcher.egress.snapshot().active == 1
+    event_handlers["response_completed"](
+        SimpleNamespace(response={"url": "http://127.0.0.1:1/c", "bodySize": 66})
+    )
+    assert fetcher.egress.snapshot().active == 0 and fetcher.egress.snapshot().response_bytes == 1300

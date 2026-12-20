@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from ..core.config import AppConfig
 from ..core.errors import (
     BrowserNavigationIncompleteError,
+    EgressBudgetExceededError,
     EgressDisabledError,
     ResponseTooLargeError,
     TaskQuotaExhaustedError,
@@ -323,6 +324,8 @@ class BrowserFetcher:
                     except psutil.Error:
                         pass
                 driver.service.stop()
+        guard_response_events = False
+        selenium_budget_blocked = [False]
         try:
             # A stuck renderer or interception command must not leave owned
             # processes running. A classic quit command can itself queue behind
@@ -349,7 +352,10 @@ class BrowserFetcher:
                         float(client_config.websocket_timeout or 30), watchdog_seconds,
                         float(self.config.section("http").get("timeout_seconds", 60)),
                     )
-                self._install_selenium_guard(driver, failure=guard_failed, stop_driver=stop_owned_driver)
+                guard_response_events = self._install_selenium_guard(
+                    driver, failure=guard_failed, stop_driver=stop_owned_driver, navigation_url=request.url,
+                    budget_blocked=selenium_budget_blocked,
+                )
                 driver.set_page_load_timeout(min(remaining_ms(deadline) / 1000, float(self.config.section("http").get("timeout_seconds", 60))))
                 # ChromeDriver can block network.continueRequest behind a
                 # classic page-source/navigation command waiting on that same
@@ -410,9 +416,13 @@ class BrowserFetcher:
         maximum = int(self.config.section("http").get("max_response_bytes", 50_000_000))
         if len(body) > maximum:
             raise ResponseTooLargeError(f"浏览器页面超过大小限制: {human_bytes(len(body))} > {human_bytes(maximum)}")
-        self.egress.record_response(len(body), url=final_url)
+        if not guard_response_events:
+            # Fake/legacy drivers without BiDi response events keep the old
+            # document-only charge; a real BiDi driver counted every response.
+            self.egress.record_response(len(body), url=final_url)
         return FetchResult(request, final_url, 200, {"content-type": "text/html; charset=utf-8"}, body, time.monotonic() - started,
-                           {"data_readiness": readiness, "collection": collection_status})
+                           {"data_readiness": readiness, "collection": collection_status,
+                            **({"browser_egress_budget_blocked": True} if selenium_budget_blocked[0] else {})})
 
     @staticmethod
     def _chrome_service(service_cls: Any, driver_path: str) -> Any:
@@ -431,7 +441,10 @@ class BrowserFetcher:
                 driver_path = str(expected)
         return service_cls(executable_path=driver_path) if driver_path else service_cls()
 
-    def _install_selenium_guard(self, driver: Any, *, failure: threading.Event | None = None, stop_driver: Any = None) -> None:
+    def _install_selenium_guard(
+        self, driver: Any, *, failure: threading.Event | None = None, stop_driver: Any = None,
+        navigation_url: str | None = None, budget_blocked: list[bool] | None = None,
+    ) -> bool:
         """Use WebDriver BiDi interception so Selenium subrequests cannot bypass policy."""
 
         egress_config = self.config.section("egress")
@@ -451,28 +464,62 @@ class BrowserFetcher:
         try:
             network = driver.network
 
+            url_leases: dict[str, list[int]] = {}
+            lease_lock = threading.Lock()
+
+            def release_one_lease(url: str) -> None:
+                token: int | None = None
+                with lease_lock:
+                    pending = url_leases.get(url)
+                    if pending:
+                        token = pending.pop()
+                        if not pending:
+                            url_leases.pop(url, None)
+                if token is not None:
+                    self.egress.release_concurrency_slot(token)
+
             def require_live_owner() -> None:
                 if failure is not None and failure.is_set():
                     raise EgressDisabledError("Selenium 驱动已退出或拦截失效，禁止新请求")
 
             def guard(request: Any) -> None:
+                url = str(getattr(request, "url", ""))
+                lease_taken = False
+
+                def before_handoff() -> None:
+                    nonlocal lease_taken
+                    require_live_owner()
+                    if navigation_url and url == navigation_url:
+                        return
+                    token = self.egress.acquire_concurrency_slot(url, purpose="browser")
+                    with lease_lock:
+                        url_leases.setdefault(url, []).append(token)
+                    lease_taken = True
+
                 try:
                     require_live_owner()
                     headers = getattr(request, "headers", {}) or {}
-                    keyword: dict[str, Any] = {"purpose": "browser", "headers": headers if isinstance(headers, dict) else {}}
-                    if failure is not None:
-                        keyword["_before_handoff"] = require_live_owner
-                    self.egress.authorize(str(request.url), **keyword)
+                    keyword: dict[str, Any] = {"purpose": "browser", "headers": headers if isinstance(headers, dict) else {},
+                                               "_before_handoff": before_handoff}
+                    self.egress.authorize(url, **keyword)
                     require_live_owner()
-                except PermissionError:
+                except PermissionError as exc:
+                    if lease_taken:
+                        release_one_lease(url)
+                    if budget_blocked is not None and isinstance(exc, EgressBudgetExceededError):
+                        budget_blocked[0] = True
                     request.fail()
                 except Exception as exc:
+                    if lease_taken:
+                        release_one_lease(url)
                     LOGGER.warning("BiDi 出口校验失败，阻止请求: %s", type(exc).__name__)
                     request.fail()
                 else:
                     try:
                         request.continue_request()
                     except Exception as exc:
+                        if lease_taken:
+                            release_one_lease(url)
                         # macOS 上 selenium BiDi continue_request 等待命令响应可能超时
                         # （WebDriverException: Timed out waiting for response to BiDi
                         # command，selenium 4.47 + Chrome 151 已知组合问题）。异常发生在
@@ -497,6 +544,36 @@ class BrowserFetcher:
                 network.add_request_handler(guard)
             else:
                 network.add_request_handler("before_request", guard)
+
+            events_attached = False
+            if callable(getattr(network, "add_event_handler", None)):
+                def response_completed(event: Any) -> None:
+                    try:
+                        response = getattr(event, "response", None)
+                        if not isinstance(response, dict):
+                            return
+                        response_url = str(response.get("url") or "")
+                        if not response_url:
+                            return
+                        release_one_lease(response_url)
+                        body_size = response.get("bodySize")
+                        if type(body_size) is int and body_size > 0:
+                            try:
+                                self.egress.record_response(body_size, url=response_url)
+                            except PermissionError:
+                                if budget_blocked is not None:
+                                    budget_blocked[0] = True
+                                if failure is not None:
+                                    failure.set()
+                    except Exception as exc:  # noqa: BLE001 - a bad event cannot grant budget
+                        LOGGER.debug("Selenium BiDi 响应记账失败: %s", exc)
+
+                try:
+                    network.add_event_handler("response_completed", response_completed)
+                    events_attached = True
+                except Exception as exc:  # noqa: BLE001
+                    LOGGER.debug("Selenium 响应事件订阅不可用: %s", exc)
+            return events_attached
         except Exception as exc:
             raise RuntimeError(
                 "Selenium BiDi 逐请求拦截不可用；请改用Playwright"
