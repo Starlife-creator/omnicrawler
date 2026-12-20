@@ -224,7 +224,9 @@ def test_correct_record_reassesses_and_closes_review_queue(tmp_path) -> None:
         run_id = state.start_run("review", "project.yaml")
         request = CrawlRequest("https://example.org/item")
         record = ExtractedRecord(request.url, "item", {"id": "fixture-002", "label": "unchanged"},
-                                 {"_quality": {"review_required": True, "missing_required": ["amount"]}})
+                                 {"_quality": {"review_required": True, "missing_required": ["amount"]},
+                                  "amount": {"clean_value": None, "confidence": 0.0, "matches": 0,
+                                             "source_url": request.url}})
         state.save_records(run_id, request, [record])
         rid = state.review_queue(run_id)[0]["record_id"]
         quality = state.correct_record(rid, "amount", 17.5, fields, actor="reviewer", reason="filled from two sources")
@@ -237,6 +239,8 @@ def test_correct_record_reassesses_and_closes_review_queue(tmp_path) -> None:
         assert evidence["_review"]["edits"][0]["field"] == "amount"
         assert evidence["_review"]["reassessments"][0]["previous_quality"]["review_required"] is True
         assert len(evidence["_review"]["quality_history"]) == 1
+        assert evidence["_review"]["stale_evidence"]["amount"]["clean_value"] is None
+        assert evidence["_quality"]["field_checks"]["amount"]["evidence"] == "unassessed"
         edits = state.rows("SELECT field_name, actor FROM record_edits")
         assert edits == [{"field_name": "amount", "actor": "reviewer"}]
         audit = state.rows("SELECT action, actor, details_json FROM audit_events WHERE action='review_reassessment'")

@@ -266,6 +266,24 @@ class QualityMixin:
                 raise KeyError(f"Unknown record: {record_id}")
             data = json.loads(row["data_json"])
             evidence = json.loads(row["evidence_json"])
+            from ..quality.semantic_changes import values_equal
+
+            existing_review = evidence.get("_review")
+            if isinstance(existing_review, dict):
+                edited_fields = {
+                    str(edit.get("field")) for edit in (existing_review.get("edits") or [])
+                    if isinstance(edit, dict) and edit.get("field")
+                }
+                for field_name in edited_fields:
+                    trace = evidence.get(field_name)
+                    if (isinstance(trace, dict) and field_name in data
+                            and not values_equal(trace.get("clean_value"), data.get(field_name))):
+                        # The old extraction trace describes the pre-edit value. Move it
+                        # aside instead of pretending the manual value is source evidence;
+                        # the contract treats the field as unassessed (or still failing
+                        # when it explicitly requires evidence).
+                        existing_review.setdefault("stale_evidence", {})[field_name] = trace
+                        evidence.pop(field_name, None)
             record = ExtractedRecord(row["source_url"], row["record_type"], data, evidence)
             quality = assess_record(
                 record, fields, threshold, review_policy=review_policy,
