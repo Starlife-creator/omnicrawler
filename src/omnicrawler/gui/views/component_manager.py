@@ -495,8 +495,9 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         listed_receipts = set()
         for entry in visible:
             installed = self._market_installed.get((entry.id, entry.version, entry.recipe_digest))
-            mark = "✓ " if installed else "— "
-            state = _("[已安装]") if installed else _("[未安装]")
+            revoked = bool(installed and installed.get("revoked") is True)
+            mark = "⚠ " if revoked else ("✓ " if installed else "— ")
+            state = _("[已撤销]") if revoked else (_("[已安装]") if installed else _("[未安装]"))
             item = QListWidgetItem(f"{mark}{state} {entry.name} {entry.version}")
             item.setData(Qt.ItemDataRole.UserRole, entry.id)
             item.setData(Qt.ItemDataRole.UserRole + 2, entry.selection_key)
@@ -505,7 +506,10 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             if installed:
                 item.setData(Qt.ItemDataRole.UserRole + 1, installed)
                 listed_receipts.add(installed["receipt_id"])
-            item.setToolTip(_("上游：{0}").format(", ".join(entry.origin_labels.values()) or _("无上游")))
+            tooltip = _("上游：{0}").format(", ".join(entry.origin_labels.values()) or _("无上游"))
+            if revoked:
+                tooltip += _("；已撤销：{0}").format((installed or {}).get("revocation_reason", ""))
+            item.setToolTip(tooltip)
             self._market_list.addItem(item)
         # A signed .ocp and a market recipe may have the same name and version.
         # Never use a display name to choose an operation or suppress a row.
@@ -517,11 +521,15 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             if query.strip().casefold() not in f"{name} {info.get('id', '')} {info.get('version', '')}".casefold():
                 continue
             channel = _("市场配方") if token else _("离线 .ocp")
-            label = f"✓ {_('[已安装]')} {name} {info.get('version', '')} ({channel})".strip()
+            revoked = info.get("revoked") is True
+            mark = "⚠ " if revoked else "✓ "
+            state = _("[已撤销]") if revoked else _("[已安装]")
+            label = f"{mark}{state} {name} {info.get('version', '')} ({channel})".strip()
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, f"receipt:{token}" if token else f"ocp:{name}")
             item.setData(Qt.ItemDataRole.UserRole + 1, info)
-            item.setToolTip(channel)
+            item.setToolTip((channel + _("；已撤销：{0}").format(info.get("revocation_reason", "")))
+                            if revoked else channel)
             self._market_list.addItem(item)
         self._market_list.blockSignals(False)
         self._on_component_selected(self._market_list.currentItem())
@@ -601,8 +609,12 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             )
             blocked = bool(blockers)
         elif installed_info is not None:
-            self._market_detail.setText(_("已安装的市场配方。") if installed_info.get("receipt_id")
-                                        else _("本地导入的离线 .ocp 组件。"))
+            if installed_info.get("revoked") is True:
+                self._market_detail.setText(_("已撤销的市场配方：{0}").format(
+                    installed_info.get("revocation_reason", "")))
+            else:
+                self._market_detail.setText(_("已安装的市场配方。") if installed_info.get("receipt_id")
+                                            else _("本地导入的离线 .ocp 组件。"))
             self._detail_title.setText(
                 f"{installed_info.get('name', '')} {installed_info.get('version', '')}".strip()
             )
@@ -856,9 +868,12 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             for info in (result.get("market_components") or [])
         }
         self._reload_catalog_filtered()
-        count = len(self._installed) + len(self._market_installed)
-        if count:
-            self._status.setText(_("已安装 {0} 个组件。").format(count))
+        count = (sum(information.get("revoked") is not True for information in self._installed.values())
+                 + sum(information.get("revoked") is not True for information in self._market_installed.values()))
+        revoked_count = (sum(information.get("revoked") is True for information in self._installed.values())
+                         + sum(information.get("revoked") is True for information in self._market_installed.values()))
+        if count or revoked_count:
+            self._status.setText(_("已安装 {0} 个组件；已撤销 {1} 个。").format(count, revoked_count))
         else:
             self._status.setText(_("尚未安装任何可选组件。"))
         if notes := result.get("inventory_notes"):
