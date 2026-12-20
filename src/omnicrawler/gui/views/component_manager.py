@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -106,6 +107,11 @@ class _ComponentWorker(BackgroundWorker):
             from ...services.component_install import uninstall_catalog_recipe
 
             return uninstall_catalog_recipe(**self._arguments)
+
+        if self._operation == "market_revoke":
+            from ...services.component_market_receipts import revoke_catalog_installation
+
+            return revoke_catalog_installation(**self._arguments)
 
         if self._operation == "verify":
             from ...commands.components import execute as offline_command
@@ -334,6 +340,8 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self._market_install = None  # type: ignore[assignment]
         self._uninstall_btn = QPushButton(_("卸载所选组件"))
         self._uninstall_btn.clicked.connect(lambda: self._run("uninstall"))
+        self._revoke_btn = QPushButton(_("撤销所选组件…"))
+        self._revoke_btn.clicked.connect(lambda: self._run("revoke"))
         self._rollback_btn = QPushButton(_("恢复本次卸载"))
         self._rollback_btn.clicked.connect(lambda: self._run("rollback"))
         self._verify_btn = QPushButton(_("校验所选组件"))
@@ -341,6 +349,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         if self._market_install is not None:
             primary_row.addWidget(self._market_install)
         primary_row.addWidget(self._uninstall_btn)
+        primary_row.addWidget(self._revoke_btn)
         primary_row.addWidget(self._rollback_btn)
         primary_row.addWidget(self._verify_btn)
         primary_row.addStretch(1)
@@ -695,6 +704,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         selected = self._selected_installed_info()
         market = bool(selected and selected.get("receipt_id"))
         self._uninstall_btn.setEnabled(bool(selected and (market or self._registry_sha)))
+        self._revoke_btn.setEnabled(bool(selected and market and selected.get("revoked") is not True))
         self._verify_btn.setEnabled(bool(selected and self._registry_sha and not market))
         if self._market_install is not None and self._selected_entry() is None:
             self._market_install.setEnabled(False)
@@ -747,6 +757,23 @@ class ComponentManagerPanel(WorkerOwnedWidget):
                 "confirmed": True,
             }
             detail = _describe(preview.get("component") or {})
+        elif operation == "revoke":
+            info = self._selected_installed_info()
+            if info is None or not info.get("receipt_id") or info.get("revoked") is True or self._base is None:
+                self._status.setText(_("请选择一个未撤销的已安装市场组件。"))
+                return
+            reason, accepted = QInputDialog.getText(
+                self, _("撤销组件版本"),
+                _("撤销 {0} {1}：此后不能重装该版本，撤销跨重启持久有效。请填写理由：").format(
+                    info["name"], info["version"]))
+            if not accepted or not reason.strip():
+                return
+            operation = "market_revoke"
+            arguments = {"component_root": self._base / "components", "receipt_id": info["receipt_id"],
+                         "expected_digest": info["recipe_digest"], "reason": reason.strip(),
+                         "actor": "component-manager-gui"}
+            detail = _("确认撤销 {0} {1}？不能通过重装复活；已授予的旧引用不受影响。").format(
+                info["name"], info["version"])
         elif operation == "uninstall":
             info = self._selected_installed_info()
             if info is None or (not info.get("receipt_id") and not self._registry_sha):
@@ -788,7 +815,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             return
         self._status.setText(_("正在执行组件操作：{0}…").format(operation))
         for button in (self._inspect_btn, self._import_btn, self._reload_btn,
-                       self._uninstall_btn, self._rollback_btn):
+                       self._uninstall_btn, self._revoke_btn, self._rollback_btn):
             button.setEnabled(False)
         worker = _ComponentWorker(operation, arguments, parent=self)
         worker.succeeded.connect(lambda result: self._apply(operation, result))
@@ -802,7 +829,7 @@ class ComponentManagerPanel(WorkerOwnedWidget):
         """终态后复位按钮（成功/失败/取消三条路径都会到这里）。"""
         self._worker = None
         for button in (self._inspect_btn, self._import_btn, self._reload_btn,
-                       self._uninstall_btn, self._rollback_btn):
+                       self._uninstall_btn, self._revoke_btn, self._rollback_btn):
             button.setEnabled(True)
         self._set_write_enabled(True)
 
@@ -835,6 +862,9 @@ class ComponentManagerPanel(WorkerOwnedWidget):
             self.refresh()
         elif operation == "market_uninstall":
             self._inventory_notice = _("市场组件已卸载；文件保留在 {0}。").format(result["recoverable_from"])
+            self.refresh()
+        elif operation == "market_revoke":
+            self._inventory_notice = _("组件已撤销：{0}").format(result.get("reason", ""))
             self.refresh()
         elif operation == "verify":
             self._status.setText(_("校验通过。") if result.get("ok") else _("校验未通过，请查看详情。"))
