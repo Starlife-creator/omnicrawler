@@ -222,6 +222,10 @@ def install_catalog_recipe(
             or (expected_version is not None and expected_version != version)):
         raise RecipeInstallError("所选市场条目的 ID 或版本与配方不一致")
     root, store = _market_paths(component_root)
+    from .component_market_receipts import _revocation_info
+    revoked = _revocation_info(root, store, component_id, version)
+    if revoked is not None:
+        raise RecipeInstallError("该组件版本已被撤销，不能重新安装；撤销持久有效")
     target = root / recipe_directory_name(component_id, version)
     _require_absent(target)
     token = uuid4().hex
