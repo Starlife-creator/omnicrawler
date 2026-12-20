@@ -80,3 +80,41 @@ def test_frozen_batch_stale_late_and_double_submit_are_rejected(tmp_path):
         view = ledger.view("p", later)
         assert view.records["r1"].values["delivery"] == "current"
         assert "delivery" not in view.records["r2"].values  # frozen member list does not expand
+
+
+def test_materialize_csv_is_a_new_file_and_matches_replay(tmp_path):
+    import csv
+    import hashlib
+
+    source = tmp_path / "records.csv"
+    with source.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["record_id", "segment", "delivery", "neighbor"])
+        writer.writerow(["r1", "A", "2026-01-02", "N1"])
+        writer.writerow(["r2", "B", "2026-01-05", "N2"])
+        writer.writerow(["r3", "C", "2026-01-07", "N3"])
+    before = hashlib.sha256(source.read_bytes()).hexdigest()
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        ledger = EditIntentLedger(state)
+        ledger.activate("purchase", "v1", snapshot={"source": before})
+        ledger.propose(op_id="cell", kind="cell", project="purchase", base_version="v1",
+                       field="delivery", targets=("r2",), value="2026-02-01", actor="alice")
+        ledger.propose(op_id="rule", kind="rule", project="purchase", base_version="v1",
+                       field="neighbor", value="RULE-B", rule={"scope": "B", "where": {"segment": "B"}},
+                       actor="alice")
+        first = ledger.write_effective_csv(project="purchase", source=str(source),
+                                           target=str(tmp_path / "effective-a.csv"))
+        second = ledger.write_effective_csv(project="purchase", source=str(source),
+                                            target=str(tmp_path / "effective-b.csv"))
+        assert first["digest"] == second["digest"]
+        with (tmp_path / "effective-a.csv").open(encoding="utf-8-sig", newline="") as stream:
+            rows = {row["record_id"]: row for row in csv.DictReader(stream)}
+        assert rows["r1"] == {"record_id": "r1", "segment": "A", "delivery": "2026-01-02", "neighbor": "N1"}
+        assert rows["r2"] == {"record_id": "r2", "segment": "B", "delivery": "2026-02-01", "neighbor": "RULE-B"}
+        assert rows["r3"] == {"record_id": "r3", "segment": "C", "delivery": "2026-01-07", "neighbor": "N3"}
+        assert hashlib.sha256(source.read_bytes()).hexdigest() == before
+        with pytest.raises(ValueError, match="must not overwrite"):
+            ledger.write_effective_csv(project="purchase", source=str(source), target=str(source))
+        with pytest.raises(ValueError, match="must not overwrite"):
+            ledger.write_effective_csv(project="purchase", source=str(tmp_path / "effective-a.csv"),
+                                       target=str(tmp_path / "effective-a.csv"))

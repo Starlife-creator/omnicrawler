@@ -7,9 +7,12 @@ an overlaid view. The append-only event log makes re-open and event replay equal
 from __future__ import annotations
 
 import copy
+import csv
 import hashlib
 import json
+import os
 import sqlite3
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -238,3 +241,58 @@ class EditIntentLedger:
         return _digest({"version": view.version, "records": canonical,
                         "rules": [item["event_id"] for item in view.active_rules],
                         "candidates": [item["event_id"] for item in view.candidates]})
+
+    def write_effective_csv(self, *, project: str, source: str, target: str,
+                            scope_field: str = "segment") -> dict[str, Any]:
+        """Write an effective view to a NEW CSV while leaving the original immutable."""
+        source_path = os.path.abspath(source)
+        target_path = os.path.abspath(target)
+        if source_path == target_path:
+            raise ValueError("effective CSV must not overwrite the frozen source")
+        if not os.path.isfile(source_path):
+            raise ValueError("source CSV must be a regular file")
+        with open(source_path, encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            headers = list(reader.fieldnames or [])
+            rows = list(reader)
+        if "record_id" not in headers or any(None in row or None in row.values() for row in rows):
+            raise ValueError("review CSV needs unique record_id and rectangular rows")
+        ids = [row["record_id"] for row in rows]
+        if any(not key for key in ids) or len(set(ids)) != len(ids):
+            raise ValueError("review CSV record_id must be unique and non-empty")
+        base: dict[str, dict[str, Any]] = {}
+        scopes: dict[str, str] = {}
+        for row in rows:
+            base[row["record_id"]] = {key: row.get(key, "") for key in headers
+                                       if key not in ("record_id", "source_url")}
+            scopes[row["record_id"]] = row.get(scope_field, "")
+        view = self.view(project, base, scopes)
+        directory = os.path.dirname(target_path) or "."
+        os.makedirs(directory, exist_ok=True)
+        handle = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="",
+                                              dir=directory, delete=False, suffix=".tmp")
+        temporary = handle.name
+        try:
+            with handle as stream:
+                writer = csv.DictWriter(stream, fieldnames=headers)
+                writer.writeheader()
+                for original in rows:
+                    values = view.records[original["record_id"]].values
+                    updated = dict(original)
+                    for key in headers:
+                        if key in ("record_id", "source_url", "source_urls"):
+                            continue
+                        if key in values:
+                            updated[key] = "" if values[key] is None else str(values[key])
+                    writer.writerow(updated)
+            os.replace(temporary, target_path)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+            raise
+        return {"target": target_path, "rows": len(rows), "version": view.version,
+                "manual_fields": sum(len(item.manual_fields) for item in view.records.values()),
+                "rule_fields": sum(len(item.rule_fields) for item in view.records.values()),
+                "digest": self.snapshot_digest(project, base, scopes)}
