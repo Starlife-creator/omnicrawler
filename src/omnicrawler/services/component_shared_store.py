@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -333,6 +334,9 @@ def ensure_shared_blob(
             partial.unlink()
     for _attempt in range(2):
         have = partial.stat().st_size if partial.is_file() else 0
+        free = shutil.disk_usage(partial_dir).free
+        if free < max(0, size - have):
+            raise OSError(errno.ENOSPC, "共享 blob 可用磁盘空间不足")
         headers = {"Range": f"bytes={have}-"} if have else None
         with opener(str(url or artifact.get("url") or ""), headers=headers) as response:
             status = getattr(response, "status", None) or getattr(response, "code", 200)

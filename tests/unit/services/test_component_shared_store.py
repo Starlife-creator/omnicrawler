@@ -466,3 +466,47 @@ def test_shared_blob_range_ignored_truncates_and_bad_partial_restarts(tmp_path):
 
     assert ensure_shared_blob(store, artifact, opener=fresh).read_bytes() == data
     assert calls == [None]  # full-length bad partial is discarded before any Range request
+
+
+def test_shared_blob_corrupt_cache_rebuilt_and_low_disk_keeps_partial(tmp_path, monkeypatch):
+    import errno
+    import hashlib
+    from contextlib import contextmanager
+
+    from omnicrawler.services import component_shared_store as shared
+
+    store = _store(tmp_path)
+    data = b"abcdef"
+    sha = hashlib.sha256(data).hexdigest()
+    artifact = {"sha256": sha, "size": len(data), "url": "https://example.invalid/a"}
+    blob = store.root / "blobs" / "sha256" / sha
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(b"badxxx")
+
+    class Response:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def read(self, _n=-1):
+            body, self.body = self.body, b""
+            return body
+
+    @contextmanager
+    def opener(_url, headers=None):
+        yield Response(data)
+
+    assert shared.ensure_shared_blob(store, artifact, opener=opener).read_bytes() == data
+    partial = store.root / "partials" / f"{sha}.part"
+    blob.unlink()
+    partial.write_bytes(b"abc")
+    layout = shared.shutil.disk_usage(partial.parent)
+    monkeypatch.setattr(shared.shutil, "disk_usage", lambda _path: layout._replace(free=1))
+    try:
+        shared.ensure_shared_blob(store, artifact, opener=opener)
+    except OSError as exc:
+        assert exc.errno == errno.ENOSPC
+    else:
+        raise AssertionError("low disk must fail before writing")
+    assert partial.read_bytes() == b"abc"
