@@ -94,7 +94,7 @@ class IntentEditor(QDialog):
             headers = list(reader.fieldnames or [])
             rows = list(reader)
         if "record_id" not in headers:
-            raise ValueError("正式交付缺少 record_id")
+            raise ValueError(_("正式交付缺少 record_id"))
         return headers, rows
 
     def _version(self, snapshot: object) -> str:
@@ -121,22 +121,22 @@ class IntentEditor(QDialog):
         self.save.setEnabled(False)
         try:
             if self.path.name != "records.csv" or self.path.parent.name != "output":
-                raise ValueError("只能从正式 output/records.csv 发起更正")
+                raise ValueError(_("只能从正式 output/records.csv 发起更正"))
             row = next((item for item in self._rows()[1] if item.get("record_id") == self.record_id), None)
             if row is None:
-                raise StaleReviewError("当前正式交付中已没有所选记录")
+                raise StaleReviewError(_("当前正式交付中已没有所选记录"))
             if str(row.get(self.field, "")) != self.original:
-                raise StaleReviewError("所选值已变化，旧建议不能覆盖新稿")
+                raise StaleReviewError(_("所选值已变化，旧建议不能覆盖新稿"))
             kind = str(self.intent.currentData())
             scope_field = self.scope_field.text().strip() or "scope"
             scope_value = self.scope.text().strip()
             headers, rows = self._rows()
             if kind in {"batch", "rule"} and not scope_value:
-                raise ValueError("请填写本版匹配范围值")
+                raise ValueError(_("请填写本版匹配范围值"))
             snapshot = {"headers": headers, "rows": rows}
             version = self._version(snapshot)
             if version != self.base_version:
-                raise StaleReviewError("项目已切换到新版本，迟到的建议不能提交")
+                raise StaleReviewError(_("项目已切换到新版本，迟到的建议不能提交"))
             result = commit_review_intent(self.path.parent.parent / "state.sqlite3",
                                           source=self.path, project=str(self.path),
                                           headers=headers, rows=rows, version=version,

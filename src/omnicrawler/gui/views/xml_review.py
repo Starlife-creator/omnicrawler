@@ -86,7 +86,7 @@ class XmlReviewDialog(QDialog):
         self.table.setRowCount(len(cells))
         for index, cell in enumerate(cells):
             values = (str(cell["record_id"]), str(cell["field"]), str(cell["value"]),
-                      str(cell["state"]), "是" if cell["changed"] or cell["withdrawn"] else "否")
+                      str(cell["state"]), _("是") if cell["changed"] or cell["withdrawn"] else _("否"))
             for column, text in enumerate(values):
                 self.table.setItem(index, column, QTableWidgetItem(text))
         self.table.resizeColumnsToContents()

@@ -19,6 +19,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ..i18n import _
+
 
 def load_recent_runs(db_path: Path, limit: int = 50) -> list[dict[str, Any]]:
     """读取最近运行记录；数据库不存在或查询异常时返回空列表（只读检视口径）。"""
@@ -90,15 +92,15 @@ def commit_review_intent(db_path: Path, *, source: Path, project: str,
 
     row = next((item for item in rows if item.get("record_id") == record_id), None)
     if row is None:
-        raise ValueError("当前正式交付中已没有所选记录")
+        raise ValueError(_("当前正式交付中已没有所选记录"))
     if str(row.get(field, "")) != original:
-        raise ValueError("所选值已变化，旧建议不能覆盖新稿")
+        raise ValueError(_("所选值已变化，旧建议不能覆盖新稿"))
     targets = (record_id,) if kind == "cell" else tuple(
         str(item["record_id"]) for item in rows if str(item.get(scope_field, "")) == scope_value)
     if kind in {"batch", "rule"} and record_id not in targets:
-        raise ValueError("范围值与所选记录不匹配")
+        raise ValueError(_("范围值与所选记录不匹配"))
     if not db_path.is_file():
-        raise ValueError("缺少本工作区状态库")
+        raise ValueError(_("缺少本工作区状态库"))
     snapshot = {"headers": headers, "rows": rows}
     with StateStore(db_path) as state:
         ledger = EditIntentLedger(state)
@@ -139,7 +141,7 @@ def xml_review_snapshot(db_path: Path, old_path: Path, new_path: Path) -> dict[s
     """Read-only GUI adapter for the dual-version XML review state."""
     from ...state import StateStore
     if not db_path.is_file():
-        raise ValueError("缺少工作区状态库，请先运行任务")
+        raise ValueError(_("缺少工作区状态库，请先运行任务"))
     with StateStore(db_path) as state:
         from ...review.edit_intents import EditIntentLedger
         return _xml_snapshot_from(EditIntentLedger(state), old_path, new_path)
@@ -155,7 +157,7 @@ def commit_xml_review_intent(db_path: Path, old_path: Path, new_path: Path, *,
     from ...review.xml_versions import XmlReviewWorkbench, read_xml_version
     from ...state import StateStore
     if not db_path.is_file():
-        raise ValueError("缺少工作区状态库，请先运行任务")
+        raise ValueError(_("缺少工作区状态库，请先运行任务"))
     with StateStore(db_path) as state:
         ledger = EditIntentLedger(state)
         workbench = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path))
@@ -177,7 +179,7 @@ def export_xml_review(db_path: Path, old_path: Path, new_path: Path, target: Pat
     from ...review.xml_versions import XmlReviewWorkbench, read_xml_version
     from ...state import StateStore
     if not db_path.is_file():
-        raise ValueError("缺少工作区状态库，请先运行任务")
+        raise ValueError(_("缺少工作区状态库，请先运行任务"))
     with StateStore(db_path) as state:
         ledger = EditIntentLedger(state)
         workbench = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path), activate=False)
