@@ -476,6 +476,12 @@ class HTTPFetcher:
         self._tls_context: ssl.SSLContext | None = None
 
     def fetch(self, request: CrawlRequest, *, source_deadline: float | None = None) -> FetchResult:
+        if self.egress.maximum_bytes:
+            with self.egress.byte_request_scope(url=request.url):
+                return self._fetch_without_byte_scope(request, source_deadline=source_deadline)
+        return self._fetch_without_byte_scope(request, source_deadline=source_deadline)
+
+    def _fetch_without_byte_scope(self, request: CrawlRequest, *, source_deadline: float | None = None) -> FetchResult:
         self._ensure_login()
         # S2.1.4：retries 为总尝试次数（0 表示不重试，max(1,...) 保证至少一次）；
         # retry_on_status 由配置驱动，默认与 DEFAULTS/RETRYABLE_STATUS 一致

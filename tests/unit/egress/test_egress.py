@@ -10,7 +10,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from omnicrawler.core.config import DEFAULTS, AppConfig, validate_config
-from omnicrawler.core.errors import CredentialScopeError, EgressBudgetExceededError, EgressDisabledError
+from omnicrawler.core.errors import (
+    CredentialScopeError,
+    EgressBudgetExceededError,
+    EgressDisabledError,
+    TaskQuotaExhaustedError,
+)
 from omnicrawler.fetching.browser_fetcher import BrowserFetcher
 from omnicrawler.pipeline import build_registry
 from omnicrawler.security.egress import EgressBroker, redact_url_for_audit
@@ -415,3 +420,66 @@ def test_ai_provider_is_fail_closed_without_broker_and_audited_with_it(tmp_path:
     assert result.text == "ok"
     audit = broker.audit_path.read_text(encoding="utf-8")
     assert "never-log-ai-key" not in audit and '"purpose": "ai"' in audit
+
+
+def test_byte_request_scope_is_context_owned_and_finally_released(tmp_path: Path) -> None:
+    broker = EgressBroker(_config(tmp_path, maximum_requests=4, maximum_bytes=10), policy=_Policy())
+    denied: list[BaseException] = []
+    with broker.byte_request_scope(url="https://api.example.com/one"):
+        broker.authorize("https://api.example.com/one")
+        broker.authorize("https://api.example.com/redirect")
+        # An unrelated terminal accounting call cannot clear this owner's hold.
+        broker.record_failure("https://unrelated.example.com/x", error="unrelated")
+
+        def competing() -> None:
+            try:
+                with broker.byte_request_scope(url="https://api.example.com/two"):
+                    pass
+            except BaseException as exc:  # noqa: BLE001 - asserted below
+                denied.append(exc)
+
+        worker = threading.Thread(target=competing)
+        worker.start()
+        worker.join(5)
+        assert len(denied) == 1 and isinstance(denied[0], TaskQuotaExhaustedError)
+    # Leaving via any exception path releases only its own token.
+    try:
+        with broker.byte_request_scope(url="https://api.example.com/fail"):
+            raise RuntimeError("simulated 500")
+    except RuntimeError:
+        pass
+    broker.record_response(2)
+    with broker.byte_request_scope(url="https://api.example.com/next"):
+        broker.authorize("https://api.example.com/next")
+
+
+def test_byte_request_scope_separates_coroutines_on_same_loop_thread(tmp_path: Path) -> None:
+    import asyncio
+
+    broker = EgressBroker(_config(tmp_path, maximum_requests=4, maximum_bytes=10), policy=_Policy())
+
+    async def exercise() -> str:
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def owner() -> None:
+            with broker.byte_request_scope(url="https://api.example.com/a"):
+                entered.set()
+                await release.wait()
+
+        async def sibling() -> str:
+            await entered.wait()
+            try:
+                with broker.byte_request_scope(url="https://api.example.com/b"):
+                    return "entered"
+            except TaskQuotaExhaustedError:
+                return "denied"
+
+        first = asyncio.create_task(owner())
+        second = asyncio.create_task(sibling())
+        await entered.wait()
+        result = await second
+        release.set()
+        await first
+        return result
+
+    assert asyncio.run(exercise()) == "denied"

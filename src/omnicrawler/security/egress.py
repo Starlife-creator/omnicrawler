@@ -9,6 +9,7 @@ import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -204,6 +205,12 @@ class EgressBroker:
         self._requests = 0
         self._response_bytes = 0
         self._reserved_bytes = 0
+        # Finite byte budgets are reserved for one request context (thread or
+        # asyncio Task). The ContextVar keeps sibling coroutines distinct even
+        # when they share a Python thread; the token is cleared only by its owner.
+        self._byte_scope_token: ContextVar[object | None] = ContextVar(
+            f"egress-byte-scope-{id(self)}", default=None)
+        self._byte_hold_token: object | None = None
         self._save_budget: Callable[[dict[str, Any]], None] | None = None
         self._cost = 0.0
         self._active = 0
@@ -250,6 +257,46 @@ class EgressBroker:
             self._save_budget({"version": 1, "requests": self._requests,
                                "maximum_requests": self.maximum_requests, "maximum_bytes": self.maximum_bytes,
                                "bytes": self._response_bytes + self._reserved_bytes})
+
+    @contextmanager
+    def byte_request_scope(self, *, url: str = "") -> Iterator[object | None]:
+        """Reserve finite task bytes for one complete request context.
+
+        The scope is intentionally opt-in at transport boundaries. Nested use
+        in the same context (redirects/retries) shares the hold; a sibling
+        thread or asyncio task gets fail-closed TaskQuotaExhaustedError before
+        any connection. Exit, including every exception path, is finally-owned.
+        """
+        if not self.maximum_bytes:
+            yield None
+            return
+        current = self._byte_scope_token.get()
+        with self._lock:
+            if self._byte_hold_token is not None:
+                if current is None or self._byte_hold_token is not current:
+                    self._audit("blocked", url=url, purpose="fetch",
+                                reason="网络流量预算处理中或已用尽")
+                    raise TaskQuotaExhaustedError("网络流量预算处理中或已用尽")
+                nested = True
+                token = current
+            else:
+                remaining = self.maximum_bytes - self._response_bytes - self._reserved_bytes
+                if remaining <= 0:
+                    self._audit("blocked", url=url, purpose="fetch",
+                                reason="网络流量预算处理中或已用尽")
+                    raise TaskQuotaExhaustedError("网络流量预算处理中或已用尽")
+                token = object()
+                self._byte_hold_token = token
+                nested = False
+        context_token = self._byte_scope_token.set(token)
+        try:
+            yield token
+        finally:
+            self._byte_scope_token.reset(context_token)
+            if not nested:
+                with self._lock:
+                    if self._byte_hold_token is token:
+                        self._byte_hold_token = None
 
     def read_body(
         self, response: Any, maximum: int, *, url: str, declared: str = "", line: bool = False,
