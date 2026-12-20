@@ -7,6 +7,14 @@ from .edit_intents import (
     EffectiveView,
     StaleReviewError,
 )
+from .xml_versions import (
+    XmlCellView,
+    XmlRecord,
+    XmlReviewWorkbench,
+    XmlVersion,
+    compare_versions,
+    read_xml_version,
+)
 
 __all__ = [
     "DuplicateIntentError",
@@ -14,4 +22,10 @@ __all__ = [
     "EffectiveRecord",
     "EffectiveView",
     "StaleReviewError",
+    "XmlCellView",
+    "XmlRecord",
+    "XmlReviewWorkbench",
+    "XmlVersion",
+    "compare_versions",
+    "read_xml_version",
 ]

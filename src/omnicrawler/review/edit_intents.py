@@ -131,7 +131,8 @@ class EditIntentLedger:
             raise ValueError("version is required")
         if self.current_version(project) == version:
             return
-        self._append(event_id=event_id or f"activate:{project}:{version}:{_digest(snapshot)[:16]}",
+        sequence = len(self.events(project))
+        self._append(event_id=event_id or f"activate:{project}:{version}:{_digest(snapshot)[:16]}:{sequence}",
                      project=project, kind="activate", base_version=version, actor=actor,
                      reason="project version activated", details={"snapshot_sha256": _digest(snapshot)})
 
