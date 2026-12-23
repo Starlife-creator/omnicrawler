@@ -208,6 +208,37 @@ def test_stable_repair_can_close_and_next_rollback_keeps_it(tmp_path, monkeypatc
     assert config.read_bytes() == stable_config and archive.read_bytes() == data
 
 
+def test_two_approved_repairs_stack_and_rollback_latest_keeps_first(tmp_path, monkeypatch):
+    config, candidate, evidence, bundle = _fixture(tmp_path, count=14)
+    original = config.read_bytes()
+    first = workflow.execute("apply", config_path=config, evidence=evidence, candidate_path=candidate)
+    assert first["status"] == "applied" and first["tier"] == 1
+    after_first = config.read_bytes()
+    assert load_config(config).section("extract")["fields"]["title"]["selector"] == ".new"
+    candidate.write_text(json.dumps({"field": "title", "new_rule": ".fresh", "confidence": 1}), encoding="utf-8")
+    for item in (bundle["training"], *bundle["current"]):
+        item["html"] = item["html"].replace('class="new"', 'class="fresh"')
+    bundle["historical"][0]["html"] = bundle["historical"][0]["html"].replace('class="old new"', 'class="old new fresh"')
+    evidence.write_text(json.dumps(bundle), encoding="utf-8")
+    second = workflow.execute("apply", config_path=config, evidence=evidence, candidate_path=candidate)
+    assert second["status"] == "applied"
+    assert load_config(config).section("extract")["fields"]["title"]["selector"] == ".fresh"
+    after_second = config.read_bytes()
+    assert after_second != after_first
+
+    rolled = workflow.execute("rollback", config_path=config)
+    assert rolled["status"] == "rolled_back"
+    assert rolled.get("restored_candidate_id") == first["candidate_id"]
+    assert config.read_bytes() == after_first
+    assert load_config(config).section("extract")["fields"]["title"]["selector"] == ".new"
+    assert json.loads((tmp_path / "work" / ".repair-active.json").read_text(encoding="utf-8"))["candidate"]["candidate_id"] == first["candidate_id"]
+
+    again = workflow.execute("rollback", config_path=config)
+    assert again["status"] == "rolled_back" and again["candidate_id"] == first["candidate_id"]
+    assert config.read_bytes() == original
+    assert workflow.execute("rollback", config_path=config)["status"] == "no_active_repair"
+
+
 def test_stability_requires_three_new_consecutive_observations(tmp_path, monkeypatch):
     config, _candidate, evidence, bundle = _fixture(tmp_path, count=14)
     provider = SimpleNamespace(check_content_allowed=lambda *_: None,

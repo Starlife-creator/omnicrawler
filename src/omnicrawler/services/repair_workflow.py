@@ -356,6 +356,11 @@ def execute(
                         raise ValueError("未完成应用后的配置已被编辑，不能自动覆盖")
                 atomic_write(config.path, Path(state["history"]).read_bytes())
                 store.mark_rolled_back(state["candidate"]["candidate_id"])
+                previous = state.get("previous")
+                if isinstance(previous, dict):
+                    atomic_write(state_path, json.dumps(previous, ensure_ascii=False).encode())
+                    return {"status": "rolled_back", "candidate_id": state["candidate"]["candidate_id"],
+                            "restored_candidate_id": (previous.get("candidate") or {}).get("candidate_id")}
                 state["phase"] = "rolled_back"
                 atomic_write(state_path, json.dumps(state, ensure_ascii=False).encode())
                 return {"status": "rolled_back", "candidate_id": state["candidate"]["candidate_id"]}
@@ -380,8 +385,12 @@ def execute(
                 if directive is not None:
                     atomic_write(config.path, Path(state["history"]).read_bytes())
                     store.mark_rolled_back(candidate.candidate_id)
-                    state["phase"] = "rolled_back"
-                    atomic_write(state_path, json.dumps(state, ensure_ascii=False).encode())
+                    previous = state.get("previous")
+                    if isinstance(previous, dict):
+                        atomic_write(state_path, json.dumps(previous, ensure_ascii=False).encode())
+                    else:
+                        state["phase"] = "rolled_back"
+                        atomic_write(state_path, json.dumps(state, ensure_ascii=False).encode())
                 status = "rolled_back" if directive else "observing"
                 if directive is None:
                     promoted = store.promote_for_candidate(candidate)
@@ -397,8 +406,6 @@ def execute(
                         atomic_write(state_path, json.dumps(state, ensure_ascii=False).encode())
                         status = "stable"
                 return {"status": status, "comparison": asdict(comparison), "observations": store.snapshot(candidate.candidate_id)}
-            if state.get("phase") == "applied" and action == "apply":
-                raise ValueError("已有修复待观察；不能叠加覆盖回滚点")
             candidates: list[RepairCandidate] = []
             if review is not None:
                 candidates = review.propose(config, build_provider)
@@ -491,9 +498,12 @@ def execute(
                 return {**report, "status": "evidence_rejected"}
             history = ConfigHistory(config.root / ".config_history").snapshot(config.path, reason="before_evidence_repair")
             assert history is not None
+            previous_frame = (dict(state) if state.get("phase") == "applied" else None)
             state = {"format": 1, "config_path": str(config.path.resolve()), "phase": "prepared",
                      "candidate": asdict(candidate), "history": str(history),
                      "history_sha256": hashlib.sha256(history.read_bytes()).hexdigest()}
+            if previous_frame is not None:
+                state["previous"] = previous_frame
             prepared = shadow_config(config.raw, candidate)
             prepared.pop("_shadow", None)
             prepared.pop("_repair", None)
