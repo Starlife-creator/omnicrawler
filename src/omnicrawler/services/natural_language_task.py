@@ -502,6 +502,9 @@ def compile_natural_language(request: str, *, fallback_url: str = "") -> Natural
             #   `warnings` 为空。CLI 上那是一条看起来成功的 JSON，用户以为任务配好了。
             #   现在把"缺什么、怎么补"写进 warnings，并明确它还不能直接跑。
             missing = draft_quick_task("file:///placeholder", "save_page")
+            # Still a draft that cannot run without a URL, but do not silently drop the
+            # fields, output formats, post-processing or warnings the user asked for.
+            missing = _apply_request_semantics(missing, request)
             missing = replace(
                 missing,
                 warnings=(

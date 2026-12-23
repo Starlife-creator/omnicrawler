@@ -129,3 +129,12 @@ def test_c27_response_format_json_object_is_requested() -> None:
 def test_draft_quick_task_intent_whitelist() -> None:
     task = draft_quick_task("https://example.com", "monitor_changes")
     assert task.monitor_changes is True
+
+
+def test_no_url_draft_keeps_requested_fields_and_formats_without_faking_source() -> None:
+    draft = compile_natural_language("抓取商品的标题和价格，输出 CSV，暂时没有网址")
+    assert draft.mode == "ambiguous"
+    assert draft.task.fields == ("标题", "价格")
+    assert draft.task.output_formats == ("csv",)
+    assert "网址" in " ".join(draft.task.warnings)
+    assert draft.task.url.startswith("file:///placeholder")
