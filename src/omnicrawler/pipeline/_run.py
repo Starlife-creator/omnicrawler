@@ -1070,6 +1070,52 @@ class _PipelineRun(_PipelineBase):
             self.state.conn.execute("DELETE FROM quality_stats WHERE run_id=?", (run_id,))
         self.state.add_quality_stats(run_id, summary["field_stats"])
 
+    def _refresh_scoped_occurrences(self, run_id: str, archive_rows: list[dict[str, Any]]) -> None:
+        """Rebuild local response-occurrence receipts for records re-extracted in place.
+
+        Scoped re-extraction assigns new record ids (derived from the new values).
+        Without refreshing the receipts, the old ids would leave the dependency
+        report unverified even though the same host-owned archive was read.
+        """
+        from ..core.collection_contract import collection_reference
+        from ..core.utils import json_text
+        from .response_occurrence import STAGE, LocalOccurrence, build_receipt
+
+        extract_sec = self.config.section("extract")
+        fields = extract_sec.get("fields", {}) or {}
+        dedup = tuple(str(item) for item in extract_sec.get("deduplicate_by", []))
+        rule_sha = hashlib.sha256(json_text(extract_sec).encode()).hexdigest()
+        item_path = collection_reference(extract_sec) or str(extract_sec.get("item_path", "$"))
+        for row in archive_rows:
+            fingerprint = str(row["request_fingerprint"])
+            record_rows = self.state.rows(
+                "SELECT source_url, record_type, data_json, evidence_json FROM records "
+                "WHERE run_id=? AND request_fingerprint=?", (run_id, fingerprint))
+            records = [
+                ExtractedRecord(item["source_url"], item["record_type"],
+                                json.loads(item["data_json"]), json.loads(item["evidence_json"]))
+                for item in record_rows
+            ]
+            if not records:
+                continue
+            responses = self.state.rows(
+                "SELECT id FROM responses WHERE run_id=? AND request_fingerprint=? "
+                "AND content_sha256=? AND status_code<>304 ORDER BY id DESC LIMIT 1",
+                (run_id, fingerprint, row["content_sha256"]))
+            if not responses:
+                continue
+            response_id = int(responses[0]["id"])
+            body = Path(row["raw_path"]).read_bytes()
+            request = CrawlRequest(str(row["url"]), meta={"_fingerprint_override": fingerprint})
+            result = FetchResult(request, str(row["final_url"]), int(row["status_code"]),
+                                 {"content-type": str(row.get("content_type") or "")},
+                                 body, float(row.get("elapsed_seconds") or 0))
+            result.meta["local_import"] = True
+            contract = LocalOccurrence(response_id, result, item_path, tuple(str(name) for name in fields), rule_sha)
+            status, payload = build_receipt(self.state, self.workspace, run_id, request, records,
+                                            contract, dedup, None)
+            self.state.save_checkpoint(run_id, STAGE, str(response_id), payload, status=status)
+
     def reprocess_records(
         self,
         run_id: str | None = None,
@@ -1245,6 +1291,7 @@ class _PipelineRun(_PipelineBase):
         else:
             if only_fingerprints is not None:
                 self._rebuild_quality_stats(run_id)
+                self._refresh_scoped_occurrences(run_id, [row for row, _ in prepared])
             for target_run, request, records in pending_writes:
                 self.record_sinks.write(target_run, request, records)
             if tracker is not None:
