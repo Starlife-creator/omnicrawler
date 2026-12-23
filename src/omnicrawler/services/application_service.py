@@ -342,6 +342,7 @@ class ApplicationService:
         from ..state import StateStore
         from .record_dependencies import persist_dependency_index
         database = config.workspace / "state.sqlite3"
+        stale_sources = False
         with StateStore(database) as state:
             records = list(impact["impacted_records"])
             fingerprints: set[str] = set()
@@ -352,6 +353,33 @@ class ApplicationService:
                         f"SELECT DISTINCT request_fingerprint FROM records "
                         f"WHERE run_id=? AND record_id IN ({marks})", (run_id, *records))
                 }
+            if fingerprints and config.source_kind == "file":
+                # Never re-extract a stale archive for a local file whose bytes moved on:
+                # without a matching observation the complete-graph shortcut is unsafe.
+                import hashlib
+                from urllib.parse import unquote, urlsplit
+
+                from ..pipeline._reprocess_source import latest_source_archives
+                for archive in latest_source_archives(state, run_id):
+                    if (str(archive["request_fingerprint"]) not in fingerprints
+                            or archive.get("raw_path") is None):
+                        continue
+                    parsed = urlsplit(str(archive["url"]))
+                    if parsed.scheme != "file":
+                        continue
+                    raw = unquote(parsed.path)
+                    if raw[:1] == "/" and len(raw) > 2 and raw[2] == ":":
+                        raw = raw[1:]
+                    target = Path(raw)
+                    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() != str(archive["content_sha256"]):
+                        stale_sources = True
+                        break
+        if stale_sources:
+            result = self.run()
+            return {"scope_requirement_checked": True, "auth_verified": False,
+                    "workspace_lease_acquired": True, "impact": impact,
+                    "recompute_mode": "full_task", "fallback_reason": "local_source_changed",
+                    "status": result.get("status"), "run_id": result.get("run_id"), "result": result}
         if not fingerprints:
             # Only the delivery node changed; re-export from the same records.
             with StateStore(database) as state:
