@@ -466,7 +466,7 @@ def test_saved_local_task_only_omits_implicit_defaults(existing) -> None:
 
 
 @pytest.mark.parametrize("other", ["remote", "legacy", "different", "seeded", "legacy_seed", "no_inputs", "invalid"])
-def test_local_default_preservation_leaves_other_documents_alone(other) -> None:
+def test_implicit_gui_defaults_are_not_added_to_loaded_documents(other) -> None:
     import json
 
     from omnicrawler.gui.core.config_model import CrawlConfig
@@ -488,6 +488,55 @@ def test_local_default_preservation_leaves_other_documents_alone(other) -> None:
     if other == "different":
         config.task_id = "new-task"
     saved = from_yaml(to_yaml(config)).passthrough
-    assert saved["http"]["user_agent"] == CrawlConfig().user_agent
-    assert saved["project"]["intent"] == "auto"
-    assert saved["ai"]["extraction"]["mode"] == "selector"
+    # A loaded document keeps whatever it had (including omission): saving must
+    # not add GUI defaults that would change its plan or what it fetches.
+    assert "user_agent" not in saved["http"]
+    assert "intent" not in saved["project"]
+    assert "extraction" not in saved.get("ai", {})
+    fresh = from_yaml(to_yaml(CrawlConfig())).passthrough
+    assert fresh["http"]["user_agent"] == CrawlConfig().user_agent
+    assert fresh["project"]["intent"] == "auto"
+    assert fresh["ai"]["extraction"]["mode"] == "selector"
+
+
+def test_gui_round_trip_preserves_independent_updates_switches() -> None:
+    import json
+
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+    from omnicrawler.pipeline_ops.plan_compiler import compile_task_plan
+    from omnicrawler.pipeline_ops.task_ir import TaskIR
+
+    raw = {
+        "project": {"name": "monitor", "workspace": "work/monitor"},
+        "source": {"kind": "static_html", "seeds": ["https://example.org/list"]},
+        "updates": {
+            "enabled": True, "revisit_completed": False,
+            "detect_same_url_changes": False, "keep_versions": False,
+            "identity_fields": ["title"], "coverage": "observations",
+        },
+    }
+    config = from_yaml(json.dumps(raw))
+    saved = from_yaml(to_yaml(config)).passthrough
+    assert saved["updates"] == raw["updates"]
+    before = compile_task_plan(TaskIR.from_config(raw))
+    after = compile_task_plan(TaskIR.from_config(saved))
+    assert after.config["updates"] == before.config["updates"]
+
+
+def test_gui_monitor_checkbox_toggle_still_sets_enabled_and_revisit_together() -> None:
+    import json
+
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+
+    config = from_yaml(json.dumps({
+        "source": {"kind": "static_html", "seeds": ["https://example.org"]},
+        "updates": {"enabled": False, "revisit_completed": False},
+    }))
+    config.monitor_same_url = True
+    switched = from_yaml(to_yaml(config)).passthrough["updates"]
+    assert switched["enabled"] is True and switched["revisit_completed"] is True
+
+    config = from_yaml(to_yaml(config))
+    config.monitor_same_url = False
+    switched = from_yaml(to_yaml(config)).passthrough["updates"]
+    assert switched["enabled"] is False and switched["revisit_completed"] is False

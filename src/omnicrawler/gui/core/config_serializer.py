@@ -207,12 +207,19 @@ def to_yaml(config: CrawlConfig, *, include_generated_header: bool = True) -> st
         })
     })
 
-    root["updates"] = CommentedMap({
-        "enabled": config.monitor_same_url,
-        "revisit_completed": config.monitor_same_url,
-        "detect_same_url_changes": True,
-        "keep_versions": True,
-    })
+    saved_updates = _passthrough_section(config, "updates")
+    if saved_updates and bool(saved_updates.get("enabled", False)) == config.monitor_same_url:
+        # The GUI checkbox models only updates.enabled. Do not rewrite independent
+        # advanced switches (revisit_completed/detect_same_url_changes/keep_versions)
+        # when the checkbox was not edited: they change what a saved task fetches.
+        root["updates"] = CommentedMap(copy.deepcopy(saved_updates))
+    else:
+        root["updates"] = CommentedMap({
+            "enabled": config.monitor_same_url,
+            "revisit_completed": config.monitor_same_url,
+            "detect_same_url_changes": bool(saved_updates.get("detect_same_url_changes", True)),
+            "keep_versions": bool(saved_updates.get("keep_versions", True)),
+        })
 
     # incremental (仅在启用时写入)
     if config.incremental:
@@ -575,36 +582,34 @@ def format_yaml(yaml_str: str) -> str:
 
 
 def _omit_implicit_file_defaults(config: CrawlConfig, root: dict) -> None:
-    """Do not change an existing local task's plan or trial just by saving.
+    """Do not change an existing task's plan or trial just by saving.
 
     Only omit defaults added by the GUI overlay. The original YAML stays
-    authoritative for explicit settings. This never resolves or opens inputs.
+    authoritative for explicit settings. A config loaded from any source (file,
+    seeds, API, template) already has non-empty passthrough; a freshly created
+    GUI config does not, so its defaults are still written explicitly. Saving a
+    loaded config must not change its plan hash or what it fetches.
     """
-    source = _passthrough_section(config, "source")
     project = _passthrough_section(config, "project")
-    files = source.get("local_files")
-    if (config.source_kind != "file" or source.get("kind") != "file"
-            or config.seed_urls or source.get("seeds", []) != [] or "seed_urls" in config.passthrough
-            or not config.task_id or project.get("task_id") != config.task_id
-            or not isinstance(files, list) or not 1 <= len(files) <= 1000
-            or not all(isinstance(path, str) and path.strip() for path in files)):
-        return
     if "intent" not in project and config.task_intent == CrawlConfig.task_intent:
-        del root["project"]["intent"]
+        root["project"].pop("intent", None)
     if "user_agent" not in _passthrough_section(config, "http") and config.user_agent == user_agent("GUI"):
-        del root["http"]["user_agent"]
+        root["http"].pop("user_agent", None)
     original = _passthrough_section(config, "ai").get("extraction", {})
     if not isinstance(original, dict):
+        original = {}
+    ai_root = root.get("ai")
+    if not isinstance(ai_root, dict) or not isinstance(ai_root.get("extraction"), dict):
         return
-    extraction = root["ai"]["extraction"]
+    extraction = ai_root["extraction"]
     defaults = {"mode": CrawlConfig.extraction_mode, "prompt": "",
                 "chunk_strategy": CrawlConfig.ai_chunk_strategy,
                 "max_tokens_per_chunk": CrawlConfig.ai_max_tokens_per_chunk}
     for key, default in defaults.items():
-        if key not in original and extraction[key] == default:
+        if key not in original and extraction.get(key) == default:
             del extraction[key]
     if not extraction:
-        del root["ai"]["extraction"]
+        del ai_root["extraction"]
 
 
 def _sync_seed_overrides(config: CrawlConfig, source: dict) -> None:
