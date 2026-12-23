@@ -170,20 +170,23 @@ def read_execution_plan(value: Any) -> dict[str, Any]:
 
 def diff_plans(before: TaskPlan, after: TaskPlan) -> list[dict[str, Any]]:
     changes: list[dict[str, Any]] = []
-    _diff("", before.to_mapping(), after.to_mapping(), changes)
+    _diff("", (), before.to_mapping(), after.to_mapping(), changes)
     return changes
 
 
 _ABSENT = object()
 
 
-def _diff(path: str, before: Any, after: Any, changes: list[dict[str, Any]]) -> None:
+def _diff(path: str, segments: tuple[str | int, ...], before: Any, after: Any,
+          changes: list[dict[str, Any]]) -> None:
     if isinstance(before, dict) and isinstance(after, dict):
         for key in sorted(set(before) | set(after)):
-            _diff(f"{path}.{key}".lstrip("."), before.get(key, _ABSENT), after.get(key, _ABSENT), changes)
+            _diff(f"{path}.{key}".lstrip("."), (*segments, key),
+                  before.get(key, _ABSENT), after.get(key, _ABSENT), changes)
     elif isinstance(before, list) and isinstance(after, list):
         for index in range(max(len(before), len(after))):
-            _diff(f"{path}[{index}]", before[index] if index < len(before) else _ABSENT,
+            _diff(f"{path}[{index}]", (*segments, index),
+                  before[index] if index < len(before) else _ABSENT,
                   after[index] if index < len(after) else _ABSENT, changes)
     elif type(before) is not type(after) or before != after:
         presence = {"before_present": before is not _ABSENT, "after_present": after is not _ABSENT}
@@ -196,7 +199,8 @@ def _diff(path: str, before: Any, after: Any, changes: list[dict[str, Any]]) -> 
             after = "<redacted>" if after is not None else None
         else:
             before, after = redact_plan_output((before, after))
-        changes.append({"path": path, "before": before, "after": after, **presence})
+        changes.append({"path": path, "path_segments": list(segments),
+                        "before": before, "after": after, **presence})
 
 
 _REDACT_TOKENS = (

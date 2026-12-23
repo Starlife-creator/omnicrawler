@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..core.utils import atomic_write_text
 from ..pipeline_ops.plan_compiler import redact_plan_output
 from ..security.security_audit import scan_config_text
 from ..services.application_service import ApplicationService
@@ -33,6 +34,6 @@ def execute(config: str, *, compare: str = "", output: str = "") -> dict[str, An
                 f"plan 输出包含 {len(report['findings'])} 处未脱敏明文凭据（第 {lines} 行），"
                 "已拒绝写入；请改用 secret:// 引用或环境变量。"
             )
-        target.write_text(json.dumps(redacted, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(target, json.dumps(redacted, ensure_ascii=False, indent=2))
         result["output"] = str(target)
     return result

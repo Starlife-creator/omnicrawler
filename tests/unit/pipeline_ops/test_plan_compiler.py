@@ -1,6 +1,8 @@
 """C-#16：``pipeline_ops.plan_compiler`` 计划编译 / 冲突 / 估计 / 哈希 / 差异直接单测。"""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from omnicrawler.pipeline_ops.plan_compiler import (
@@ -64,6 +66,39 @@ def test_diff_plans_records_changed_fields() -> None:
     after = compile_task_plan(_ir(scope={"max_pages": 12}))
     changes = diff_plans(before, after)
     assert any(change["path"].endswith("estimates.maximum_pages") for change in changes)
+
+
+def test_diff_paths_disambiguate_literal_keys_from_nested_paths() -> None:
+    base = compile_task_plan(_ir())
+    before_config = {
+        "a.b": 1, "a": {"b": 1}, "list[0]": 1, "list": [1],
+        "password": "before-secret", "removed": "old",
+    }
+    after_config = {
+        "a.b": 2, "a": {"b": 2}, "list[0]": 2, "list": [2],
+        "password": "after-secret", "added": "new",
+    }
+    changes = diff_plans(replace(base, config=before_config), replace(base, config=after_config))
+    by_segments = {tuple(change["path_segments"]): change for change in changes}
+
+    assert set(by_segments) == {
+        ("config", "a.b"), ("config", "a", "b"),
+        ("config", "list[0]"), ("config", "list", 0),
+        ("config", "password"), ("config", "added"), ("config", "removed"),
+    }
+    config_changes = [change for change in changes if change["path_segments"][0] == "config"]
+    assert len({change["path"] for change in config_changes}) < len(config_changes)
+    assert [(by_segments[key]["before"], by_segments[key]["after"]) for key in (
+        ("config", "a.b"), ("config", "a", "b"),
+        ("config", "list[0]"), ("config", "list", 0),
+    )] == [(1, 2)] * 4
+    assert by_segments[("config", "added")]["before_present"] is False
+    assert by_segments[("config", "added")]["after_present"] is True
+    assert by_segments[("config", "removed")]["before_present"] is True
+    assert by_segments[("config", "removed")]["after_present"] is False
+    assert by_segments[("config", "password")]["before"] == "<redacted>"
+    assert by_segments[("config", "password")]["after"] == "<redacted>"
+    assert "before-secret" not in repr(changes) and "after-secret" not in repr(changes)
 
 
 def test_redact_for_hash_masks_sensitive_keys_recursively() -> None:
