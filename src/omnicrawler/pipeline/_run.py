@@ -1042,6 +1042,34 @@ class _PipelineRun(_PipelineBase):
         # Only the initiating caller receives the original object and cause.
         raise completion_error
 
+    def _rebuild_quality_stats(self, run_id: str) -> None:
+        """Recompute quality_stats from the remaining records after a scoped reset."""
+        from ..quality import assess_records
+
+        extract = self.config.section("extract")
+        records: list[Any] = []
+        for row in self.state.rows(
+            "SELECT source_url, record_type, data_json, evidence_json FROM records WHERE run_id=?",
+            (run_id,),
+        ):
+            try:
+                data = json.loads(row["data_json"])
+                evidence = json.loads(row["evidence_json"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(data, dict) and isinstance(evidence, dict):
+                records.append(ExtractedRecord(row["source_url"], row["record_type"], data, evidence))
+        summary = assess_records(
+            records, extract.get("fields", {}) or {},
+            float(extract.get("quality_threshold", 0.8)),
+            [],  # unique_by is not a declared extract config key (validation rejects it).
+            review_policy=str(extract.get("review_policy", "recall")),
+            review_low_confidence=bool(extract.get("review_low_confidence", True)),
+        )
+        with self.state._lock, self.state.conn:
+            self.state.conn.execute("DELETE FROM quality_stats WHERE run_id=?", (run_id,))
+        self.state.add_quality_stats(run_id, summary["field_stats"])
+
     def reprocess_records(
         self,
         run_id: str | None = None,
@@ -1049,8 +1077,14 @@ class _PipelineRun(_PipelineBase):
         callback: Callable[[str, dict[str, Any]], None] | None = None,
         on_progress: Callable[[TaskProgressEvent], None] | None = None,
         record_id: str | None = None,
+        only_fingerprints: frozenset[str] | None = None,
     ) -> dict[str, Any]:
-        """Re-run extraction, quality and export from archived responses without fetching."""
+        """Re-run extraction, quality and export from archived responses without fetching.
+
+        ``only_fingerprints`` limits the reset and re-extraction to the affected source
+        requests; untouched records stay in place.  Callers must prove the scope from
+        the dependency graph before using it.
+        """
         if self._native_sse_response_policy and self._native_sse_response_policy.identity:
             raise ValueError("ordered SSE records are not archived HTTP responses and cannot be reprocessed")
         if any(isinstance(transformer, BuiltinAlias) for transformer in self._transformers):
@@ -1090,20 +1124,30 @@ class _PipelineRun(_PipelineBase):
                 "本次运行包含插件投影主记录，整轮重提取只能重放抓取响应。"
                 "已保留原记录和导出；请在新的空白任务工作区重新运行，或仅对一条网页来源重提取。"
             )
-        rows = [row for row in latest_source_archives(self.state, run_id) if row["raw_path"] is not None]
-        archived = {str(row["request_fingerprint"]) for row in rows}
+        archive_rows = list(latest_source_archives(self.state, run_id))
+        archived = {str(row["request_fingerprint"]) for row in archive_rows if row["raw_path"] is not None}
         existing = {
             str(row["request_fingerprint"])
             for row in self.state.rows(
                 "SELECT DISTINCT request_fingerprint FROM records WHERE run_id=?", (run_id,)
             )
         }
+        if only_fingerprints is not None:
+            requested = frozenset(str(item) for item in only_fingerprints)
+            existing &= requested
+            observed = {str(row["request_fingerprint"]) for row in archive_rows}
+            missing_requested = requested - observed
+            if missing_requested:
+                raise ValueError("Scope requested sources without observations: "
+                                 + ", ".join(sorted(missing_requested)[:5]))
         missing_archives = existing - archived
         if missing_archives:
             raise RuntimeError(
                 f"Cannot safely reset extraction: {len(missing_archives)} record sources "
                 "lack a matching archive for the latest source version"
             )
+        rows = [row for row in archive_rows if row["raw_path"] is not None
+                and (only_fingerprints is None or str(row["request_fingerprint"]) in only_fingerprints)]
         if not rows:
             raise ValueError("No archived responses are available; enable incremental.archive_raw")
         prepared: list[tuple[dict[str, Any], Path]] = []
@@ -1148,7 +1192,11 @@ class _PipelineRun(_PipelineBase):
             tracker.begin_stage("reprocess_extract", expected_items=len(prepared))
         try:
             with self.state.record_stage_transaction():
-                reset = self.state.reset_record_stage(run_id)
+                reset = self.state.reset_record_stage(
+                    run_id,
+                    request_fingerprints=(tuple(sorted(only_fingerprints))
+                                          if only_fingerprints is not None else None),
+                )
                 setup = (self.state.checkpoint(run_id, "setup", "setup") or {}).get("payload", {})
                 self.state.save_checkpoint(run_id, "setup", "setup", {
                     **setup, "comparison_scope": _comparison_scope(self.config),
@@ -1195,6 +1243,8 @@ class _PipelineRun(_PipelineBase):
             if tracker is not None:
                 tracker.fail("重提取未完成，已保留上次结果")
         else:
+            if only_fingerprints is not None:
+                self._rebuild_quality_stats(run_id)
             for target_run, request, records in pending_writes:
                 self.record_sinks.write(target_run, request, records)
             if tracker is not None:

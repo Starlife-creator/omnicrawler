@@ -77,8 +77,10 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
     recomputed = service.recompute_after_dependency_change(result["run_id"], [rule_node], authorization_scope="task")
     assert recomputed["scope_requirement_checked"] is True and recomputed["auth_verified"] is False
     assert {node.rsplit(":", 1)[-1] for node in recomputed["impact"]["impacted_fields"]} == {"lot", "n"}
-    assert recomputed["recompute_mode"] == "full_task"
-    assert recomputed["status"] == "succeeded" and recomputed["run_id"] != result["run_id"]
+    assert recomputed["recompute_mode"] == "scoped_reprocess"
+    assert recomputed["status"] == "succeeded" and recomputed["run_id"] == result["run_id"]
+    assert recomputed["scoped"]["fingerprints"] == 1
+    assert recomputed["result"]["reset"]["records"] == 1 and recomputed["result"]["reset"]["scoped"] == 1
 
 
 def test_missing_observation_edges_are_explicit_and_scoped_to_task(tmp_path, monkeypatch):

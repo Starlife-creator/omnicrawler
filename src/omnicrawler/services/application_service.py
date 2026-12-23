@@ -315,20 +315,61 @@ class ApplicationService:
         self, run_id: str, changed_nodes: list[str] | tuple[str, ...], *,
         authorization_scope: str | None = None,
     ) -> dict[str, Any]:
-        """Explicit scope-declared K17 recompute entry; auth_verified is false until host authorization is connected."""
+        """Explicit scope-declared recompute entry; auth_verified stays false.
+
+        A complete, known dependency graph narrows re-extraction to the affected
+        source responses (still from archived bodies, no new network fetches).
+        Unknown nodes, missing edges or unmodelled capabilities keep the full-task
+        fallback. The graph is rebuilt afterwards so later impact calls see the new
+        provenance; a failed scoped reset never claims partial success.
+        """
         impact = self.dependency_impact(run_id, changed_nodes)
         if authorization_scope != "task":
             raise PermissionError("依赖变更重算需要显式 task 范围声明")
         from ..fetching.session_lease import session_lease
-        with session_lease(self._ensure_config().workspace):
+        config = self._ensure_config()
+        with session_lease(config.workspace):
             pass  # real host exclusivity check; this is not a user authorization proof
         if not impact["impacted_nodes"] and not impact["requires_full_recompute"]:
             return {"scope_requirement_checked": True, "auth_verified": False, "workspace_lease_acquired": True,
                     "impact": impact, "status": "no_impact"}
-        result = self.run()
+        if impact["requires_full_recompute"]:
+            result = self.run()
+            return {"scope_requirement_checked": True, "auth_verified": False, "workspace_lease_acquired": True,
+                    "impact": impact, "recompute_mode": "full_task",
+                    "status": result.get("status"), "run_id": result.get("run_id"), "result": result}
+        from ..quality.delivery_privacy import delivery_privacy
+        from ..state import StateStore
+        from .record_dependencies import persist_dependency_index
+        database = config.workspace / "state.sqlite3"
+        with StateStore(database) as state:
+            records = list(impact["impacted_records"])
+            fingerprints: set[str] = set()
+            if records:
+                marks = ",".join("?" for _ in records)
+                fingerprints = {
+                    str(row["request_fingerprint"]) for row in state.rows(
+                        f"SELECT DISTINCT request_fingerprint FROM records "
+                        f"WHERE run_id=? AND record_id IN ({marks})", (run_id, *records))
+                }
+        if not fingerprints:
+            # Only the delivery node changed; re-export from the same records.
+            with StateStore(database) as state:
+                result = _lazy("export_all")(config, state, run_id)
+            return {"scope_requirement_checked": True, "auth_verified": False,
+                    "workspace_lease_acquired": True, "impact": impact,
+                    "recompute_mode": "scoped_delivery", "status": "succeeded",
+                    "run_id": run_id, "result": result}
+        with _lazy("Pipeline")(config) as pipeline:
+            result = pipeline.reprocess_records(run_id, only_fingerprints=frozenset(fingerprints))
+        index = persist_dependency_index(config.workspace, run_id, privacy=delivery_privacy(config),
+                                         config=config)
         return {"scope_requirement_checked": True, "auth_verified": False, "workspace_lease_acquired": True,
-                "impact": impact, "recompute_mode": "full_task",
-                "status": result.get("status"), "run_id": result.get("run_id"), "result": result}
+                "impact": impact, "recompute_mode": "scoped_reprocess",
+                "status": result.get("status"), "run_id": run_id, "result": result,
+                "scoped": {"records": records, "fingerprints": len(fingerprints),
+                           "reset": result.get("reset")},
+                "dependency_index": index}
 
     def record_dependencies(self, run_id: str) -> dict[str, Any]:
         """Rebuild read-only observation-to-delivery edges from durable receipts."""

@@ -837,11 +837,38 @@ class RecordsMixin:
                                   (json_text(evidence), row["record_id"]))
             return True
 
-    def reset_record_stage(self, run_id: str) -> dict[str, int]:
-        """Clear derived record outputs while preserving responses and raw archives."""
+    def reset_record_stage(self, run_id: str, *, request_fingerprints: tuple[str, ...] | None = None) -> dict[str, int]:
+        """Clear derived record outputs while preserving responses and raw archives.
+
+        With ``request_fingerprints`` only those source fingerprints are cleared, so a
+        dependency-scoped recompute can leave untouched records in place. The
+        whole-run default is unchanged and also clears shared quality/semantic rows.
+        """
 
         self._require_run_id(run_id)
         with self._lock, self.conn:
+            if request_fingerprints is not None:
+                fingerprints = tuple(dict.fromkeys(str(item) for item in request_fingerprints))
+                if not fingerprints:
+                    return {"records": 0, "preserved_records": 0, "quality_stats": 0, "scoped": 1}
+                marks = ",".join("?" for _ in fingerprints)
+                edited = ("SELECT r.request_fingerprint FROM records r JOIN record_edits e "
+                          "ON e.record_id=r.record_id WHERE r.run_id=?")
+                present = self.conn.execute(
+                    f"SELECT COUNT(*) AS n FROM records WHERE run_id=? AND request_fingerprint IN ({marks})",
+                    (run_id, *fingerprints)).fetchone()["n"]
+                deleted = self.conn.execute(
+                    f"DELETE FROM records WHERE run_id=? AND request_fingerprint IN ({marks}) "
+                    f"AND request_fingerprint NOT IN ({edited})",
+                    (run_id, *fingerprints, run_id)).rowcount
+                self.conn.execute(
+                    f"DELETE FROM stage_checkpoints WHERE run_id=? AND stage='record_observation' "
+                    f"AND idempotency_key IN ({marks})", (run_id, *fingerprints))
+                self.conn.execute(
+                    f"DELETE FROM stage_checkpoints WHERE run_id=? AND stage='reprocess_candidate' "
+                    f"AND idempotency_key IN ({marks})", (run_id, *fingerprints))
+                return {"records": int(deleted), "preserved_records": int(present - deleted),
+                        "quality_stats": 0, "scoped": 1}
             record_count = self.conn.execute(
                 "SELECT COUNT(*) AS n FROM records WHERE run_id=?", (run_id,)
             ).fetchone()["n"]
