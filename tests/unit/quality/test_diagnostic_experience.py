@@ -175,6 +175,14 @@ def test_support_bundle_creates_parent_dirs(tmp_path: Path) -> None:
     assert target.is_file()
 
 
+def test_redact_diagnostic_text_masks_email_addresses_without_groups():
+    from omnicrawler.quality.diagnostics import redact_diagnostic_text
+
+    text = redact_diagnostic_text("contact me@example.com about https://x.test/?token=T")
+    assert "me@example.com" not in text
+    assert "token=<redacted>" in text
+
+
 def test_privacy_notice_is_present_and_actionable(tmp_path: Path) -> None:
     """PRIVACY.txt 必须提示用户「发送前复核」，而不是只说「已脱敏」。"""
     target = tmp_path / "support.zip"

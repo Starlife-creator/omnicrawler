@@ -436,6 +436,7 @@ _SENSITIVE_TEXT = (
     _SENSITIVE_QUERY_TEXT_RE,
     re.compile(r"(?i)\b((?:authorization|cookie|token|password|passwd|secret|api[_-]?key)\s*[:=]\s*)[^\s,;]+"),
     re.compile(r"(?i)([a-z][a-z0-9+.-]*://[^:/\s]+:)[^@/\s]+@"),
+    re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
 )
 _MAX_TEXT_LENGTH = 16_384
 _MAX_TRACEBACK_LENGTH = 65_536
@@ -463,6 +464,8 @@ def _redact_text(value: str, maximum: int = _MAX_TEXT_LENGTH) -> str:
             result = _redact_query_values(result)
         elif pattern.pattern.startswith("(?i)\\b(Bearer"):
             result = pattern.sub(r"\1 <redacted>", result)
+        elif pattern.groups == 0:
+            result = pattern.sub("<redacted>", result)
         else:
             result = pattern.sub(r"\1<redacted>", result)
     if len(result) > maximum:
