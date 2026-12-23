@@ -43,6 +43,8 @@ class FieldDef:
     #: 由表单控件填入；**从配置加载时由 `config_serializer` 按既有形状显式推导**，
     #: 因此旧配置零迁移，而"新加一行却忘填选择器"不会被静默当成另一种语义。
     position: str | None = None
+    #: Optional per-field freshness limit in seconds, compiled onto this field projection node.
+    freshness_seconds: int | None = None
 
     def resolved_position(self) -> str:
         """实际生效的取值位置：显式声明优先，否则按既有形状推导（契约）。"""
@@ -88,6 +90,11 @@ class FieldDef:
                 re.compile(self.regex)
             except re.error as e:
                 errors.append(_(f"字段 '{self.name}' 的正则表达式无效: {e}"))
+        if self.freshness_seconds is not None and (
+            type(self.freshness_seconds) is not int
+            or not 1 <= self.freshness_seconds <= 10 * 366 * 24 * 3600
+        ):
+            errors.append(_(f"字段 '{self.name}' 的时效秒数须为 1 到 10 年的整数"))
         return errors
 
 

@@ -1,6 +1,7 @@
 """C-#16：``pipeline_ops.plan_compiler`` 计划编译 / 冲突 / 估计 / 哈希 / 差异直接单测。"""
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -111,3 +112,55 @@ def test_redact_for_hash_masks_sensitive_keys_recursively() -> None:
     assert redacted["auth"]["plain"] == "ok"
     assert redacted["items"][0]["api_key"] == "<redacted>"
     assert redacted["items"][0]["name"] == "n"
+
+
+
+def test_field_freshness_only_changes_its_projection_node() -> None:
+    before = compile_task_plan(_ir(fields={
+        "title": {"selector": "h1", "freshness_seconds": 3600},
+        "price": {"selector": ".price", "freshness_seconds": 60},
+    }))
+    after = compile_task_plan(_ir(fields={
+        "title": {"selector": "h1", "freshness_seconds": 3600},
+        "price": {"selector": ".price", "freshness_seconds": 600},
+    }))
+    before_nodes = {node["id"]: node for node in before.nodes}
+    after_nodes = {node["id"]: node for node in after.nodes}
+    assert {nid for nid in before_nodes if before_nodes[nid] != after_nodes.get(nid)} == {"project:price"}
+    assert before_nodes["project:price"]["freshness_seconds"] == 60
+    assert after_nodes["project:price"]["freshness_seconds"] == 600
+    assert before_nodes["project:title"] == after_nodes["project:title"]
+    assert before.plan_hash != after.plan_hash
+    node_index = [node["id"] for node in before.nodes].index("project:price")
+    node_changes = [change for change in diff_plans(before, after)
+                    if change["path_segments"][:1] == ["nodes"]]
+    assert node_changes
+    assert {tuple(change["path_segments"][:2]) for change in node_changes} == {("nodes", node_index)}
+    assert all(list(change["path_segments"][2:]) == ["freshness_seconds"] for change in node_changes)
+    assert before.to_mapping()["nodes"][0]["id"] == "discover"
+
+
+def test_field_freshness_must_be_a_positive_integer(tmp_path) -> None:
+    from omnicrawler.core.config import ConfigParseError, load_config
+
+    for value in (0, -1, True, "60", 1.5):
+        path = tmp_path / "bad.yaml"
+        path.write_text(
+            "source: {kind: static_html, seeds: ['https://example.org/']}\n"
+            "extract: {mode: html, fields: {price: {selector: '.p', freshness_seconds: "
+            + json.dumps(value) + "}}}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigParseError, match="freshness_seconds"):
+            load_config(path)
+
+
+def test_absent_field_freshness_keeps_projection_nodes_unchanged() -> None:
+    before = compile_task_plan(_ir(fields={"price": {"selector": ".p"}}))
+    after = compile_task_plan(_ir(fields={"price": {"selector": ".p", "freshness_seconds": 30}}))
+    before_nodes = {node["id"]: node for node in before.nodes}
+    after_nodes = {node["id"]: node for node in after.nodes}
+    assert before_nodes["project:price"].get("freshness_seconds") is None
+    assert after_nodes["project:price"].get("freshness_seconds") == 30
+    assert before_nodes["fetch"] == after_nodes["fetch"]
+    assert before_nodes["deliver"] == after_nodes["deliver"]

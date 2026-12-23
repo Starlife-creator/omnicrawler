@@ -540,3 +540,31 @@ def test_gui_monitor_checkbox_toggle_still_sets_enabled_and_revisit_together() -
     config.monitor_same_url = False
     switched = from_yaml(to_yaml(config)).passthrough["updates"]
     assert switched["enabled"] is False and switched["revisit_completed"] is False
+
+
+
+def test_gui_roundtrip_preserves_field_freshness_seconds() -> None:
+    import json
+
+    from omnicrawler.gui.core.config_serializer import from_yaml, to_yaml
+    from omnicrawler.pipeline_ops.plan_compiler import compile_task_plan
+    from omnicrawler.pipeline_ops.task_ir import TaskIR
+
+    raw = {
+        "source": {"kind": "static_html", "seeds": ["https://example.org/"]},
+        "extract": {"mode": "html", "fields": {
+            "price": {"selector": ".p", "freshness_seconds": 60},
+            "title": {"selector": "h1"},
+        }},
+    }
+    first = from_yaml(json.dumps(raw))
+    restored = from_yaml(to_yaml(first))
+    fields = restored.passthrough["extract"]["fields"]
+    assert fields["price"]["freshness_seconds"] == 60
+    assert "freshness_seconds" not in fields["title"]
+    by_name = {field.name: field for field in restored.fields}
+    assert by_name["price"].freshness_seconds == 60 and by_name["title"].freshness_seconds is None
+    before_plan = compile_task_plan(TaskIR.from_config(raw))
+    after_plan = compile_task_plan(TaskIR.from_config(restored.passthrough))
+    assert [node["id"] for node in after_plan.nodes] == [node["id"] for node in before_plan.nodes]
+    assert next(node for node in after_plan.nodes if node["id"] == "project:price")["freshness_seconds"] == 60

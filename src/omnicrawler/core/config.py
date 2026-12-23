@@ -389,6 +389,24 @@ def _validate_field_regexes(fields: dict[str, Any]) -> list[str]:
     return problems
 
 
+def _validate_field_freshness(fields: dict[str, Any]) -> list[str]:
+    """Validate optional per-field freshness_seconds used by the compiled plan.
+
+    A positive integer up to ten years matches the existing compare-runs TTL cap.
+    The field stays optional: absent means no explicit freshness limit.
+    """
+    problems: list[str] = []
+    for name, rule in fields.items():
+        if not isinstance(rule, dict) or "freshness_seconds" not in rule:
+            continue
+        value = rule.get("freshness_seconds")
+        if type(value) is not int or not 1 <= value <= 10 * 366 * 24 * 3600:
+            problems.append(
+                f"extract.fields.{name}.freshness_seconds 须为 1 到 10 年的整数秒数"
+            )
+    return problems
+
+
 def _validate_policy_sections(config: AppConfig, errors: list[str]) -> None:
     """egress / audit / tuning / browser 四个「策略段」的区间与枚举校验。
 
@@ -1003,6 +1021,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         # ★ 2026-11-28：正则语法与 mode 无关（HTML 的 selector 也能配 regex），
         # 所以单独校验，不放进上面那两个 mode 分支。
         errors.extend(_validate_field_regexes(fields))
+        errors.extend(_validate_field_freshness(fields))
     deduplicate_by = config.section("extract").get("deduplicate_by", [])
     if not isinstance(deduplicate_by, list) or not all(isinstance(name, str) and name.strip() for name in deduplicate_by):
         errors.append("extract.deduplicate_by必须是非空字段名的数组")

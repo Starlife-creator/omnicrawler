@@ -160,6 +160,8 @@ def to_yaml(config: CrawlConfig, *, include_generated_header: bool = True) -> st
             field_value["required"] = True
         if f.all_values:
             field_value["all"] = True
+        if f.freshness_seconds is not None:
+            field_value["freshness_seconds"] = f.freshness_seconds
         fields_map[f.name] = field_value
     extract["fields"] = fields_map
     root["extract"] = extract
@@ -398,6 +400,10 @@ def from_yaml(yaml_str: str) -> CrawlConfig:
                         required=bool(field_spec.get("required", False)),
                         all_values=bool(field_spec.get("all", False)),
                         fallback_xpath=fallback_xpath or None,
+                        freshness_seconds=(
+                            field_spec.get("freshness_seconds")
+                            if type(field_spec.get("freshness_seconds")) is int else None
+                        ),
                         # 从配置加载时**显式**落定取值位置（按既有形状推导，契约见
                         # core/field_value_source.py）⇒ 旧配置零迁移，且"表单行未选位置"
                         # 与"配置本来就写着空选择器"不再混为一谈（后者是合法的取元素自身）。

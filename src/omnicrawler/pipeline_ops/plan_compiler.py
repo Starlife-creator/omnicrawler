@@ -24,6 +24,7 @@ class TaskPlan:
     warnings: tuple[str, ...]
     explanation: tuple[str, ...]
     plan_hash: str
+    nodes: tuple[dict[str, Any], ...] = ()
 
     def to_mapping(self) -> dict[str, Any]:
         return {
@@ -32,6 +33,7 @@ class TaskPlan:
             "permissions": copy.deepcopy(self.permissions), "estimates": copy.deepcopy(self.estimates),
             "conflicts": list(self.conflicts), "warnings": list(self.warnings),
             "explanation": list(self.explanation), "plan_hash": self.plan_hash,
+            "nodes": copy.deepcopy(list(self.nodes)),
         }
 
 
@@ -149,7 +151,48 @@ def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | Non
     payload = {"binding_version": 2, "config": _redact_for_hash(config), "capabilities": required}
     plan_hash = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True,
                                          separators=(",", ":"), default=str).encode()).hexdigest()
-    return TaskPlan(1, ir.to_mapping(), config, required, permissions, estimates, tuple(conflicts), tuple(warnings), tuple(explanation), plan_hash)
+    return TaskPlan(1, ir.to_mapping(), config, required, permissions, estimates, tuple(conflicts),
+                    tuple(warnings), tuple(explanation), plan_hash, _task_nodes(ir, config))
+
+
+def _task_nodes(ir: TaskIR, config: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
+    """Stable logical execution nodes for this compiled plan.
+
+    Field freshness is a property of one field projection node only; changing it
+    must not rewrite discovery, fetch, decode, parse or delivery nodes.
+    """
+    fields = ir.fields if isinstance(ir.fields, dict) else {}
+    nodes: list[dict[str, Any]] = [
+        {"id": "discover", "kind": "discover", "depends_on": [], "required": True,
+         "outputs": ["candidates"], "failure": "stop_with_reason"},
+        {"id": "fetch", "kind": "fetch", "depends_on": ["discover"], "required": True,
+         "outputs": ["responses"], "failure": "retry_or_record_error"},
+        {"id": "decode", "kind": "decode", "depends_on": ["fetch"], "required": True,
+         "outputs": ["documents"], "failure": "record_error"},
+        {"id": "parse", "kind": "parse", "depends_on": ["decode"], "required": True,
+         "outputs": ["parsed_items"], "failure": "record_error"},
+    ]
+    field_ids: list[str] = []
+    for name in sorted(fields):
+        rule = fields[name] if isinstance(fields[name], Mapping) else {}
+        node: dict[str, Any] = {"id": "project:" + str(name), "kind": "project", "field": str(name),
+                "depends_on": ["parse"], "required": bool(rule.get("required", False)),
+                "outputs": [str(name)], "failure": "review_low_confidence"}
+        ttl = rule.get("freshness_seconds")
+        if type(ttl) is int and ttl > 0:
+            node["freshness_seconds"] = ttl
+        nodes.append(node)
+        field_ids.append(node["id"])
+    nodes.append({"id": "merge", "kind": "merge", "depends_on": ["parse", *field_ids],
+                  "required": True, "outputs": ["records"], "failure": "quarantine_conflict"})
+    nodes.append({"id": "validate", "kind": "validate", "depends_on": ["merge"],
+                  "required": True, "outputs": ["validated_records"], "failure": "review"})
+    outputs = config.get("outputs", {}) if isinstance(config.get("outputs"), Mapping) else {}
+    formats = [name for name in ("jsonl", "csv", "xlsx", "parquet", "duckdb")
+               if outputs.get(name) is True]
+    nodes.append({"id": "deliver", "kind": "deliver", "depends_on": ["validate"],
+                  "required": True, "outputs": formats, "failure": "retain_previous"})
+    return tuple(nodes)
 
 
 def read_execution_plan(value: Any) -> dict[str, Any]:
