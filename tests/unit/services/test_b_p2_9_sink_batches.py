@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from omnicrawler.core.config import AppConfig
 from omnicrawler.core.models import CrawlRequest, ExtractedRecord
+from omnicrawler.pipeline.exporters import _export_delivery
 from omnicrawler.services.record_sinks import (
     _PG_BATCH_SIZE,
     OpenSearchRecordSink,
     PostgreSQLRecordSink,
 )
+from omnicrawler.state import StateStore
 
 
 class _Cursor:
@@ -160,3 +166,38 @@ def test_opensearch_builds_actions_only_per_chunk(monkeypatch) -> None:
     sink = OpenSearchRecordSink([], client=_SearchClient())
     assert sink.write("run", request, records) == 501
     assert counts == [(500, 500), (1, 501)]
+
+
+@pytest.mark.parametrize("width", [1, 37, 256, "adaptive"])
+def test_sqlite_pg_opensearch_jsonl_agree_on_620_records(tmp_path: Path, width, monkeypatch) -> None:
+    from omnicrawler.services import record_sinks
+    config = AppConfig(tmp_path / "task.yaml", tmp_path, {
+        "project": {"name": "sink-consistency", "workspace": str(tmp_path)},
+        "outputs": {"csv": False, "jsonl": True, "xlsx": False},
+    }, tmp_path)
+    request = CrawlRequest("https://example.invalid/items")
+    records = [
+        ExtractedRecord(request.url, "item", {"sku": i, "value": f"v{i}"}, {"line": i})
+        for i in range(620)
+    ]
+    actions: list[dict[str, Any]] = []
+    class Helpers:
+        @staticmethod
+        def bulk(_client, chunk, **_kwargs) -> None:
+            actions.extend(chunk)
+    monkeypatch.setattr(record_sinks, "_opensearch_helpers", lambda: Helpers)
+    with StateStore(tmp_path / "state.sqlite3", records_fts_enabled=False, write_batch_size=width) as state:
+        run = state.start_run("sink", "fixture")
+        assert state.save_records(run, request, records) == len(records)
+        sqlite_rows = state.rows("SELECT data_json FROM records")
+        pg_conn = _FakeConnection()
+        assert PostgreSQLRecordSink("", connection=pg_conn).write(run, request, records) == len(records)
+        assert OpenSearchRecordSink([], client=_SearchClient()).write(run, request, records) == len(records)
+        exported = _export_delivery(config, state, run)
+    assert exported["records"] == len(records)
+    jsonl = [json.loads(line) for line in Path(exported["files"]["jsonl"]).read_text(encoding="utf-8").splitlines()]
+    def values(data):
+        return sorted(json.dumps(item, ensure_ascii=False, sort_keys=True) for item in data)
+    assert values(json.loads(row["data_json"]) for row in sqlite_rows) == values(json.loads(str(row[5])) for row in pg_conn.values)
+    assert values(json.loads(row["data_json"]) for row in sqlite_rows) == values(action["_source"]["data"] for action in actions)
+    assert values(json.loads(row["data_json"]) for row in sqlite_rows) == values(row["data"] for row in jsonl)
