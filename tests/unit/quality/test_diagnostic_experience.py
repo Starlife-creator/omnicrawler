@@ -191,3 +191,28 @@ def test_privacy_notice_is_present_and_actionable(tmp_path: Path) -> None:
         notice = archive.read("PRIVACY.txt").decode("utf-8")
     assert "脱敏" in notice
     assert "复核" in notice, "没有提醒用户发送前复核 —— 脱敏不保证 100% 覆盖"
+
+
+def test_minimal_fault_note_selects_run_stage_and_redacts(tmp_path: Path) -> None:
+    from omnicrawler.core.config import load_config
+    from omnicrawler.quality.diagnostic_experience import minimal_fault_note, write_minimal_fault_note
+    from omnicrawler.state import StateStore
+
+    path = tmp_path / "task.yaml"
+    path.write_text("project: {name: SameName, task_id: chosen, workspace: work}\n"
+                    "source: {kind: static_html, seeds: ['https://example.org/?token=SECRET']}\n", encoding="utf-8")
+    config = load_config(path)
+    config.workspace.mkdir(parents=True, exist_ok=True)
+    with StateStore(config.workspace / "state.sqlite3") as state:
+        run = state.start_run("SameName", str(path), task_id="chosen")
+        state.save_checkpoint(run, "export", "export", {"error": "SECRET"}, status="failed")
+        state.add_error(run, None, "export", ValueError("C:/Users/Alice/private.db"), retryable=False)
+    note = minimal_fault_note(config, run_id=run)
+    assert note["selected_run_id"] == run and note["failure_stage"] == "export"
+    assert "SECRET" not in json.dumps(note) and "Alice" not in json.dumps(note)
+    target = tmp_path / "note.json"
+    assert write_minimal_fault_note(config, target, run_id=run) == note
+    assert json.loads(target.read_text(encoding="utf-8")) == note
+    missing = minimal_fault_note(config, run_id="0" * 32)
+    assert missing["selected_run_id"] is None and "runtime_not_observed" in missing["unknown"]
+
