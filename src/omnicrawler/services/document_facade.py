@@ -844,6 +844,14 @@ def preview_revisions(bundle: Any) -> dict[str, Any]:
     return _preview(bundle)
 
 
+def xml_review_components() -> tuple[Any, Any, Any]:
+    """Host-only persisted XML review components; routed through the facade seam."""
+    from ..review.edit_intents import EditIntentLedger
+    from ..review.xml_versions import XmlReviewWorkbench, read_xml_version
+
+    return EditIntentLedger, XmlReviewWorkbench, read_xml_version
+
+
 def ocr_backend_class() -> Any:
     """取组件式 OCR 后端类（经插件）。
 

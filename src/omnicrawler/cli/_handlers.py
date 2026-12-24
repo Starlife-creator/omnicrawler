@@ -119,9 +119,10 @@ def _run_repair(args: argparse.Namespace) -> None:
 @_register("xml-review")
 def _run_xml_review(args: argparse.Namespace) -> None:
     """Model-free CLI replay of persisted four-intent XML review operations."""
-    from ..review.edit_intents import EditIntentLedger
-    from ..review.xml_versions import XmlReviewWorkbench, read_xml_version
+    from ..services.document_facade import xml_review_components
     from ..state import StateStore
+
+    EditIntentLedger, XmlReviewWorkbench, read_xml_version = xml_review_components()
 
     old_path, new_path = Path(args.old_xml), Path(args.new_xml)
     db_path = Path(args.db)
