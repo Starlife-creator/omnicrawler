@@ -74,7 +74,7 @@ USER_COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
                    "schedule", "serve", "workbench", "self-update")),
     ("抽取与字段", ("analyze-archive", "api-discover", "auto-analyze", "c4a-fetch",
                    "field-suggest", "record-actions", "replay", "visual-select",
-                   "research-package")),
+                   "research-package", "xml-review")),
     ("PDF 专项", ("pdf", "worker")),
 )
 
