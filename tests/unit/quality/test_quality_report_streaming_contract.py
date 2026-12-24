@@ -37,7 +37,7 @@ def _seed_drift_run(state: StateStore, config: AppConfig, amount: int) -> str:
     request = CrawlRequest("https://example.test/items")
     response = FetchResult(request, request.url, 200, {}, str(amount).encode(), 0)
     records = [
-        ExtractedRecord(request.url, "item", {"amount": amount, "id": index})
+        ExtractedRecord(request.url, "item", {"amount": amount, "score": amount * 10, "id": index})
         for index in range(DRIFT_MIN_RECORDS + 1)
     ]
     assert state.save_response(run_id, response, None)
@@ -50,7 +50,7 @@ def _seed_drift_run(state: StateStore, config: AppConfig, amount: int) -> str:
 def test_streaming_quality_with_fields_contract_matches_plain_baseline_drift(tmp_path: Path):
     config = AppConfig(tmp_path / "task.yaml", tmp_path, {
         "project": {"name": "drift", "workspace": str(tmp_path)},
-        "extract": {"fields": {"amount": {"type": "number"}}},
+        "extract": {"fields": {"amount": {"type": "number"}, "score": {"type": "number"}}},
     }, tmp_path)
     with StateStore(tmp_path / "state.sqlite3") as state:
         _seed_drift_run(state, config, 1)
@@ -59,4 +59,4 @@ def test_streaming_quality_with_fields_contract_matches_plain_baseline_drift(tmp
         streamed = build_quality_report(config, state, current, output_dir=tmp_path / "streamed2", streaming=True)
     assert plain["semantic_drift"] == streamed["semantic_drift"]
     assert plain["semantic_drift"]["status"] == "compared"
-    assert [item["kind"] for item in streamed["semantic_drift"]["findings"]] == ["magnitude"]
+    assert [item["kind"] for item in streamed["semantic_drift"]["findings"]] == ["magnitude", "magnitude"]

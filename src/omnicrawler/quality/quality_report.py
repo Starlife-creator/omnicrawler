@@ -498,10 +498,10 @@ def _numeric_spool_summary(values: Any, db_path: Path) -> tuple[int, int, float 
 
 
 def _streaming_magnitude_finding(
-    before: Any, after: Any, field: str, tmp_dir: Path,
+    before: Any, after: Any, field: str, tmp_dir: Path, index: int,
 ) -> DriftFinding | None:
-    before_numbers, before_present, before_median = _numeric_spool_summary(before, tmp_dir / "before.sqlite3")
-    after_numbers, after_present, after_median = _numeric_spool_summary(after, tmp_dir / "after.sqlite3")
+    before_numbers, before_present, before_median = _numeric_spool_summary(before, tmp_dir / f"before-{index}.sqlite3")
+    after_numbers, after_present, after_median = _numeric_spool_summary(after, tmp_dir / f"after-{index}.sqlite3")
     if before_numbers < DRIFT_MIN_RECORDS or after_numbers < DRIFT_MIN_RECORDS:
         return None
     before_present = before_present or 1
@@ -542,14 +542,14 @@ def _streaming_drift_compare(
         if len(previous_spools[contract.fields[0].name]) < DRIFT_MIN_RECORDS:
             return {"status": "insufficient_samples", "baseline_run_id": previous_id, "findings": []}
         findings = []
-        for field in contract.fields:
+        for field_index, field in enumerate(contract.fields):
             kinds = contract_drift_kinds(DatasetContract(contract.dataset, contract.version, (field,)))
             name = field.name
             previous_values, current_values = previous_spools[name], current_spools[name]
             for kind in kinds:
                 if kind == "magnitude":
                     candidates: Any = (_streaming_magnitude_finding(
-                        previous_values, current_values, name, tmp,
+                        previous_values, current_values, name, tmp, field_index,
                     ),)
                 elif kind == "enum_set":
                     candidates = (_streaming_enum_finding(previous_values, current_values, name),)
