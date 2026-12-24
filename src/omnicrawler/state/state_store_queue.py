@@ -30,6 +30,9 @@ class PaginationTurns:
     """Per run, not per worker. Counts non-seed admissions, never available budget."""
     after: int
     since_next: int = 0
+    # Explicit opt-in: prefer already-queued Next pages before ordinary work.
+    # Default false keeps the historical after-N rotation unchanged.
+    prefer_next: bool = False
 
 
 _NEXT_SQL = "(json_extract(meta_json,'$._priority_next')=1 OR json_extract(meta_json,'$._api_pagination_generated')=1)"
@@ -313,7 +316,8 @@ class QueueMixin:
             next_unavailable = False
             while len(claimed) < limit:
                 wanted = limit - len(claimed)
-                due = (turns is not None and turns.since_next >= turns.after and not next_unavailable
+                due = (turns is not None and (turns.since_next >= turns.after or turns.prefer_next)
+                       and not next_unavailable
                        and (allowed is None or "pagination" in allowed))
                 if due:
                     wanted = 1
@@ -362,7 +366,7 @@ class QueueMixin:
                         if turns is not None:
                             meta = json.loads(row["meta_json"])
                             if meta.get("_priority_next") or meta.get("_api_pagination_generated"):
-                                turns.since_next = 0
+                                turns.since_next = turns.after if turns.prefer_next else 0
                             elif row["depth"] > 0:
                                 turns.since_next = min(turns.after, turns.since_next + 1)
                         claimed.append(row)

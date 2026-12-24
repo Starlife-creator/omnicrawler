@@ -863,9 +863,11 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         errors.append("crawl.priority_pagination 必须是映射")
     elif rotation:
         after = rotation.get("after")
-        if (set(rotation) - {"after", "selector"} or crawl.get("strategy") != "priority"
+        if (set(rotation) - {"after", "selector", "prefer_next"} or crawl.get("strategy") != "priority"
                 or type(after) is not int or not 1 <= after <= 1000):
             errors.append("crawl.priority_pagination 仅用于 priority 策略，须声明整数 after (1–1000)，可选 selector")
+        if "prefer_next" in rotation and type(rotation["prefer_next"]) is not bool:
+            errors.append("crawl.priority_pagination.prefer_next 必须是布尔值")
         if "selector" in rotation:
             selector = rotation["selector"]
             if not isinstance(selector, str) or not selector.strip() or len(selector) > 512:

@@ -439,7 +439,8 @@ class _PipelineRun(_PipelineBase):
         tree_limit = int(self.config.section("resources").get("maximum_process_tree_bytes", 0))
         strategy = str(crawl.get("strategy", "bfs"))
         rotation = crawl.get("priority_pagination", {})
-        pagination = PaginationTurns(rotation["after"]) if strategy == "priority" and rotation else None
+        pagination = (PaginationTurns(rotation["after"], prefer_next=rotation.get("prefer_next") is True)
+                      if strategy == "priority" and rotation else None)
         maximum_depth = int(crawl.get("max_depth", 3))
         attempts = int(self.config.section("http").get("retries", 3))
         # A-P2-1：退出路径 drain 总超时（默认 30s）；超时后取消在途 future 并安全收尾。
