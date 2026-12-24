@@ -203,6 +203,9 @@ class Pipeline(_PipelineBuilders, _PipelineExports, _PipelineFetch, _PipelineRun
             self.record_sinks = track(sinks) if self._manage_record_sinks else sinks
             self.metrics = RunMetrics()
             self.source = self.registry.sources[config.source_kind](config)
+            # Optional run-local visible-feature ranker. It shares state with the
+            # source so discovery scores and after-observation rescoring agree.
+            self.priority_learning = getattr(self.source, "priority_learning", None)
             self.scope = ScopePolicy(config)
             self.robots = RobotsPolicy(config, egress=self.egress)
             # ★ 2026-12-05（B2-5 接线）：把 robots 策略交给 source，让它能把

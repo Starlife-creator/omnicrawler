@@ -29,6 +29,7 @@ from ..core.config import AppConfig
 from ..core.detail_routing import matches_detail, terminal_detail_paths
 from ..core.models import CrawlRequest, FetchResult
 from ..core.pagination import body_location_payload_error
+from ..core.priority_learning import PriorityLearning
 from ..core.utils import canonicalize_url
 from ..extraction.extractors import decode_body, json_path
 from ..extraction.html_tools import (
@@ -64,6 +65,9 @@ class GenericSource:
         self.config = config
         self.source = config.section("source")
         self.kind = config.source_kind
+        self.priority_learning: PriorityLearning | None = (
+            PriorityLearning() if config.section("crawl").get("priority_learning") is True else None
+        )
         self._detail_path_prefixes = tuple(
             dict.fromkeys(prefix.rstrip("/") for prefix in config.section("crawl").get("priority_detail_paths", []))
         )
@@ -425,6 +429,18 @@ class GenericSource:
                 path = urllib.parse.urlsplit(url).path
                 if any(path == prefix or path.startswith(prefix + "/") for prefix in self._detail_path_prefixes):
                     priority += len(keywords) + 1
+        meta: dict[str, Any] = {
+            "root_url": result.request.meta.get("root_url", result.request.url), "anchor": label,
+        }
+        if strategy == "priority" and html_page and kind == "page" and self.priority_learning is not None:
+            # Learn only from links not yet visited: URL shape and anchor text are
+            # available before admission. The stored base keeps later rescoring
+            # additive with explicit keyword/detail hints rather than replacing them.
+            child_depth = result.request.depth + 1
+            features = self.priority_learning.features(url, label, child_depth)
+            meta["_learning_base"] = priority
+            priority = round(priority + self.priority_learning.predict(features), 6)
+            self.priority_learning.scored_links += 1
         return CrawlRequest(
             url=url, kind=kind, priority=priority, depth=result.request.depth + 1,
             # 继承父请求的 render：浏览器源发现的子页必须同样渲染。否则同一页在
@@ -434,7 +450,7 @@ class GenericSource:
             # 且 JS 渲染的分页页（quotes.toscrape.com/js/page/N）拿不到内容。
             render=result.request.render,
             parent_url=result.final_url,
-            meta={"root_url": result.request.meta.get("root_url", result.request.url), "anchor": label},
+            meta=meta,
         )
 
     def _discover_xml(self, result: FetchResult) -> list[CrawlRequest]:

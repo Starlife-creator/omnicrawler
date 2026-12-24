@@ -250,6 +250,18 @@ class QueueMixin:
             if pagination is not None and turns is not None:
                 pagination.since_next = turns.since_next
 
+    def update_pending_priorities(self, changes: Sequence[tuple[int, float]]) -> int:
+        """Re-score still-pending rows in place; claimed/done rows keep their rank."""
+        if not changes:
+            return 0
+        now = utcnow()
+        with self._lock, self.conn:
+            cursor = self.conn.executemany(
+                "UPDATE frontier SET priority=?, updated_at=? WHERE id=? AND status='pending'",
+                [(priority, now, row_id) for row_id, priority in changes],
+            )
+            return max(0, cursor.rowcount)
+
     def claim(self, limit: int, strategy: str = "bfs", *,
               domain_capacity: Callable[[str], int] | None = None,
               domain_scope: Callable[[str], str] | None = None,

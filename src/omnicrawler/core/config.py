@@ -828,7 +828,14 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         errors.append(str(exc))
     detail_paths = crawl.get("priority_detail_paths", [])
     feedback = crawl.get("priority_feedback", False)
+    learning = crawl.get("priority_learning", False)
     http = config.section("http")
+    if type(learning) is not bool or (learning and (
+        config.source_kind != "crawl" or crawl.get("strategy") != "priority"
+    )):
+        errors.append("crawl.priority_learning 仅适用于 priority 策略的 crawl 网页采集，需布尔开关")
+    if learning is True and feedback is True:
+        errors.append("crawl.priority_learning 暂不支持与 priority_feedback 同时启用")
     if type(feedback) is not bool or (feedback and (
         config.source_kind != "crawl" or crawl.get("strategy") != "priority" or not detail_paths
         or crawl.get("allow_write_patterns") or http.get("respect_robots") is not True

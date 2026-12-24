@@ -212,3 +212,28 @@ def test_feedback_rechecks_identity_next_turn_and_error_cleanup(tmp_path):
         assert _claim(db, feedback=hints)[0].url == first.url
         db.prepare_cycle()
         assert _claim(db, pagination=PaginationTurns(1, since_next=1), feedback=hints)[0].url == peer.url
+
+
+def test_update_pending_priorities_refreshes_claim_heads_and_rolls_back(tmp_path):
+    with StateStore(tmp_path / "commit.sqlite3") as db:
+        old = CrawlRequest("https://one.example/a", priority=1)
+        peer = CrawlRequest("https://one.example/b", priority=2)
+        db.enqueue(old)
+        db.enqueue(peer)
+        assert _claim(db, 1, capacity=0) == []  # materialize the connection-local heads
+        ids = {row["url"]: row["id"] for row in db.rows("SELECT id,url FROM frontier")}
+        assert db.update_pending_priorities([(ids[old.url], 5.0)]) == 1
+        assert _claim(db, 1)[0].url == old.url
+    with StateStore(tmp_path / "rollback.sqlite3") as db:
+        old = CrawlRequest("https://one.example/a", priority=1)
+        peer = CrawlRequest("https://one.example/b", priority=2)
+        db.enqueue(old)
+        db.enqueue(peer)
+        assert _claim(db, 1, capacity=0) == []
+        ids = {row["url"]: row["id"] for row in db.rows("SELECT id,url FROM frontier")}
+        with pytest.raises(RuntimeError, match="rollback"):
+            with db.record_stage_transaction():
+                assert db.update_pending_priorities([(ids[old.url], 5.0)]) == 1
+                assert _claim(db, 1)[0].url == old.url
+                raise RuntimeError("rollback")
+        assert _claim(db, 1)[0].url == peer.url

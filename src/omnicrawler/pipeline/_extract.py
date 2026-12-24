@@ -274,6 +274,9 @@ class _PipelineExtract(_PipelineBase):
                 run_id, refreshed, maximum_depth, persist_response=persist_response,
                 discover=discover, write_records=write_records, page=page,
             )
+            for _learning_key in ("_accepted_new_records", "_accepted_new_entities"):
+                if _learning_key in refreshed.meta:
+                    result.meta[_learning_key] = refreshed.meta[_learning_key]
             return
 
         # S4.5 P3#136：choose_processor 只调一次（binary 判定与提取选择共用）
@@ -579,6 +582,14 @@ class _PipelineExtract(_PipelineBase):
                         deduplicate_by=deduplicate_by, response=result, occurrence=native_occurrence,
                         write_records=write_records,
                     )
+                    # Observation for the optional run-local ranker: only newly
+                    # accepted unique records count, never repeated entities.
+                    result.meta["_accepted_new_records"] = int(inserted)
+                    learning = getattr(self, "priority_learning", None)
+                    if learning is not None:
+                        result.meta["_accepted_new_entities"] = learning.count_new_entities(
+                            outcome.records, deduplicate_by, int(inserted),
+                        )
                     if feedback is not None and seen_keys is not None and persist_response and discover:
                         from ..sources.sources import GenericSource
 

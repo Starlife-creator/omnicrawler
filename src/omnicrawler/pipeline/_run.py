@@ -273,6 +273,15 @@ class _PipelineRun(_PipelineBase):
         max_requests = int(crawl.get("max_requests", max(1, limit * 5)))
         if max_requests < 1:
             raise ValueError(f"max_requests 不能小于 1: {max_requests}")
+        if getattr(self, "priority_learning", None) is not None and (
+            resume or retry_failed or retry_batch_from is not None
+        ):
+            # The model is run-local. A resumed/retried run must not mix a new
+            # model's scores with priorities persisted by an earlier run.
+            LOGGER.info("priority_learning 仅支持新运行；续跑/补跑本轮停用学习排序")
+            if hasattr(self.source, "priority_learning"):
+                self.source.priority_learning = None
+            self.priority_learning = None
         role_reserves = validate_role_reserves(crawl.get("role_request_reserves"), max_requests)
         updates = self.config.section("updates")
         reset_all = (
@@ -537,6 +546,57 @@ class _PipelineRun(_PipelineBase):
             self._overlap_ready_peak = max(self._overlap_ready_peak, len(ready))
             self._overlap_ready_bytes_peak = max(self._overlap_ready_bytes_peak, ready_bytes)
 
+        def observe_learning(request: CrawlRequest, result: FetchResult) -> None:
+            """Update run-local ranking after an accepted page outcome, then re-score pending links.
+
+            Only pre-visit URL/anchor features are used for candidates. Newly accepted
+            business-unique entities are the label. The bounded pending refresh keeps decision cost
+            linear in a fixed window instead of scanning an unbounded frontier per page.
+            """
+            learning = getattr(self, "priority_learning", None)
+            if (learning is None or not isinstance(request.meta, dict)
+                    or "_learning_base" not in request.meta or request.kind != "page"):
+                return
+            reward = result.meta.get("_accepted_new_entities")
+            if reward is None:
+                reward = result.meta.get("_accepted_new_records", 0)
+            if type(reward) is not int or reward < 0:
+                reward = 0
+            observe_started = time.monotonic()
+            anchor = str(request.meta.get("anchor") or "")
+            features = learning.features(request.url, anchor, request.depth)
+            try:
+                base = float(request.meta.get("_learning_base") or 0.0)
+            except (TypeError, ValueError):
+                base = 0.0
+            learning.observe(features, reward, predicted=round(float(request.priority) - base, 6))
+            learning.observe_seconds += max(0.0, time.monotonic() - observe_started)
+            rescore_started = time.monotonic()
+            rows = self.state.rows(
+                "SELECT id,url,depth,meta_json,priority FROM frontier "
+                "WHERE status='pending' AND kind='page' AND json_extract(meta_json,'$._learning_base') IS NOT NULL "
+                "ORDER BY id LIMIT 4096"
+            )
+            changes: list[tuple[int, float]] = []
+            for row in rows:
+                try:
+                    meta = json.loads(row["meta_json"] or "{}")
+                    row_base = float(meta.get("_learning_base") or 0.0)
+                    scored = round(row_base + learning.predict(
+                        learning.features(row["url"], str(meta.get("anchor") or ""), int(row["depth"])),
+                    ), 6)
+                    if abs(scored - float(row["priority"])) > 1e-6:
+                        changes.append((int(row["id"]), scored))
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+            learning.rescores += 1
+            learning.rescore_rows += len(rows)
+            if len(rows) >= 4096:
+                learning.rescore_at_cap += 1
+            if changes:
+                learning.rewrites += self.state.update_pending_priorities(changes)
+            learning.rescore_seconds += max(0.0, time.monotonic() - rescore_started)
+
         def consume(future: Future[FetchResult], *, draining: bool, request_hint: CrawlRequest | None = None,
                     slot_released: bool = False) -> None:
             nonlocal processed, frontier_exhausted, extract_processed, status, callback, completion_error
@@ -596,6 +656,7 @@ class _PipelineRun(_PipelineBase):
                         # Outside the except block: a sibling's diagnostic must
                         # never inherit these details through exception context.
                         raise RuntimeError("抓取完成确认失败，未发布本轮交付")
+                observe_learning(request, result)
                 if candidates:
                     for key, url in candidates.items():
                         if len(hints) >= 32:
@@ -848,6 +909,11 @@ class _PipelineRun(_PipelineBase):
                                                  host_stable=True, feedback=eligible_hints if hints else None)
                     if turns is not None:
                         turns.observe(batch)
+                    claimed_learning = getattr(self, "priority_learning", None)
+                    if claimed_learning is not None:
+                        claimed_learning.decisions += sum(
+                            1 for item in batch if "_learning_base" in item.meta
+                        )
                     hints.clear()
                     if not batch:
                         # Domain slots can be occupied while pending work remains.
@@ -952,6 +1018,9 @@ class _PipelineRun(_PipelineBase):
                 crawl_status["browser_egress_budget_blocked"] = True
             if turns is not None:
                 crawl_status["feedback_rotation"] = turns.receipt()
+            final_learning = getattr(self, "priority_learning", None)
+            if final_learning is not None:
+                crawl_status["priority_learning"] = final_learning.receipt()
             self.state.save_checkpoint(run_id, "crawl", "crawl", crawl_status)
             self.metrics.record_stage("crawl", time.monotonic() - started_monotonic)
             if callback:
