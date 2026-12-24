@@ -827,6 +827,8 @@ class _PipelineRun(_PipelineBase):
                         limit - processed - len(inflight) - len(ready),
                         max_requests - attempted,
                     )
+                    if overlap_mode:
+                        want = min(want, 2 * admission.current - len(inflight) - len(ready))
                     if role_reserves:
                         allowed_roles = allowed_submission_roles(
                             role_reserves, dict(by_role), self.state.pending_role_counts(), max_requests)
