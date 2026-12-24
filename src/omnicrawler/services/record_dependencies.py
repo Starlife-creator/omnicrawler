@@ -58,10 +58,17 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
              version_sha256=origin.get("version_sha256"))
         link("record_from_source", source_node, record_node, basis=str(origin.get("basis") or "unknown"))
         rule_sha = origin.get("rule_sha256")
+        if not isinstance(rule_sha, str) or not rule_sha:
+            # A projected record has no field extractor rule; the signed producer
+            # bytes are the rule-like input identity that can change its rows.
+            if origin.get("basis") == "producer_input":
+                rule_sha = origin.get("producer_sha256")
         if isinstance(rule_sha, str) and rule_sha:
             rule_node = "rule:" + rule_sha
             node(rule_node, "rule", sha256=rule_sha)
-            link("source_observed_with_rule", source_node, rule_node, basis="field_rule_sha256")
+            # Downstream impact flows from the rule identity to the observed inputs;
+            # a changed source must not mark unrelated records that used the same rule.
+            link("source_observed_with_rule", rule_node, source_node, basis="field_rule_sha256")
         field_hashes = edge.get("field_sha256")
         for field in sorted(field_hashes if isinstance(field_hashes, dict) else {}):
             field_node = f"field:{run_id}:{record_id}:{field}"
@@ -121,6 +128,10 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             member_node = f"record:{run_id}:{member}"
             node(member_node, "record", record_id=member, record_type=None)
             link("projection_member", member_node, projection_id, basis="projected_records_receipt")
+            # An aggregate/output value can change when any member changes; keep
+            # the whole member set reachable from the group, not only the hit row.
+            link("projection_contains_member", projection_id, member_node,
+                 basis="projected_records_receipt")
     for revision in revisions or []:
         rev_id = revision.get("revision_id")
         rev_record_id = revision.get("record_id")
@@ -169,17 +180,73 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             "edges": sorted(links, key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False))}
 
 
+def _modeled_plugin_batch(config: Any) -> bool:
+    """Whether a narrow inline record-batch shape has a closed dependency model.
+
+    The host calls a signed processor on selected local bytes and accepts only its
+    verified batch slots. In this shape the record identity is the batch slot, not
+    the configured field extractor, and the archived input can be replayed without
+    refetching. Anything outside this exact shape stays on the full fallback."""
+    if config is None:
+        return False
+    extract = config.section("extract")
+    if not isinstance(extract, dict) or "plugin_batch" not in extract:
+        return False
+    try:
+        from ..core.plugin_record_batch import batch_selection
+        selection = batch_selection(extract)
+    except (TypeError, ValueError, KeyError):
+        return False
+    if selection is None:
+        return False
+    producer, _dataset = selection
+    if getattr(config, "source_kind", None) != "file":
+        return False
+    source = config.section("source")
+    if not isinstance(source.get("local_files"), list) or not source["local_files"]:
+        return False
+    if config.section("incremental").get("skip_unchanged") is not False:
+        return False
+    if any(extract.get(key) for key in ("parser", "extractor", "embedded_json", "json_columnar",
+                                          "enrich", "scene", "processor_options",
+                                          "parser_options", "extractor_options")):
+        return False
+    plugins = config.section("plugins")
+    if set(plugins.get("enabled_market_plugins") or []) != {producer}:
+        return False
+    if plugins.get("approved_permissions") or plugins.get("workspace_paths") or plugins.get("hook_options"):
+        return False
+    if plugins.get("paths") and any(str(item).rstrip("/") not in ("plugins", "plugins_installed")
+                                      for item in plugins["paths"]):
+        return False
+    grants = plugins.get("permission_grants") or {}
+    if not isinstance(grants, dict) or set(grants) - {producer}:
+        return False
+    if config.section("download").get("enabled") or config.section("updates").get("enabled"):
+        return False
+    raw = getattr(config, "raw", {})
+    if isinstance(raw, dict) and any(key in raw and raw[key] for key in
+                                     ("transform", "transformers", "postprocess", "aggregation", "aggregate")):
+        return False
+    processors = config.section("processors")
+    if isinstance(processors, dict) and any(
+            isinstance(value, dict) and value.get("enabled") for value in processors.values()):
+        return False
+    return True
+
+
 def _capability_gaps(config: Any) -> list[dict[str, str]]:
     gaps: list[dict[str, str]] = []
     if config is None:
         return [{"reason": "config_capabilities_unverified"}]
     extract = config.section("extract")
+    modeled_batch = _modeled_plugin_batch(config)
     dedup = extract.get("deduplicate_by") or []
     fields = extract.get("fields")
     if dedup and not (isinstance(dedup, list) and len(dedup) == 1 and isinstance(fields, dict)
                       and all(isinstance(name, str) and name in fields for name in dedup)):
         gaps.append({"reason": "deduplication_not_modeled"})
-    if isinstance(fields, dict) and fields and not dedup:
+    if isinstance(fields, dict) and fields and not dedup and not modeled_batch:
         # Without a single identity field, re-extracted records lose stable ids and
         # occurrence receipts cannot be bound; never treat the old graph as complete.
         gaps.append({"reason": "stable_record_identity_not_modeled"})
@@ -190,7 +257,8 @@ def _capability_gaps(config: Any) -> list[dict[str, str]]:
     updates = config.section("updates")
     if updates.get("enabled") or updates.get("notifications", {}).get("include_removed"):
         gaps.append({"reason": "update_or_retraction_semantics_not_modeled"})
-    if any(extract.get(key) for key in ("parser", "extractor", "embedded_json", "json_columnar", "plugin_batch")):
+    if any(extract.get(key) for key in ("parser", "extractor", "embedded_json", "json_columnar")) or (
+            extract.get("plugin_batch") and not modeled_batch):
         gaps.append({"reason": "extract_processors_not_modeled"})
     raw = getattr(config, "raw", {})
     if isinstance(raw, dict):
@@ -203,7 +271,7 @@ def _capability_gaps(config: Any) -> list[dict[str, str]]:
         plugins = config.section("plugins")
         plugin_paths = plugins.get("paths") or []
         extra_paths = [item for item in plugin_paths if item not in ("plugins/", "plugins_installed/")]
-        if (plugins.get("enabled_market_plugins") or plugins.get("workspace_paths") or extra_paths
+        if not modeled_batch and (plugins.get("enabled_market_plugins") or plugins.get("workspace_paths") or extra_paths
                 or plugins.get("approved_permissions") or plugins.get("permission_grants")
                 or plugins.get("trust_public_key") or plugins.get("hook_options")):
             gaps.append({"reason": "plugin_batch_dependencies_not_modeled"})

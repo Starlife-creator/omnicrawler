@@ -864,6 +864,13 @@ class RecordsMixin:
                 self.conn.execute(
                     f"DELETE FROM stage_checkpoints WHERE run_id=? AND stage='record_observation' "
                     f"AND idempotency_key IN ({marks})", (run_id, *fingerprints))
+                # Plugin-batch projections carry the source fingerprint in their
+                # receipt. Remove only the affected group's receipt so a scoped
+                # replay can accept its new slot set without touching other groups.
+                self.conn.execute(
+                    f"DELETE FROM stage_checkpoints WHERE run_id=? AND stage='projected_records' "
+                    f"AND json_extract(payload_json,'$.request_fingerprint') IN ({marks})",
+                    (run_id, *fingerprints))
                 self.conn.execute(
                     f"DELETE FROM stage_checkpoints WHERE run_id=? AND stage='reprocess_candidate' "
                     f"AND idempotency_key IN ({marks})", (run_id, *fingerprints))

@@ -1130,6 +1130,64 @@ class _PipelineRun(_PipelineBase):
                                             contract, dedup, None)
             self.state.save_checkpoint(run_id, STAGE, str(response_id), payload, status=status)
 
+    def _refresh_scoped_projected_occurrences(self, run_id: str, archive_rows: list[dict[str, Any]]) -> None:
+        """Refresh only the affected plugin-batch group's producer-input receipt."""
+        from ..core.models import ProjectedRecordRequest
+        from ..core.plugin_record_batch import IDENTITY_FIELD
+        from .response_occurrence import STAGE, LocalOccurrence, build_receipt
+
+        for row in archive_rows:
+            fingerprint = str(row["request_fingerprint"])
+            receipts = self.state.rows(
+                "SELECT idempotency_key,payload_json FROM stage_checkpoints WHERE run_id=? "
+                "AND stage='projected_records' AND status='succeeded' "
+                "AND json_extract(payload_json,'$.request_fingerprint')=?",
+                (run_id, fingerprint),
+            )
+            if len(receipts) != 1:
+                raise RuntimeError("受限投影重放缺少唯一批次回执")
+            receipt = receipts[0]
+            payload = json.loads(receipt["payload_json"])
+            record_ids = payload.get("record_ids") if isinstance(payload, dict) else None
+            if not isinstance(record_ids, list) or not record_ids:
+                raise RuntimeError("受限投影重放缺少记录清单")
+            rows = {r["record_id"]: r for r in self.state.rows(
+                "SELECT record_id,source_url,record_type,data_json,evidence_json FROM records "
+                "WHERE run_id=? AND request_fingerprint=?", (run_id, fingerprint),
+            )}
+            records = []
+            for record_id in record_ids:
+                item = rows.get(record_id)
+                if item is None:
+                    raise RuntimeError("受限投影重放记录清单不一致")
+                records.append(ExtractedRecord(item["source_url"], item["record_type"],
+                                               json.loads(item["data_json"]), json.loads(item["evidence_json"])))
+            responses = self.state.rows(
+                "SELECT id FROM responses WHERE run_id=? AND request_fingerprint=? "
+                "AND content_sha256=? AND status_code<>304 ORDER BY id DESC LIMIT 1",
+                (run_id, fingerprint, row["content_sha256"]),
+            )
+            if not responses:
+                continue
+            response_id = int(responses[0]["id"])
+            body = Path(row["raw_path"]).read_bytes()
+            request = ProjectedRecordRequest(
+                records[0].source_url, _fingerprint_pin=fingerprint,
+                source_key=str(receipt["idempotency_key"]),
+                record_keys=tuple(str(record.data.get(IDENTITY_FIELD)) for record in records),
+            )
+            result_request = CrawlRequest(str(row["url"]), meta={"_fingerprint_override": fingerprint})
+            result = FetchResult(result_request, str(row["final_url"]), int(row["status_code"]),
+                                  {"content-type": str(row.get("content_type") or "")},
+                                  body, float(row.get("elapsed_seconds") or 0))
+            result.meta["local_import"] = True
+            contract = LocalOccurrence(response_id, result)
+            status, receipt_payload = build_receipt(
+                self.state, self.workspace, run_id, request, records, contract,
+                (IDENTITY_FIELD,), str(payload.get("producer_sha256") or "") or None,
+            )
+            self.state.save_checkpoint(run_id, STAGE, str(response_id), receipt_payload, status=status)
+
     def reprocess_records(
         self,
         run_id: str | None = None,
@@ -1174,12 +1232,35 @@ class _PipelineRun(_PipelineBase):
         # This command only rebuilds native responses. Silently resetting a
         # verified artifact projection would lose it, even if its binary body
         # happens to have a raw archive. Also protect pre-ingress PDF receipts.
-        if self.state.rows(
-            "SELECT 1 FROM stage_checkpoints WHERE run_id=? AND ("
-            "(stage='projected_records' AND json_array_length(payload_json,'$.record_ids')>0) OR "
-            "(stage='pdf' AND idempotency_key='pdf' AND json_extract(payload_json,'$.main_records.records')>0)) LIMIT 1",
+        from ..core.plugin_record_batch import batch_selection
+        selected_batch = batch_selection(self.config.section("extract"))
+        projected_rows = self.state.rows(
+            "SELECT idempotency_key,payload_json FROM stage_checkpoints WHERE run_id=? "
+            "AND stage='projected_records' AND json_array_length(payload_json,'$.record_ids')>0",
             (run_id,),
-        ):
+        )
+        scoped_batch = selected_batch is not None and only_fingerprints is not None
+        if scoped_batch:
+            from ..core.plugin_record_batch import IDENTITY_FIELD
+            for receipt in projected_rows:
+                try:
+                    payload = json.loads(receipt["payload_json"])
+                    source_fp = payload.get("request_fingerprint") if isinstance(payload, dict) else None
+                except (TypeError, ValueError):
+                    source_fp = None
+                    payload = {}
+                if (not isinstance(source_fp, str) or not source_fp
+                        or payload.get("identity_field") != IDENTITY_FIELD
+                        or not isinstance(payload.get("producer_sha256"), str)):
+                    scoped_batch = False
+                    break
+            if self.state.checkpoint(run_id, "plugin_batch_retry", "parent") is not None:
+                scoped_batch = False
+        pdf_projected = self.state.rows(
+            "SELECT 1 FROM stage_checkpoints WHERE run_id=? AND stage='pdf' AND idempotency_key='pdf' "
+            "AND json_extract(payload_json,'$.main_records.records')>0 LIMIT 1", (run_id,),
+        )
+        if (projected_rows and not scoped_batch) or pdf_projected:
             raise ValueError(
                 "本次运行包含插件投影主记录，整轮重提取只能重放抓取响应。"
                 "已保留原记录和导出；请在新的空白任务工作区重新运行，或仅对一条网页来源重提取。"
@@ -1277,6 +1358,9 @@ class _PipelineRun(_PipelineBase):
                             {"content-type": archived_content_type(row)},
                             body, float(row["elapsed_seconds"] or 0),
                         )
+                        # The archived bytes are the explicit local response selected
+                        # by this task; the batch contract re-validates its local seed.
+                        result.meta["local_import"] = True
                         self._handle_result(
                             run_id, result, 0, persist_response=False, discover=False,
                             write_records=defer_sink_write,
@@ -1305,7 +1389,10 @@ class _PipelineRun(_PipelineBase):
         else:
             if only_fingerprints is not None:
                 self._rebuild_quality_stats(run_id)
-                self._refresh_scoped_occurrences(run_id, [row for row, _ in prepared])
+                if selected_batch is not None:
+                    self._refresh_scoped_projected_occurrences(run_id, [row for row, _ in prepared])
+                else:
+                    self._refresh_scoped_occurrences(run_id, [row for row, _ in prepared])
             for target_run, request, records in pending_writes:
                 self.record_sinks.write(target_run, request, records)
             if tracker is not None:
