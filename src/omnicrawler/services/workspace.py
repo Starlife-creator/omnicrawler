@@ -12,6 +12,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -158,6 +159,50 @@ def _reject_local_login_state(
         else:
             detail = "工作区含本机 HTTP 登录会话或其暂存文件，未生成迁移包。"
         raise ValueError(detail + "请从不含登录会话的工作区副本打包，并在目标上重新登录。")
+
+
+def _keep_current_permission_state(config_path: Path, restored: bytes) -> bytes:
+    """Restore old config bytes except for project authorization state.
+
+    A snapshot may predate a plugin/permission revocation. Restoring those old
+    fields verbatim would undo the revocation. When the live and restored
+    policy fields already agree, return the original bytes so normal rollback
+    retains its byte-for-byte guarantee. Only when they differ do we copy the
+    current (live) authorization fields into the restored YAML."""
+    import yaml
+
+    try:
+        current = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        old = yaml.safe_load(restored.decode("utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return restored
+    current = current if isinstance(current, dict) else {}
+    old = old if isinstance(old, dict) else {}
+    keys = ("permission_grants", "enabled_market_plugins", "approved_permissions")
+
+    def policy(raw: dict[str, Any]) -> dict[str, Any]:
+        plugins = raw.get("plugins")
+        plugins = plugins if isinstance(plugins, dict) else {}
+        grants = plugins.get("permission_grants")
+        enabled = plugins.get("enabled_market_plugins")
+        approved = plugins.get("approved_permissions")
+        return {"permission_grants": deepcopy(grants) if isinstance(grants, dict) else {},
+                "enabled_market_plugins": deepcopy(enabled) if isinstance(enabled, list) else [],
+                "approved_permissions": deepcopy(approved) if isinstance(approved, list) else []}
+
+    live, wanted = policy(current), policy(old)
+    if live == wanted:
+        return restored
+    plugins = old.get("plugins")
+    if not isinstance(plugins, dict):
+        plugins = {}
+        old["plugins"] = plugins
+    for key in keys:
+        plugins[key] = live[key]
+    try:
+        return yaml.safe_dump(old, allow_unicode=True, sort_keys=False).encode("utf-8")
+    except (TypeError, ValueError, yaml.YAMLError):
+        return restored
 
 
 class WorkspaceManager:
@@ -465,6 +510,7 @@ class WorkspaceManager:
         if snapshot.parent != (self.root / "snapshots").resolve() or not snapshot.is_file():
             raise ValueError("只能回滚当前工作区snapshots目录中的有效快照")
         with self._staged_snapshot(snapshot) as (config, database):
+            config = _keep_current_permission_state(self.config.path, config)
             with database_maintenance(self.root / "state.sqlite3"):
                 preserved = self.snapshot("before_rollback")
                 pending = pending_restore_path(self.root / "state.sqlite3")

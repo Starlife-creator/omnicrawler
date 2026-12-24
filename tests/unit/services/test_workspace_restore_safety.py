@@ -183,7 +183,7 @@ with StateStore(Path(sys.argv[1])):
 """
     process = subprocess.Popen([sys.executable, "-c", script, str(database), str(ready)],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
     try:
         deadline = time.monotonic() + 10
         while not ready.exists() and time.monotonic() < deadline and process.poll() is None:
@@ -209,3 +209,67 @@ def test_failed_package_keeps_previous_archive(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         value.package(target)
     assert target.read_bytes() == b"previous archive"
+
+
+def test_rollback_does_not_restore_revoked_plugin_permission_grants(tmp_path):
+    import yaml
+
+    from omnicrawler.services.plugin_application import (
+        PluginActivationPreview,
+        PluginApplicationService,
+    )
+
+    path = tmp_path / "task.yaml"
+    preview = PluginActivationPreview(
+        plugin_id="demo-plugin", name="demo-plugin", version="1.0.0",
+        artifact_sha256="a" * 64, creator_fingerprint="creator-1",
+        permissions=("records:read", "artifacts:write"),
+    )
+    raw = {
+        "project": {"name": "grants", "workspace": "work"},
+        "source": {"kind": "static_html", "seeds": ["https://example.org/"]},
+        "plugins": PluginApplicationService.enable_project_plugin({}, preview),
+    }
+    path.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    manager = WorkspaceManager(load_config(path))
+    manager.initialize()
+    snapshot = manager.snapshot("A with plugin grant")
+    with zipfile.ZipFile(snapshot) as archive:
+        old = yaml.safe_load(archive.read("config.yaml"))
+    assert old["plugins"]["enabled_market_plugins"] == ["demo-plugin"]
+    assert "demo-plugin" in old["plugins"]["permission_grants"]
+
+    current = yaml.safe_load(path.read_text(encoding="utf-8"))
+    current["plugins"] = PluginApplicationService.disable_project_plugin(current["plugins"], "demo-plugin")
+    path.write_text(yaml.safe_dump(current, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    manager.rollback(snapshot)
+    restored = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert "demo-plugin" not in restored["plugins"]["permission_grants"]
+    assert "demo-plugin" not in restored["plugins"]["enabled_market_plugins"]
+    from omnicrawler.plugins.plugin_selection import TaskPlugins
+
+    def refuse_entry(*_args):
+        raise AssertionError("revoked plugin must not be inspected or verified")
+
+    assert TaskPlugins(load_config(path), refuse_entry).scope("demo-plugin", tmp_path / "missing.py") == "disabled"
+
+
+def test_rollback_does_not_restore_revoked_legacy_approved_permissions(tmp_path):
+    import yaml
+
+    path = tmp_path / "task.yaml"
+    plugins = {"approved_permissions": ["records:read"]}
+    raw = {
+        "project": {"name": "legacy", "workspace": "work"},
+        "source": {"kind": "static_html", "seeds": ["https://example.org/"]},
+        "plugins": plugins,
+    }
+    path.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    manager = WorkspaceManager(load_config(path))
+    manager.initialize()
+    snapshot = manager.snapshot("A with legacy permission")
+    plugins["approved_permissions"] = []
+    path.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    manager.rollback(snapshot)
+    restored = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert restored["plugins"]["approved_permissions"] == []
