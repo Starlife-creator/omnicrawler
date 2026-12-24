@@ -817,6 +817,8 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
     crawl = config.section("crawl")
     if str(crawl.get("strategy", "bfs")) not in {"bfs", "dfs", "priority", "random"}:
         errors.append("crawl.strategy只能是bfs、dfs、priority或random")
+    if type(crawl.get("overlap_processing", False)) is not bool:
+        errors.append("crawl.overlap_processing 必须是布尔值")
     try:
         http_first_detail_paths(config.section("source"))
     except ValueError as exc:

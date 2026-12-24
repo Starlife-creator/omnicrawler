@@ -485,6 +485,12 @@ class _PipelineRun(_PipelineBase):
                  and 1 <= maximum_batches <= 1000 else None)
         seen_keys: set[bytes] = set()
         hints: dict[str, tuple[str, str]] = {}
+        overlap_mode = (
+            crawl.get("overlap_processing") is True
+            and pagination is None and turns is None and not commit_pages
+            and not required_batch and not native_alias
+        )
+        ready: deque[tuple[Future[FetchResult], CrawlRequest]] = deque()
 
         def eligible_hints() -> list[tuple[str, str]]:
             # A pause, queue delay or a concurrent refresh can invalidate the initial verdict.
@@ -494,19 +500,34 @@ class _PipelineRun(_PipelineBase):
 
         completion_error: Exception | None = None
 
-        def consume(future: Future[FetchResult], *, draining: bool) -> None:
-            nonlocal processed, frontier_exhausted, extract_processed, status, callback, completion_error
-            nonlocal delivery_stop_reason
-            request = inflight.pop(future, None)
-            if request is None:
-                return
-            # A-P3-4：在途占用 -1（所有退出路径统一在此回收，含取消/拦截/失败分支）。
+        def release_domain_slot(request: CrawlRequest) -> None:
             scope = _resolve_scope(request.url)
             remaining = domain_active.get(scope, 0) - 1
             if remaining <= 0:
                 domain_active.pop(scope, None)
             else:
                 domain_active[scope] = remaining
+
+        def promote_done() -> None:
+            if not overlap_mode:
+                return
+            for future in list(inflight):
+                if future.done():
+                    request = inflight.pop(future)
+                    release_domain_slot(request)
+                    ready.append((future, request))
+
+        def consume(future: Future[FetchResult], *, draining: bool, request_hint: CrawlRequest | None = None,
+                    slot_released: bool = False) -> None:
+            nonlocal processed, frontier_exhausted, extract_processed, status, callback, completion_error
+            nonlocal delivery_stop_reason
+            request = inflight.pop(future, None)
+            if request is None:
+                request = request_hint
+            if request is None:
+                return
+            if not slot_released:
+                release_domain_slot(request)
             publishing = False
             try:
                 result = future.result()
@@ -670,6 +691,11 @@ class _PipelineRun(_PipelineBase):
 
         def drain(timeout: float) -> None:
             """Consume results within the grace period; never join a running fetch here."""
+            if overlap_mode:
+                promote_done()
+                while ready:
+                    future, request = ready.popleft()
+                    consume(future, draining=True, request_hint=request, slot_released=True)
             if not inflight:
                 return
             remaining = consume_ready(timeout, draining=True)
@@ -733,7 +759,7 @@ class _PipelineRun(_PipelineBase):
                 if callback:
                     callback(event, details)
 
-            while inflight or (not frontier_exhausted and processed < limit):
+            while inflight or ready or (not frontier_exhausted and processed < limit):
 
                 if not self.run_control.wait_if_paused(notify=control_notify):
                     status = "cancelled"
@@ -762,17 +788,19 @@ class _PipelineRun(_PipelineBase):
                     pressure_checked = now
                     admission.observe_machine_pressure(local_resource_pressure(tree_limit), sampled_at=now)
                 self.metrics.gauge("omnicrawler_admission_concurrency", float(admission.current))
+                if overlap_mode:
+                    promote_done()
                 while (
                     not frontier_exhausted
                     and delivery_stop_reason is None
                     and len(inflight) < admission.current
-                    and processed + len(inflight) < limit
+                    and processed + len(inflight) + len(ready) < limit
                     # attempted includes every submitted future, including those still in flight.
                     and attempted < max_requests
                 ):
                     want = min(
                         admission.current - len(inflight),
-                        limit - processed - len(inflight),
+                        limit - processed - len(inflight) - len(ready),
                         max_requests - attempted,
                     )
                     if role_reserves:
@@ -813,6 +841,16 @@ class _PipelineRun(_PipelineBase):
                         attempted += 1
                         by_role[role] += 1
 
+                if overlap_mode:
+                    if ready:
+                        future, request = ready.popleft()
+                        consume(future, draining=False, request_hint=request, slot_released=True)
+                        continue
+                    if not inflight:
+                        break
+                    wait_timeout = float(crawl.get("wait_timeout_seconds", 60))
+                    wait(inflight, timeout=min(wait_timeout, 0.25), return_when=FIRST_COMPLETED)
+                    continue
                 if not inflight:
                     break
 

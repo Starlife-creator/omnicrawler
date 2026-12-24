@@ -102,6 +102,10 @@ DEFAULTS: dict[str, Any] = {
         # 退出路径 drain 的总超时秒数（实测下限 1.0）：超时后取消在途 future 并安全收尾，
         # 而不是让一次收尾无限等下去。读取点：pipeline/_run.py。
         "drain_timeout_seconds": 30,
+        # Opt-in coordination: promote completed fetch results out of the fetch
+        # slots, refill those slots, then process results (slow parse/OCR overlaps
+        # with the next fetches). Sequential/paginated modes stay on the old loop.
+        "overlap_processing": False,
     },
     "http": {
         "engine": "urllib",
