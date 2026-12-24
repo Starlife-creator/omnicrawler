@@ -110,7 +110,10 @@ class PriorityLearning:
                 return fallback
             self._seen_entities.add(digest)
             counted += 1
-        return counted if had_usable_key else fallback
+        # A declared deduplicate_by key is a business contract: a page whose
+        # records all miss the key must not earn the inserted-row fallback. That
+        # fallback applies only when no deduplicate_by key was configured at all.
+        return counted if had_usable_key else 0
 
     def features(self, url: str, anchor: str, depth: int) -> tuple[str, ...]:
         return visible_features(url, anchor, depth)

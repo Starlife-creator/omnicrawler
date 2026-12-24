@@ -91,7 +91,7 @@ def _run(tmp_path, site, name: str, expect_learning=True, **crawl):
             saved = json.loads(saved_row["payload_json"])["priority_learning"]
             assert saved["observations"] == receipt["observations"]
             assert saved["seen_entities"] == receipt["seen_entities"]
-        records = [json.loads(row["data_json"])["sku"] for row in pipeline.state.rows(
+        records = [json.loads(row["data_json"]).get("sku", "") for row in pipeline.state.rows(
             "SELECT data_json FROM records ORDER BY rowid")]
         frontier = {row["url"].removeprefix(base): row["status"] for row in pipeline.state.rows(
             "SELECT url,status FROM frontier")}
@@ -211,3 +211,18 @@ def test_resumed_run_does_not_mix_new_model_with_persisted_scores(tmp_path, lear
         assert second["status"] == "succeeded"
         assert pipeline.priority_learning is None
         assert pipeline.source.priority_learning is None
+
+
+def test_missing_declared_business_keys_do_not_earn_fallback_reward(tmp_path, learning_site):
+    _base, _visits, pages = learning_site
+    pages["/"] = ('<article><b>BASE</b><i>0</i><em>base</em></article>'
+                  '<a href="/catalog/missing">Missing</a>')
+    pages["/catalog/missing"] = "<article><em>cat</em></article>"
+    result, visits, records, receipt, _frontier = _run(tmp_path, learning_site, "missing",
+                                                       max_pages=2, max_requests=2)
+    assert result["status"] == "succeeded"
+    assert visits == ["/robots.txt", "/", "/catalog/missing"]
+    assert records == ["BASE"]  # missing declared sku/price yields no accepted row at this entry
+    assert receipt is not None
+    assert receipt["observations"] == 1 and receipt["seen_entities"] == 1
+    assert receipt["last_reward"] == 0 and receipt["last_error"] < 0
