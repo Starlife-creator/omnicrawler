@@ -79,8 +79,9 @@ class PriorityLearning:
         """Count distinct non-empty business-key tuples not seen earlier in this run.
 
         Storage rows remain content-addressed for provenance; a same-key price
-        revision is an update, not a new business entity. Without usable keys or
-        after the bounded tracking set fills, fall back to newly inserted rows.
+        revision is an update, not a new business entity. Without configured keys
+        fall back to inserted rows. Once the bounded set fills, award nothing new
+        rather than guessing from inserted rows.
         """
         if not keys:
             return fallback
@@ -107,7 +108,7 @@ class PriorityLearning:
                 continue
             if len(self._seen_entities) >= self._entity_limit:
                 self.entity_tracking_truncated = True
-                return fallback
+                return 0
             self._seen_entities.add(digest)
             counted += 1
         # A declared deduplicate_by key is a business contract: a page whose

@@ -61,11 +61,12 @@ def test_new_entities_count_business_keys_not_content_revisions():
     assert model.receipt()["seen_entities"] == 2
 
 
-def test_entity_tracking_truncation_falls_back_to_inserted_rows():
+def test_entity_tracking_truncation_is_conservative_no_fallback_rewards():
     model = PriorityLearning()
     model._entity_limit = 1
     assert model.count_new_entities([_Record({"sku": "S0"})], ("sku",), 1) == 1
-    assert model.count_new_entities([_Record({"sku": "S1"})], ("sku",), 1) == 1
+    assert model.count_new_entities([_Record({"sku": "S1"})], ("sku",), 3) == 0
+    assert model.count_new_entities([_Record({"sku": "S1"})], ("sku",), 3) == 0
     assert model.receipt()["entity_tracking_truncated"] is True
 
 
