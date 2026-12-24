@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from omnicrawler.core.config import AppConfig
+from omnicrawler.pipeline import exporters
 from omnicrawler.pipeline.exporters import _export_delivery
 from omnicrawler.quality.quality_report import build_quality_report
 from omnicrawler.state import StateStore
@@ -64,3 +67,44 @@ def test_large_default_delivery_replays_spill_and_removes_it(tmp_path):
     with open(result["files"]["jsonl"], encoding="utf-8") as lines:
         assert sum(1 for _ in lines) == count
     assert Path(result["files"]["quality_report_json"]).is_file()
+
+
+def test_failed_streaming_export_closes_spill_and_preserves_old_delivery(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    count = 5100
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run = state.start_run("spill", "task.yaml")
+        def rows(extra: int):
+            return (
+                (f"r{i:05d}", run, f"fp{i}", f"https://example.invalid/{i}", "item",
+                 json.dumps({"n": i, "text": "x" * 16}), json.dumps({"_quality": {"score": 1.0}}),
+                 "2026-01-01T00:00:00Z") for i in range(count + extra)
+            )
+        with state.conn:
+            state.conn.executemany(
+                "INSERT INTO records(record_id,run_id,request_fingerprint,source_url,record_type,"
+                "data_json,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?)", rows(0),
+            )
+        _export_delivery(config, state, run)
+        out = tmp_path / "output"
+        before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+        with state.conn:
+            state.conn.execute(
+                "INSERT INTO records(record_id,run_id,request_fingerprint,source_url,record_type,"
+                "data_json,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                ("after-old", run, "fp-new", "https://example.invalid/new", "item",
+                 json.dumps({"n": count}), "{}", "2026-01-01T00:00:01Z"),
+            )
+        original = exporters._write_rows
+        def failing_write_rows(handle, headers, source):
+            def failing_source():
+                for index, row in enumerate(source):
+                    if index == 10:
+                        raise OSError(28, "simulated no space left")
+                    yield row
+            return original(handle, headers, failing_source())
+        monkeypatch.setattr(exporters, "_write_rows", failing_write_rows)
+        with pytest.raises(OSError):
+            _export_delivery(config, state, run)
+    assert {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()} == before
+    assert not list(out.glob(".delivery-*"))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import errno
+import gc
 import json
 import logging
 import os
@@ -11,8 +12,8 @@ import shutil
 import stat
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack
+from collections.abc import Callable, Generator, Iterable, Iterator
+from contextlib import ExitStack, closing
 from itertools import chain, islice
 from pathlib import Path
 from time import sleep
@@ -569,6 +570,10 @@ def _remove_delivery_stage(final: Path, stage: Path, original: os.stat_result) -
             transient = winerror in (32, 145) or (winerror is None and exc.errno == errno.ENOTEMPTY)
             if not _WINDOWS_STAGE_CLEANUP or not transient or attempt == len(_STAGE_CLEANUP_DELAYS):
                 raise
+            # A failing generator frame can remain referenced by the active exception
+            # traceback until GC; collecting before retry releases its open spill/CSV
+            # handles so an interrupted export does not leave its private stage behind.
+            gc.collect()
             sleep(_STAGE_CLEANUP_DELAYS[attempt])
 
 
@@ -680,7 +685,7 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                     primary.add_note(note)
 
 
-def _quality_rows(labels: list[RecordLabel], evidence_rows: list[Any]) -> Iterator[dict[str, Any]]:
+def _quality_rows(labels: list[RecordLabel], evidence_rows: list[Any]) -> Generator[dict[str, Any], None, None]:
     for label, evidence in zip(labels, evidence_rows, strict=True):
         counts = record_quality_counts([evidence])
         quality = evidence.get("_quality", {}) if isinstance(evidence, dict) else {}
@@ -845,7 +850,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
         if ".".join(path) in flat_key_collisions
     ]
 
-    def flat_rows() -> Iterator[dict[str, Any]]:
+    def flat_rows() -> Generator[dict[str, Any], None, None]:
         for label, payload in zip(labels, parsed_data, strict=True):
             flat: dict[str, Any] = {
                 "record_id": label.record_id, "source_url": label.source_url,
@@ -919,11 +924,16 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     if outputs.get("csv", True):
         path = output / "records.csv"
         with path.open("w", encoding="utf-8-sig", newline="") as handle:
-            csv_truncated_cells += _write_rows(handle, headers, records or flat_rows())
+            if records:
+                csv_truncated_cells += _write_rows(handle, headers, records)
+            else:
+                with closing(flat_rows()) as csv_rows:
+                    csv_truncated_cells += _write_rows(handle, headers, csv_rows)
         files["csv"] = str(path)
         quality_path = output / "record_quality.csv"
         with quality_path.open("w", encoding="utf-8-sig", newline="") as handle:
-            csv_truncated_cells += _write_rows(handle, quality_headers, _quality_rows(labels, parsed_evidence))
+            with closing(_quality_rows(labels, parsed_evidence)) as quality_rows_iter:
+                csv_truncated_cells += _write_rows(handle, quality_headers, quality_rows_iter)
         files["quality_csv"] = str(quality_path)
 
 
@@ -1098,11 +1108,19 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                     "CSV / JSONL 不受此限制，完整记录从那里取。"
                 )
             text_integer_cells = 0
-            for row in islice(records or flat_rows(), XLSX_ROW_LIMIT):
-                cells, truncated, integers = _xlsx_row_cells(row, headers, literal=literal_text)
-                xlsx_truncated_cells += truncated
-                text_integer_cells += integers
-                sheet.append(cells)
+            if records:
+                for row in islice(records, XLSX_ROW_LIMIT):
+                    cells, truncated, integers = _xlsx_row_cells(row, headers, literal=literal_text)
+                    xlsx_truncated_cells += truncated
+                    text_integer_cells += integers
+                    sheet.append(cells)
+            else:
+                with closing(flat_rows()) as xlsx_rows:
+                    for row in islice(xlsx_rows, XLSX_ROW_LIMIT):
+                        cells, truncated, integers = _xlsx_row_cells(row, headers, literal=literal_text)
+                        xlsx_truncated_cells += truncated
+                        text_integer_cells += integers
+                        sheet.append(cells)
             quality_sheet = workbook.create_sheet("质量与复核")
             quality_sheet.freeze_panes = "A2"
             quality_sheet.append(quality_headers)
@@ -1117,11 +1135,19 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 (response_rows, response_sheet, response_headers),
                 (error_rows, error_sheet, error_headers),
             ):
-                for row in islice(sheet_rows, XLSX_ROW_LIMIT):
-                    cells, truncated, integers = _xlsx_row_cells(row, sheet_headers)
-                    xlsx_truncated_cells += truncated
-                    text_integer_cells += integers
-                    sheet_obj.append(cells)
+                if hasattr(sheet_rows, "close"):
+                    with closing(sheet_rows) as managed_rows:
+                        for row in islice(managed_rows, XLSX_ROW_LIMIT):
+                            cells, truncated, integers = _xlsx_row_cells(row, sheet_headers)
+                            xlsx_truncated_cells += truncated
+                            text_integer_cells += integers
+                            sheet_obj.append(cells)
+                else:
+                    for row in islice(sheet_rows, XLSX_ROW_LIMIT):
+                        cells, truncated, integers = _xlsx_row_cells(row, sheet_headers)
+                        xlsx_truncated_cells += truncated
+                        text_integer_cells += integers
+                        sheet_obj.append(cells)
             if text_integer_cells:
                 optional_warnings.append(f"XLSX: preserved {text_integer_cells} long integer cells as text")
             path = output / "extraction_results.xlsx"
