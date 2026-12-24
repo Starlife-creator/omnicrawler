@@ -178,10 +178,10 @@ def _parse_ai(text: str, facts: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("invalid_finding_ids")
     if len(set(finding_ids)) != len(finding_ids) or any(item not in findings for item in finding_ids):
         raise ValueError("unknown_finding")
-    # A summary may cite a higher-level finding while repeating a denominator
-    # supplied by another listed finding. Every number must still exist in the
-    # supplied count-only facts; invented numbers are rejected.
-    allowed = {number for item in findings.values() for number in item.get("numbers", [])}
+    # Every number must be covered by one of the findings the model explicitly
+    # cites. This prevents borrowing a coincidental number from an unrelated
+    # part of the diagnostic record.
+    allowed = {number for identity in finding_ids for number in findings[identity].get("numbers", [])}
     used = {float(token) for token in _NUMBER.findall(summary)}
     if any(number not in allowed for number in used):
         raise ValueError("uncited_number")

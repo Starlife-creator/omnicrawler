@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -162,6 +163,52 @@ def _consistent_internal_ids(notices: list[dict[str, Any]]) -> bool:
             if value is not None and (forward.setdefault(key, value) != value or reverse.setdefault(value, key) != key):
                 return False
     return True
+
+
+def review_deadline_update_case(case: dict[str, Any]) -> dict[str, Any]:
+    """Apply the explicit same-chain selected-lot deadline rule to one proposed case.
+
+    This is a local, side-effect-free reviewer for AI-generated negative cases. It
+    changes nothing and never treats an unfetched page as an empty result."""
+    def result(verdict: str, *reasons: str) -> dict[str, Any]:
+        return {"verdict": verdict, "changed_fields": ["deadline"] if verdict == "apply" else [],
+                "reasons": list(reasons)}
+
+    if case.get("fetched") is not True:
+        return result("unfetched", "fetch_failed")
+    rows = case.get("row_count")
+    if type(rows) is not int or rows < 0:
+        return result("review", "row_count_unknown")
+    if rows == 0:
+        return result("review", "legal_empty")
+    if case.get("buyer_match") is not True:
+        return result("reject", "buyer_mismatch")
+    if case.get("place_match") is not True:
+        return result("reject", "same_name_other_place")
+    if case.get("reference_match") is not True or case.get("predecessor_verified") is not True:
+        return result("reject", "old_or_unlinked_notice")
+    if case.get("cancelled") is not False:
+        return result("reject", "revoked")
+    changed = case.get("changed_lots")
+    selected = case.get("selected_lot")
+    if (not isinstance(changed, list) or any(not isinstance(item, str) or not item for item in changed)
+            or not isinstance(selected, str) or not selected):
+        return result("review", "scope_unknown")
+    if changed != [selected]:
+        return result("reject", "other_lot_changed_or_mislabelled")
+    before, after = case.get("deadline_before"), case.get("deadline_after")
+    offset = re.compile(r"(?:Z|[+-][0-9]{2}:?[0-9]{2})$")
+    if not isinstance(before, str) or not isinstance(after, str) or not offset.search(before) or not offset.search(after):
+        return result("review", "offset_or_date_unknown")
+    try:
+        left, right = datetime.fromisoformat(before.replace("Z", "+00:00")), datetime.fromisoformat(after.replace("Z", "+00:00"))
+    except ValueError:
+        return result("review", "invalid_date")
+    if not left.tzinfo or not right.tzinfo:
+        return result("review", "offset_unknown")
+    if left == right:
+        return result("review", "no_change")
+    return result("apply")
 
 
 def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:

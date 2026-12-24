@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections import Counter
 from collections.abc import Iterable
@@ -146,8 +147,12 @@ def checked_trial_fields(coverage: Any) -> tuple[int, list[dict[str, Any]]]:
     return total, rows
 
 
-def optional_field_question(config: CrawlConfig, details: dict[str, Any]) -> tuple[str, int, int] | None:
+def optional_field_question(
+    config: CrawlConfig, details: dict[str, Any], *, strategy: Literal["risk", "divergence"] = "risk",
+) -> tuple[str, int, int] | None:
     """Ask about one mixed optional column. Rank by affected sample rows, then by exact name."""
+    if strategy not in {"risk", "divergence"}:
+        raise ValueError("未知的选填字段提问策略")
     run_id = details.get("run_id")
     if (details.get("accepted") is not True or details.get("status") != "succeeded"
             or details.get("decision") != "matched" or not isinstance(run_id, str)
@@ -165,6 +170,13 @@ def optional_field_question(config: CrawlConfig, details: dict[str, Any]) -> tup
         and not row["required"] and not row["unassessed"] and not row["nulls"]
         and 0 < row["valid"] == row["present"] < total
     ]
+    if strategy == "divergence":
+        def divergence_key(item: tuple[str, int, int]) -> tuple[float, int, str]:
+            name, total, missing = item
+            p = missing / total
+            entropy = -(p * math.log2(p) + (1 - p) * math.log2(1 - p))
+            return (-round(entropy * missing, 12), -missing, name)
+        return min(choices, key=divergence_key, default=None)
     return min(choices, key=lambda item: (-item[2], item[0]), default=None)
 
 

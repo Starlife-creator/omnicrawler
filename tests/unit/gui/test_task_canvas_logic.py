@@ -105,7 +105,7 @@ def test_optional_question_requires_complete_unique_and_current_local_evidence()
     for change in ({"accepted": 1}, {"status": "failed"}, {"decision": "missing_required"}, {"run_id": ""},
                    {"records": 8}, {"field_coverage": None}, {"field_coverage": {"records": 7, "fields": [row, row]}}):
         assert optional_field_question(cfg, {**trial, **change}) is None
-    for change in ({"missing": True}, {"missing": -1}, {"valid": 7}, {"required": True}, {"unassessed": 1},
+    for change in ({"missing": True}, {"missing": -1}, {"valid": 7}, {"required": True}, {"unassessed": 1},  # type: ignore[assignment]
                    {"nulls": 1}, {"present": 0, "missing": 7, "valid": 0}, {"name": "other"},
                    {"name": "<redacted>"}, {"present": 7, "valid": 7, "missing": 0}):
         coverage = {"records": 7, "fields": [{**row, **change}]}
@@ -114,3 +114,20 @@ def test_optional_question_requires_complete_unique_and_current_local_evidence()
     assert optional_field_question(cfg, trial) is None
     cfg.fields = [_field("price"), _field("price")]
     assert optional_field_question(cfg, trial) is None
+
+
+def test_optional_question_divergence_prefers_balanced_split_over_largest_gap():
+    from omnicrawler.gui.core.config_model import CrawlConfig
+    from omnicrawler.gui.views.task_canvas_logic import optional_field_question
+
+    cfg = CrawlConfig(fields=[_field("guarantee"), _field("maximum_quantity")])
+    rows = [
+        {"name": "guarantee", "requested": True, "required": False, "present": 2, "missing": 16,
+         "valid": 2, "nulls": 0, "unassessed": 0},
+        {"name": "maximum_quantity", "requested": True, "required": False, "present": 6, "missing": 12,
+         "valid": 6, "nulls": 0, "unassessed": 0},
+    ]
+    trial = {"status": "succeeded", "decision": "matched", "accepted": True, "records": 18,
+             "run_id": "a" * 32, "field_coverage": {"records": 18, "fields": rows}}
+    assert optional_field_question(cfg, trial) == ("guarantee", 18, 16)
+    assert optional_field_question(cfg, trial, strategy="divergence") == ("maximum_quantity", 18, 12)
