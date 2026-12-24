@@ -229,8 +229,23 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
             finished = parse_iso_utc(row["finished_at"])
             if started is not None and finished is not None:
                 duration = (finished - started).total_seconds()
+        try:
+            summary = json.loads(row["summary_json"]) if row["summary_json"] else {}
+        except (TypeError, ValueError):
+            summary = {}
+        export_summary = summary.get("export") if isinstance(summary, dict) else None
+        delivery_summary = export_summary.get("delivery") if isinstance(export_summary, dict) else None
+        delivered = export_summary.get("records") if isinstance(export_summary, dict) else None
+        if delivered is None and isinstance(delivery_summary, dict):
+            delivered = delivery_summary.get("records_delivered")
+        denominators = {
+            "entities": int(connection.execute("SELECT COUNT(*) FROM records WHERE run_id=?", (identity,)).fetchone()[0]),
+            "attempts": int(connection.execute("SELECT COUNT(*) FROM responses WHERE run_id=?", (identity,)).fetchone()[0]),
+            "delivered": delivered if type(delivered) is int and delivered >= 0 else None,
+        }
         return {"state": "observed", "run_id": identity, "status": row["status"],
                 "started_at": row["started_at"], "finished_at": row["finished_at"], "duration_seconds": duration,
+                "denominators": denominators,
                 "config_match": config_match,
                 "setup_evidence": setup_evidence,
                 "identity_confidence": ("legacy_config_path" if config.section("project").get("identity_origin") == "legacy_config_path"
