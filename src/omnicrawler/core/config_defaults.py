@@ -70,6 +70,8 @@ DEFAULTS: dict[str, Any] = {
         "allow_patterns": [], "focus_keywords": [], "concurrency": 4,
         # Optional bounded scheduling of already-eligible, explicitly marked next pages.
         "priority_pagination": {},
+        # Optional reserved submission slots per coordinator role; unused/empty-role reserves are borrowable.
+        "role_request_reserves": {},
         # Literal path-segment prefixes: rank existing HTML page links, never authorize new ones.
         "priority_detail_paths": [],
         # ★ 内置写操作语义 URL 拦截的**显式放行**表（正则）。留空＝完全启用内置保护

@@ -20,7 +20,7 @@ from ..core.errors import SessionExpiredError
 from ..core.models import CrawlRequest
 from ..core.utils import canonicalize_url, json_text, redact_headers, utcnow
 from .browser_selection import BROWSER_SELECTION_KEY, require_selection
-from .claim_index import claim_batch, prepare_heads, temporary_ties
+from .claim_index import ROLE_SQL, claim_batch, prepare_heads, temporary_ties
 
 LOGGER = logging.getLogger(__name__)
 
@@ -255,7 +255,8 @@ class QueueMixin:
               domain_scope: Callable[[str], str] | None = None,
               worker: str | None = None, pagination: PaginationTurns | None = None,
               host_stable: bool = False,
-              feedback: Callable[[], Sequence[tuple[str, str]]] | None = None) -> list[CrawlRequest]:
+              feedback: Callable[[], Sequence[tuple[str, str]]] | None = None,
+              roles: frozenset[str] | set[str] | None = None) -> list[CrawlRequest]:
         """原子认领 pending 请求为 in_progress。
 
         仅在一次认领中同一 hostname 总是解析到同一域、同一域的可用容量一致时，
@@ -268,6 +269,15 @@ class QueueMixin:
         if pagination is not None and (strategy != "priority" or type(pagination.after) is not int
                                        or not 1 <= pagination.after <= 1000):
             raise ValueError("分页轮换需要 priority 策略和 1–1000 的整数间隔")
+        allowed = None if roles is None else frozenset(str(item) for item in roles)
+        if allowed is not None and not allowed:
+            return []
+        role_sql = ""
+        if allowed is not None:
+            names = sorted(allowed & {"seed", "pagination", "asset", "page", "other"})
+            if not names:
+                return []
+            role_sql = " AND (" + ROLE_SQL + ") IN (" + ",".join("'" + item + "'" for item in names) + ")"
         order = self._CLAIM_ORDER.get(strategy)
         if order is None:
             order = self._CLAIM_ORDER["bfs"]
@@ -291,12 +301,13 @@ class QueueMixin:
             next_unavailable = False
             while len(claimed) < limit:
                 wanted = limit - len(claimed)
-                due = turns is not None and turns.since_next >= turns.after and not next_unavailable
+                due = (turns is not None and turns.since_next >= turns.after and not next_unavailable
+                       and (allowed is None or "pagination" in allowed))
                 if due:
                     wanted = 1
                 elif turns is not None and not next_unavailable:
                     wanted = min(wanted, turns.after - turns.since_next)
-                predicate = "status='pending'" + (f" AND {_NEXT_SQL}" if due else "")
+                predicate = "status='pending'" + role_sql + (f" AND {_NEXT_SQL}" if due else "")
                 pick_order = "id ASC" if due else order
                 if indexed and domain_capacity is not None and domain_scope is not None:
                     ties = feedback() if strategy == "priority" and feedback is not None and not due else ()
@@ -305,6 +316,7 @@ class QueueMixin:
                             self.conn, dfs=strategy == "dfs", due=due, wanted=wanted,
                             domain_scope=domain_scope, domain_capacity=domain_capacity,
                             recent=recent, claimed_by_domain=claimed_by_domain, live=bool(ties),
+                            roles=allowed,
                         )
                 elif domain_capacity is not None and domain_scope is not None:
                     query = (f"WITH eligible AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY claim_scope(url) ORDER BY {pick_order}) AS domain_rank "
@@ -466,3 +478,12 @@ class QueueMixin:
                 "SELECT COUNT(*) AS n FROM frontier WHERE status='pending'"
             ).fetchone()
             return int(row["n"])
+
+    def pending_role_counts(self) -> dict[str, int]:
+        """Pending frontier rows grouped by the submission role vocabulary."""
+        with self._lock:
+            rows = self.conn.execute(
+                f"SELECT ({ROLE_SQL}) AS role, COUNT(*) AS n FROM frontier "
+                "WHERE status='pending' GROUP BY 1"
+            ).fetchall()
+            return {str(row["role"]): int(row["n"]) for row in rows}

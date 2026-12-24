@@ -17,11 +17,25 @@ def _host(url: str) -> str:
     return urlsplit(url).hostname or ""
 
 
-_KEYS = """
+ROLE_SQL = ("CASE WHEN kind='asset' THEN 'asset' WHEN depth=0 THEN 'seed' "
+            "WHEN (json_extract(meta_json,'$._priority_next')=1 OR "
+            "json_extract(meta_json,'$._api_pagination_generated')=1) THEN 'pagination' "
+            "WHEN kind='page' THEN 'page' ELSE 'other' END")
+_KEYS = f"""
     id, json_array(claim_host(url), json_extract(meta_json, '$._priority_route')),
     priority, depth, (json_extract(meta_json, '$._priority_next')=1 OR
-                     json_extract(meta_json, '$._api_pagination_generated')=1)
+                     json_extract(meta_json, '$._api_pagination_generated')=1),
+    ({ROLE_SQL})
 """
+
+
+def _role_clause(roles: frozenset[str] | None, *, column: str = "role") -> str:
+    if roles is None:
+        return "1"
+    allowed = sorted(roles & {"seed", "pagination", "asset", "page", "other"})
+    if not allowed:
+        return "0"
+    return f"{column} IN (" + ",".join("'" + item + "'" for item in allowed) + ")"
 _ORDERS = {
     "bfs": "priority DESC, depth, id",
     "dfs": "depth DESC, priority DESC, id DESC",
@@ -34,7 +48,8 @@ def prepare_heads(conn: sqlite3.Connection, *, dfs: bool) -> None:
     if not conn.execute("SELECT 1 FROM sqlite_temp_master WHERE name='claim_heads'").fetchone():
         conn.create_function("claim_host", 1, _host, deterministic=True)
         conn.execute("CREATE TEMP TABLE claim_heads(id INTEGER PRIMARY KEY, bucket TEXT NOT NULL, "
-                     "priority REAL, depth INTEGER, turn INTEGER)")
+                     "priority REAL, depth INTEGER, turn INTEGER, role TEXT NOT NULL)")
+        conn.execute("CREATE INDEX temp.claim_role_idx ON claim_heads(role)")
         conn.execute("CREATE INDEX temp.claim_first ON claim_heads(bucket, priority DESC, depth, id)")
         conn.execute("CREATE INDEX temp.claim_next ON claim_heads(bucket, id) WHERE turn=1")
         conn.execute("CREATE TEMP TABLE claim_version(version INTEGER)")
@@ -75,22 +90,24 @@ def temporary_ties(conn: sqlite3.Connection, links: Sequence[tuple[str, str]]) -
                          + target, links)
 
 
-def head_query(*, dfs: bool, due: bool, live: bool = False) -> str:
+def head_query(*, dfs: bool, due: bool, live: bool = False,
+               roles: frozenset[str] | None = None) -> str:
     """Seek to the next bucket via its index, without scanning all pending rows."""
     order = _ORDERS["next" if due else "dfs" if dfs else "bfs"]
     turn = "AND turn=1" if due else ""
     depth = "(SELECT depth FROM claim_heads WHERE id=f.id) AS depth" if live else "f.depth"
+    role = _role_clause(roles)
     return f"""
         WITH RECURSIVE active(bucket) AS (
-            SELECT min(bucket) FROM claim_heads
+            SELECT min(bucket) FROM claim_heads WHERE {role}
             UNION ALL
-            SELECT (SELECT min(bucket) FROM claim_heads WHERE bucket > active.bucket)
+            SELECT (SELECT min(bucket) FROM claim_heads WHERE bucket > active.bucket AND {role})
             FROM active WHERE active.bucket IS NOT NULL
         )
         SELECT f.id, f.url, f.priority, {depth}, active.bucket
         FROM active CROSS JOIN frontier f
         WHERE active.bucket IS NOT NULL AND f.id=(
-            SELECT id FROM claim_heads WHERE bucket=active.bucket {turn} ORDER BY {order} LIMIT 1
+            SELECT id FROM claim_heads WHERE bucket=active.bucket {turn} AND {role} ORDER BY {order} LIMIT 1
         ) AND f.status='pending'
     """
 
@@ -107,6 +124,7 @@ def claim_batch(
     conn: sqlite3.Connection, *, dfs: bool, due: bool, wanted: int,
     domain_scope: Callable[[str], str], domain_capacity: Callable[[str], int],
     recent: Mapping[str, int], claimed_by_domain: Mapping[str, int], live: bool = False,
+    roles: frozenset[str] | None = None,
 ) -> list[sqlite3.Row]:
     """Match SQL's (domain_rank, recent, pick_order) for one pagination window.
 
@@ -115,7 +133,7 @@ def claim_batch(
     Re-resolve on the next window, after accounting for all admitted rows.
     """
     groups: dict[str, list[tuple[tuple[float, float, int], int, str, int]]] = {}
-    for head in conn.execute(head_query(dfs=dfs, due=due, live=live)):
+    for head in conn.execute(head_query(dfs=dfs, due=due, live=live, roles=roles)):
         scope = domain_scope(head["url"])
         quota = domain_capacity(head["url"]) - claimed_by_domain.get(scope, 0)
         if quota > 0:
@@ -128,7 +146,7 @@ def claim_batch(
     order = _ORDERS["next" if due else "dfs" if dfs else "bfs"]
     turn = "AND turn=1" if due else ""
     refill = (f"SELECT id, priority, depth FROM claim_heads WHERE bucket=? {turn} "
-              f"ORDER BY {order} LIMIT ? OFFSET 1")
+              f"AND {_role_clause(roles)} ORDER BY {order} LIMIT ? OFFSET 1")
     streams: dict[str, sqlite3.Cursor] = {}
     ids: list[int] = []
     try:

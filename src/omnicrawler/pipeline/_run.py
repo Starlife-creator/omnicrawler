@@ -56,7 +56,7 @@ from .delivery_cutoff import DeliveryCutoff, DeliveryWorkspaceLimitError
 from .feedback_rotation import FeedbackRotation
 from .ordered_sse import OrderedSse
 from .record_ingress import accept_main_records, accept_stream_records
-from .submission_budget import submission_role
+from .submission_budget import allowed_submission_roles, submission_role, validate_role_reserves
 
 LOGGER = logging.getLogger("omnicrawler")
 
@@ -273,6 +273,7 @@ class _PipelineRun(_PipelineBase):
         max_requests = int(crawl.get("max_requests", max(1, limit * 5)))
         if max_requests < 1:
             raise ValueError(f"max_requests 不能小于 1: {max_requests}")
+        role_reserves = validate_role_reserves(crawl.get("role_request_reserves"), max_requests)
         updates = self.config.section("updates")
         reset_all = (
             self.config.source_kind == "incremental"
@@ -774,10 +775,23 @@ class _PipelineRun(_PipelineBase):
                         limit - processed - len(inflight),
                         max_requests - attempted,
                     )
-                    batch = self.state.claim(want, strategy, domain_scope=_resolve_scope,
-                                             worker=run_id if commit_pages else None,
-                                             domain_capacity=domain_capacity, pagination=pagination,
-                                             host_stable=True, feedback=eligible_hints if hints else None)
+                    if role_reserves:
+                        allowed_roles = allowed_submission_roles(
+                            role_reserves, dict(by_role), self.state.pending_role_counts(), max_requests)
+                        if not allowed_roles:
+                            frontier_exhausted = self.state.pending_count() == 0
+                            break
+                        want = 1
+                        batch = self.state.claim(1, strategy, domain_scope=_resolve_scope,
+                                                 worker=run_id if commit_pages else None,
+                                                 domain_capacity=domain_capacity, pagination=pagination,
+                                                 host_stable=True, feedback=eligible_hints if hints else None,
+                                                 roles=allowed_roles)
+                    else:
+                        batch = self.state.claim(want, strategy, domain_scope=_resolve_scope,
+                                                 worker=run_id if commit_pages else None,
+                                                 domain_capacity=domain_capacity, pagination=pagination,
+                                                 host_stable=True, feedback=eligible_hints if hints else None)
                     if turns is not None:
                         turns.observe(batch)
                     hints.clear()

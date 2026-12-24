@@ -34,3 +34,44 @@ def submission_receipt(raw: object, processed: object, pending: int) -> dict[str
         return None
     return {"maximum": maximum, "submitted": total, "by_role": dict(roles), "interrupted": interrupted,
             "truncated": pending > 0 and total == maximum and not interrupted}
+
+def validate_role_reserves(raw: object, maximum: int) -> dict[str, int]:
+    """Validate optional reserved role slots against the global submission cap."""
+    if raw is None or raw == {}:
+        return {}
+    if not isinstance(raw, dict) or len(raw) > len(_ROLES):
+        raise ValueError("crawl.role_request_reserves 须为角色到非负整数的映射")
+    reserves: dict[str, int] = {}
+    for key, value in raw.items():
+        if key not in _ROLES or type(value) is not int or value < 0:
+            raise ValueError("crawl.role_request_reserves 含未知角色或非非负整数:" + str(key))
+        if value:
+            reserves[key] = value
+    if sum(reserves.values()) > maximum:
+        raise ValueError("crawl.role_request_reserves 的保留总数不能超过 crawl.max_requests")
+    return reserves
+
+
+def allowed_submission_roles(
+    reserves: dict[str, int], used: dict[str, int], pending: dict[str, int], maximum: int,
+) -> frozenset[str]:
+    """Roles admitted for one slot; empty-role reserves are borrowable.
+
+    Each role may use its own remaining reserve regardless of other demand.  A
+    role without remaining reserve may borrow only capacity that is neither
+    unsubmitted absolute capacity nor still needed by another role's pending
+    work.  Reserving only up to the role's remaining pending count releases an
+    empty bucket immediately to other roles.
+    """
+    total = sum(used.values())
+    outstanding = 0
+    for role, quota in reserves.items():
+        remaining = max(0, quota - used.get(role, 0))
+        outstanding += min(remaining, max(0, pending.get(role, 0)))
+    borrowable = maximum - total - outstanding
+    allowed = []
+    for role in _ROLES:
+        remaining = max(0, reserves.get(role, 0) - used.get(role, 0))
+        if remaining > 0 or borrowable > 0:
+            allowed.append(role)
+    return frozenset(allowed)
