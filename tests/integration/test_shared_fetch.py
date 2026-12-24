@@ -7,6 +7,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -15,20 +16,39 @@ from omnicrawler.services.application_service import ApplicationService
 
 
 class _Site(BaseHTTPRequestHandler):
+    def _send_json(self, payload: dict[str, Any], *, cookie: str | None = None) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):  # noqa: N802
         self.server.hits.append((self.path, self.headers.get("Accept-Language", "")))  # type: ignore[attr-defined]
         delay = getattr(self.server, "delay", 0.0)
         if delay:
             time.sleep(delay)
-        body = json.dumps({
-            "id": self.path,
-            "value": self.headers.get("Authorization") or self.headers.get("Accept-Language", "plain"),
-        }).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        value: str
+        if self.path.startswith("/secret/"):
+            cookie = self.headers.get("Cookie", "")
+            sid = next((part.strip().partition("=")[2] for part in cookie.split(";")
+                        if part.strip().partition("=")[0] == "sid"), "")
+            value = "IDENT:" + (sid or "anonymous")
+        else:
+            value = str(self.headers.get("Authorization") or self.headers.get("Accept-Language", "plain"))
+        self._send_json({"id": self.path, "value": value})
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode("utf-8", "replace")
+        self.server.posts.append((self.path, raw))  # type: ignore[attr-defined]
+        user = "anonymous"
+        if self.path == "/login":
+            user = (parse_qs(raw).get("user") or ["anonymous"])[0]
+        self._send_json({"ok": True}, cookie=f"sid={user}; Path=/")
 
     def log_message(self, *_args):  # noqa: N802
         return
@@ -38,6 +58,7 @@ class _Site(BaseHTTPRequestHandler):
 def site():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Site)
     server.hits = []  # type: ignore[attr-defined]
+    server.posts = []  # type: ignore[attr-defined]
     server.delay = 0.0  # type: ignore[attr-defined]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -49,14 +70,19 @@ def site():
 
 def _task(tmp_path: Path, site, name: str, count: int = 4, *, shared: Path | None,
           language: str | None = None, ttl: float = 60.0, max_pages: int | None = None,
-          source_auth: str | None = None):
+          source_auth: str | None = None, source_login_user: str | None = None,
+          paths: list[str] | None = None):
     folder = tmp_path / name
     folder.mkdir(parents=True, exist_ok=True)
     headers = {"Accept-Language": language} if language else {}
+    seeded_paths = paths if paths is not None else [f"/item/{index}" for index in range(count)]
     source: dict[str, Any] = {"kind": "rest", "seeds": [
-        f"http://127.0.0.1:{site.server_port}/item/{index}" for index in range(count)]}
+        f"http://127.0.0.1:{site.server_port}{path}" for path in seeded_paths]}
     if source_auth is not None:
         source["headers"] = {"Authorization": source_auth}
+    if source_login_user is not None:
+        source["login"] = {"url": f"http://127.0.0.1:{site.server_port}/login",
+                           "fields": {"user": source_login_user}}
     config: dict[str, Any] = {
         "config_version": 2,
         "project": {"name": name, "workspace": "work", "root": "."},
@@ -70,7 +96,7 @@ def _task(tmp_path: Path, site, name: str, count: int = 4, *, shared: Path | Non
                     "fields": {"id": {"path": "id"}, "value": {"path": "value"}}},
         "outputs": {"jsonl": True, "csv": False, "xlsx": False},
     }
-    if source_auth is not None:
+    if source_auth is not None or source_login_user is not None:
         config["egress"]["credential_domains"] = ["127.0.0.1"]
     if shared is not None:
         config["shared_fetch"] = {"enabled": True, "dir": str(shared), "ttl_seconds": ttl}
@@ -123,6 +149,34 @@ def test_source_headers_identity_never_shares_redacted_credentials(tmp_path: Pat
     assert len(site.hits) == 6
     assert {value for _, value in _values(alpha)} == {"Bearer alpha"}
     assert {value for _, value in _values(beta)} == {"Bearer beta"}
+
+def test_source_login_identity_never_uses_shared_cache(tmp_path: Path, site) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    paths = [f"/secret/{index}" for index in range(3)]
+    alpha = _task(tmp_path, site, "login-alpha", shared=shared,
+                  source_login_user="alpha", paths=paths)
+    beta = _task(tmp_path, site, "login-beta", shared=shared,
+                 source_login_user="beta", paths=paths)
+    assert ApplicationService(alpha).run()["status"] == "succeeded"
+    assert ApplicationService(beta).run()["status"] == "succeeded"
+    assert len(site.hits) == 6 and len(site.posts) == 2
+    assert {value for _, value in _values(alpha)} == {"IDENT:alpha"}
+    assert {value for _, value in _values(beta)} == {"IDENT:beta"}
+
+
+def test_login_and_anonymous_task_never_share_responses(tmp_path: Path, site) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    paths = [f"/secret/{index}" for index in range(2)]
+    signed_in = _task(tmp_path, site, "signed-in", shared=shared,
+                      source_login_user="alpha", paths=paths)
+    anonymous = _task(tmp_path, site, "anonymous", shared=shared, paths=paths)
+    assert ApplicationService(signed_in).run()["status"] == "succeeded"
+    assert ApplicationService(anonymous).run()["status"] == "succeeded"
+    assert len(site.hits) == 4 and len(site.posts) == 1
+    assert {value for _, value in _values(signed_in)} == {"IDENT:alpha"}
+    assert {value for _, value in _values(anonymous)} == {"IDENT:anonymous"}
 
 def test_stricter_subscriber_ttl_forces_a_new_fetch(tmp_path: Path, site) -> None:
     shared = tmp_path / "shared"

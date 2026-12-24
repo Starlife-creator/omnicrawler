@@ -75,6 +75,10 @@ def shared_fetch_key(request: Any, config: Any, *, engine: str) -> str | None:
     auth = config.section("auth")
     if auth.get("provider") or auth.get("options") or auth.get("url"):
         return None
+    source = config.section("source")
+    if source.get("login") or source.get("auth_check") or source.get("seed_template_overrides") \
+            or source.get("subscribe") or source.get("pagination"):
+        return None
     if config.section("session").get("persist_cookies"):
         return None
     if config.section("updates").get("enabled"):
@@ -83,7 +87,7 @@ def shared_fetch_key(request: Any, config: Any, *, engine: str) -> str | None:
     # effective representation from the configuration layers the fetcher will use, not
     # only from the possibly-redacted request.headers.
     effective: dict[str, str] = {}
-    for layer in (http.get("headers"), config.section("source").get("headers"), request.headers):
+    for layer in (http.get("headers"), source.get("headers"), request.headers):
         if isinstance(layer, dict):
             for key, value in layer.items():
                 effective[str(key).lower()] = str(value)
