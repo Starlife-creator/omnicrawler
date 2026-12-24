@@ -510,6 +510,10 @@ class _PipelineRun(_PipelineBase):
             else:
                 domain_active[scope] = remaining
 
+        # Fetch slots and the completed-result buffer are each bounded by
+        # admission.current; total outstanding results are therefore at most
+        # 2 x admission.current and their buffered body bytes are additionally
+        # bounded by overlap_ready_bytes. This is intentional prefetch room.
         self._overlap_ready_peak = 0
         self._overlap_ready_bytes_peak = 0
 
