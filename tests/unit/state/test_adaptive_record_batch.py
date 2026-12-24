@@ -132,3 +132,37 @@ def test_interrupted_batch_restores_previous_rows(tmp_path: Path, width, fts: bo
         assert state.rows("SELECT * FROM records ORDER BY rowid") == before
         if fts:
             state.conn.execute("INSERT INTO records_fts(records_fts, rank) VALUES('integrity-check', 1)")
+
+
+@pytest.mark.parametrize("width", [1, 37, 256, "adaptive"])
+@pytest.mark.parametrize("fts", [False, True])
+def test_interruption_at_multiple_commit_boundaries_then_redo(tmp_path: Path, width, fts: bool):
+    url = "https://example.test/items"
+    request = CrawlRequest(url)
+    if width == "adaptive":
+        points = [0, 63, 127, 255]
+    elif width == 1:
+        points = [0, 1, 299]
+    else:
+        points = sorted({0, width - 1, width, min(299, 2 * width - 1)})
+    for blocked_at in points:
+        path = tmp_path / f"redo-{width}-{fts}-{blocked_at}.sqlite3"
+        with StateStore(path, records_fts_enabled=fts, write_batch_size=width) as state:
+            if fts and not state.fts_enabled:
+                pytest.skip("SQLite build lacks FTS5/trigram")
+            run_id = state.start_run("batch", "fixture")
+            old_request = CrawlRequest(url + "/old")
+            assert state.save_records(run_id, old_request, [_record(0, url + "/old")]) == 1
+            before = state.rows("SELECT * FROM records ORDER BY rowid")
+            records = [ExtractedRecord(source_url=url, record_type="item", data={"i": i}, evidence={}) for i in range(300)]
+            records[blocked_at].record_type = "blocked"
+            state.conn.execute(
+                "CREATE TRIGGER reject_blocked BEFORE INSERT ON records WHEN NEW.record_type='blocked' "
+                "BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+            )
+            with pytest.raises(sqlite3.IntegrityError):
+                state.save_records(run_id, request, records)
+            assert state.rows("SELECT * FROM records ORDER BY rowid") == before
+            records[blocked_at].record_type = "item"
+            assert state.save_records(run_id, request, records) == 300
+            assert state.rows("SELECT COUNT(*) AS n FROM records WHERE run_id=?", (run_id,))[0]["n"] == 301
