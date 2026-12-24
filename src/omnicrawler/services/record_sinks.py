@@ -8,6 +8,7 @@ import urllib.parse
 from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Protocol, runtime_checkable
 
 from ..core.config import AppConfig
@@ -125,23 +126,25 @@ class PostgreSQLRecordSink:
         )
 
     def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> int:
-        now = utcnow()
-        values = []
-        ids = _sink_record_ids(run_id, request, records)
-        for record_id, record in zip(ids, records, strict=True):
-            values.append(
-                (
-                    record_id, run_id, request.fingerprint, record.source_url, record.record_type,
-                    json.dumps(record.data, ensure_ascii=False, default=str),
-                    json.dumps(record.evidence, ensure_ascii=False, default=str), now,
-                )
-            )
-        if not values:
+        if not records:
             return 0
+        ids = _sink_record_ids(run_id, request, records)
+        now = utcnow()
         with self._sdk_request():
             with self.connection.cursor() as cursor:
-                # B-P2-9：executemany 按批切片提交，限制单条 SQL/事务规模；最终统一提交一次。
-                for start in range(0, len(values), _PG_BATCH_SIZE):
+                # B-P2-9：executemany 按批切片；每批参数只在 executemany 前构造，
+                # 不再预先为全部记录保留第二份绑定元组。最终统一提交一次。
+                for start in range(0, len(records), _PG_BATCH_SIZE):
+                    record_chunk = records[start:min(start + _PG_BATCH_SIZE, len(records))]
+                    id_chunk = list(islice(ids, len(record_chunk)))
+                    values = [
+                        (
+                            record_id, run_id, request.fingerprint, record.source_url, record.record_type,
+                            json.dumps(record.data, ensure_ascii=False, default=str),
+                            json.dumps(record.evidence, ensure_ascii=False, default=str), now,
+                        )
+                        for record_id, record in zip(id_chunk, record_chunk, strict=True)
+                    ]
                     cursor.executemany(
                         f"""
                         INSERT INTO {self.table}(
@@ -151,10 +154,10 @@ class PostgreSQLRecordSink:
                         ON CONFLICT(record_id) DO UPDATE SET
                             data=excluded.data, evidence=excluded.evidence
                         """,
-                        values[start:start + _PG_BATCH_SIZE],
+                        values,
                     )
             self.connection.commit()
-        return len(values)
+        return len(records)
 
     def close(self) -> None:
         self.connection.close()
@@ -206,42 +209,42 @@ class OpenSearchRecordSink:
         return self.egress.sdk_request(self.endpoints[0], transport="opensearch-py")
 
     def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> int:
-        actions: list[dict[str, Any]] = []
-        ids = _sink_record_ids(run_id, request, records)
-        for record_id, record in zip(ids, records, strict=True):
-            actions.append({
-                "_index": self.index,
-                "_id": record_id,
-                "_source": {
-                    "run_id": run_id,
-                    "request_fingerprint": request.fingerprint,
-                    "source_url": record.source_url,
-                    "record_type": record.record_type,
-                    "data": record.data,
-                    "evidence": record.evidence,
-                    "created_at": utcnow(),
-                },
-            })
-        if not actions:
+        if not records:
             return 0
+        ids = _sink_record_ids(run_id, request, records)
         with self._sdk_request():
             # B-P2-9：可用 helpers.bulk 时按 500/批提交，避免逐条 index 产生海量往返；
-            # 未安装 opensearchpy 时回退逐条 index，保持既有契约。
+            # 未安装 opensearchpy 时回退逐条 index，保持既有契约。每个 action
+            # 块只在提交前构造，提交后即可释放，不再保留整批 actions。
             helpers_module = _opensearch_helpers()
-            if helpers_module is not None:
-                for start in range(0, len(actions), _OPENSEARCH_BULK_SIZE):
-                    helpers_module.bulk(
-                        self.client,
-                        actions[start:start + _OPENSEARCH_BULK_SIZE],
-                        index=self.index,
-                    )
-            else:
-                for action in actions:
-                    self.client.index(
-                        index=action["_index"],
-                        id=action["_id"],
-                        body=action["_source"],
-                    )
+            for start in range(0, len(records), _OPENSEARCH_BULK_SIZE):
+                record_chunk = records[start:min(start + _OPENSEARCH_BULK_SIZE, len(records))]
+                id_chunk = list(islice(ids, len(record_chunk)))
+                actions: list[dict[str, Any]] = [
+                    {
+                        "_index": self.index,
+                        "_id": record_id,
+                        "_source": {
+                            "run_id": run_id,
+                            "request_fingerprint": request.fingerprint,
+                            "source_url": record.source_url,
+                            "record_type": record.record_type,
+                            "data": record.data,
+                            "evidence": record.evidence,
+                            "created_at": utcnow(),
+                        },
+                    }
+                    for record_id, record in zip(id_chunk, record_chunk, strict=True)
+                ]
+                if helpers_module is not None:
+                    helpers_module.bulk(self.client, actions, index=self.index)
+                else:
+                    for action in actions:
+                        self.client.index(
+                            index=action["_index"],
+                            id=action["_id"],
+                            body=action["_source"],
+                        )
         return len(records)
 
     def close(self) -> None:

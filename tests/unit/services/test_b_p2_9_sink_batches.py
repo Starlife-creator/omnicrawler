@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from omnicrawler.core.models import CrawlRequest, ExtractedRecord
 from omnicrawler.services.record_sinks import (
@@ -35,6 +36,7 @@ class _FakeConnection:
         self.executions: list[int] = []
         self.batches: list[int] = []
         self.values: list[tuple[object, ...]] = []
+        self.records: Any = None
         self.committed = 0
 
     def cursor(self) -> _Cursor:
@@ -67,7 +69,7 @@ def test_postgres_executemany_split_into_batches(tmp_path: Path) -> None:
 
 class _SearchClient:
     def __init__(self) -> None:
-        self.documents: list[dict[str, object]] = []
+        self.documents: list[dict[str, Any]] = []
 
     def index(self, **document: object) -> None:
         self.documents.append(document)
@@ -113,3 +115,48 @@ def test_opensearch_uses_helpers_bulk_and_stops_per_record_index(monkeypatch) ->
     assert sink.write("run", request, records) == 3
     assert [len(batch) for batch in batches] == [3]
     assert client.documents == []
+
+
+class _CountedRecords(list):
+    def __init__(self, items):
+        super().__init__(items)
+        self.slice_stop = 0
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            self.slice_stop = max(self.slice_stop, int(key.stop or len(self)))
+        return super().__getitem__(key)
+
+
+def test_postgres_builds_bind_values_only_per_chunk() -> None:
+    seen: list[int] = []
+    class Cursor(_Cursor):
+        def executemany(self, _sql: str, values: list[tuple[object, ...]]) -> None:
+            seen.append(len(values))
+            assert self.connection.records.slice_stop == sum(seen)
+            super().executemany(_sql, values)
+    class Connection(_FakeConnection):
+        def cursor(self) -> _Cursor:
+            return Cursor(self)
+    request = CrawlRequest("https://example.org/item")
+    records = _CountedRecords(ExtractedRecord(request.url, "item", {"title": str(i)}, {}) for i in range(_PG_BATCH_SIZE + 1))
+    connection = Connection()
+    connection.records = records
+    sink = PostgreSQLRecordSink("", connection=connection)
+    assert sink.write("run", request, records) == len(records)
+    assert seen == [_PG_BATCH_SIZE, 1] and len(connection.values) == len(records)
+
+
+def test_opensearch_builds_actions_only_per_chunk(monkeypatch) -> None:
+    from omnicrawler.services import record_sinks
+    counts: list[tuple[int, int]] = []
+    class Helpers:
+        @staticmethod
+        def bulk(_client, actions, **_kwargs) -> None:
+            counts.append((len(actions), records.slice_stop))
+    monkeypatch.setattr(record_sinks, "_opensearch_helpers", lambda: Helpers)
+    request = CrawlRequest("https://example.org/item")
+    records = _CountedRecords(ExtractedRecord(request.url, "item", {"title": str(i)}, {}) for i in range(501))
+    sink = OpenSearchRecordSink([], client=_SearchClient())
+    assert sink.write("run", request, records) == 501
+    assert counts == [(500, 500), (1, 501)]
