@@ -179,13 +179,15 @@ def test_invalid_plugin_path_declarations_fail_closed(declaration):
 def test_pointer_escaping_and_duplicate_bounds():
     from omnicrawler.core.workspace_paths import declared_paths
     item = {"pointer": "/custom_plugin/a~1b~0c", "kind": "file"}
-    raw = {"custom_plugin": {"a/b~c": "work/raw.txt"}, "plugins": {"workspace_paths": [item]}}
+    plugins = {"workspace_paths": [item]}
+    custom = {"a/b~c": "work/raw.txt"}
+    raw = {"custom_plugin": custom, "plugins": plugins}
     node, key, _, _ = declared_paths(raw)[0]
-    assert node is raw["custom_plugin"] and key == "a/b~c"
-    raw["plugins"]["workspace_paths"] = [item, item]
+    assert node is custom and key == "a/b~c"
+    plugins["workspace_paths"] = [item, item]
     with pytest.raises(ValueError, match="重复"):
         declared_paths(raw)
-    raw["plugins"]["workspace_paths"] = [item] * 129
+    plugins["workspace_paths"] = [item] * 129
     with pytest.raises(ValueError, match="128"):
         declared_paths(raw)
 
@@ -280,3 +282,36 @@ def test_workspace_preview_not_a_success_for_unreadable_or_changing_input(tmp_pa
     with pytest.raises(ValueError, match="工作区包") as exc:
         execute("", "preview", target=str(package), destination=str(destination))
     assert "private-input-name" not in str(exc.value) and not destination.parent.exists()
+
+
+def _rewrite_package_manifest(tmp_path, package, mutate):
+    changed = tmp_path / "changed-platform.zip"
+    with zipfile.ZipFile(package) as source, zipfile.ZipFile(changed, "w") as archive:
+        for info in source.infolist():
+            payload = source.read(info.filename)
+            if info.filename == "omnicrawler-package.json":
+                manifest = json.loads(payload)
+                mutate(manifest)
+                payload = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+            archive.writestr(info, payload)
+    return changed
+
+
+def test_workspace_package_platform_marks_compatible_and_refuses_foreign_system(tmp_path):
+    _manager, package, _run = _package(tmp_path)
+    destination = tmp_path / "receiver" / "new"
+    preview = workspace_import.preview_package(package, destination)
+    assert preview["platform"] == "compatible"
+    foreign = _rewrite_package_manifest(tmp_path, package, lambda manifest: manifest["platform"].update(system="foreign-os"))
+    report = workspace_import.preview_package(foreign, destination)
+    assert report["platform"] == "mismatch" and report["review_required"] and not destination.exists()
+    with pytest.raises(ValueError, match="平台不匹配"):
+        workspace_import.import_package(foreign, destination)
+    assert not destination.exists()
+
+
+def test_workspace_package_without_platform_metadata_stays_not_checked(tmp_path):
+    _manager, package, _run = _package(tmp_path)
+    legacy = _rewrite_package_manifest(tmp_path, package, lambda manifest: manifest.pop("platform", None))
+    report = workspace_import.preview_package(legacy, tmp_path / "legacy-new")
+    assert report["platform"] == "not_checked" and report["review_required"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import shutil
 import sqlite3
 import stat
@@ -373,6 +374,7 @@ class WorkspaceManager:
                     "format": 1, "kind": "full-workspace", "created_at": utcnow(), "files": hashes,
                     "workspace_origin": str(self.root), "config_origin": str(self.config.path),
                     "project_root_origin": str(self.config.root),
+                    "platform": {"system": platform.system().lower(), "machine": platform.machine().lower()},
                     "exports_included": include_outputs,
                 }
                 payload = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")

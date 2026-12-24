@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import sqlite3
@@ -283,6 +284,18 @@ def _personal_restore_scope() -> dict[str, str]:
     return {"purpose": "personal_restore_only", "signature": "not_verified", "rerun": "not_verified"}
 
 
+def _package_platform(manifest: dict[str, Any]) -> str:
+    declared = manifest.get("platform")
+    if declared is None:
+        return "not_checked"
+    if (not isinstance(declared, dict)
+            or not isinstance(declared.get("system"), str)
+            or not isinstance(declared.get("machine"), str)
+            or not declared["system"].strip() or not declared["machine"].strip()):
+        raise ValueError("工作区包平台元数据无效")
+    return "compatible" if declared["system"].strip().lower() == platform.system().lower() else "mismatch"
+
+
 def _verified_preview(archive: zipfile.ZipFile, destination: Path) -> dict[str, Any]:
     members, manifest, hashes = _package_index(archive)
     if (type(manifest["format"]) is not int or not isinstance(manifest.get("exports_included", False), bool)
@@ -330,7 +343,7 @@ def _verified_preview(archive: zipfile.ZipFile, destination: Path) -> dict[str, 
         "identity": "persisted" if raw["project"].get("task_id") else "legacy_unverified",
         "credentials": "original_references_preserved",
         "config_reference_issues": dict(Counter(row["reason"] for row in issues)),
-        "database_references": "not_checked", "dependencies": "not_checked", "platform": "not_checked",
+        "database_references": "not_checked", "dependencies": "not_checked", "platform": _package_platform(manifest),
         "review_required": True,
     }
 
@@ -383,6 +396,8 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
         workspace.mkdir()
         with zipfile.ZipFile(snapshot) as archive:
             members, manifest, hashes = _package_index(archive)
+            if _package_platform(manifest) == "mismatch":
+                raise ValueError("工作区包平台不匹配，请在相同系统接收或由源端导出平台兼容包")
             workspace_entries = {name.split("/", 3)[2].casefold() for name in hashes
                                  if name.startswith("project/workspace/")}
             needed = sum(members[name].file_size for name in hashes)
