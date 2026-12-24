@@ -16,7 +16,12 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from ..quality.data_intelligence import hamming_distance, simhash
+from ..quality.data_intelligence import (
+    _near_duplicate_numbers,
+    _near_duplicate_text,
+    hamming_distance,
+    simhash,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -88,11 +93,16 @@ def canonical_url(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), host, parts.path or "/", query, ""))
 
 
-def _is_duplicate(hash_value: int, buckets: dict[tuple[int, int], list[tuple[int, object]]], threshold: int) -> bool:
-    """SimHash 分桶查找：任意一桶中已有哈希与当前哈希距离 <= 阈值即视为重复。"""
+def _is_duplicate(
+    hash_value: int, buckets: dict[tuple[int, int], list[tuple[int, object, tuple[str, ...]]]], threshold: int,
+    *, numbers: tuple[str, ...] | None = None,
+) -> bool:
+    """SimHash 分桶查找：任意一桶中已有哈希与当前哈希距离 <= 阈值且业务数字集合一致才视为重复。"""
     for band in range(4):
         band_value = (hash_value >> (band * 16)) & 0xFFFF
-        for previous_hash, _previous in buckets.get((band, band_value), []):
+        for previous_hash, _previous, previous_numbers in buckets.get((band, band_value), []):
+            if numbers is not None and previous_numbers != numbers:
+                continue
             if hamming_distance(hash_value, previous_hash) <= threshold:
                 return True
     return False
@@ -113,7 +123,7 @@ class DualLayerDupeFilter:
     max_content: int = MAX_SEEN_CONTENT
 
     _seen_urls: set[str] = field(default_factory=set, init=False, repr=False)
-    _content_buckets: dict[tuple[int, int], list[tuple[int, object]]] = field(
+    _content_buckets: dict[tuple[int, int], list[tuple[int, object, tuple[str, ...]]]] = field(
         default_factory=lambda: defaultdict(list), init=False, repr=False
     )
     _content_count: int = field(default=0, init=False, repr=False)
@@ -144,18 +154,20 @@ class DualLayerDupeFilter:
 
     def content_seen(self, text: str) -> bool:
         """第二层：内容指纹相似去重。True 表示与已见内容相似（应跳过）。"""
-        if not text.strip():
+        normalized = _near_duplicate_text(text)
+        if not normalized.strip():
             return False
-        hash_value = simhash(text)
+        numbers = _near_duplicate_numbers(text)
+        hash_value = simhash(normalized)
         with self._lock:
-            if _is_duplicate(hash_value, self._content_buckets, self.hamming_threshold):
+            if _is_duplicate(hash_value, self._content_buckets, self.hamming_threshold, numbers=numbers):
                 return True
             if self._content_count >= self.max_content:
                 self._capacity_degraded("内容指纹")
                 return False
             for band in range(4):
                 band_value = (hash_value >> (band * 16)) & 0xFFFF
-                self._content_buckets[(band, band_value)].append((hash_value, None))
+                self._content_buckets[(band, band_value)].append((hash_value, None, numbers))
             self._content_count += 1
             return False
 

@@ -40,3 +40,14 @@ def test_near_duplicate_keeps_same_template_different_price_distinct():
     flags = [bool((r.evidence.get("_quality") or {}).get("near_duplicate")) for r in records]
     assert flags == [False, False, False]
     assert report["near_duplicates"] == 0
+
+def test_dupe_filter_content_seen_uses_same_near_duplicate_policy():
+    from omnicrawler.quality.dupe_filter import DualLayerDupeFilter
+
+    base = "招标公告 项目名称 学校空调采购 中标供应商 某机电设备有限公司 中标金额 1358000元 公告期限 三个工作日"
+    dupe = DualLayerDupeFilter(hamming_threshold=3)
+    assert dupe.content_seen(base) is False
+    assert dupe.content_seen(base + " 发布时间 2026-12-24 09:00:00") is True
+    assert dupe.content_seen("转载：" + base) is True
+    assert dupe.content_seen(base + " 控制价 1000000 元") is False
+    assert dupe.content_seen(base + " 控制价 2000000 元") is False
