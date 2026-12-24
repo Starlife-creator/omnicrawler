@@ -179,6 +179,10 @@ def _capability_gaps(config: Any) -> list[dict[str, str]]:
     if dedup and not (isinstance(dedup, list) and len(dedup) == 1 and isinstance(fields, dict)
                       and all(isinstance(name, str) and name in fields for name in dedup)):
         gaps.append({"reason": "deduplication_not_modeled"})
+    if isinstance(fields, dict) and fields and not dedup:
+        # Without a single identity field, re-extracted records lose stable ids and
+        # occurrence receipts cannot be bound; never treat the old graph as complete.
+        gaps.append({"reason": "stable_record_identity_not_modeled"})
     if extract.get("enrich"):
         gaps.append({"reason": "enrichment_not_modeled"})
     if config.section("download").get("enabled"):
