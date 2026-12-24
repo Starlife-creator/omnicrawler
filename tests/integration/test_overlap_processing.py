@@ -77,6 +77,7 @@ def test_overlap_processing_matches_serial_and_notifies_once(tmp_path, local_api
                 active -= 1
     monkeypatch.setattr(Pipeline, "_handle_result", slow)
     outputs = {}
+    peaks = {}
     for overlap in (False, True):
         local_api.hits.clear()
         config = load_config(_config(tmp_path / f"{overlap}.yaml", local_api, overlap))
@@ -84,8 +85,10 @@ def test_overlap_processing_matches_serial_and_notifies_once(tmp_path, local_api
         with Pipeline(config) as pipeline:
             summary = pipeline.run(callback=lambda event, details, progress=progress: progress.append(details.get("processed")) if event == "crawl_progress" else None)
         assert summary["status"] == "succeeded" and summary["processed"] == 8
+        peaks[overlap] = pipeline._overlap_ready_peak
         assert progress == list(range(1, 9))
         assert len(local_api.hits) == len(set(local_api.hits)) == 8
         lines = (config.workspace / "output" / "records.jsonl").read_text(encoding="utf-8").splitlines()
         outputs[overlap] = sorted((row["source_url"], json.dumps(row["data"], sort_keys=True)) for row in map(json.loads, lines))
     assert outputs[True] == outputs[False] and len(outputs[True]) == 8
+    assert peaks[True] <= 4 and peaks[False] == 0

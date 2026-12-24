@@ -508,6 +508,8 @@ class _PipelineRun(_PipelineBase):
             else:
                 domain_active[scope] = remaining
 
+        self._overlap_ready_peak = 0
+
         def promote_done() -> None:
             if not overlap_mode:
                 return
@@ -516,6 +518,7 @@ class _PipelineRun(_PipelineBase):
                     request = inflight.pop(future)
                     release_domain_slot(request)
                     ready.append((future, request))
+            self._overlap_ready_peak = max(self._overlap_ready_peak, len(ready))
 
         def consume(future: Future[FetchResult], *, draining: bool, request_hint: CrawlRequest | None = None,
                     slot_released: bool = False) -> None:
@@ -794,6 +797,7 @@ class _PipelineRun(_PipelineBase):
                     not frontier_exhausted
                     and delivery_stop_reason is None
                     and len(inflight) < admission.current
+                    and (not overlap_mode or len(ready) < admission.current)
                     and processed + len(inflight) + len(ready) < limit
                     # attempted includes every submitted future, including those still in flight.
                     and attempted < max_requests
