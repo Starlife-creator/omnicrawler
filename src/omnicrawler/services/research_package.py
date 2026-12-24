@@ -5,6 +5,7 @@ import json
 import platform
 import sqlite3
 import tempfile
+import uuid
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -56,6 +57,92 @@ _SENSITIVE = (
 #   换成严格的那个。
 from ..security.redaction import redact_log_text as _redact_url
 
+_SHARE_TEXT_SUFFIXES = {".csv", ".json", ".jsonl", ".txt", ".md", ".log", ".html", ".xml", ".yaml", ".yml"}
+
+
+def _scrub_path_text(value: str, replacements: list[tuple[str, str]]) -> str:
+    for old, new in replacements:
+        value = value.replace(old, new)
+    return value
+
+
+def _scrub_path_bytes(payload: bytes, replacements: list[tuple[str, str]]) -> bytes:
+    for old, new in replacements:
+        payload = payload.replace(old.encode("utf-8"), new.encode("utf-8"))
+    return payload
+
+
+def _scrub_value(value: Any, replacements: list[tuple[str, str]]) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _scrub_value(item, replacements) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub_value(item, replacements) for item in value]
+    if isinstance(value, str):
+        return _scrub_path_text(value, replacements)
+    return value
+
+
+def _scrub_sqlite_paths(database: Path, replacements: list[tuple[str, str]]) -> None:
+    """Replace sender absolute paths in text columns of the share copy only."""
+    connection = sqlite3.connect(database)
+    try:
+        tables = [row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'") if isinstance(row[0], str)]
+        for table in tables:
+            quoted = '"' + table.replace('"', '""') + '"'
+            columns = connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            for column in columns:
+                name = column[1]
+                if not isinstance(name, str):
+                    continue
+                column_sql = '"' + name.replace('"', '""') + '"'
+                for old, new in replacements:
+                    try:
+                        connection.execute(f"UPDATE {quoted} SET {column_sql} = replace({column_sql}, ?, ?) "
+                                           f"WHERE typeof({column_sql}) = 'text'", (old, new))
+                    except sqlite3.OperationalError:
+                        # Internal/virtual tables can be read-only; the public share DB has none.
+                        continue
+        connection.commit()
+        connection.execute("VACUUM")
+    finally:
+        connection.close()
+
+
+def _sender_replacements(config: AppConfig) -> list[tuple[str, str]]:
+    candidates = [
+        (str(config.path), "<sender-config>"),
+        (str(config.root), "<sender-root>"),
+        (str(config.workspace), "<sender-workspace>"),
+    ]
+    normalized: list[tuple[str, str]] = []
+    for old, new in sorted(candidates, key=lambda item: len(item[0]), reverse=True):
+        if old and old not in {existing for existing, _ in normalized}:
+            normalized.append((old, new))
+            forward = old.replace("\\", "/")
+            if forward != old:
+                normalized.append((forward, new))
+            escaped = old.replace("\\", "\\\\")
+            if escaped != old:
+                normalized.append((escaped, new))
+    return normalized
+
+
+def _restore_new_identity(payload: bytes) -> bytes:
+    document = yaml.safe_load(payload) or {}
+    if not isinstance(document, dict):
+        raise ValueError("Invalid research package config")
+    project = document.get("project")
+    project = project if isinstance(project, dict) else {}
+    project["task_id"] = uuid.uuid4().hex
+    document["project"] = project
+    plugins = document.get("plugins")
+    if isinstance(plugins, dict):
+        plugins["permission_grants"] = {}
+        plugins["enabled_market_plugins"] = []
+        plugins.pop("approved_permissions", None)
+    return yaml.safe_dump(document, allow_unicode=True, sort_keys=False).encode("utf-8")
+
 
 def _redact(value: Any, key: str = "") -> Any:
     normalized_key = key.casefold().replace(" ", "_")
@@ -81,8 +168,18 @@ def _sqlite_snapshot(source: Path, target: Path) -> None:
         src.close()
 
 
-def _write_member(archive: zipfile.ZipFile, name: str, value: bytes | Path) -> str:
+class _ScrubbedOutput:
+    def __init__(self, path: Path, replacements: list[tuple[str, str]]) -> None:
+        self.path = path
+        self.replacements = replacements
+
+
+def _write_member(archive: zipfile.ZipFile, name: str, value: bytes | Path | _ScrubbedOutput) -> str:
     """Hash the bytes written, not an earlier reading of a mutable output."""
+    if isinstance(value, _ScrubbedOutput):
+        payload = _scrub_path_bytes(value.path.read_bytes(), value.replacements)
+        archive.writestr(name, payload)
+        return hashlib.sha256(payload).hexdigest()
     if isinstance(value, bytes):
         archive.writestr(name, value)
         return hashlib.sha256(value).hexdigest()
@@ -105,12 +202,25 @@ def create_research_package(
 
     target = target.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    entries: dict[str, bytes | Path] = {}
+    entries: dict[str, bytes | Path | _ScrubbedOutput] = {}
+    replacements = _sender_replacements(config)
     try:
         source_config = yaml.safe_load(config.path.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         source_config = config.raw
+    # A research handoff is shared by default: no sender absolute paths or
+    # plugin grants travel with it. Backup (include_artifacts=True) keeps the
+    # complete restore state and the original paths remain restorable.
+    if not include_artifacts:
+        source_config = _scrub_value(source_config, replacements)
     safe_config = _redact(source_config)
+    if not include_artifacts and isinstance(safe_config.get("plugins"), dict):
+        plugins = safe_config["plugins"]
+        if "permission_grants" in plugins:
+            plugins["permission_grants"] = {}
+        if plugins.get("enabled_market_plugins"):
+            plugins["enabled_market_plugins"] = []
+        plugins.pop("approved_permissions", None)
     if not isinstance(safe_config, dict) or not isinstance(safe_config.get("project", {}), dict):
         raise ValueError("研究包源配置及 project 段必须为映射")
     # The archive always puts the SQLite snapshot and output next to this config.
@@ -133,7 +243,13 @@ def create_research_package(
     if output.is_dir():
         for path in sorted(output.rglob("*")):
             if path.is_file():
-                entries[f"project/output/{path.relative_to(output).as_posix()}"] = path
+                name = f"project/output/{path.relative_to(output).as_posix()}"
+                if not include_artifacts and path.suffix.lower() in _SHARE_TEXT_SUFFIXES:
+                    # Keep the producer-late read: a concurrent delivery update is
+                    # the bytes this package actually scrubs and hashes on write.
+                    entries[name] = _ScrubbedOutput(path, replacements)
+                else:
+                    entries[name] = path
     for path in sorted((config.root / "plugins").rglob("*")) if (config.root / "plugins").is_dir() else []:
         if path.is_file() and "__pycache__" not in path.parts:
             entries[f"project/plugins/{path.relative_to(config.root / 'plugins').as_posix()}"] = path
@@ -150,6 +266,8 @@ def create_research_package(
         state_path = config.workspace / "state.sqlite3"
         if state_path.is_file():
             _sqlite_snapshot(state_path, snapshot)
+            if not include_artifacts:
+                _scrub_sqlite_paths(snapshot, replacements)
             entries["project/state.sqlite3"] = snapshot
         readme = (
             b"OmniCrawler research reproduction package\n\n"
@@ -194,7 +312,8 @@ def create_backup(config: AppConfig, target: Path, *, include_raw: bool = False)
     )
 
 
-def restore_package(package: Path, target: Path) -> dict[str, Any]:
+def restore_package(package: Path, target: Path, *, new_identity: bool = False) -> dict[str, Any]:
+    """Restore an empty directory; optionally assign the receiver a fresh identity."""
     package = package.resolve()
     target = target.resolve()
     target.mkdir(parents=True, exist_ok=True)
@@ -213,6 +332,8 @@ def restore_package(package: Path, target: Path) -> dict[str, Any]:
             payload = archive.read(name)
             if hashlib.sha256(payload).hexdigest() != expected:
                 raise ValueError(f"Checksum mismatch: {name}")
+            if new_identity and name in {"project/config.redacted.yaml", "project/config.source.redacted.yaml"}:
+                payload = _restore_new_identity(payload)
             destination = (target / Path(*pure.parts)).resolve()
             if destination != target and target not in destination.parents:
                 raise ValueError(f"Unsafe restore destination: {name}")
