@@ -84,7 +84,14 @@ class PriorityLearning:
         rather than guessing from inserted rows.
         """
         if not keys:
-            return fallback
+            valid_rows = 0
+            for record in records:
+                evidence = getattr(record, "evidence", None)
+                quality = evidence.get("_quality") if isinstance(evidence, dict) else None
+                if isinstance(quality, dict) and quality.get("review_required") is True:
+                    continue
+                valid_rows += 1
+            return min(fallback, valid_rows)
         counted = 0
         had_usable_key = False
         for record in records:

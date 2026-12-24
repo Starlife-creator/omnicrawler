@@ -55,6 +55,8 @@ def test_new_entities_count_business_keys_not_content_revisions():
     assert model.count_new_entities([_Record({"sku": "S1", "price": "20"})], ("sku",), 1) == 1
     assert model.count_new_entities([_Record({"sku": "", "price": "5"})], ("sku",), 0) == 0
     assert model.count_new_entities([_Record({"sku": "S2", "price": "30"})], (), 1) == 1
+    assert model.count_new_entities([_Record({"sku": "S4"}, {"_quality": {"review_required": True}})], (),
+                                    1) == 0
     assert model.count_new_entities([_Record({"sku": "S3"}, {"_quality": {"review_required": True}})],
                                     ("sku",), 1) == 0
     assert model.count_new_entities([_Record({"category": "missing-keys"})], ("sku", "price"), 1) == 0
