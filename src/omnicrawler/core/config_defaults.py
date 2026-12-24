@@ -375,6 +375,7 @@ DEFAULTS: dict[str, Any] = {
         "objects": {"backend": "local", "local_directory": "."},
         "records": {
             "backends": [], "fail_open": False, "max_errors": 200, "include_pdf_projections": False,
+            "write_batch_size": "adaptive",
         },
         "retention": {"raw_days": None, "artifacts_days": None, "diagnostics_days": None},
     },
@@ -483,4 +484,3 @@ DEFAULTS: dict[str, Any] = {
         "max_bytes": 500 * 1024 * 1024,
     },
 }
-

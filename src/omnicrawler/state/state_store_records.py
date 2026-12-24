@@ -16,6 +16,7 @@ import uuid
 from dataclasses import replace
 from itertools import chain
 from pathlib import Path
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..core.models import CrawlRequest, ExtractedRecord, FetchResult, ProjectedRecordRequest
@@ -136,6 +137,7 @@ class RecordsMixin:
     _lock: Any
     #: FTS5 是否可用（由 StateStore.__init__ 在建表后置位）。
     fts_enabled: bool
+    write_batch_size: int | str | None
 
     if TYPE_CHECKING:
         path: Path
@@ -333,18 +335,66 @@ class RecordsMixin:
             accepted: list[str] | None = [] if self.conn.execute(
                 "SELECT 1 FROM working_record_streams WHERE run_id=?", (run_id,),
             ).fetchone() else None
-            # Multi-VALUES helps active FTS triggers, but can regress on a
-            # file-backed database without FTS. Keep its scalar writer.
-            batch = (
-                self.fts_enabled and len(records) >= _RECORD_BATCH_ROWS
-                and self.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) >= 8 * _RECORD_BATCH_ROWS
-                and self.conn.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) >= (
-                    len(_RECORD_MULTI[False]) + (len(" RETURNING record_id") if accepted is not None else 0)
+            configured = self.write_batch_size
+            adaptive = configured == "adaptive"
+            if configured is None:
+                # Default StateStore constructor keeps the established writer:
+                # multi-VALUES only for an active FTS index, scalar otherwise.
+                batch = (
+                    self.fts_enabled and len(records) >= _RECORD_BATCH_ROWS
+                    and self.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) >= 8 * _RECORD_BATCH_ROWS
+                    and self.conn.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) >= (
+                        len(_RECORD_MULTI[False]) + (len(" RETURNING record_id") if accepted is not None else 0)
+                    )
+                    and records_fts_ready(self.conn)
                 )
-                and records_fts_ready(self.conn)  # A historical table alone is not an active index.
-            )
+                batch_width = max_width = _RECORD_BATCH_ROWS
+            else:
+                wanted = _RECORD_BATCH_ROWS if adaptive else int(configured)
+                max_by_vars = self.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // 8
+                sql_base = len(_RECORD_PREFIX[False]) + (
+                    len(" RETURNING record_id") if accepted is not None else 0
+                )
+                max_by_sql = max(1, (self.conn.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) - sql_base)
+                                  // (len(_RECORD_VALUES) + 1))
+                max_width = max(1, min(256 if adaptive else wanted, max_by_vars, max_by_sql))
+                batch_width = min(wanted, max_width)
+                batch = batch_width >= 2
             pending: list[tuple[str, ...]] = []
+            pending_chars = 0
             mode = bool(deduplicate_by)
+
+            def flush_pending(use_batch: bool) -> None:
+                nonlocal inserted, pending_chars, batch_width
+                if not pending:
+                    return
+                started_at = perf_counter()
+                if use_batch and len(pending) > 1:
+                    sql = _RECORD_PREFIX[mode] + ",".join([_RECORD_VALUES] * len(pending))
+                    args = tuple(chain.from_iterable(pending))
+                    if accepted is None:
+                        inserted += self.conn.execute(sql, args).rowcount
+                    else:
+                        saved = self.conn.execute(sql + " RETURNING record_id", args).fetchall()
+                        inserted += len(saved)
+                        # SQLite does not promise RETURNING order; restore ingress order.
+                        saved_ids = {item[0] for item in saved}
+                        for pending_row in pending:
+                            if pending_row[0] in saved_ids:
+                                accepted.append(pending_row[0])
+                                saved_ids.remove(pending_row[0])
+                        _flush_working_inserts(self.conn, run_id, accepted)
+                else:
+                    inserted += _write_record_tail(self.conn, mode, pending, accepted)
+                pending.clear()
+                pending_chars = 0
+                if adaptive and batch:
+                    elapsed = perf_counter() - started_at
+                    if elapsed > 0.05:
+                        batch_width = max(1, batch_width // 2)
+                    elif elapsed < 0.01 and batch_width < max_width:
+                        batch_width = min(max_width, batch_width * 2)
+
             for index, record in enumerate(records, 1):
                 record_id, digest, data_json = storage_identity_payload(run_id, request, record, index, deduplicate_by)
                 stable = digest is not None
@@ -355,30 +405,20 @@ class RecordsMixin:
                     proof[record_id] = (record.record_type, record.source_url, digest)
                 row = (record_id, run_id, request.fingerprint, record.source_url, record.record_type,
                        data_json if data_json is not None else json_text(record.data), json_text(record.evidence), utcnow())
+                chars = sum(map(len, row))
+                row_limit = (_RECORD_CHARS_PER_ROW if configured is None
+                             else max(1, _RECORD_BATCH_BYTES // (4 * max(batch_width, 1))))
                 # A change of policy writes the boundary row directly. Alternating
                 # keys never create a buffer of one or reorder conflicting rows.
                 if (batch and stable == mode and isinstance(record.source_url, str)
-                        and isinstance(record.record_type, str) and sum(map(len, row)) <= _RECORD_CHARS_PER_ROW):
+                        and isinstance(record.record_type, str) and chars <= row_limit):
                     pending.append(row)
-                    if len(pending) == _RECORD_BATCH_ROWS:
-                        args = tuple(chain.from_iterable(pending))
-                        if accepted is None:
-                            inserted += self.conn.execute(_RECORD_MULTI[mode], args).rowcount
-                        else:
-                            saved = self.conn.execute(_RECORD_MULTI[mode] + " RETURNING record_id", args).fetchall()
-                            inserted += len(saved)
-                            # SQLite does not promise RETURNING order; restore ingress order.
-                            saved_ids = {item[0] for item in saved}
-                            for pending_row in pending:
-                                if pending_row[0] in saved_ids:
-                                    accepted.append(pending_row[0])
-                                    saved_ids.remove(pending_row[0])
-                            _flush_working_inserts(self.conn, run_id, accepted)
-                        pending.clear()
+                    pending_chars += chars
+                    if len(pending) >= batch_width or pending_chars >= _RECORD_BATCH_BYTES:
+                        flush_pending(True)
                     continue
                 if pending:
-                    inserted += _write_record_tail(self.conn, mode, pending, accepted)
-                    pending.clear()
+                    flush_pending(bool(configured is not None and batch and len(pending) > 1))
                 mode = stable
                 count = self.conn.execute(_RECORD_SINGLE[stable], row).rowcount
                 inserted += count
@@ -387,7 +427,7 @@ class RecordsMixin:
                     if len(accepted) >= 256:
                         _flush_working_inserts(self.conn, run_id, accepted)
             if pending:
-                inserted += _write_record_tail(self.conn, mode, pending, accepted)
+                flush_pending(bool(configured is not None and batch and len(pending) > 1))
             _flush_working_inserts(self.conn, run_id, accepted)
             ids = list(proof)
             if slots is not None:

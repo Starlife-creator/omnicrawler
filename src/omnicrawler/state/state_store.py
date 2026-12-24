@@ -97,10 +97,26 @@ class StateStore(
     _RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
     def __init__(self, path: Path, *, records_fts_enabled: bool | None = None,
-                 working_records_enabled: bool = False, _existing_snapshot: os.stat_result | None = None) -> None:
+                 working_records_enabled: bool = False, write_batch_size: int | str | None = None,
+                 _existing_snapshot: os.stat_result | None = None) -> None:
         """任务运行者显式应用 FTS 配置，普通调用沿用库的索引状态。"""
         self.path = path
         self.working_records_enabled = working_records_enabled
+        normalized_batch: int | str | None
+        if write_batch_size is None:
+            normalized_batch = None
+        elif isinstance(write_batch_size, bool):
+            raise ValueError("write_batch_size 必须为 1..256 的整数或 adaptive")
+        elif isinstance(write_batch_size, str) and write_batch_size.strip().lower() == "adaptive":
+            normalized_batch = "adaptive"
+        else:
+            try:
+                normalized_batch = int(write_batch_size)
+            except (TypeError, ValueError):
+                raise ValueError("write_batch_size 必须为 1..256 的整数或 adaptive") from None
+            if not 1 <= normalized_batch <= 256:
+                raise ValueError("write_batch_size 必须为 1..256 的整数或 adaptive")
+        self.write_batch_size = normalized_batch
         self._lock = threading.RLock()
         if _existing_snapshot is None:
             path.parent.mkdir(parents=True, exist_ok=True)

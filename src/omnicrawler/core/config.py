@@ -1258,6 +1258,18 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             errors.append("storage.records.max_errors必须是整数")
         if not isinstance(record_storage.get("include_pdf_projections", False), bool):
             errors.append("storage.records.include_pdf_projections 必须是布尔值")
+        batch_size = record_storage.get("write_batch_size", "adaptive")
+        if isinstance(batch_size, str) and batch_size.strip().lower() == "adaptive":
+            pass
+        elif isinstance(batch_size, bool):
+            errors.append("storage.records.write_batch_size 必须为 1..256 的整数或 adaptive")
+        else:
+            try:
+                batch_value = int(batch_size)
+                if not 1 <= batch_value <= 256:
+                    raise ValueError
+            except (TypeError, ValueError):
+                errors.append("storage.records.write_batch_size 必须为 1..256 的整数或 adaptive")
     pdf_raw = config.section("processors").get("pdf", {})
     if not isinstance(pdf_raw, dict):
         errors.append("processors.pdf必须是YAML对象")
