@@ -207,8 +207,25 @@ class _PipelineFetch(_PipelineBase):
 
             if type(fetcher) is HTTPFetcher:
                 native_poll_deadline = source_deadline
-        result = (fetcher.fetch(request, source_deadline=native_poll_deadline) if native_poll_deadline is not None
-                  else fetcher.fetch(request))
+        shared_key = None
+        if (name == "http" and source_deadline is None
+                and not getattr(fetcher, "cookie_jar", None)):
+            from ..fetching.shared_fetch import shared_fetch_key
+            shared_key = shared_fetch_key(request, self.config, engine=name)
+        if shared_key is not None:
+            from ..fetching.shared_fetch import fetch_shared
+            result = fetch_shared(
+                shared_key, request, self.config, fetcher=fetcher,
+                cancelled=lambda: bool(self.run_control.read().get("stop_requested")),
+            )
+            outcome = (result.meta.get("shared_fetch") or {}).get("outcome")
+            self.metrics.increment("omnicrawler_shared_fetch_total",
+                                   outcome=str(outcome), engine=name)
+            if outcome == "hit":
+                self.egress.record_shared_hit(request.url, len(result.body))
+        else:
+            result = (fetcher.fetch(request, source_deadline=native_poll_deadline)
+                      if native_poll_deadline is not None else fetcher.fetch(request))
         check_authentication(self.config, result)
         if result.status == 304:
             if field_proof and public_get and (

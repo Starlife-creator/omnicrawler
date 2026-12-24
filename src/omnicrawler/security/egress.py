@@ -770,6 +770,31 @@ class EgressBroker:
             self._cost = next_cost
         self._audit("response", url=url, bytes=size, cost=cost)
 
+    def record_shared_hit(self, url: str, size: int) -> None:
+        """Charge a logical response delivered from another task's shared GET.
+
+        The physical request was already audited by the holder. This preserves each
+        subscriber's own request/byte budget and audit coverage without adding a
+        second network request. A zero ceiling keeps its existing unlimited meaning."""
+        if size < 0:
+            raise ValueError("响应大小不能为负数")
+        with self._lock:
+            self._check_switches()
+            self._check_time_and_cost()
+            if self.maximum_requests and self._requests >= self.maximum_requests:
+                raise TaskQuotaExhaustedError("网络请求预算已用尽")
+            if self.maximum_bytes and self._response_bytes + self._reserved_bytes + size > self.maximum_bytes:
+                raise EgressBudgetExceededError("网络流量预算已用尽")
+            self._requests += 1
+            self._response_bytes += size
+            try:
+                self._persist_budget()
+            except BaseException:
+                self._requests -= 1
+                self._response_bytes -= size
+                raise
+        self._audit("shared_fetch_hit", url=url, bytes=size)
+
     def record_success(self, url: str) -> None:
         """Clear the circuit-breaker failure count for the URL's host."""
         host = (urllib.parse.urlsplit(url).hostname or "").casefold()

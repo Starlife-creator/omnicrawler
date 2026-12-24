@@ -632,6 +632,9 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         #   往 DEFAULTS 补一个 enabled=false 的段会改掉这条前提的可见形态，
         #   而它本来就不需要默认值（缺省即不启用）。白名单只负责「别把它当拼写错误」。
         "mirrors",
+        # Explicit local opt-in for cross-task anonymous GET sharing. It is absent
+        # from DEFAULTS so ordinary projects keep the zero-sharing path unchanged.
+        "shared_fetch",
     }
     for key in sorted(set(config.raw) - known_sections):
         hint = _closest_hint(sorted(known_sections), key)
@@ -678,6 +681,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         "quality": set(DEFAULTS["quality"]),
         "resources": set(DEFAULTS["resources"]),
         "self_update": set(DEFAULTS["self_update"]),
+        "shared_fetch": {"enabled", "dir", "ttl_seconds", "compartment"},
         "session": set(DEFAULTS["session"]),
         "updates": set(DEFAULTS["updates"]),
         # S3.3.2：source 是核心段——漏检会让 seedz 等拼写错误静默通过
