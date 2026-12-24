@@ -30,3 +30,13 @@ def test_near_duplicate_ignores_timestamp_and_reprint_prefix_but_keeps_price():
     flags = [bool((r.evidence.get("_quality") or {}).get("near_duplicate")) for r in records]
     assert report["near_duplicates"] == 2
     assert flags == [False, True, True, False, False]
+
+def test_near_duplicate_keeps_same_template_different_price_distinct():
+    base = ("中标结果公告 项目名称 学校空调采购 中标供应商 某机电设备有限公司 "
+            "中标金额 1358000元 公告期限 自本公告发布之日起1个工作日")
+    texts = [base, base + " 控制价 1000000 元", base + " 控制价 2000000 元"]
+    records = [ExtractedRecord(f"https://e.test/{i}", "page", {"text": t}, {}) for i, t in enumerate(texts)]
+    report = enrich_records(records, _Cfg())
+    flags = [bool((r.evidence.get("_quality") or {}).get("near_duplicate")) for r in records]
+    assert flags == [False, False, False]
+    assert report["near_duplicates"] == 0

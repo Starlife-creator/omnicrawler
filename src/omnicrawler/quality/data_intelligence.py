@@ -117,10 +117,18 @@ _NEAR_TIMESTAMP = re.compile(
 _NEAR_WHITESPACE = re.compile(r"\s+")
 
 
+_NEAR_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
 def _near_duplicate_text(text: str) -> str:
     cleaned = _NEAR_TIMESTAMP.sub(" ", text)
     cleaned = _NEAR_REPOST_PREFIX.sub("", cleaned)
     return _NEAR_WHITESPACE.sub(" ", cleaned).strip()
+
+
+def _near_duplicate_numbers(text: str) -> tuple[str, ...]:
+    """Business numbers (prices, quantities, deadlines) must agree before flagging a near duplicate."""
+    return tuple(sorted(set(_NEAR_NUMBER.findall(_near_duplicate_text(text)))))
 
 
 def _effective_dedup_fields(
@@ -182,7 +190,7 @@ def enrich_records(records: list[ExtractedRecord], config: AppConfig) -> dict[st
     candidate_pairs = 0
     duplicates = 0
     compared = 0
-    buckets: dict[tuple[int, int], list[tuple[int, ExtractedRecord]]] = defaultdict(list)
+    buckets: dict[tuple[int, int], list[tuple[int, ExtractedRecord, tuple[str, ...]]]] = defaultdict(list)
     for record in records[:maximum]:
         text = " ".join(str(value) for field in text_fields if (value := record.data.get(field)) is not None).strip()
         if not text:
@@ -191,16 +199,22 @@ def enrich_records(records: list[ExtractedRecord], config: AppConfig) -> dict[st
         #   该键会被 quality.assess_records 的 prior_quality 合并逻辑保留，不会被覆盖。
         record.evidence.setdefault("_quality", {})["dedup_compared"] = True
         compared += 1
-        value = simhash(_near_duplicate_text(text))
+        normalized = _near_duplicate_text(text)
+        numbers = _near_duplicate_numbers(text)
+        value = simhash(normalized)
         match = None
         checked: set[int] = set()
         for band in range(4):
             band_value = (value >> (band * 16)) & 0xFFFF
-            for previous_hash, previous in buckets.get((band, band_value), []):
+            for previous_hash, previous, previous_numbers in buckets.get((band, band_value), []):
                 marker = id(previous)
                 if marker in checked:
                     continue
                 checked.add(marker)
+                if previous_numbers != numbers:
+                    # Same template with a different price/quantity/deadline is a
+                    # distinct business record, never a near duplicate to drop.
+                    continue
                 if hamming_distance(value, previous_hash) <= threshold:
                     match = previous
                     break
@@ -215,7 +229,7 @@ def enrich_records(records: list[ExtractedRecord], config: AppConfig) -> dict[st
             duplicates += 1
         for band in range(4):
             band_value = (value >> (band * 16)) & 0xFFFF
-            buckets[(band, band_value)].append((value, record))
+            buckets[(band, band_value)].append((value, record, numbers))
     return {
         "entities_resolved": resolved,
         "near_duplicates": duplicates,
