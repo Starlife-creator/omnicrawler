@@ -816,7 +816,8 @@ class _PipelineRun(_PipelineBase):
                     not frontier_exhausted
                     and delivery_stop_reason is None
                     and len(inflight) < admission.current
-                    and (not overlap_mode or (len(ready) < admission.current and ready_bytes < overlap_ready_byte_limit))
+                    and (not overlap_mode or (len(inflight) + len(ready) < 2 * admission.current
+                                              and ready_bytes < overlap_ready_byte_limit))
                     and processed + len(inflight) + len(ready) < limit
                     # attempted includes every submitted future, including those still in flight.
                     and attempted < max_requests
