@@ -491,6 +491,8 @@ class _PipelineRun(_PipelineBase):
             and not required_batch and not native_alias
         )
         ready: deque[tuple[Future[FetchResult], CrawlRequest]] = deque()
+        overlap_ready_byte_limit = int(crawl.get("overlap_ready_bytes", 32 * 1024 * 1024))
+        ready_bytes = 0
 
         def eligible_hints() -> list[tuple[str, str]]:
             # A pause, queue delay or a concurrent refresh can invalidate the initial verdict.
@@ -509,8 +511,17 @@ class _PipelineRun(_PipelineBase):
                 domain_active[scope] = remaining
 
         self._overlap_ready_peak = 0
+        self._overlap_ready_bytes_peak = 0
+
+        def pending_result_bytes(future: Future[FetchResult]) -> int:
+            try:
+                body = getattr(future.result(), "body", b"")
+                return len(body) if isinstance(body, (bytes, bytearray, str)) else 0
+            except Exception:
+                return 0
 
         def promote_done() -> None:
+            nonlocal ready_bytes
             if not overlap_mode:
                 return
             for future in list(inflight):
@@ -518,7 +529,9 @@ class _PipelineRun(_PipelineBase):
                     request = inflight.pop(future)
                     release_domain_slot(request)
                     ready.append((future, request))
+                    ready_bytes += pending_result_bytes(future)
             self._overlap_ready_peak = max(self._overlap_ready_peak, len(ready))
+            self._overlap_ready_bytes_peak = max(self._overlap_ready_bytes_peak, ready_bytes)
 
         def consume(future: Future[FetchResult], *, draining: bool, request_hint: CrawlRequest | None = None,
                     slot_released: bool = False) -> None:
@@ -694,10 +707,12 @@ class _PipelineRun(_PipelineBase):
 
         def drain(timeout: float) -> None:
             """Consume results within the grace period; never join a running fetch here."""
+            nonlocal ready_bytes
             if overlap_mode:
                 promote_done()
                 while ready:
                     future, request = ready.popleft()
+                    ready_bytes -= pending_result_bytes(future)
                     consume(future, draining=True, request_hint=request, slot_released=True)
             if not inflight:
                 return
@@ -797,7 +812,7 @@ class _PipelineRun(_PipelineBase):
                     not frontier_exhausted
                     and delivery_stop_reason is None
                     and len(inflight) < admission.current
-                    and (not overlap_mode or len(ready) < admission.current)
+                    and (not overlap_mode or (len(ready) < admission.current and ready_bytes < overlap_ready_byte_limit))
                     and processed + len(inflight) + len(ready) < limit
                     # attempted includes every submitted future, including those still in flight.
                     and attempted < max_requests
@@ -848,6 +863,7 @@ class _PipelineRun(_PipelineBase):
                 if overlap_mode:
                     if ready:
                         future, request = ready.popleft()
+                        ready_bytes -= pending_result_bytes(future)
                         consume(future, draining=False, request_hint=request, slot_released=True)
                         continue
                     if not inflight:

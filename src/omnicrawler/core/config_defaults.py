@@ -106,6 +106,7 @@ DEFAULTS: dict[str, Any] = {
         # slots, refill those slots, then process results (slow parse/OCR overlaps
         # with the next fetches). Sequential/paginated modes stay on the old loop.
         "overlap_processing": False,
+        "overlap_ready_bytes": 32 * 1024 * 1024,
     },
     "http": {
         "engine": "urllib",
