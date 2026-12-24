@@ -1,6 +1,7 @@
 """Adaptive and fixed record batch widths keep identity, FTS and stored rows equivalent."""
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -75,3 +76,59 @@ def test_write_batch_option_rejects_out_of_range_values(tmp_path: Path):
         StateStore(tmp_path / "bad.sqlite3", write_batch_size="nope")
     with StateStore(tmp_path / "ok.sqlite3", write_batch_size=37) as state:
         assert state.write_batch_size == 37
+
+
+@pytest.mark.parametrize("width", [1, 37, 256, "adaptive"])
+@pytest.mark.parametrize("fts", [False, True])
+def test_duplicate_data_crossing_chunks_keeps_stable_identity(tmp_path: Path, width, fts: bool):
+    url = "https://example.test/items"
+    request = CrawlRequest(url)
+    run_number = [0]
+    def run(configured):
+        run_number[0] += 1
+        db = tmp_path / f"dup-{width}-{configured}-{run_number[0]}.sqlite3"
+        with StateStore(db, records_fts_enabled=fts, write_batch_size=configured) as state:
+            if fts and not state.fts_enabled:
+                pytest.skip("SQLite build lacks FTS5/trigram")
+            run_id = state.start_run("batch", "fixture")
+            records = [
+                ExtractedRecord(source_url=url, record_type="item",
+                                data={"sku": i % 5}, evidence={"line": i})
+                for i in range(300)
+            ]
+            count = state.save_records(run_id, request, records, deduplicate_by=("sku",))
+            rows = state.rows("SELECT record_id,data_json,evidence_json FROM records ORDER BY record_id")
+            fts_n = None
+            if fts:
+                fts_n = state.rows("SELECT COUNT(*) AS n FROM records_fts WHERE records_fts MATCH ?", ("5",))[0]["n"]
+            return count, rows, fts_n
+    count, rows, fts_n = run(width)
+    ref_count, ref_rows, ref_fts = run(1)
+    assert count == ref_count == 5 and len(rows) == 5
+    assert sorted((r["data_json"], r["evidence_json"]) for r in rows) == sorted((r["data_json"], r["evidence_json"]) for r in ref_rows)
+    assert fts_n == ref_fts
+
+
+@pytest.mark.parametrize("width", [1, 37, 256, "adaptive"])
+@pytest.mark.parametrize("fts", [False, True])
+def test_interrupted_batch_restores_previous_rows(tmp_path: Path, width, fts: bool):
+    url = "https://example.test/items"
+    request = CrawlRequest(url)
+    with StateStore(tmp_path / f"rollback-{width}-{fts}.sqlite3", records_fts_enabled=fts, write_batch_size=width) as state:
+        if fts and not state.fts_enabled:
+            pytest.skip("SQLite build lacks FTS5/trigram")
+        run_id = state.start_run("batch", "fixture")
+        assert state.save_records(run_id, request, [_record(0, url)]) == 1
+        before = state.rows("SELECT * FROM records ORDER BY rowid")
+        records = [ExtractedRecord(source_url=url, record_type="item", data={"i": i}, evidence={}) for i in range(300)]
+        blocked = width - 1 if isinstance(width, int) else 64
+        records[blocked].record_type = "blocked"
+        state.conn.execute(
+            "CREATE TRIGGER reject_blocked BEFORE INSERT ON records WHEN NEW.record_type='blocked' "
+            "BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            state.save_records(run_id, request, records)
+        assert state.rows("SELECT * FROM records ORDER BY rowid") == before
+        if fts:
+            state.conn.execute("INSERT INTO records_fts(records_fts, rank) VALUES('integrity-check', 1)")
