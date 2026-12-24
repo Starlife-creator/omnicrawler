@@ -6,6 +6,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,7 +22,7 @@ class _Site(BaseHTTPRequestHandler):
             time.sleep(delay)
         body = json.dumps({
             "id": self.path,
-            "value": self.headers.get("Accept-Language", "plain"),
+            "value": self.headers.get("Authorization") or self.headers.get("Accept-Language", "plain"),
         }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -47,15 +48,19 @@ def site():
 
 
 def _task(tmp_path: Path, site, name: str, count: int = 4, *, shared: Path | None,
-          language: str | None = None, ttl: float = 60.0, max_pages: int | None = None):
+          language: str | None = None, ttl: float = 60.0, max_pages: int | None = None,
+          source_auth: str | None = None):
     folder = tmp_path / name
     folder.mkdir(parents=True, exist_ok=True)
     headers = {"Accept-Language": language} if language else {}
-    config = {
+    source: dict[str, Any] = {"kind": "rest", "seeds": [
+        f"http://127.0.0.1:{site.server_port}/item/{index}" for index in range(count)]}
+    if source_auth is not None:
+        source["headers"] = {"Authorization": source_auth}
+    config: dict[str, Any] = {
         "config_version": 2,
         "project": {"name": name, "workspace": "work", "root": "."},
-        "source": {"kind": "rest", "seeds": [
-            f"http://127.0.0.1:{site.server_port}/item/{index}" for index in range(count)]},
+        "source": source,
         "crawl": {"max_depth": 0, "max_pages": max_pages or count + 1, "concurrency": 1},
         "http": {"allow_private_network": True, "respect_robots": False,
                  "retries": 0, "delay_seconds": 0, "headers": headers},
@@ -65,6 +70,8 @@ def _task(tmp_path: Path, site, name: str, count: int = 4, *, shared: Path | Non
                     "fields": {"id": {"path": "id"}, "value": {"path": "value"}}},
         "outputs": {"jsonl": True, "csv": False, "xlsx": False},
     }
+    if source_auth is not None:
+        config["egress"]["credential_domains"] = ["127.0.0.1"]
     if shared is not None:
         config["shared_fetch"] = {"enabled": True, "dir": str(shared), "ttl_seconds": ttl}
     path = folder / "task.json"
@@ -105,6 +112,17 @@ def test_language_representation_never_crosses_cache_keys(tmp_path: Path, site) 
     assert {value for _, value in _values(en)} == {"en-US"}
     assert {value for _, value in _values(zh)} == {"zh-CN"}
 
+
+def test_source_headers_identity_never_shares_redacted_credentials(tmp_path: Path, site) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    alpha = _task(tmp_path, site, "alpha", count=3, shared=shared, source_auth="Bearer alpha")
+    beta = _task(tmp_path, site, "beta", count=3, shared=shared, source_auth="Bearer beta")
+    assert ApplicationService(alpha).run()["status"] == "succeeded"
+    assert ApplicationService(beta).run()["status"] == "succeeded"
+    assert len(site.hits) == 6
+    assert {value for _, value in _values(alpha)} == {"Bearer alpha"}
+    assert {value for _, value in _values(beta)} == {"Bearer beta"}
 
 def test_stricter_subscriber_ttl_forces_a_new_fetch(tmp_path: Path, site) -> None:
     shared = tmp_path / "shared"

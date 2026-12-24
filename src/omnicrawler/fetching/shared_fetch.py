@@ -79,7 +79,15 @@ def shared_fetch_key(request: Any, config: Any, *, engine: str) -> str | None:
         return None
     if config.section("updates").get("enabled"):
         return None
-    headers = [(str(key).lower(), str(value)) for key, value in request.headers.items()]
+    # The frontier redacts credential headers before a request is claimed. Rebuild the
+    # effective representation from the configuration layers the fetcher will use, not
+    # only from the possibly-redacted request.headers.
+    effective: dict[str, str] = {}
+    for layer in (http.get("headers"), config.section("source").get("headers"), request.headers):
+        if isinstance(layer, dict):
+            for key, value in layer.items():
+                effective[str(key).lower()] = str(value)
+    headers = sorted(effective.items())
     if any(_SENSITIVE_HEADER.search(key) for key, _ in headers):
         return None
     if any(key in {"if-none-match", "if-modified-since", "if-match", "if-unmodified-since"}
@@ -90,7 +98,7 @@ def shared_fetch_key(request: Any, config: Any, *, engine: str) -> str | None:
         "compartment": str(section.get("compartment") or ""),
         "method": request.method.upper(),
         "url": request.url,
-        "headers": sorted(headers),
+        "headers": headers,
         "body_sha256": hashlib.sha256(request.body or b"").hexdigest() if isinstance(request.body, bytes)
         else hashlib.sha256(str(request.body or "").encode("utf-8")).hexdigest(),
         "kind": request.kind,
