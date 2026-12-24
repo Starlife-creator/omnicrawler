@@ -53,6 +53,8 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     status.add_argument("--working-run", metavar="RUN_ID", help="只读本次暂存记录的变更（不是交付）")
     status.add_argument("--working-cursor", metavar="STREAM:SEQ", help="续读上次工作视图游标")
     status.add_argument("--working-limit", type=int, metavar="COUNT", help="每次最多读取的变更数（1–256）")
+    status.add_argument("--explain-run", metavar="RUN_ID", help="只读解释指定运行；默认只用本地计数事实")
+    status.add_argument("--explain-ai", action="store_true", help="明确允许把脱敏后的事实交给已配置的模型排序解释")
     export = sub.add_parser("export", help="重新导出数据库结果")
     export.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     export.add_argument(

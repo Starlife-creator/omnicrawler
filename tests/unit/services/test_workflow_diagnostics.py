@@ -106,3 +106,41 @@ def test_runtime_is_bound_to_task_and_reports_real_failures_without_secrets(tmp_
     assert "SECRET" not in json.dumps(report)
     assert next(s for s in report["runtime"]["stages"] if s["stage"] == "extract")["status"] == "failed"
     assert next(s for s in report["stages"] if s["id"] == "export")["runtime_status"] == "not_observed"
+
+
+def test_more_than_500_steps_use_complete_counts_and_remain_run_scoped(tmp_path):
+    from omnicrawler.services.workflow_diagnostics import read_runtime
+    from omnicrawler.state import StateStore
+
+    path = tmp_path / "task.yaml"
+    path.write_text(
+        "project: {name: long, task_id: chosen, workspace: work}\n"
+        "source: {kind: static_html, seeds: [https://example.org]}\n",
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    config.workspace.mkdir(parents=True, exist_ok=True)
+    with StateStore(config.workspace / "state.sqlite3") as state:
+        run = state.start_run("long", str(path), task_id="chosen")
+        for index in range(504):
+            state.save_checkpoint(run, "extract", f"step:{index}", {
+                "step_id": f"extract:{index}", "records": 0, "collection_state": "confirmed_empty",
+            })
+        state.save_checkpoint(run, "extract", "step:504", {
+            "step_id": "extract:504", "records": 0, "collection_state": "no_match",
+            "extraction_diagnostic": {"reason": "no_candidate_blocks", "candidate_blocks": 0},
+        })
+        other = state.start_run("long", str(path), task_id="other")
+        for index in range(3):
+            state.save_checkpoint(other, "extract", f"step:{index}", {
+                "step_id": f"other:{index}", "records": 0, "collection_state": "confirmed_empty",
+            })
+    report = read_runtime(config)
+    assert report["run_id"] == run
+    assert len(report["steps"]) == 500 and report["steps_truncated"] is True
+    extract = next(item for item in report["stages"] if item["stage"] == "extract")
+    assert extract["step_status_counts"] == {"succeeded": 505}
+    summary = extract["extraction_summary"]
+    assert summary["observed_steps"] == 505
+    assert summary["confirmed_empty"] == 504 and summary["no_match"] == 1
+    assert summary["no_match_reasons"] == {"no_candidate_blocks": 1}

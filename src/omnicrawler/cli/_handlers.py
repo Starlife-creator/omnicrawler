@@ -1460,7 +1460,22 @@ def _run_status(args: argparse.Namespace) -> None:
         return
     if cursor_input is not None or limit is not None:
         raise ValueError("工作视图游标和条数要求同时指定 --working-run")
+    explain_run = getattr(args, "explain_run", None)
+    explain_ai = bool(getattr(args, "explain_ai", False))
+    if explain_ai and explain_run is None:
+        raise ValueError("模型解释需要同时指定 --explain-run")
+    if explain_run is not None and output_format != "json":
+        raise ValueError("失败解释使用 JSON 输出")
     result = cmd_status.execute(args.config, output_format=output_format)
+    if explain_run is not None:
+        from ..quality.diagnostic_assistant import explain_failure
+        from ..security.egress import EgressBroker
+        from ..services.ai_providers import build_provider
+
+        loaded = load_config(args.config)
+        provider = (build_provider(loaded.section("ai"), app_config=loaded, egress=EgressBroker(loaded))
+                    if explain_ai else None)
+        result["failure_explanation"] = explain_failure(loaded, run_id=explain_run, provider=provider)
     if output_format == "json":
         _json(result)
 

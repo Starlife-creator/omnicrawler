@@ -121,6 +121,17 @@ def _extraction_summary(connection: sqlite3.Connection, run_id: str) -> dict[str
     return {"observed_steps": sum(counts.values()), **counts, "no_match_reasons": dict(sorted(reasons.items()))}
 
 
+def _step_status_summary(connection: sqlite3.Connection, run_id: str) -> dict[str, dict[str, int]]:
+    """Count every observed step by stage/status, even past the bounded preview."""
+    rows = connection.execute(
+        "SELECT stage,status,COUNT(*) AS total FROM stage_checkpoints "
+        "WHERE run_id=? AND idempotency_key LIKE 'step:%' GROUP BY stage,status", (run_id,))
+    summary: dict[str, dict[str, int]] = {}
+    for row in rows:
+        summary.setdefault(str(row["stage"]), {})[str(row["status"])] = int(row["total"])
+    return summary
+
+
 def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
     """Read one task's actual checkpoints without migration or network access."""
     database = config.workspace / "state.sqlite3"
@@ -154,6 +165,7 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
             "MAX(MAX(updated_at)) OVER (PARTITION BY stage) AS last_observed_at "
             "FROM stage_checkpoints WHERE run_id=? GROUP BY stage,status ORDER BY MIN(updated_at)", (identity,)).fetchall()
         errors = connection.execute("SELECT stage,error_type,COUNT(*) AS total FROM errors WHERE run_id=? GROUP BY stage,error_type", (identity,)).fetchall()
+        step_status_counts = _step_status_summary(connection, identity)
         step_rows = connection.execute(
             f"SELECT stage,status,{_STEP_PAYLOAD} FROM stage_checkpoints WHERE run_id=? AND idempotency_key LIKE 'step:%' "
             "ORDER BY updated_at,idempotency_key LIMIT 501", (identity,)).fetchall()
@@ -201,6 +213,10 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
         for item in grouped.values():
             item["steps"] = [step for step in steps if step["stage"] == item["stage"]]
             item["steps_truncated"] = len(step_rows) > 500
+            # The preview above is capped at 500 steps. These totals are streamed
+            # from the complete run so a long run never makes the visible sample
+            # look like its denominator.
+            item["step_status_counts"] = step_status_counts.get(item["stage"], {})
         # A damaged setup receipt must not hide the observed stages or deny reasons.
         # Bound bytes in SQLite before handing the payload to the shared decoder.
         setup = connection.execute(
