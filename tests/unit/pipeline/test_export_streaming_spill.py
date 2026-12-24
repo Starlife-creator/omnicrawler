@@ -51,21 +51,28 @@ def test_large_default_delivery_replays_spill_and_removes_it(tmp_path):
     count = 5200
     with StateStore(tmp_path / "state.sqlite3") as state:
         run = state.start_run("spill", "task.yaml")
-        payloads = (
-            (f"r{i:05d}", run, f"fp{i}", f"https://example.invalid/{i}", "item",
-             json.dumps({"n": i, "text": "x" * 16}), json.dumps({"_quality": {"score": 1.0}}),
-             "2026-01-01T00:00:00Z") for i in range(count)
-        )
+        def payloads():
+            for i in range(count):
+                data = {"n": i, "text": "x" * 16}
+                if i == 0:
+                    data["wide"] = "W" * 50_000
+                if i == count - 1:
+                    data["late_new"] = "shown"
+                yield (f"r{i:05d}", run, f"fp{i}", f"https://example.invalid/{i}", "item",
+                       json.dumps(data), json.dumps({"_quality": {"score": 1.0}}),
+                       "2026-01-01T00:00:00Z")
         with state.conn:
             state.conn.executemany(
                 "INSERT INTO records(record_id,run_id,request_fingerprint,source_url,record_type,"
-                "data_json,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?)", payloads,
+                "data_json,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?)", payloads(),
             )
         result = _export_delivery(config, state, run)
     assert result["records"] == count and result["quality"]["records"] == count
     assert not list((tmp_path / "output").glob(".delivery-records-*"))
     with open(result["files"]["jsonl"], encoding="utf-8") as lines:
-        assert sum(1 for _ in lines) == count
+        saved = [json.loads(line) for line in lines]
+    assert len(saved) == count and saved[-1]["data"]["late_new"] == "shown"
+    assert "wide" in saved[0]["data"]
     assert Path(result["files"]["quality_report_json"]).is_file()
 
 
