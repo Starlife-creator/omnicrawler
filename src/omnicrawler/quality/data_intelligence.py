@@ -106,6 +106,22 @@ _DEDUP_AUTO_FIELD_LIMIT = 12
 #: 自动挑选字段时抽样的记录数
 _DEDUP_AUTO_SAMPLE = 200
 
+# Near-duplicate comparison removes only presentation-level time stamps and
+# explicit reprint prefixes.  Business dates (deadlines, effective dates) stay.
+_NEAR_REPOST_PREFIX = re.compile(r"^\s*(?:转载|转自|来源|文章来源|原文|原文链接|本文转载自)\s*[:：]?\s*")
+_NEAR_TIMESTAMP = re.compile(
+    r"(?:发布时间|更新时间|发布日期|更新日期|发布于|更新于)\s*[:：]?\s*"
+    r"\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*日?"
+    r"(?:\s*\d{1,2}\s*[:：]\s*\d{2}(?:\s*[:：]\s*\d{2})?)?"
+)
+_NEAR_WHITESPACE = re.compile(r"\s+")
+
+
+def _near_duplicate_text(text: str) -> str:
+    cleaned = _NEAR_TIMESTAMP.sub(" ", text)
+    cleaned = _NEAR_REPOST_PREFIX.sub("", cleaned)
+    return _NEAR_WHITESPACE.sub(" ", cleaned).strip()
+
 
 def _effective_dedup_fields(
     records: list[ExtractedRecord], configured: list[str]
@@ -175,7 +191,7 @@ def enrich_records(records: list[ExtractedRecord], config: AppConfig) -> dict[st
         #   该键会被 quality.assess_records 的 prior_quality 合并逻辑保留，不会被覆盖。
         record.evidence.setdefault("_quality", {})["dedup_compared"] = True
         compared += 1
-        value = simhash(text)
+        value = simhash(_near_duplicate_text(text))
         match = None
         checked: set[int] = set()
         for band in range(4):
