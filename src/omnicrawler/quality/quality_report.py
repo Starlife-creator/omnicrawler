@@ -331,6 +331,42 @@ def _streaming_record_payloads(state: StateStore, run_id: str | None) -> list[An
     return [payload for row in rows if isinstance(payload := safe_json_loads(row["data_json"], default=None), dict)]
 
 
+def _streaming_drift_report(config: AppConfig, state: StateStore, run_id: str | None, total: int) -> dict[str, Any]:
+    """Skip materializing the current JSON payloads when a large run has no baseline."""
+    rules = config.section("extract").get("fields")
+    contract = contract_from_field_rules(config.project_name, rules if isinstance(rules, dict) else None)
+    if not contract.fields:
+        return {"status": "no_contract", "findings": []}
+    if not run_id:
+        return {"status": "single_run_required", "findings": []}
+    if total < DRIFT_MIN_RECORDS:
+        return {"status": "insufficient_samples", "findings": []}
+    setup = state.checkpoint(run_id, "setup", "setup") or {}
+    scope = setup.get("payload", {}).get("comparison_scope")
+    if not scope:
+        return {"status": "scope_unavailable", "findings": []}
+    baseline = state.rows(
+        """
+        SELECT previous.run_id
+        FROM runs AS current
+        JOIN run_identities AS current_task ON current_task.run_id = current.run_id
+        JOIN run_identities AS previous_task ON previous_task.task_key = current_task.task_key
+        JOIN runs AS previous ON previous.run_id = previous_task.run_id
+        JOIN stage_checkpoints AS setup ON setup.run_id = previous.run_id
+        WHERE current.run_id = ? AND previous.rowid < current.rowid
+          AND previous.status = 'succeeded' AND setup.stage = 'setup'
+          AND setup.idempotency_key = 'setup'
+          AND json_extract(setup.payload_json, '$.comparison_scope') = ?
+        ORDER BY previous.rowid DESC LIMIT 1
+        """,
+        (run_id, scope),
+    )
+    if not baseline:
+        return {"status": "no_baseline", "findings": []}
+    # An actual baseline comparison keeps the established full drift implementation;
+    # the common first large run no longer loads all data_json merely to say no_baseline.
+    return _drift_report(config, state, run_id, _streaming_record_payloads(state, run_id))
+
 def _build_streaming_quality_report(
     config: AppConfig, state: StateStore, run_id: str | None, *,
     parsed_evidence: Iterable[Any] | None = None, parsed_data: Iterable[Any] | None = None,
@@ -402,14 +438,9 @@ def _build_streaming_quality_report(
         "GROUP BY change_type", baseline_params,
     )
     fields = state.quality_stats(run_id) if run_id else []
-    rules = config.section("extract").get("fields")
-    contract = contract_from_field_rules(config.project_name, rules if isinstance(rules, dict) else None)
-    # Contract-free large exports (the streaming optimization shape) never need records
-    # in memory for drift or PII. Only a configured contract comparison materializes
-    # the existing historical comparison inputs.
-    current_data: list[Any] = [] if contract.fields else []
-    if contract.fields:
-        current_data = _streaming_record_payloads(state, run_id)
+    # A contract with no baseline does not need the full data payload to report that
+    # fact. Only an actual previous-run comparison uses the established drift path.
+    drift_report = _streaming_drift_report(config, state, run_id, total)
     report: dict[str, Any] = {
         "project": config.project_name,
         "run_id": run_id,
@@ -441,7 +472,7 @@ def _build_streaming_quality_report(
             row["change_type"]: row["count"] for row in baseline_changes
         },
         "fields": fields,
-        "semantic_drift": _drift_report(config, state, run_id, current_data),
+        "semantic_drift": drift_report,
         "pii_candidates": pii,
     }
     output = output_dir if output_dir is not None else config.workspace / "output"
