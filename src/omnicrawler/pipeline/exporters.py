@@ -577,6 +577,53 @@ def _remove_delivery_stage(final: Path, stage: Path, original: os.stat_result) -
             sleep(_STAGE_CLEANUP_DELAYS[attempt])
 
 
+
+
+def _delivery_stage_owner_alive(stage: Path) -> bool:
+    try:
+        pid = int((stage / ".owner.pid").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.CDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _cleanup_stale_delivery_stages(final: Path) -> None:
+    """Remove interrupted export stages after we own the workspace delivery lock."""
+    try:
+        candidates = [p for p in final.iterdir()
+                      if p.name.startswith(".delivery-") and not p.is_symlink() and p.is_dir()]
+    except OSError:
+        return
+    for candidate in candidates:
+        if _delivery_stage_owner_alive(candidate):
+            continue
+        try:
+            _RMTREE(candidate)
+        except OSError as exc:
+            LOGGER.warning("无法清理上次中断的交付临时目录 %s：%s", candidate.name, type(exc).__name__)
+
 def _verified_prior_run(state: StateStore, workspace: Path, run_id: str) -> str | None:
     from ..services.verified_delivery import verified_rolling_delivery
 
@@ -632,7 +679,9 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
     lock = require_workspace_path(config.workspace / ".export-delivery.lock", root=config.workspace,
                                   what="delivery lock")
     with file_lock(lock, busy_message="同一工作区正在交付，请稍后重试"):
+        _cleanup_stale_delivery_stages(final)
         stage = Path(tempfile.mkdtemp(prefix=".delivery-", dir=final))
+        (stage / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
         identity = stage.lstat()
         primary: BaseException | None = None
         deferred = False
@@ -683,6 +732,9 @@ def _export_delivery(config: AppConfig, state: StateStore, run_id: str | None = 
                             setattr(visible, "winerror", winerror)  # noqa: B010 - 绕过 mypy 平台专属属性限制
                         raise visible from None
                     primary.add_note(note)
+            # A dead owner can become visible only after the process handle is
+            # released; sweep again after this stage has been removed.
+            _cleanup_stale_delivery_stages(final)
 
 
 def _quality_rows(labels: list[RecordLabel], evidence_rows: list[Any]) -> Generator[dict[str, Any], None, None]:

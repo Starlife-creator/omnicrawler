@@ -115,3 +115,16 @@ def test_failed_streaming_export_closes_spill_and_preserves_old_delivery(tmp_pat
             _export_delivery(config, state, run)
     assert {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()} == before
     assert not list(out.glob(".delivery-*"))
+
+
+def test_cleanup_stale_delivery_stages_removes_only_dead_owners(tmp_path: Path):
+    from omnicrawler.pipeline import exporters as module
+    stale = tmp_path / ".delivery-stale"
+    live = tmp_path / ".delivery-live"
+    stale.mkdir()
+    live.mkdir()
+    (stale / ".owner.pid").write_text("999999", encoding="utf-8")
+    import os
+    (live / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
+    module._cleanup_stale_delivery_stages(tmp_path)
+    assert not stale.exists() and live.exists()
