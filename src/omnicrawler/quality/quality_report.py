@@ -14,7 +14,19 @@ from ..core.utils import atomic_write, utcnow
 from ..security.security_audit import pii_summary
 from ..state import StateStore
 from .schema_registry import DatasetContract, contract_drift_kinds, contract_from_field_rules
-from .semantic_changes import DRIFT_MIN_RECORDS, detect_semantic_drift
+from .semantic_changes import (
+    DRIFT_ENUM_MAX_DISTINCT,
+    DRIFT_ENUM_MAX_DISTINCT_RATIO,
+    DRIFT_ENUM_MIN_SUPPORT,
+    DRIFT_MAGNITUDE_MIN_NUMERIC_RATIO,
+    DRIFT_MAGNITUDE_RATIO,
+    DRIFT_MIN_RECORDS,
+    DriftFinding,
+    _is_missing,
+    _numeric,
+    detect_semantic_drift,
+    normalize_value,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -412,6 +424,104 @@ def _spool_population(state: StateStore, run_id: str, fields: Any, tmp: Path, la
     return spools, "delivery_records"
 
 
+def _streaming_enum_finding(before: Any, after: Any, field: str) -> DriftFinding | None:
+    if len(before) < DRIFT_MIN_RECORDS or len(after) < DRIFT_MIN_RECORDS:
+        return None
+    before_counts: dict[str, int] = {}
+    after_counts: dict[str, int] = {}
+    def collect(values: Any, counts: dict[str, int]) -> bool:
+        for value in values:
+            if _is_missing(value):
+                continue
+            key = json.dumps(normalize_value(value), ensure_ascii=False, sort_keys=True, default=str)
+            counts[key] = counts.get(key, 0) + 1
+            if len(counts) > DRIFT_ENUM_MAX_DISTINCT:
+                return False
+        return True
+    if not collect(before, before_counts) or not collect(after, after_counts):
+        return None
+    for counts, values in ((before_counts, before), (after_counts, after)):
+        if len(counts) / max(1, len(values)) > DRIFT_ENUM_MAX_DISTINCT_RATIO:
+            return None
+    before_values = {key for key, count in before_counts.items() if count >= DRIFT_ENUM_MIN_SUPPORT}
+    after_values = {key for key, count in after_counts.items() if count >= DRIFT_ENUM_MIN_SUPPORT}
+    added = sorted(after_values - before_values)
+    removed = sorted(before_values - after_values)
+    if not added and not removed:
+        return None
+    return DriftFinding(
+        field, "enum_set",
+        {"values": sorted(before_values), "records": len(before)},
+        {"values": sorted(after_values), "records": len(after)},
+        f"枚举值新增 {added}、消失 {removed}",
+    )
+
+
+def _numeric_spool_summary(values: Any, db_path: Path) -> tuple[int, int, float | None]:
+    import sqlite3
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute("PRAGMA temp_store=FILE")
+        connection.execute("PRAGMA cache_size=-4096")
+        connection.execute("CREATE TABLE nums(v REAL)")
+        batch: list[tuple[float]] = []
+        numeric = present = 0
+        for value in values:
+            if not _is_missing(value):
+                present += 1
+            number = _numeric(value)
+            if number is None:
+                continue
+            numeric += 1
+            batch.append((number,))
+            if len(batch) >= 1024:
+                connection.executemany("INSERT INTO nums VALUES(?)", batch)
+                connection.commit()
+                batch.clear()
+        if batch:
+            connection.executemany("INSERT INTO nums VALUES(?)", batch)
+            connection.commit()
+        if numeric == 0:
+            return numeric, present, None
+        position = (numeric - 1) // 2
+        first = connection.execute(
+            "SELECT v FROM nums ORDER BY v LIMIT 1 OFFSET ?", (position,),
+        ).fetchone()[0]
+        if numeric % 2:
+            return numeric, present, float(first)
+        second = connection.execute(
+            "SELECT v FROM nums ORDER BY v LIMIT 1 OFFSET ?", (position + 1,),
+        ).fetchone()[0]
+        return numeric, present, (float(first) + float(second)) / 2
+    finally:
+        connection.close()
+
+
+def _streaming_magnitude_finding(
+    before: Any, after: Any, field: str, tmp_dir: Path,
+) -> DriftFinding | None:
+    before_numbers, before_present, before_median = _numeric_spool_summary(before, tmp_dir / "before.sqlite3")
+    after_numbers, after_present, after_median = _numeric_spool_summary(after, tmp_dir / "after.sqlite3")
+    if before_numbers < DRIFT_MIN_RECORDS or after_numbers < DRIFT_MIN_RECORDS:
+        return None
+    before_present = before_present or 1
+    after_present = after_present or 1
+    if before_numbers / before_present < DRIFT_MAGNITUDE_MIN_NUMERIC_RATIO:
+        return None
+    if after_numbers / after_present < DRIFT_MAGNITUDE_MIN_NUMERIC_RATIO:
+        return None
+    if before_median is None or after_median is None or before_median == 0 or after_median == 0:
+        return None
+    ratio = max(abs(before_median), abs(after_median)) / min(abs(before_median), abs(after_median))
+    if ratio < DRIFT_MAGNITUDE_RATIO:
+        return None
+    return DriftFinding(
+        field, "magnitude",
+        {"median": before_median, "numeric_records": before_numbers},
+        {"median": after_median, "numeric_records": after_numbers},
+        f"中位数 {before_median:g} -> {after_median:g}（{ratio:.1f} 倍）",
+    )
+
 def _streaming_drift_compare(
     config: AppConfig, state: StateStore, run_id: str, previous_id: str,
     contract: DatasetContract, total: int,
@@ -435,19 +545,31 @@ def _streaming_drift_compare(
         for field in contract.fields:
             kinds = contract_drift_kinds(DatasetContract(contract.dataset, contract.version, (field,)))
             name = field.name
-            for finding in detect_semantic_drift(
-                {name: previous_spools[name]}, {name: current_spools[name]}, kinds=kinds,
-            ):
-                entry = finding.to_dict()
-                if finding.kind == "enum_set":
-                    before_values = set(finding.before["values"])
-                    after_values = set(finding.after["values"])
-                    entry["before"] = {"distinct_values": len(before_values), "records": len(previous_spools[name])}
-                    entry["after"] = {"distinct_values": len(after_values), "records": len(current_spools[name])}
-                    entry["detail"] = (
-                        f"枚举值新增 {len(after_values - before_values)} 种、消失 {len(before_values - after_values)} 种"
+            previous_values, current_values = previous_spools[name], current_spools[name]
+            for kind in kinds:
+                if kind == "magnitude":
+                    candidates: Any = (_streaming_magnitude_finding(
+                        previous_values, current_values, name, tmp,
+                    ),)
+                elif kind == "enum_set":
+                    candidates = (_streaming_enum_finding(previous_values, current_values, name),)
+                else:
+                    candidates = detect_semantic_drift(
+                        {name: previous_values}, {name: current_values}, kinds=(kind,),
                     )
-                findings.append(entry)
+                for finding in candidates:
+                    if finding is None:
+                        continue
+                    entry = finding.to_dict()
+                    if finding.kind == "enum_set":
+                        before_values = set(finding.before["values"])
+                        after_values = set(finding.after["values"])
+                        entry["before"] = {"distinct_values": len(before_values), "records": len(previous_values)}
+                        entry["after"] = {"distinct_values": len(after_values), "records": len(current_values)}
+                        entry["detail"] = (
+                            f"枚举值新增 {len(after_values - before_values)} 种、消失 {len(before_values - after_values)} 种"
+                        )
+                    findings.append(entry)
         return {
             "status": "compared", "baseline_run_id": previous_id, "findings": findings,
             "comparison_population": {"current": current_source, "baseline": previous_source},
