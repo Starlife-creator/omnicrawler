@@ -92,3 +92,20 @@ def test_overlap_processing_matches_serial_and_notifies_once(tmp_path, local_api
         outputs[overlap] = sorted((row["source_url"], json.dumps(row["data"], sort_keys=True)) for row in map(json.loads, lines))
     assert outputs[True] == outputs[False] and len(outputs[True]) == 8
     assert peaks[True] <= 4 and peaks[False] == 0
+
+
+def test_overlap_processing_cancels_and_drains_ready_results(tmp_path, local_api):
+    config = load_config(_config(tmp_path / "cancel.yaml", local_api, True))
+    progress: list[Any] = []
+    with Pipeline(config) as pipeline:
+        summary = pipeline.run(
+            callback=lambda event, details, progress=progress: progress.append(details.get("processed")) if event == "crawl_progress" else None,
+            should_stop=lambda: len(progress) >= 3,
+        )
+        peak = pipeline._overlap_ready_peak
+    assert summary["status"] == "cancelled"
+    assert progress == list(range(1, len(progress) + 1)) and 3 <= len(progress) <= 8
+    assert summary["processed"] == len(progress)
+    assert peak <= 4
+    assert (config.workspace / "output" / "pipeline_summary.json").is_file()
+
