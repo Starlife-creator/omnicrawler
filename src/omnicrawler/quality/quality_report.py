@@ -331,6 +331,128 @@ def _streaming_record_payloads(state: StateStore, run_id: str | None) -> list[An
     return [payload for row in rows if isinstance(payload := safe_json_loads(row["data_json"], default=None), dict)]
 
 
+class _ValueSpool:
+    """A one-pass disk spool that behaves as a reusable sequence for drift checks."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.count = 0
+        self._stream = path.open("w", encoding="utf-8")
+
+    def add(self, value: Any) -> None:
+        self._stream.write(json.dumps(value, ensure_ascii=False) + "\n")
+        self.count += 1
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __iter__(self) -> Iterator[Any]:
+        with self.path.open(encoding="utf-8") as stream:
+            for line in stream:
+                yield json.loads(line)
+
+
+def _spool_population(state: StateStore, run_id: str, fields: Any, tmp: Path, label: str):
+    """Yield the same drift population as _drift_population, but into per-field files."""
+    spools = {field.name: _ValueSpool(tmp / f"{label}-{index}.jsonl") for index, field in enumerate(fields)}
+    def add(data: Any) -> None:
+        for field in fields:
+            spools[field.name].add(data.get(field.name))
+    def close() -> None:
+        for spool in spools.values():
+            spool.close()
+    responses = state.rows(
+        "SELECT request_fingerprint, MIN(changed) AS changed FROM responses "
+        "WHERE run_id=? GROUP BY request_fingerprint", (run_id,),
+    )
+    expected = {row["request_fingerprint"] for row in responses}
+    observed: set[str] = set()
+    cursor = state.conn.execute(
+        "SELECT idempotency_key, status, payload_json FROM stage_checkpoints "
+        "WHERE run_id=? AND stage='record_observation'", (run_id,),
+    )
+    for row in cursor:
+        key = row["idempotency_key"]
+        if key not in expected:
+            continue
+        if row["status"] != "succeeded":
+            cursor.close()
+            close()
+            return None
+        payload = safe_json_loads(row["payload_json"], default=None)
+        records = payload.get("records") if isinstance(payload, dict) else None
+        if not isinstance(records, list):
+            cursor.close()
+            close()
+            return None
+        for item in records:
+            if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
+                cursor.close()
+                close()
+                return None
+            add(item["data"])
+        observed.add(key)
+    cursor.close()
+    if expected and expected <= observed:
+        close()
+        return spools, "response_observations"
+    if any(not row["changed"] for row in responses):
+        close()
+        return None
+    cursor = state.conn.execute("SELECT data_json FROM records WHERE run_id=?", (run_id,))
+    for row in cursor:
+        payload = safe_json_loads(row["data_json"], default=None)
+        if isinstance(payload, dict):
+            add(payload)
+    cursor.close()
+    close()
+    return spools, "delivery_records"
+
+
+def _streaming_drift_compare(
+    config: AppConfig, state: StateStore, run_id: str, previous_id: str,
+    contract: DatasetContract, total: int,
+) -> dict[str, Any]:
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="oc-drift-") as td:
+        tmp = Path(td)
+        current = _spool_population(state, run_id, contract.fields, tmp, "cur")
+        if current is None:
+            return {"status": "incremental_coverage_incomplete", "findings": []}
+        current_spools, current_source = current
+        if total < DRIFT_MIN_RECORDS:
+            return {"status": "insufficient_samples", "findings": []}
+        previous = _spool_population(state, previous_id, contract.fields, tmp, "old")
+        if previous is None:
+            return {"status": "incremental_coverage_incomplete", "baseline_run_id": previous_id, "findings": []}
+        previous_spools, previous_source = previous
+        if len(previous_spools[contract.fields[0].name]) < DRIFT_MIN_RECORDS:
+            return {"status": "insufficient_samples", "baseline_run_id": previous_id, "findings": []}
+        findings = []
+        for field in contract.fields:
+            kinds = contract_drift_kinds(DatasetContract(contract.dataset, contract.version, (field,)))
+            name = field.name
+            for finding in detect_semantic_drift(
+                {name: previous_spools[name]}, {name: current_spools[name]}, kinds=kinds,
+            ):
+                entry = finding.to_dict()
+                if finding.kind == "enum_set":
+                    before_values = set(finding.before["values"])
+                    after_values = set(finding.after["values"])
+                    entry["before"] = {"distinct_values": len(before_values), "records": len(previous_spools[name])}
+                    entry["after"] = {"distinct_values": len(after_values), "records": len(current_spools[name])}
+                    entry["detail"] = (
+                        f"枚举值新增 {len(after_values - before_values)} 种、消失 {len(before_values - after_values)} 种"
+                    )
+                findings.append(entry)
+        return {
+            "status": "compared", "baseline_run_id": previous_id, "findings": findings,
+            "comparison_population": {"current": current_source, "baseline": previous_source},
+        }
+
 def _streaming_drift_report(config: AppConfig, state: StateStore, run_id: str | None, total: int) -> dict[str, Any]:
     """Skip materializing the current JSON payloads when a large run has no baseline."""
     rules = config.section("extract").get("fields")
@@ -363,9 +485,7 @@ def _streaming_drift_report(config: AppConfig, state: StateStore, run_id: str | 
     )
     if not baseline:
         return {"status": "no_baseline", "findings": []}
-    # An actual baseline comparison keeps the established full drift implementation;
-    # the common first large run no longer loads all data_json merely to say no_baseline.
-    return _drift_report(config, state, run_id, _streaming_record_payloads(state, run_id))
+    return _streaming_drift_compare(config, state, run_id, baseline[0]["run_id"], contract, total)
 
 def _build_streaming_quality_report(
     config: AppConfig, state: StateStore, run_id: str | None, *,
