@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from omnicrawler.core.models import ExtractedRecord
-from omnicrawler.quality.data_intelligence import enrich_records
+from omnicrawler.quality.data_intelligence import enrich_records, hamming_distance, simhash
 
 
 class _Cfg:
@@ -51,3 +51,17 @@ def test_dupe_filter_content_seen_uses_same_near_duplicate_policy():
     assert dupe.content_seen("转载：" + base) is True
     assert dupe.content_seen(base + " 控制价 1000000 元") is False
     assert dupe.content_seen(base + " 控制价 2000000 元") is False
+
+def test_near_duplicate_threshold_four_finds_hamming_four_pair():
+    a = "天气 晴朗 气温 回升 适合 出行 美好 生活 快乐 工作 " * 20
+    b = a.replace("适合", "适宜", 1)
+    assert hamming_distance(simhash(a), simhash(b)) == 4
+    r3 = [ExtractedRecord("https://e.test/a", "page", {"text": a}, {}), ExtractedRecord("https://e.test/b", "page", {"text": b}, {})]
+    assert enrich_records(r3, _Cfg())["near_duplicates"] == 0
+    r4 = [ExtractedRecord("https://e.test/a", "page", {"text": a}, {}), ExtractedRecord("https://e.test/b", "page", {"text": b}, {})]
+
+    class Cfg4(_Cfg):
+        def section(self, name):
+            return {"near_duplicate_fields": ["text"], "near_duplicate_hamming": 4, "near_duplicate_max_records": 100} if name == "data_quality" else {}
+
+    assert enrich_records(r4, Cfg4())["near_duplicates"] == 1

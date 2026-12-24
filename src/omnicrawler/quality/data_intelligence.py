@@ -119,6 +119,24 @@ _NEAR_WHITESPACE = re.compile(r"\s+")
 
 _NEAR_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 
+def _near_duplicate_band_ranges(threshold: int) -> tuple[tuple[int, int, int], ...]:
+    """Partition 64 bits into enough disjoint bands that any pair within threshold shares one.
+
+    Pigeonhole: with threshold+1 disjoint bands, at most threshold differing bits can
+    touch at most threshold bands, so at least one band stays equal. For threshold 3 this
+    is the historical 4 x 16-bit layout.
+    """
+    count = min(64, max(1, threshold + 1))
+    base, extra = divmod(64, count)
+    ranges: list[tuple[int, int, int]] = []
+    shift = 0
+    for band in range(count):
+        width = base + (1 if band < extra else 0)
+        ranges.append((band, shift, (1 << width) - 1))
+        shift += width
+    return tuple(ranges)
+
+
 
 def _near_duplicate_text(text: str) -> str:
     cleaned = _NEAR_TIMESTAMP.sub(" ", text)
@@ -202,10 +220,11 @@ def enrich_records(records: list[ExtractedRecord], config: AppConfig) -> dict[st
         normalized = _near_duplicate_text(text)
         numbers = _near_duplicate_numbers(text)
         value = simhash(normalized)
+        bands = _near_duplicate_band_ranges(threshold)
         match = None
         checked: set[int] = set()
-        for band in range(4):
-            band_value = (value >> (band * 16)) & 0xFFFF
+        for band, shift, mask in bands:
+            band_value = (value >> shift) & mask
             for previous_hash, previous, previous_numbers in buckets.get((band, band_value), []):
                 marker = id(previous)
                 if marker in checked:
@@ -227,8 +246,8 @@ def enrich_records(records: list[ExtractedRecord], config: AppConfig) -> dict[st
             record.evidence["_quality"]["near_duplicate_source_url"] = match.source_url
             record.evidence["_quality"]["review_required"] = True
             duplicates += 1
-        for band in range(4):
-            band_value = (value >> (band * 16)) & 0xFFFF
+        for band, shift, mask in bands:
+            band_value = (value >> shift) & mask
             buckets[(band, band_value)].append((value, record, numbers))
     return {
         "entities_resolved": resolved,

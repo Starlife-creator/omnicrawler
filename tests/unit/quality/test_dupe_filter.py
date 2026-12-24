@@ -68,8 +68,8 @@ class TestDualLayerDupeFilter:
         assert dupe.content_seen(variant) is True
 
     def test_content_dedup_multiple_word_change_not_duplicate(self) -> None:
-        # 2 词替换（距离约 12）超过阈值 8 → 不判重，避免过度去重
-        dupe = DualLayerDupeFilter(hamming_threshold=8)
+        # 2 词替换在该语料上实测海明 6；阈值设 5 才应不判重（旧的 8 会漏判）
+        dupe = DualLayerDupeFilter(hamming_threshold=5)
         base = ("天气 晴朗 气温 回升 适合 出行 美好 生活 快乐 工作 " * 30).strip()
         assert dupe.content_seen(base) is False
         variant = base.replace("适合 出行", "适宜 出门", 1)

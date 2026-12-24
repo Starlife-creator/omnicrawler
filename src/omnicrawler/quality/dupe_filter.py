@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..quality.data_intelligence import (
+    _near_duplicate_band_ranges,
     _near_duplicate_numbers,
     _near_duplicate_text,
     hamming_distance,
@@ -98,8 +99,8 @@ def _is_duplicate(
     *, numbers: tuple[str, ...] | None = None,
 ) -> bool:
     """SimHash 分桶查找：任意一桶中已有哈希与当前哈希距离 <= 阈值且业务数字集合一致才视为重复。"""
-    for band in range(4):
-        band_value = (hash_value >> (band * 16)) & 0xFFFF
+    for band, shift, mask in _near_duplicate_band_ranges(threshold):
+        band_value = (hash_value >> shift) & mask
         for previous_hash, _previous, previous_numbers in buckets.get((band, band_value), []):
             if numbers is not None and previous_numbers != numbers:
                 continue
@@ -165,8 +166,8 @@ class DualLayerDupeFilter:
             if self._content_count >= self.max_content:
                 self._capacity_degraded("内容指纹")
                 return False
-            for band in range(4):
-                band_value = (hash_value >> (band * 16)) & 0xFFFF
+            for band, shift, mask in _near_duplicate_band_ranges(self.hamming_threshold):
+                band_value = (hash_value >> shift) & mask
                 self._content_buckets[(band, band_value)].append((hash_value, None, numbers))
             self._content_count += 1
             return False
