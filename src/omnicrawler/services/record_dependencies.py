@@ -15,6 +15,9 @@ from ..security.redaction import redact_log_text
 _PRIVACY = DeliveryPrivacy(enabled=True, kinds=frozenset(KINDS))
 _INDEX_STAGE = "dependency_index"
 _INDEX_KEY = "graph_v1"
+# This graph is a derived rebuildable checkpoint. Above this size the full
+# per-record/edge graph is deliberately not materialized by the post-run hook.
+_MAX_DEPENDENCY_INDEX_RECORDS = 50_000
 
 
 def _index_digest(edges: list[dict[str, Any]], graph: dict[str, Any], missing: list[dict[str, str]],
@@ -281,6 +284,20 @@ def _capability_gaps(config: Any) -> list[dict[str, str]]:
 def persist_dependency_index(workspace: Path, run_id: str, *, privacy: DeliveryPrivacy | None = None, config: Any = None) -> dict[str, Any]:
     """Persist the current rebuildable graph as a derived checkpoint (never a source of truth)."""
     from ..state import StateStore
+
+    with StateStore(workspace / "state.sqlite3") as state:
+        record_count = int(state.conn.execute(
+            "SELECT COUNT(*) FROM records WHERE run_id=?", (run_id,),
+        ).fetchone()[0])
+        if record_count >= _MAX_DEPENDENCY_INDEX_RECORDS:
+            payload = {
+                "version": 1, "run_id": run_id, "status": "skipped_large",
+                "record_count": record_count, "requires_full_recompute": True,
+                "reason": "record_limit_exceeded", "record_limit": _MAX_DEPENDENCY_INDEX_RECORDS,
+            }
+            state.save_checkpoint(run_id, _INDEX_STAGE, _INDEX_KEY, payload, status="skipped")
+            return {"run_id": run_id, "index_sha256": None, "status": "skipped_large",
+                    "requires_full_recompute": True}
 
     report = record_dependency_report(workspace, run_id, privacy=privacy, config=config)
     digest = _index_digest(report["edges"], report["dependency_graph"], report["missing"],
