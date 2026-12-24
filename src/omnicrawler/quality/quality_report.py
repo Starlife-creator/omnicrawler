@@ -4,7 +4,7 @@ import html
 import json
 import logging
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -186,6 +186,7 @@ def build_quality_report(
     parsed_data: list[Any] | None = None,
     record_total: int | None = None,
     output_dir: Path | None = None,
+    streaming: bool = False,
 ) -> dict[str, Any]:
     """汇总质量报告。
 
@@ -203,6 +204,11 @@ def build_quality_report(
     不把签名改成必填：本函数有 10 处测试与其它调用方在用，
     强制迁移是另一件事，不该混在性能改动里。
     """
+    if streaming:
+        return _build_streaming_quality_report(config, state, run_id,
+                                                parsed_evidence=parsed_evidence,
+                                                parsed_data=parsed_data,
+                                                record_total=record_total, output_dir=output_dir)
     where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
     qualities: list[dict[str, Any]] = []
     resolved_entities = 0
@@ -318,6 +324,134 @@ def build_quality_report(
     report["files"] = {"json": str(json_path), "html": str(html_path)}
     return report
 
+
+def _streaming_record_payloads(state: StateStore, run_id: str | None) -> list[Any]:
+    where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
+    rows = state.rows(f"SELECT data_json FROM records{where}", params)
+    return [payload for row in rows if isinstance(payload := safe_json_loads(row["data_json"], default=None), dict)]
+
+
+def _build_streaming_quality_report(
+    config: AppConfig, state: StateStore, run_id: str | None, *,
+    parsed_evidence: Iterable[Any] | None = None, parsed_data: Iterable[Any] | None = None,
+    record_total: int | None = None, output_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Build the same quality summary while iterating either SQLite rows or lazy readers."""
+    where, params = (" WHERE run_id=?", (run_id,)) if run_id else ("", ())
+    total_rows = 0
+    skipped_malformed = 0
+    resolved_entities = 0
+    review = near_duplicates = dedup_compared = 0
+    pair_checks: int | None = 0
+    scored_records = 0
+    score_chunks: list[float] = []
+    score_sums: list[float] = []
+    pii = {"email": 0, "phone": 0, "id_card_candidate": 0}
+    if parsed_evidence is not None and parsed_data is not None:
+        pairs: Iterable[tuple[Any, Any]] = zip(parsed_data, parsed_evidence, strict=True)
+        cursor = None
+    else:
+        cursor = state.conn.execute(f"SELECT data_json,evidence_json FROM records{where}", params)
+        pairs = ((safe_json_loads(row["data_json"], default=None),
+                  safe_json_loads(row["evidence_json"], default=None)) for row in cursor)
+    for payload, evidence in pairs:
+        total_rows += 1
+        if isinstance(payload, dict):
+            found = pii_summary([payload])
+            for key in pii:
+                pii[key] += int(found.get(key, 0))
+        if not isinstance(evidence, dict):
+            skipped_malformed += 1
+            continue
+        quality = evidence.get("_quality", {})
+        if isinstance(quality, dict):
+            review += int(bool(quality.get("review_required")))
+            near_duplicates += int(bool(quality.get("near_duplicate")))
+            if quality.get("dedup_compared"):
+                dedup_compared += 1
+                value = quality.get("dedup_pair_checks")
+                if type(value) is not int or value < 0:
+                    pair_checks = None
+                elif pair_checks is not None:
+                    pair_checks += value
+            score = _assessed_score(quality)
+            if score is not None:
+                scored_records += 1
+                score_chunks.append(score)
+                if len(score_chunks) >= 1024:
+                    score_sums.append(math.fsum(score_chunks))
+                    score_chunks.clear()
+        resolutions = evidence.get("_entity_resolution", [])
+        if isinstance(resolutions, list):
+            resolved_entities += len(resolutions)
+    if cursor is not None:
+        cursor.close()
+    if score_chunks:
+        score_sums.append(math.fsum(score_chunks))
+    score_sum = math.fsum(score_sums)
+    average_score = round(score_sum / scored_records, 4) if scored_records else None
+    total = int(record_total) if record_total is not None else total_rows
+    changes = state.rows(
+        f"SELECT change_type, COUNT(*) AS count FROM semantic_changes{where} GROUP BY change_type", params,
+    )
+    baseline_where, baseline_params = (
+        (" WHERE run_id=? AND baseline=1", (run_id,)) if run_id else (" WHERE baseline=1", ())
+    )
+    baseline_changes = state.rows(
+        f"SELECT change_type, COUNT(*) AS count FROM semantic_changes{baseline_where} "
+        "GROUP BY change_type", baseline_params,
+    )
+    fields = state.quality_stats(run_id) if run_id else []
+    rules = config.section("extract").get("fields")
+    contract = contract_from_field_rules(config.project_name, rules if isinstance(rules, dict) else None)
+    # Contract-free large exports (the streaming optimization shape) never need records
+    # in memory for drift or PII. Only a configured contract comparison materializes
+    # the existing historical comparison inputs.
+    current_data: list[Any] = [] if contract.fields else []
+    if contract.fields:
+        current_data = _streaming_record_payloads(state, run_id)
+    report: dict[str, Any] = {
+        "project": config.project_name,
+        "run_id": run_id,
+        "generated_at": utcnow(),
+        "records": total,
+        "skipped_malformed": skipped_malformed,
+        "average_quality_score": average_score,
+        "scored_records": scored_records,
+        "unscored_records": total - scored_records,
+        "review_required": review,
+        "near_duplicates": near_duplicates,
+        "dedup_compared": dedup_compared,
+        "dedup_pair_checks": pair_checks,
+        "dedup_scope": "page_batch",
+        "dedup_scope_notice": "仅在同一页的同一批记录中筛选并比较候选；未进行跨页或全库比对。",
+        "dedup_notice": (
+            "近似重复判据未参与比对（0 条记录可用于比较）"
+            "—— near_duplicates 的 0 不代表「没有重复」"
+            if total and dedup_compared == 0
+            else "有可用记录，但没有实际候选对比较；0 不代表全局没有重复。"
+            if total and pair_checks == 0
+            else "旧记录未保存实际候选对比次数；不能据此判断全局无重复。"
+            if pair_checks is None
+            else ""
+        ),
+        "entities_resolved": resolved_entities,
+        "semantic_changes": {row["change_type"]: row["count"] for row in changes},
+        "semantic_changes_baseline": {
+            row["change_type"]: row["count"] for row in baseline_changes
+        },
+        "fields": fields,
+        "semantic_drift": _drift_report(config, state, run_id, current_data),
+        "pii_candidates": pii,
+    }
+    output = output_dir if output_dir is not None else config.workspace / "output"
+    output.mkdir(parents=True, exist_ok=True)
+    json_path = output / "quality_report.json"
+    html_path = output / "quality_report.html"
+    atomic_write(json_path, json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8"))
+    atomic_write(html_path, _render_html(report).encode("utf-8"))
+    report["files"] = {"json": str(json_path), "html": str(html_path)}
+    return report
 
 def _render_html(report: dict[str, Any]) -> str:
     fields = report.get("fields", [])

@@ -5,6 +5,7 @@ import errno
 import json
 import logging
 import os
+import pickle
 import re
 import shutil
 import stat
@@ -707,6 +708,34 @@ def _project_delivery_record(
     return label, data, evidence
 
 
+class _ReplayField:
+    """A bounded lazy view over the sanitized spill written during the one record read."""
+
+    __slots__ = ("_path", "_field", "count")
+
+    def __init__(self, path: Path, field: str) -> None:
+        self._path = path
+        self._field = field
+        self.count = 0
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __iter__(self) -> Iterator[Any]:
+        with self._path.open("rb") as stream:
+            while True:
+                try:
+                    item = pickle.load(stream)
+                except EOFError:
+                    return
+                if self._field == "label":
+                    yield RecordLabel(**item["label"])
+                elif self._field == "data":
+                    yield item["data"]
+                else:
+                    yield item["evidence"]
+
+
 def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                     final: Path, output: Path, *,
                     confirm: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
@@ -725,6 +754,8 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     verify_csv = verify_records_csv_requested(outputs)
     verify_xlsx = verify_records_xlsx_requested(outputs)
     verify_parquet = verify_records_parquet_requested(outputs)
+    materialize = bool(verify_jsonl or verify_csv or verify_xlsx or verify_parquet
+                       or outputs.get("parquet", False) or outputs.get("duckdb", False))
     projection_cutoff = None
     if confirm is not None and fingerprints is not None and verify_csv:
         owner = DeliveryCutoff.for_run(state, run_id)
@@ -734,13 +765,29 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             projection_cutoff = owner
             projection_cutoff.check()
     longest_jsonl_line = 0
-    labels: list[RecordLabel] = []
-    # The report still needs the parsed objects. Keep them, not a second copy
-    # of every raw string, flattened field dictionary and quality row.
-    parsed_data: list[Any] = []
-    parsed_evidence: list[Any] = []
+    record_count = 0
+    grain_counts: dict[str, int] = {}
+    spool_path: Path | None = None
+    if materialize:
+        labels: Any = []
+        # The report still needs the parsed objects. Keep them, not a second copy
+        # of every raw string, flattened field dictionary and quality row.
+        parsed_data: Any = []
+        parsed_evidence: Any = []
+    else:
+        # Default CSV/JSONL/XLSX export spills the sanitized projection once instead
+        # of retaining every record, evidence object and label in memory.
+        output.mkdir(parents=True, exist_ok=True)
+        fd, spool_name = tempfile.mkstemp(prefix=".delivery-records-", suffix=".jsonl", dir=output)
+        spool_path = Path(spool_name)
+        labels = _ReplayField(spool_path, "label")
+        parsed_data = _ReplayField(spool_path, "data")
+        parsed_evidence = _ReplayField(spool_path, "evidence")
     first_paths: dict[tuple[str, ...], None] = {}
     with ExitStack() as resources:
+        spool_stream = None if spool_path is None else resources.enter_context(
+            open(fd, "wb")
+        )
         jsonl = None
         if outputs.get("jsonl", True):
             path = output / "records.jsonl"
@@ -751,9 +798,18 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
         for row in resources.enter_context(state.delivery_record_rows(run_id)):
             label, data, evidence = _project_delivery_record(row, privacy, redactions)
             del row["data_json"], row["evidence_json"]
-            labels.append(label)
-            parsed_data.append(data)
-            parsed_evidence.append(evidence)
+            if spool_stream is not None:
+                pickle.dump({
+                    "label": label._asdict(), "data": data, "evidence": evidence,
+                }, spool_stream, protocol=5)
+            record_count += 1
+            kind = str(label.record_type or "")
+            if kind:
+                grain_counts[kind] = grain_counts.get(kind, 0) + 1
+            if materialize:
+                labels.append(label)
+                parsed_data.append(data)
+                parsed_evidence.append(evidence)
             if jsonl is not None:
                 # JSONL already validates every value. Do not serialize arrays
                 # again merely to discover which columns the table will use.
@@ -771,10 +827,14 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 for field in fields:
                     first_paths.setdefault(field, None)
             # Do not poll an external callback while our cursor is open.
-            if projection_cutoff is not None and len(labels) % 256 == 0:
+            if projection_cutoff is not None and record_count % 256 == 0:
                 projection_cutoff.check()
     if projection_cutoff is not None:
         projection_cutoff.check()
+    if not materialize:
+        labels.count = record_count
+        parsed_data.count = record_count
+        parsed_evidence.count = record_count
 
     # A late literal dotted key or a reserved name can rename an earlier
     # nested column. Resolve all paths before producing the first table row.
@@ -847,11 +907,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     #     · 下游（Excel / 数据库 / 脚本）习惯一次读一个表，拆成两个文件要改消费方；
     #     · `record_type` 本来就是独立列，按它过滤是一行 pandas/SQL 的事；
     #     · 拆文件的代价是「用户不知道还有一个隐藏文件」，而告警是可读的。
-    _grain_counts: dict[str, int] = {}
-    for label in labels:
-        _kind = str(label.record_type or "")
-        if _kind:
-            _grain_counts[_kind] = _grain_counts.get(_kind, 0) + 1
+    _grain_counts = grain_counts
     if len(_grain_counts) > 1:
         _detail = "、".join(f"{k}={v} 条" for k, v in sorted(_grain_counts.items()))
         optional_warnings.append(
@@ -1139,13 +1195,26 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
 
     # 复用本函数已解析好的 evidence —— 否则 build_quality_report 会再 SELECT
     # 一遍 records 并再 json.loads 一遍（2 万条实测多付 1 次读库 + 1 次解析）。
-    quality_report = build_quality_report(
-        config, state, run_id,
-        parsed_evidence=parsed_evidence,
-        parsed_data=parsed_data,
-        record_total=len(labels),
-        output_dir=output,
-    )
+    if materialize:
+        quality_report = build_quality_report(
+            config, state, run_id,
+            parsed_evidence=parsed_evidence,
+            parsed_data=parsed_data,
+            record_total=record_count,
+            output_dir=output,
+        )
+    elif record_count >= 5000:
+        quality_report = build_quality_report(
+            config, state, run_id,
+            parsed_evidence=parsed_evidence, parsed_data=parsed_data,
+            record_total=record_count, output_dir=output, streaming=True,
+        )
+    else:
+        quality_report = build_quality_report(
+            config, state, run_id,
+            parsed_evidence=parsed_evidence, parsed_data=parsed_data,
+            record_total=record_count, output_dir=output,
+        )
     files["quality_report_json"] = quality_report["files"]["json"]
     files["quality_report_html"] = quality_report["files"]["html"]
     error_center = build_error_center(
@@ -1321,6 +1390,8 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
     _publish_delivery(final, output, [*(Path(name) for name in preserved), *names, Path(summary_path.name)],
                       confirm=(lambda: confirm(summary)) if confirm is not None else None,
                       cutoff=DeliveryCutoff.for_run(state, run_id) if confirm is not None else None)
+    if spool_path is not None:
+        spool_path.unlink(missing_ok=True)
     return summary
 
 
