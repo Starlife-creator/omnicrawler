@@ -122,31 +122,31 @@ def _run_xml_review(args: argparse.Namespace) -> None:
     from ..services.document_facade import xml_review_components
     from ..state import StateStore
 
-    EditIntentLedger, XmlReviewWorkbench, read_xml_version = xml_review_components()
+    ledger_cls, workbench_cls, read_version = xml_review_components()
 
     old_path, new_path = Path(args.old_xml), Path(args.new_xml)
     db_path = Path(args.db)
     with StateStore(db_path) as state:
-        ledger = EditIntentLedger(state)
+        ledger = ledger_cls(state)
         if args.action == "revoke":
-            wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path))
+            wb = workbench_cls(ledger, read_version(old_path), read_version(new_path))
             wb.revoke(event_id=args.op_id or f"cli-revoke:{len(ledger.events(wb.project))}",
                       target_op=args.target_op, actor=args.actor, reason=args.reason)
         elif args.action == "export":
             if not args.output:
                 raise ValueError("xml-review export requires --output")
-            wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path), activate=False)
+            wb = workbench_cls(ledger, read_version(old_path), read_version(new_path), activate=False)
             exported = wb.write_effective_xml(Path(args.output))
             _json({"ok": True, "action": "export", "exported": exported,
                    "cells": [{"record_id": c.record_id, "field": c.field, "value": c.value,
                               "state": c.state} for c in wb.cells()]})
             return
         elif args.action == "show":
-            wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path), activate=False)
+            wb = workbench_cls(ledger, read_version(old_path), read_version(new_path), activate=False)
         else:
             if not args.record_id or not args.field:
                 raise ValueError("xml-review intent requires --record-id and --field")
-            wb = XmlReviewWorkbench(ledger, read_xml_version(old_path), read_xml_version(new_path))
+            wb = workbench_cls(ledger, read_version(old_path), read_version(new_path))
             targets = tuple(args.targets)
             if args.action == "batch" and not targets:
                 raise ValueError("xml-review batch requires frozen --targets")
