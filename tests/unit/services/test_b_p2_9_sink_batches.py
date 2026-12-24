@@ -189,7 +189,7 @@ def test_sqlite_pg_opensearch_jsonl_agree_on_620_records(tmp_path: Path, width, 
     with StateStore(tmp_path / "state.sqlite3", records_fts_enabled=False, write_batch_size=width) as state:
         run = state.start_run("sink", "fixture")
         assert state.save_records(run, request, records) == len(records)
-        sqlite_rows = state.rows("SELECT data_json FROM records")
+        sqlite_rows = state.rows("SELECT record_id,data_json FROM records")
         pg_conn = _FakeConnection()
         assert PostgreSQLRecordSink("", connection=pg_conn).write(run, request, records) == len(records)
         assert OpenSearchRecordSink([], client=_SearchClient()).write(run, request, records) == len(records)
@@ -201,3 +201,14 @@ def test_sqlite_pg_opensearch_jsonl_agree_on_620_records(tmp_path: Path, width, 
     assert values(json.loads(row["data_json"]) for row in sqlite_rows) == values(json.loads(str(row[5])) for row in pg_conn.values)
     assert values(json.loads(row["data_json"]) for row in sqlite_rows) == values(action["_source"]["data"] for action in actions)
     assert values(json.loads(row["data_json"]) for row in sqlite_rows) == values(row["data"] for row in jsonl)
+    from omnicrawler.core.record_storage_identity import storage_identity_payload
+    expected_sqlite_ids = {
+        storage_identity_payload(run, request, record, index, ())[0]
+        for index, record in enumerate(records, 1)
+    }
+    expected_sink_ids = set(record_sinks._sink_record_ids(run, request, records))
+    assert {row["record_id"] for row in sqlite_rows} == expected_sqlite_ids
+    assert {row["record_id"] for row in jsonl} == expected_sqlite_ids
+    assert {str(row[0]) for row in pg_conn.values} == expected_sink_ids
+    assert {str(action["_id"]) for action in actions} == expected_sink_ids
+    assert values(row["data"] for row in jsonl) == values(r.data for r in records)
