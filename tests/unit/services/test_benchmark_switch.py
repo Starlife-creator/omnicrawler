@@ -138,3 +138,17 @@ def test_shadow_touching_active_workspace_is_rejected(tmp_path: Path):
     with pytest.raises(ValueError):
         board.make_shadow_proof(active, active / "nested", lambda _root: None,
                                 correctness_ok=True, quality=0.9, cost=1.0)
+
+
+def test_switch_board_state_roundtrips_through_json(tmp_path: Path):
+    board = _board()
+    path = tmp_path / "switch.json"
+    board.save(path)
+    loaded = BenchmarkSwitchBoard.load(path)
+    assert loaded.snapshot() == board.snapshot()
+    path.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(ValueError):
+        BenchmarkSwitchBoard.load(path)
+    path.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError):
+        BenchmarkSwitchBoard.load(path)

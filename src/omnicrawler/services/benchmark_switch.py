@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,29 @@ class BenchmarkSwitchBoard:
 
     def snapshot(self) -> dict[str, Any]:
         return copy.deepcopy(self._state)
+
+    def save(self, path: str | Path) -> Path:
+        """Atomically persist the board snapshot as UTF-8 JSON."""
+        target = Path(path)
+        if target.is_symlink():
+            raise ValueError("switch board state refuses symlink target")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_text(json.dumps(self.snapshot(), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                              encoding="utf-8")
+        temporary.replace(target)
+        return target
+
+    @classmethod
+    def load(cls, path: str | Path) -> BenchmarkSwitchBoard:
+        """Load a persisted snapshot; malformed state is rejected rather than reset."""
+        try:
+            state = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("switch board state could not be read") from exc
+        if not isinstance(state, dict) or not isinstance(state.get("families"), dict):
+            raise ValueError("switch board state must contain a families mapping")
+        return cls(state)
 
     @staticmethod
     def make_shadow_proof(active_root: str | Path, shadow_root: str | Path,
