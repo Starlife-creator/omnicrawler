@@ -40,6 +40,8 @@ from . import benchmark_admission
 
 # Public admission surface for signed benchmark receipts (K73/G84).
 evaluate_benchmark_receipt = benchmark_admission.evaluate_receipt
+build_benchmark_receipt = benchmark_admission.build_receipt_payload
+issue_benchmark_receipt = benchmark_admission.issue_receipt
 
 if TYPE_CHECKING:
     from ..core.config import AppConfig

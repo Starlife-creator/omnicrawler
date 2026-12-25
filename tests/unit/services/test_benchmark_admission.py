@@ -166,3 +166,75 @@ def test_payload_copy_does_not_mutate_caller(keys):
     before = copy.deepcopy(receipt)
     admission.evaluate_receipt(receipt, trusted_keys=keys[1], now=NOW)
     assert receipt == before
+
+
+def _builder_payload(**overrides):
+    values = {
+        "receipt_id": "built-1",
+        "package_name": "route-a",
+        "package_version": "1.0.0",
+        "package_sha256": _digest("package"),
+        "provider": "builtin",
+        "task_family": "tender-catalog",
+        "suite": "T7",
+        "sample_sha256": _digest("sample"),
+        "raw_receipt_sha256": _digest("raw"),
+        "denominator": 77,
+        "passed": 58,
+        "attempts": 77,
+        "failures": 0,
+        "requests_budget": 60,
+        "requests_used": 60,
+        "warm_state": "cold",
+        "issued_at": "2026-12-01T00:00:00Z",
+        "valid_until": "2027-01-01T00:00:00Z",
+    }
+    values.update(overrides)
+    return admission.build_receipt_payload(**values)
+
+
+def test_builder_and_issue_receipt_produce_an_admissible_receipt(keys):
+    private, roots = keys
+    payload = _builder_payload()
+    assert payload["successes"] == 77 and payload["total"] == 77
+    receipt = admission.issue_receipt(payload, private, key_id="reviewer")
+    decision = admission.evaluate_receipt(receipt, trusted_keys=roots, now=NOW)
+    assert decision["eligible"] and decision["coverage"] == pytest.approx(58 / 77)
+
+
+def test_builder_keeps_failed_attempts_in_denominator_but_badge_rejects(keys):
+    private, roots = keys
+    payload = _builder_payload(attempts=77, failures=1)
+    assert payload["successes"] == 76 and payload["denominator"] == 77
+    receipt = admission.issue_receipt(payload, private, key_id="reviewer")
+    decision = admission.evaluate_receipt(receipt, trusted_keys=roots, now=NOW)
+    assert decision["eligible"] is False and "failed_attempts" in decision["reasons"]
+
+
+@pytest.mark.parametrize("overrides,message", [
+    ({"denominator": 0, "passed": 0}, "invalid_denominator"),
+    ({"attempts": 1, "failures": 2}, "must be positive"),
+    ({"issued_at": "2030-01-01T00:00:00Z", "valid_until": "2020-01-01T00:00:00Z"}, "invalid_validity_window"),
+    ({"package_sha256": "bad"}, "invalid_package_digest"),
+])
+def test_builder_rejects_structurally_invalid_payload(overrides, message):
+    with pytest.raises(ValueError, match=message):
+        _builder_payload(**overrides)
+
+
+def test_three_provider_receipts_share_one_group_and_invalid_is_rejected(keys):
+    private, roots = keys
+    receipts = []
+    for index, (provider, passed) in enumerate((("builtin", 58), ("market", 60), ("handwritten", 55))):
+        payload = _builder_payload(receipt_id=f"provider-{index}", provider=provider, passed=passed)
+        receipts.append(admission.issue_receipt(payload, private, key_id="reviewer"))
+    bad = admission.issue_receipt(_builder_payload(receipt_id="bad", provider="market"), private,
+                                  key_id="reviewer")
+    bad["payload"]["passed"] = 77
+    grouped = admission.group_comparable([*receipts, bad], trusted_keys=roots, now=NOW)
+    assert grouped["eligible_count"] == 3 and len(grouped["rankings"]) == 1
+    assert [entry["provider"] for entry in grouped["rankings"][0]["entries"]] == [
+        "market", "builtin", "handwritten",
+    ]
+    assert len(grouped["rejected"]) == 1
+

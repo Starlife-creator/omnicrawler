@@ -73,6 +73,71 @@ def sign_receipt(payload: Mapping[str, Any], private_pem: bytes, *, key_id: str)
     }
 
 
+def build_receipt_payload(
+    *,
+    receipt_id: str,
+    package_name: str,
+    package_version: str,
+    package_sha256: str,
+    provider: str,
+    task_family: str,
+    suite: str,
+    sample_sha256: str,
+    raw_receipt_sha256: str,
+    denominator: int,
+    passed: int,
+    attempts: int,
+    failures: int,
+    requests_budget: int,
+    requests_used: int,
+    warm_state: str,
+    issued_at: str,
+    valid_until: str,
+    platform_tag_value: str | None = None,
+) -> dict[str, Any]:
+    """Assemble a structurally valid v1 receipt payload; policy admission stays separate.
+
+    Failed attempts and over-budget runs are allowed to be recorded (and remain in
+    the denominator), but evaluate_receipt will reject them for a badge.
+    """
+    if failures < 0 or attempts < failures or attempts <= 0:
+        raise ValueError("attempts must be positive and cover failures")
+    payload = {
+        "receipt_id": receipt_id,
+        "package": {"name": package_name, "version": package_version, "sha256": package_sha256},
+        "platform": platform_tag_value if platform_tag_value is not None else current_platform_tag(),
+        "provider": provider,
+        "task_family": task_family,
+        "suite": suite,
+        "execution": "ran",
+        "sample_sha256": sample_sha256,
+        "raw_receipt_sha256": raw_receipt_sha256,
+        "denominator": denominator,
+        "passed": passed,
+        "total": denominator,
+        "attempts": attempts,
+        "successes": attempts - failures,
+        "failures": failures,
+        "requests_budget": requests_budget,
+        "requests_used": requests_used,
+        "warm_state": warm_state,
+        "issued_at": issued_at,
+        "valid_until": valid_until,
+    }
+    structural = set(_payload_issues(payload)) - {"failed_attempts", "request_budget_exceeded"}
+    if structural:
+        raise ValueError("invalid benchmark receipt payload: " + ", ".join(sorted(structural)))
+    return payload
+
+
+def issue_receipt(payload: Mapping[str, Any], private_pem: bytes, *, key_id: str) -> dict[str, Any]:
+    """Sign a normalized payload only after checking its structure."""
+    issues = set(_payload_issues(payload)) - {"failed_attempts", "request_budget_exceeded"}
+    if issues:
+        raise ValueError("invalid benchmark receipt payload: " + ", ".join(sorted(issues)))
+    return sign_receipt(payload, private_pem, key_id=key_id)
+
+
 def _payload_issues(payload: object) -> list[str]:
     if not isinstance(payload, Mapping):
         return ["invalid_payload"]
