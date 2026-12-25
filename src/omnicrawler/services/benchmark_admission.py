@@ -299,6 +299,7 @@ def evaluate_receipt(
         "reasons": sorted(reasons),
         "coverage": coverage,
         "receipt_id": payload.get("receipt_id") if isinstance(payload.get("receipt_id"), str) else None,
+        "issuer": verified.get("key_id"),
         "payload": payload if accepted else None,
     }
 
@@ -377,3 +378,37 @@ def benchmark_badge(
         receipt, trusted_keys={str(k): str(v) for k, v in roots.items()}, now=now,
         expected_package_sha256=expected_package, expected_platform=current_platform_tag(),
     )
+
+
+_PUBLIC_FIELDS = (
+    "receipt_id", "platform", "provider", "task_family", "suite", "execution", "warm_state",
+    "sample_sha256", "raw_receipt_sha256", "denominator", "passed", "total", "attempts",
+    "successes", "failures", "requests_budget", "requests_used", "issued_at", "valid_until",
+)
+
+
+def public_receipt(
+    receipt: object,
+    *,
+    trusted_keys: Mapping[str, str],
+    now: datetime | None = None,
+    **expectations: object,
+) -> dict[str, Any] | None:
+    """Return a whitelisted, displayable receipt summary for an eligible score.
+
+    Arbitrary extra payload keys (for example paths, notes or secrets) are never
+    exposed to cards. Ineligible/tampered receipts return None.
+    """
+    decision = evaluate_receipt(receipt, trusted_keys=trusted_keys, now=now, **expectations)  # type: ignore[arg-type]
+    raw_payload = decision["payload"]
+    if not decision["eligible"] or not isinstance(raw_payload, Mapping):
+        return None
+    payload: Mapping[str, Any] = raw_payload
+    raw_package = payload.get("package")
+    package: Mapping[str, Any] = raw_package if isinstance(raw_package, Mapping) else {}
+    return {
+        **{name: payload.get(name) for name in _PUBLIC_FIELDS},
+        "issuer": decision.get("issuer"),
+        "package": {name: package.get(name) for name in ("name", "version", "sha256")},
+        "coverage": decision["coverage"],
+    }

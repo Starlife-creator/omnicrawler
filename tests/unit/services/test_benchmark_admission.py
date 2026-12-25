@@ -238,3 +238,33 @@ def test_three_provider_receipts_share_one_group_and_invalid_is_rejected(keys):
     ]
     assert len(grouped["rejected"]) == 1
 
+
+
+def test_public_receipt_exposes_only_whitelisted_fields(keys):
+    private, roots = keys
+    payload = _builder_payload(receipt_id="public-1")
+    payload["local_path"] = "C:/private/workspace"
+    payload["note"] = "secret note"
+    receipt = admission.issue_receipt(payload, private, key_id="reviewer")
+    public = admission.public_receipt(receipt, trusted_keys=roots, now=NOW)
+    assert public is not None
+    assert public["receipt_id"] == "public-1" and public["issuer"] == "reviewer"
+    assert "local_path" not in public and "note" not in public
+    assert set(public) == {
+        "receipt_id", "platform", "provider", "task_family", "suite", "execution", "warm_state",
+        "sample_sha256", "raw_receipt_sha256", "denominator", "passed", "total", "attempts",
+        "successes", "failures", "requests_budget", "requests_used", "issued_at", "valid_until",
+        "issuer", "package", "coverage",
+    }
+
+
+def test_public_receipt_is_none_for_rejected_or_missing_denominator(keys):
+    private, roots = keys
+    missing = _payload()
+    del missing["denominator"]
+    bad = admission.sign_receipt(missing, private, key_id="reviewer")
+    assert admission.public_receipt(bad, trusted_keys=roots, now=NOW) is None
+    tampered = _signed(keys)
+    tampered["payload"]["passed"] = 1
+    assert admission.public_receipt(tampered, trusted_keys=roots, now=NOW) is None
+

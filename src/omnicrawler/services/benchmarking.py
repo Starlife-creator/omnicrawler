@@ -42,6 +42,7 @@ from . import benchmark_admission, benchmark_switch
 evaluate_benchmark_receipt = benchmark_admission.evaluate_receipt
 build_benchmark_receipt = benchmark_admission.build_receipt_payload
 issue_benchmark_receipt = benchmark_admission.issue_receipt
+public_benchmark_receipt = benchmark_admission.public_receipt
 BenchmarkSwitchBoard = benchmark_switch.BenchmarkSwitchBoard
 
 if TYPE_CHECKING:
