@@ -147,6 +147,34 @@ def test_cancelled_run_is_resumable_to_completion(site, tmp_path: Path) -> None:
     assert counts.get("pending", 0) == 0 and counts.get("in_progress", 0) == 0, counts
 
 
+def test_cancelled_run_resume_exports_pre_cancel_records(site, tmp_path: Path) -> None:
+    """续跑最终导出必须包含取消前已处理的记录，而不只是新 run 的记录。"""
+    path = _write_config(tmp_path, site)
+    stop_requested = threading.Event()
+    control = RunControl(_workspace(tmp_path))
+
+    def on_event(event: str, _details: dict) -> None:
+        if event == "crawl_progress" and not stop_requested.is_set():
+            stop_requested.set()
+            control.request_stop()
+
+    first = ApplicationService(path).run(callback=on_event)
+    assert first["status"] == "cancelled"
+    database = _workspace(tmp_path) / "state.sqlite3"
+    with StateStore(database) as state:
+        before = {str(row["source_url"]) for row in state.rows(
+            "SELECT source_url FROM records WHERE run_id=?", (first["run_id"],))}
+    assert before, "取消前没有已处理记录，测试会空跑"
+
+    resumed = ApplicationService(path).run(resume=True)
+    assert resumed["status"] == "succeeded"
+    import json
+    exported = [json.loads(line) for line in (
+        _workspace(tmp_path) / "output" / "records.jsonl").read_text(encoding="utf8").splitlines()]
+    after = {str(row.get("source_url")) for row in exported}
+    assert before <= after, "续跑导出缺少取消前已处理的记录"
+
+
 def test_interrupt_is_recorded_as_cancellation(site, tmp_path: Path, monkeypatch) -> None:
     """中断（模拟 Ctrl-C）必须被记为取消，并留下可恢复的状态。"""
     path = _write_config(tmp_path, site)

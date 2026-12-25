@@ -852,7 +852,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             jsonl = resources.enter_context(staged.open("w", encoding="utf-8"))
             files["jsonl"] = str(path)
             encode_record = json.JSONEncoder(ensure_ascii=False, allow_nan=False).encode
-        for row in resources.enter_context(state.delivery_record_rows(run_id)):
+        for row in resources.enter_context(state.delivery_record_rows(run_id, include_resumed=True)):
             label, data, evidence = _project_delivery_record(row, privacy, redactions)
             del row["data_json"], row["evidence_json"]
             if spool_stream is not None:

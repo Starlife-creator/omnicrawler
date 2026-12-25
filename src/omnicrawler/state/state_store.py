@@ -253,7 +253,7 @@ class StateStore(
 
 
     @contextmanager
-    def delivery_record_rows(self, run_id: str | None = None) -> Iterator[Iterator[dict[str, Any]]]:
+    def delivery_record_rows(self, run_id: str | None = None, *, include_resumed: bool = False) -> Iterator[Iterator[dict[str, Any]]]:
         """Read one ordered record snapshot, including any caller-owned transaction.
 
         Reuse this connection for uncommitted edits and in-memory stores. The
@@ -266,8 +266,25 @@ class StateStore(
             if started:
                 self.conn.execute("BEGIN")
             try:
+                prior_ids: list[str] = []
+                if include_resumed and run_id is not None:
+                    prior_ids = [str(row[0]) for row in self.conn.execute(
+                        "SELECT p.run_id FROM runs p JOIN run_identities pi ON p.run_id=pi.run_id "
+                        "WHERE pi.task_key=(SELECT task_key FROM run_identities WHERE run_id=?) "
+                        "AND p.rowid<(SELECT rowid FROM runs WHERE run_id=?) "
+                        "AND p.status IN ('cancelled','retrying','paused','running') "
+                        "ORDER BY p.rowid", (run_id, run_id),
+                    ).fetchall()]
                 with _ordered_delivery_rows(self.conn, run_id) as rows:
-                    yield rows
+                    if prior_ids:
+                        def chained() -> Iterator[dict[str, Any]]:
+                            for prior_id in prior_ids:
+                                with _ordered_delivery_rows(self.conn, prior_id) as old_rows:
+                                    yield from old_rows
+                            yield from rows
+                        yield chained()
+                    else:
+                        yield rows
             finally:
                 if started:
                     self.conn.rollback()
