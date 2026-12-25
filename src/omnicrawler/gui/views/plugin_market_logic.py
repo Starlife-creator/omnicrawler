@@ -312,7 +312,9 @@ def _badges(entry: dict[str, Any], catalog: dict[str, Any] | None = None) -> tup
     benchmark = benchmark_badge(entry, catalog)
     if benchmark.get("eligible") and isinstance(benchmark.get("payload"), dict):
         payload = benchmark["payload"]
-        badges.append(_("实测成绩 {0}/{1}").format(payload.get("passed"), payload.get("denominator")))
+        badges.append(_("实测成绩 {0}/{1} · 回执 {2}").format(
+            payload.get("passed"), payload.get("denominator"), payload.get("receipt_id"),
+        ))
     return tuple(badges)
 
 

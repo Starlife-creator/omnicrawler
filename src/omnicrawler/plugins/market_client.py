@@ -199,6 +199,8 @@ def aggregate_catalogs(
     merged: dict[tuple[str, str, tuple[str, ...]], dict[str, Any]] = {}
     seen_sources_by_id: dict[tuple[str, str], set[tuple[str, ...]]] = {}
     source_report: list[dict[str, Any]] = []
+    benchmark_roots: dict[str, str] = {}
+    conflicted_benchmark_roots: set[str] = set()
 
     def _report(url: str, kind: str, ok: bool, error: str, count: int) -> None:
         # ★ 2026-12-03：**市场源 URL 可能带凭据**（私有镜像常用 `https://u:token@host`）。
@@ -249,6 +251,20 @@ def aggregate_catalogs(
 
         priority = int(raw_source.get("priority", 100))
         count = 0
+        offered_roots = catalog.get("benchmark_trusted_keys")
+        if isinstance(offered_roots, Mapping):
+            for key_id, pem in offered_roots.items():
+                if not isinstance(key_id, str) or not isinstance(pem, str) or not key_id.strip() or not pem.strip():
+                    continue
+                key_id = key_id.strip()
+                if key_id in conflicted_benchmark_roots:
+                    continue
+                previous_pem = benchmark_roots.get(key_id)
+                if previous_pem is not None and previous_pem != pem.strip():
+                    conflicted_benchmark_roots.add(key_id)
+                    benchmark_roots.pop(key_id, None)
+                elif previous_pem is None:
+                    benchmark_roots[key_id] = pem.strip()
         for package_type, entries in (
             ("plugin", catalog.get("plugins") or []),
             ("template", catalog.get("templates") or []),
@@ -326,6 +342,7 @@ def aggregate_catalogs(
         "components": [e for e in ordered if e.get("_package_type") == "component"],
         "sources": source_report,
         "conflicts": sorted({entry_id for _, entry_id in conflicted_ids}),
+        "benchmark_trusted_keys": benchmark_roots,
     }
 
 

@@ -89,6 +89,40 @@ def test_plugin_and_template_still_labelled() -> None:
     assert all(e.get("_package_type") == "template" for e in aggregated["templates"])
 
 
+def test_aggregated_catalog_preserves_benchmark_trusted_roots(monkeypatch) -> None:
+    from omnicrawler.plugins import market_client as client
+
+    def fake(url, trust, **kwargs):
+        return {"plugins": [], "benchmark_trusted_keys": {
+            "reviewer": "-----BEGIN PUBLIC KEY-----\nAAA\n-----END PUBLIC KEY-----"}}
+
+    monkeypatch.setattr(client, "fetch_catalog_verified", fake)
+    aggregated = client.aggregate_catalogs(
+        [{"url": "https://one.invalid/catalog.json", "trust": "trust", "kind": "curated", "enabled": True}],
+        official_trust_source="trust",
+    )
+    assert aggregated["benchmark_trusted_keys"]["reviewer"].startswith("-----BEGIN PUBLIC KEY-----")
+
+
+def test_aggregated_catalog_drops_conflicting_benchmark_root(monkeypatch) -> None:
+    from omnicrawler.plugins import market_client as client
+
+    def fake(url, trust, **kwargs):
+        pem = "A" if "one.invalid" in url else "B"
+        return {"plugins": [], "benchmark_trusted_keys": {
+            "reviewer": f"-----BEGIN PUBLIC KEY-----\n{pem}\n-----END PUBLIC KEY-----"}}
+
+    monkeypatch.setattr(client, "fetch_catalog_verified", fake)
+    aggregated = client.aggregate_catalogs(
+        [
+            {"url": "https://one.invalid/catalog.json", "trust": "trust", "kind": "curated", "enabled": True},
+            {"url": "https://two.invalid/catalog.json", "trust": "trust", "kind": "curated", "enabled": True},
+        ],
+        official_trust_source="trust",
+    )
+    assert aggregated["benchmark_trusted_keys"] == {}
+
+
 def test_source_without_trust_fails_closed() -> None:
     """信任根为空 ⇒ 该源必须直接失败，不能"不验签就用"。"""
     aggregated = aggregate_catalogs(

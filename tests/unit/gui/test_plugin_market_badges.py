@@ -101,7 +101,7 @@ def _signed_benchmark_entry(keys, **payload_overrides):
 def test_signed_benchmark_receipt_adds_badge_only_when_verified() -> None:
     keys = signing.generate_keypair()
     entry, catalog, _payload = _signed_benchmark_entry(keys)
-    assert _badges(entry, catalog) == ("实测成绩 58/77",)
+    assert _badges(entry, catalog) == ("实测成绩 58/77 · 回执 r-market",)
     tampered = dict(entry, benchmark_receipt={**entry["benchmark_receipt"],
                                                 "payload": {**entry["benchmark_receipt"]["payload"], "passed": 76}})
     assert _badges(tampered, catalog) == ()
