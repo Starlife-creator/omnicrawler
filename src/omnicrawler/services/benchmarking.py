@@ -36,6 +36,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..core.run_state import SUCCESS_RUN_STATES
+from . import benchmark_admission
+
+# Public admission surface for signed benchmark receipts (K73/G84).
+evaluate_benchmark_receipt = benchmark_admission.evaluate_receipt
 
 if TYPE_CHECKING:
     from ..core.config import AppConfig
@@ -773,4 +777,3 @@ def _dict_to_result(entry: dict[str, Any]) -> BenchmarkResult:
 
 
 _benchmark_logger = logging.getLogger("omnicrawler.benchmarking")
-
