@@ -1,0 +1,30 @@
+{
+  "id": "t6-unseen-v1",
+  "total": 77,
+  "detail_prefix": "/volumes/",
+  "list_prefix": "/shelf/",
+  "anchor_text": "Book",
+  "lists": [
+    {
+      "path": "/shelf/1",
+      "guide_count": 17,
+      "item_start": 1,
+      "item_end": 26,
+      "next": "/shelf/2"
+    },
+    {
+      "path": "/shelf/2",
+      "guide_count": 12,
+      "item_start": 27,
+      "item_end": 52,
+      "next": "/shelf/3"
+    },
+    {
+      "path": "/shelf/3",
+      "guide_count": 9,
+      "item_start": 53,
+      "item_end": 77,
+      "next": null
+    }
+  ]
+}
