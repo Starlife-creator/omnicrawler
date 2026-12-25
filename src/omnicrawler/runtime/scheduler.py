@@ -13,8 +13,14 @@ from typing import Any, Literal
 
 from ..core.run_state import SUCCESS_RUN_STATES, TERMINAL_RUN_STATES, canonical_run_state
 from ..core.safe_data import safe_json_loads
+from ..services.adaptive_exploration import AdaptiveExploration
 
 _logger = logging.getLogger(__name__)
+
+
+def adaptive_exploration(groups, **kwargs):
+    """Construct the KADAPT deterministic exploration policy for a scheduled crawl."""
+    return AdaptiveExploration(groups, **kwargs)
 
 _ClaimDecision = Literal["owned", "disabled", "deferred", "lost"]
 _LeaseCheck = Callable[[tuple[bool, str] | None], _ClaimDecision]
