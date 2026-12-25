@@ -11,7 +11,7 @@ from typing import Any
 from ..._version import __version__
 from ...core.versions import version_key
 from ...plugins.plugins import OFFICIAL_PLUGIN_TYPES
-from ...services.benchmark_admission import benchmark_badge
+from ...services.benchmark_admission import benchmark_badge, current_platform_tag, public_receipt
 from ..i18n import _
 
 
@@ -311,10 +311,16 @@ def _badges(entry: dict[str, Any], catalog: dict[str, Any] | None = None) -> tup
         badges.append(_("高权限"))
     benchmark = benchmark_badge(entry, catalog)
     if benchmark.get("eligible") and isinstance(benchmark.get("payload"), dict):
-        payload = benchmark["payload"]
-        badges.append(_("实测成绩 {0}/{1} · 回执 {2}").format(
-            payload.get("passed"), payload.get("denominator"), payload.get("receipt_id"),
-        ))
+        roots = catalog.get("benchmark_trusted_keys") if isinstance(catalog, dict) else None
+        summary = public_receipt(
+            entry.get("benchmark_receipt"), trusted_keys=roots if isinstance(roots, dict) else {},
+            expected_package_sha256=entry.get("package_manifest_sha256"),
+            expected_platform=current_platform_tag(),
+        ) if isinstance(roots, dict) else None
+        if isinstance(summary, dict):
+            badges.append(_("实测成绩 {0}/{1} · 回执 {2}").format(
+                summary.get("passed"), summary.get("denominator"), summary.get("receipt_id"),
+            ))
     return tuple(badges)
 
 
