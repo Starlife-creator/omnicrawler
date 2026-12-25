@@ -175,6 +175,30 @@ def test_cancelled_run_resume_exports_pre_cancel_records(site, tmp_path: Path) -
     assert before <= after, "续跑导出缺少取消前已处理的记录"
 
 
+def test_resume_default_uses_remaining_request_budget(site, tmp_path: Path) -> None:
+    """普通无参数续跑不应重新获得完整的 max_pages/max_requests 额度。"""
+    path = _write_config(tmp_path, site)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["crawl"].update(max_pages=_TOTAL_REQUESTS, max_requests=_TOTAL_REQUESTS)
+    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    stop_requested = threading.Event()
+    control = RunControl(_workspace(tmp_path))
+
+    def on_event(event: str, _details: dict) -> None:
+        if event == "crawl_progress" and not stop_requested.is_set():
+            stop_requested.set()
+            control.request_stop()
+
+    first = ApplicationService(path).run(callback=on_event)
+    assert first["status"] == "cancelled"
+    hits_at_cancel = len(site.hits)
+    assert 0 < hits_at_cancel < _TOTAL_REQUESTS
+
+    resumed = ApplicationService(path).run(resume=True)
+    assert resumed["status"] == "succeeded"
+    assert len(site.hits) == _TOTAL_REQUESTS
+
+
 def test_interrupt_is_recorded_as_cancellation(site, tmp_path: Path, monkeypatch) -> None:
     """中断（模拟 Ctrl-C）必须被记为取消，并留下可恢复的状态。"""
     path = _write_config(tmp_path, site)
