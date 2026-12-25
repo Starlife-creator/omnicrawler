@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +49,24 @@ class BenchmarkSwitchBoard:
 
     def snapshot(self) -> dict[str, Any]:
         return copy.deepcopy(self._state)
+
+    @staticmethod
+    def make_shadow_proof(active_root: str | Path, shadow_root: str | Path,
+                          runner: Callable[[Path], Any], *, correctness_ok: bool,
+                          quality: float, cost: float) -> dict[str, Any]:
+        """Run a candidate in an isolated directory and prove the active workspace stayed byte-identical."""
+        active = Path(active_root).resolve()
+        shadow = Path(shadow_root).resolve()
+        if not active.is_dir():
+            raise ValueError("active workspace must exist")
+        if shadow == active or shadow.is_relative_to(active):
+            raise ValueError("shadow workspace must be outside the active workspace")
+        before = workspace_digest(active)
+        runner(shadow)
+        after = workspace_digest(active)
+        return {"workspace_before": before, "workspace_after": after,
+                "writes": 0 if before == after else 1, "correctness_ok": correctness_ok,
+                "quality": quality, "cost": cost}
 
     def register_family(self, family: str, arms: Sequence[Mapping[str, Any]], *,
                         active_arm: str, approved_by: str) -> None:

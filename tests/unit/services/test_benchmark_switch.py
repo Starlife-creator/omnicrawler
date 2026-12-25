@@ -105,3 +105,36 @@ def test_workspace_digest_is_stable_and_detects_content_changes(tmp_path: Path):
     assert first == workspace_digest(tmp_path)
     (tmp_path / "a.txt").write_text("changed", encoding="utf-8")
     assert workspace_digest(tmp_path) != first
+
+
+def test_isolated_shadow_writes_only_shadow_and_proves_active_unchanged(tmp_path: Path):
+    active = tmp_path / "active"
+    active.mkdir()
+    (active / "state.txt").write_text("original", encoding="utf-8")
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    board = _board()
+    proof = board.make_shadow_proof(active, shadow, lambda root: (root / "new.txt").write_text("shadow"),
+                                     correctness_ok=True, quality=0.95, cost=1.0)
+    assert proof["writes"] == 0 and proof["workspace_before"] == proof["workspace_after"]
+    assert (shadow / "new.txt").read_text(encoding="utf-8") == "shadow"
+    board.record_shadow("tender", "fullstack", proof)
+    assert board.snapshot()["families"]["tender"]["arms"]["fullstack"]["shadows"]
+
+
+def test_shadow_touching_active_workspace_is_rejected(tmp_path: Path):
+    active = tmp_path / "active"
+    active.mkdir()
+    (active / "state.txt").write_text("original", encoding="utf-8")
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    board = _board()
+    proof = board.make_shadow_proof(active, shadow,
+                                     lambda _root: (active / "state.txt").write_text("mutated"),
+                                     correctness_ok=True, quality=0.95, cost=1.0)
+    assert proof["writes"] == 1 and proof["workspace_before"] != proof["workspace_after"]
+    with pytest.raises(ValueError):
+        board.record_shadow("tender", "fullstack", proof)
+    with pytest.raises(ValueError):
+        board.make_shadow_proof(active, active / "nested", lambda _root: None,
+                                correctness_ok=True, quality=0.9, cost=1.0)
