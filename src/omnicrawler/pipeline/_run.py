@@ -273,6 +273,22 @@ class _PipelineRun(_PipelineBase):
         max_requests = int(crawl.get("max_requests", max(1, limit * 5)))
         if max_requests < 1:
             raise ValueError(f"max_requests 不能小于 1: {max_requests}")
+        if resume and max_pages is None:
+            task_id = str(self.config.section("project").get("task_id", ""))
+            task_key = "id:" + task_id if task_id else "legacy:" + self.config.project_name
+            prior_rows = self.state.rows(
+                "SELECT COUNT(*) AS n FROM responses r "
+                "JOIN runs rr ON rr.run_id=r.run_id "
+                "JOIN run_identities i ON i.run_id=r.run_id "
+                "WHERE i.task_key=? AND rr.status IN ('cancelled','retrying','paused','running')",
+                (task_key,),
+            )
+            prior_used = int(prior_rows[0]["n"]) if prior_rows else 0
+            if prior_used:
+                limit = max(0, limit - prior_used)
+                max_requests = max(0, max_requests - prior_used)
+                if max_requests < 1:
+                    raise ValueError("续跑没有剩余的请求额度")
         if getattr(self, "priority_learning", None) is not None and (
             resume or retry_failed or retry_batch_from is not None
         ):
