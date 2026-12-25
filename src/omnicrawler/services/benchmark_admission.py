@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import platform
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -20,6 +21,11 @@ SCHEMA = "omnicrawler.benchmark_receipt.v1"
 PROVIDERS = frozenset({"builtin", "market", "handwritten"})
 WARM_STATES = frozenset({"cold", "warm"})
 _HEX_LENGTH = 64
+
+
+def current_platform_tag() -> str:
+    """Stable host-platform tag used to bind a displayed receipt to this OS/CPU."""
+    return f"{platform.system().lower()}-{platform.machine().lower()}"
 
 
 def _canonical(payload: Mapping[str, Any]) -> bytes:
@@ -282,3 +288,27 @@ def group_comparable(receipts: Sequence[object], *, trusted_keys: Mapping[str, s
                          "entries": [{"receipt_id": p.get("receipt_id"), "coverage": float(p.get("passed", 0)) / float(p.get("denominator", 1)),
                                       "provider": p.get("provider"), "package": p.get("package")} for p in ordered]})
     return {"rankings": rankings, "rejected": rejected, "eligible_count": len(accepted)}
+
+
+def benchmark_badge(
+    entry: Mapping[str, Any], catalog: Mapping[str, Any] | None, *, now: datetime | None = None,
+) -> dict[str, Any]:
+    """Return a fail-closed badge decision for a market entry carrying a signed receipt.
+
+    The receipt must be signed by a key listed in the already-verified catalog's
+    benchmark_trusted_keys mapping, bind to the entry's manifest digest, and be
+    valid for this host platform. Unsigned/legacy entries simply get no badge.
+    """
+    if not isinstance(catalog, Mapping):
+        return {"eligible": False, "badge": False, "reasons": ["missing_catalog"], "coverage": None}
+    roots = catalog.get("benchmark_trusted_keys")
+    if not isinstance(roots, Mapping) or not roots:
+        return {"eligible": False, "badge": False, "reasons": ["missing_benchmark_trust"], "coverage": None}
+    receipt = entry.get("benchmark_receipt")
+    expected_package = entry.get("package_manifest_sha256")
+    if not isinstance(expected_package, str) or not expected_package:
+        return {"eligible": False, "badge": False, "reasons": ["missing_entry_package_digest"], "coverage": None}
+    return evaluate_receipt(
+        receipt, trusted_keys={str(k): str(v) for k, v in roots.items()}, now=now,
+        expected_package_sha256=expected_package, expected_platform=current_platform_tag(),
+    )

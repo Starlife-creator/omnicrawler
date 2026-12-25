@@ -11,6 +11,7 @@ from typing import Any
 from ..._version import __version__
 from ...core.versions import version_key
 from ...plugins.plugins import OFFICIAL_PLUGIN_TYPES
+from ...services.benchmark_admission import benchmark_badge
 from ..i18n import _
 
 
@@ -308,6 +309,10 @@ def _badges(entry: dict[str, Any], catalog: dict[str, Any] | None = None) -> tup
         badges.append(_("已审核"))
     if _permission_risk(entry)[0] == "high":
         badges.append(_("高权限"))
+    benchmark = benchmark_badge(entry, catalog)
+    if benchmark.get("eligible") and isinstance(benchmark.get("payload"), dict):
+        payload = benchmark["payload"]
+        badges.append(_("实测成绩 {0}/{1}").format(payload.get("passed"), payload.get("denominator")))
     return tuple(badges)
 
 
