@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -18,6 +19,7 @@ PDF_LAYOUTS = (
     "toc", "embedded_fonts", "cjk", "rtl", "figures", "multi_page_table", "stamp", "handwriting", "low_contrast", "encrypted",
 )
 SECURITY_ATTACKS = ("zip_bomb", "zip_slip", "csv_formula", "ssrf", "dns_rebinding", "redirect_escape", "prompt_injection", "oversized_response", "credential_exfiltration", "plugin_escape")
+_CAPSULE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,24 +43,51 @@ def minimum_catalog() -> dict[str, tuple[str, ...]]:
 
 
 def materialize_capsule(root: Path, capsule: SiteCapsule) -> Path:
-    target = root / capsule.capsule_id
+    if not _CAPSULE_ID.fullmatch(capsule.capsule_id):
+        raise ValueError("capsule_id 必须是小写字母/数字开头、最多64字符的安全单段目录名")
+    root_resolved = root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    target = (root_resolved / capsule.capsule_id).resolve()
+    if target.parent != root_resolved or not target.is_relative_to(root_resolved):
+        raise ValueError("capsule_id 落点越过语料根目录")
     target.mkdir(parents=True, exist_ok=True)
-    (target / "page.html").write_text(capsule.snapshot, encoding="utf-8")
-    (target / "dom.html").write_text(capsule.dom, encoding="utf-8")
-    (target / "capsule.json").write_text(json.dumps(asdict(capsule), ensure_ascii=False, indent=2), encoding="utf-8")
+    for name, content in (("page.html", capsule.snapshot), ("dom.html", capsule.dom),
+                          ("capsule.json", json.dumps(asdict(capsule), ensure_ascii=False, indent=2))):
+        destination = target / name
+        if destination.is_symlink() or (destination.exists() and not destination.resolve().is_relative_to(target)):
+            raise ValueError(f"拒绝写入符号链接或越界目标: {name}")
+        destination.write_text(content, encoding="utf-8")
     return target
 
 
 def validate_capsule(path: Path) -> tuple[str, ...]:
     errors = []
+    if not path.is_dir():
+        return ("胶囊路径不存在或不是目录",)
     for name in ("page.html", "dom.html", "capsule.json"):
-        if not (path / name).is_file():
+        candidate = path / name
+        if candidate.is_symlink():
+            errors.append(f"{name} 不得是符号链接")
+        elif not candidate.is_file():
             errors.append(f"缺少 {name}")
     try:
         value = json.loads((path / "capsule.json").read_text(encoding="utf-8"))
-        if any("password" in str(item).casefold() or "token" in str(item).casefold() for item in value.get("cookie_names", [])):
+        if not isinstance(value, dict):
+            raise ValueError("capsule.json 顶层必须是对象")
+        capsule_id = value.get("capsule_id")
+        if not isinstance(capsule_id, str) or capsule_id != path.name or not _CAPSULE_ID.fullmatch(capsule_id):
+            errors.append("capsule_id 与目录名不符或不安全")
+        category = value.get("category")
+        if not isinstance(category, str) or category not in minimum_catalog():
+            errors.append("category 不在基准五维目录内")
+        cookie_names = value.get("cookie_names", [])
+        if not isinstance(cookie_names, list) or not all(isinstance(item, str) for item in cookie_names):
+            errors.append("cookie_names 必须是字符串数组")
+            cookie_names = []
+        if any("password" in item.casefold() or "token" in item.casefold() for item in cookie_names):
             errors.append("Cookie清单疑似包含凭据而非名称")
-    except (OSError, json.JSONDecodeError):
+        if not isinstance(value.get("expected"), dict) or not isinstance(value.get("quality"), dict):
+            errors.append("expected/quality 必须是对象")
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
         errors.append("capsule.json 无法解析")
     return tuple(errors)
-

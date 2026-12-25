@@ -90,7 +90,7 @@ def test_cookie_names_must_not_contain_credentials(tmp_path: Path) -> None:
     """
     for leaked in ("auth_token", "user_password", "PASSWORD"):
         target = materialize_capsule(
-            tmp_path, _capsule(capsule_id=f"leak-{leaked}", cookie_names=(leaked,))
+            tmp_path, _capsule(capsule_id=f"leak-{leaked.casefold()}", cookie_names=(leaked,))
         )
         errors = validate_capsule(target)
         assert any("凭据" in err for err in errors), (
@@ -119,12 +119,25 @@ def test_capsule_serializes_expected_and_quality(tmp_path: Path) -> None:
     assert data["quality"]["completeness"] == 0.5
 
 
-@pytest.mark.parametrize("bad_id", ["", "..", "a/b"])
-def test_capsule_id_is_used_as_directory_name(tmp_path: Path, bad_id: str) -> None:
-    """`capsule_id` 直接当目录名用 —— 记录其行为，便于将来加校验时对齐预期。
+@pytest.mark.parametrize("bad_id", ["", "..", "a/b", "a\\b", ".hidden", "A", "a b", "a" * 65])
+def test_unsafe_capsule_id_is_rejected_before_creating_directories(tmp_path: Path, bad_id: str) -> None:
+    with pytest.raises(ValueError, match="capsule_id"):
+        materialize_capsule(tmp_path, _capsule(capsule_id=bad_id))
+    assert list(tmp_path.iterdir()) == []
 
-    当前实现不校验 id，所以 `a/b` 会真的建子目录、`..` 会落到父目录。
-    本用例把现状钉住：若将来加校验，这里会红，提醒同步更新文档。
-    """
-    target = materialize_capsule(tmp_path, _capsule(capsule_id=bad_id))
-    assert target.is_dir()
+
+def test_validate_rejects_capsule_id_mismatch_and_unknown_category(tmp_path: Path) -> None:
+    target = materialize_capsule(tmp_path, _capsule())
+    data = json.loads((target / "capsule.json").read_text(encoding="utf-8"))
+    data["capsule_id"] = "other-site"
+    data["category"] = "unknown"
+    (target / "capsule.json").write_text(json.dumps(data), encoding="utf-8")
+    errors = validate_capsule(target)
+    assert any("capsule_id" in err for err in errors)
+    assert any("category" in err for err in errors)
+
+
+def test_validate_reports_non_object_capsule_json_without_raising(tmp_path: Path) -> None:
+    target = materialize_capsule(tmp_path, _capsule())
+    (target / "capsule.json").write_text("[]", encoding="utf-8")
+    assert any("无法解析" in err for err in validate_capsule(target))
