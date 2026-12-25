@@ -268,3 +268,16 @@ def test_public_receipt_is_none_for_rejected_or_missing_denominator(keys):
     tampered["payload"]["passed"] = 1
     assert admission.public_receipt(tampered, trusted_keys=roots, now=NOW) is None
 
+
+def test_group_comparable_rejects_duplicate_receipt_ids_with_different_payloads(keys):
+    private, roots = keys
+    first = admission.issue_receipt(_builder_payload(receipt_id="dup-1", passed=58), private, key_id="reviewer")
+    second = admission.issue_receipt(_builder_payload(receipt_id="dup-1", passed=60), private, key_id="reviewer")
+    other = admission.issue_receipt(_builder_payload(receipt_id="unique-1", passed=40), private, key_id="reviewer")
+    grouped = admission.group_comparable([first, second, other], trusted_keys=roots, now=NOW)
+    assert grouped["eligible_count"] == 1
+    assert grouped["duplicate_receipt_ids"] == ["dup-1"]
+    assert any(item["receipt_id"] == "dup-1" and "duplicate_receipt_id" in item["reasons"]
+               for item in grouped["rejected"])
+    assert len(grouped["rankings"]) == 1
+    assert [e["receipt_id"] for e in grouped["rankings"][0]["entries"]] == ["unique-1"]

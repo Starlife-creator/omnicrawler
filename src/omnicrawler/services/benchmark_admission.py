@@ -336,12 +336,24 @@ def group_comparable(receipts: Sequence[object], *, trusted_keys: Mapping[str, s
     """Return eligible receipts grouped by task/sample/budget/platform/warm state."""
     accepted = []
     rejected: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    duplicate_ids: set[str] = set()
     for item in receipts:
         decision = evaluate_receipt(item, trusted_keys=trusted_keys, now=now)
         if decision["eligible"] and isinstance(decision["payload"], Mapping):
+            receipt_id = decision.get("receipt_id")
+            if isinstance(receipt_id, str) and receipt_id in seen_ids:
+                duplicate_ids.add(receipt_id)
+                continue
+            if isinstance(receipt_id, str):
+                seen_ids.add(receipt_id)
             accepted.append(decision["payload"])
         else:
             rejected.append({"receipt_id": decision.get("receipt_id"), "reasons": decision["reasons"]})
+    if duplicate_ids:
+        accepted = [payload for payload in accepted if str(payload.get("receipt_id")) not in duplicate_ids]
+        rejected.extend({"receipt_id": receipt_id, "reasons": ["duplicate_receipt_id"]}
+                        for receipt_id in sorted(duplicate_ids))
     keys = ("task_family", "suite", "platform", "sample_sha256", "requests_budget", "warm_state")
     buckets: dict[bytes, list[Mapping[str, Any]]] = {}
     for payload in accepted:
@@ -353,7 +365,8 @@ def group_comparable(receipts: Sequence[object], *, trusted_keys: Mapping[str, s
         rankings.append({"group_key": {name: bucket[0].get(name) for name in keys},
                          "entries": [{"receipt_id": p.get("receipt_id"), "coverage": float(p.get("passed", 0)) / float(p.get("denominator", 1)),
                                       "provider": p.get("provider"), "package": p.get("package")} for p in ordered]})
-    return {"rankings": rankings, "rejected": rejected, "eligible_count": len(accepted)}
+    return {"rankings": rankings, "rejected": rejected, "eligible_count": len(accepted),
+            "duplicate_receipt_ids": sorted(duplicate_ids)}
 
 
 def benchmark_badge(
