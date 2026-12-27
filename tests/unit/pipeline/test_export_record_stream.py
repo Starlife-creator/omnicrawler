@@ -232,3 +232,23 @@ def test_owned_cursor_and_existing_writer_keep_order_types_and_one_privacy_tally
     assert exported["quality"]["pii_candidates"] == {"email": 0, "phone": 0, "id_card_candidate": 0}
     assert exported["delivery"]["jsonl_readback"] == {"status": "matched", "records": 3}
     assert exported["delivery"]["records_csv_readback"] == {"status": "matched", "records": 3}
+
+
+def test_resume_chain_stops_at_fresh_run_and_ignores_other_config(tmp_path):
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        old, fresh = _seed(state)
+        state.finish_run(old, "cancelled", {})
+        state.finish_run(fresh, "cancelled", {})
+        unrelated = state.start_run("test", "other.yaml")
+        state.finish_run(unrelated, "cancelled", {})
+        middle = state.start_run("test", "task.yaml", resume=True)
+        state.save_checkpoint(middle, "setup", "setup", {"resume": True})
+        state.finish_run(middle, "cancelled", {})
+        resumed = state.start_run("test", "task.yaml", resume=True)
+        state.save_checkpoint(resumed, "setup", "setup", {"resume": True})
+        with state.delivery_record_rows(resumed, include_resumed=True) as rows:
+            assert [row["record_id"] for row in rows] == ["a", "b", "z"]
+        new = state.start_run("test", "task.yaml")
+        state.save_checkpoint(new, "setup", "setup", {"resume": False})
+        with state.delivery_record_rows(new, include_resumed=True) as rows:
+            assert list(rows) == []

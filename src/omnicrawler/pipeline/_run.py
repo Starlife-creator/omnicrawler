@@ -213,6 +213,13 @@ class _PipelineRun(_PipelineBase):
         Returns:
             The assembled run summary dict, including export results.
         """
+        if self.config.section("crawl").get("overlap_export") is True:
+            from .exporters import export_all
+
+            if (self.config.source_kind in STREAM_SOURCE_KINDS or retry_batch_from is not None
+                    or configured_exporters(self.config.section("outputs")) != ["default"]
+                    or self.registry.exporters.get("default") is not export_all):
+                raise ValueError("并行导出仅支持普通抓取与内置 JSONL 导出器")
         if _template_launch is not None and (
             resume or retry_failed or retry_batch_from is not None or max_pages is not None
             or run_pdf is not None or self.config.trial or self.config.source_kind != "file"
@@ -673,6 +680,8 @@ class _PipelineRun(_PipelineBase):
                         # Outside the except block: a sibling's diagnostic must
                         # never inherit these details through exception context.
                         raise RuntimeError("抓取完成确认失败，未发布本轮交付")
+                if live is not None and not draining:
+                    live.submit(self.state, run_id)
                 observe_learning(request, result)
                 if candidates:
                     for key, url in candidates.items():
@@ -838,8 +847,22 @@ class _PipelineRun(_PipelineBase):
             except Exception:  # noqa: BLE001 —— 收尾阶段再抛错不得掩盖原始异常 / 终态
                 LOGGER.warning("收尾 drain 阶段出现异常（已隔离，继续落终态）", exc_info=True)
 
+        from ..quality.delivery_privacy import delivery_privacy
+        from .live_export import LiveExport
+
+        live: LiveExport | None = None
         try:
             executor = self._get_executor(max(1, concurrency))
+            if crawl.get("overlap_export") is True:
+                if not overlap_mode:
+                    raise ValueError("并行导出需要普通并行处理流程")
+                def export_stopped() -> bool:
+                    return bool(self.run_control.read().get("stop_requested") or (should_stop and should_stop()))
+
+                from .exporters import _project_delivery_record
+
+                live = LiveExport(delivery_privacy(self.config), overlap_ready_byte_limit,
+                                  export_stopped, _project_delivery_record)
 
             def control_notify(event: str, details: dict[str, Any]) -> None:
                 if event == "paused":
@@ -866,7 +889,7 @@ class _PipelineRun(_PipelineBase):
                     self.egress.disconnect_task()
                     safe_drain()
                     break
-                if should_stop and should_stop():
+                if (live is not None and live.cancelled) or (should_stop and should_stop()):
                     status = "cancelled"
                     self.run_control.request_stop()
                     self.egress.disconnect_task()
@@ -1126,6 +1149,10 @@ class _PipelineRun(_PipelineBase):
                     if status == "succeeded":
                         status = "partial_success"
 
+            if live is not None:
+                live.finish(discard=status == "cancelled" or live.cancelled)
+                if live.cancelled:
+                    status = "cancelled"
             # === Stage: Export ===
             tracker.begin_stage("export")
             if cutoff and status in {"succeeded", "partial_success"} and cutoff.stopped():
@@ -1137,7 +1164,8 @@ class _PipelineRun(_PipelineBase):
                 cutoff.workspace_bytes_admission = self.resource_guard.check_workspace_bytes
             with cutoff.active() if cutoff and status in {"succeeded", "partial_success"} else nullcontext():
                 try:
-                    exported = self._stage_exports(run_id, status, processed, pdf_summary, callback)
+                    with live.replay() if live is not None and status != "cancelled" else nullcontext():
+                        exported = self._stage_exports(run_id, status, processed, pdf_summary, callback)
                 except DeliveryWorkspaceLimitError as limit:
                     if limit.cutoff is not cutoff or self._failed_delivery is not None:
                         raise
@@ -1203,7 +1231,15 @@ class _PipelineRun(_PipelineBase):
             if completion_error is None:
                 raise
         finally:
-            safe_drain()
+            try:
+                safe_drain()
+            finally:
+                if live is not None:
+                    live.close()
+                    self._overlap_export_stats = {
+                        "peak_bytes": live.peak, "reused": live.hits, "oversized": live.skipped,
+                        "saturated": live.saturated,
+                    }
         # Only the initiating caller receives the original object and cause.
         raise completion_error
 

@@ -109,3 +109,126 @@ def test_overlap_processing_cancels_and_drains_ready_results(tmp_path, local_api
     assert peak <= 4
     assert (config.workspace / "output" / "pipeline_summary.json").is_file()
 
+
+def test_export_projects_before_last_progress_and_reuses_lines(tmp_path, local_api, monkeypatch):
+    from omnicrawler.pipeline import exporters
+    from omnicrawler.pipeline.live_export import LiveExport
+
+    path = _config(tmp_path / "live.yaml", local_api, True)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["crawl"]["overlap_export"] = True
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    config = load_config(path)
+    projected = threading.Event()
+    workers = []
+    original = LiveExport._write
+
+    def observe(*args, **kwargs):
+        workers.append(threading.current_thread())
+        original(*args, **kwargs)
+        projected.set()
+
+    def progress(event, details):
+        if event == "crawl_progress" and details["processed"] == 2:
+            assert projected.wait(2)
+            assert not (config.workspace / "output" / "records.jsonl").exists()
+
+    monkeypatch.setattr(LiveExport, "_write", observe)
+    with Pipeline(config) as pipeline:
+        summary = pipeline.run(callback=progress)
+        with pipeline.state.delivery_record_rows(summary["run_id"]) as rows:
+            expected = [row["record_id"] for row in rows]
+        output = config.workspace / "output" / "records.jsonl"
+        prepared = output.read_bytes()
+        exporters.export_all(config, pipeline.state, summary["run_id"])
+        assert output.read_bytes() == prepared
+        assert pipeline._overlap_export_stats["reused"] == 8
+    assert summary["status"] == "succeeded"
+    assert len(workers) == 8 and all(not worker.is_alive() for worker in workers)
+    lines = (config.workspace / "output" / "records.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["record_id"] for line in lines] == expected
+
+
+@pytest.mark.parametrize("mode", ["cancel", "disk", "oversized", "saturated"])
+def test_live_export_preserves_previous_and_bounds_spill(tmp_path, local_api, monkeypatch, mode):
+    from omnicrawler.pipeline.live_export import LiveExport
+
+    path = _config(tmp_path / "limits.yaml", local_api, True)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["crawl"].update(overlap_export=True, overlap_ready_bytes=1 if mode == "oversized" else 2048)
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    config = load_config(path)
+    output = config.workspace / "output" / "records.jsonl"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b"previous")
+    original = LiveExport._write
+    started = threading.Event()
+
+    def write(self, payload):
+        started.set()
+        if mode == "disk":
+            raise OSError(28, "no space")
+        if mode == "cancel":
+            time.sleep(0.15)
+        if mode == "saturated":
+            self.max_pages = 1
+        original(self, payload)
+
+    monkeypatch.setattr(LiveExport, "_write", write)
+    with Pipeline(config) as pipeline:
+        if mode == "disk":
+            with pytest.raises(RuntimeError, match="JSONL"):
+                pipeline.run()
+        elif mode == "cancel":
+            assert pipeline.run(should_stop=started.is_set)["status"] == "cancelled"
+        else:
+            assert pipeline.run()["status"] == "succeeded"
+            assert len(output.read_bytes().splitlines()) == 8
+            stats = pipeline._overlap_export_stats
+            assert stats["reused"] == 0
+            assert stats["oversized"] == 8 if mode == "oversized" else stats["saturated"]
+        assert pipeline._overlap_export_stats["peak_bytes"] <= raw["crawl"]["overlap_ready_bytes"]
+    if mode in ("cancel", "disk"):
+        assert output.read_bytes() == b"previous"
+    assert not any(thread.name == "jsonl-export" for thread in threading.enumerate())
+
+
+def test_live_export_waits_for_bytes_and_wakes_on_consumer_error(monkeypatch):
+    from omnicrawler.pipeline.live_export import LiveExport
+    from omnicrawler.quality.delivery_privacy import DeliveryPrivacy
+
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+
+    def fail(self, payload):
+        entered.set()
+        assert release.wait(3)
+        raise OSError("disk failed")
+
+    monkeypatch.setattr(LiveExport, "_write", fail)
+    live = LiveExport(DeliveryPrivacy(), 4, lambda: False, lambda: None)
+
+    def producer():
+        try:
+            live.enqueue(b"x")
+        except RuntimeError as exc:
+            errors.append(exc.__cause__)
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=producer)
+    try:
+        live.enqueue(b"1234")
+        assert entered.wait(2)
+        thread.start()
+        assert not done.wait(0.1)
+        assert live.peak == 4
+        release.set()
+        assert done.wait(2)
+        assert len(errors) == 1 and isinstance(errors[0], OSError)
+    finally:
+        release.set()
+        live.close()
+        if thread.ident:
+            thread.join(2)
+    assert not live.worker.is_alive() and not thread.is_alive()

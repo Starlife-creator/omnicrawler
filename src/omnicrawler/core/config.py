@@ -819,6 +819,12 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
         errors.append("crawl.strategy只能是bfs、dfs、priority或random")
     if type(crawl.get("overlap_processing", False)) is not bool:
         errors.append("crawl.overlap_processing 必须是布尔值")
+    if type(crawl.get("overlap_export", False)) is not bool:
+        errors.append("crawl.overlap_export 必须是布尔值")
+    elif crawl.get("overlap_export") and (
+        not crawl.get("overlap_processing") or not config.section("outputs").get("jsonl", True)
+    ):
+        errors.append("crawl.overlap_export 需要 overlap_processing 和 JSONL 输出")
     overlap_bytes = crawl.get("overlap_ready_bytes", 32 * 1024 * 1024)
     if type(overlap_bytes) is not int or overlap_bytes < 1:
         errors.append("crawl.overlap_ready_bytes 必须是正整数")

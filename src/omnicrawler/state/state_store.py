@@ -268,13 +268,24 @@ class StateStore(
             try:
                 prior_ids: list[str] = []
                 if include_resumed and run_id is not None:
-                    prior_ids = [str(row[0]) for row in self.conn.execute(
-                        "SELECT p.run_id FROM runs p JOIN run_identities pi ON p.run_id=pi.run_id "
-                        "WHERE pi.task_key=(SELECT task_key FROM run_identities WHERE run_id=?) "
-                        "AND p.rowid<(SELECT rowid FROM runs WHERE run_id=?) "
-                        "AND p.status IN ('cancelled','retrying','paused','running') "
-                        "ORDER BY p.rowid", (run_id, run_id),
-                    ).fetchall()]
+                    # Follow only consecutive explicit resumes. A fresh run,
+                    # even for the same project, starts a new delivery scope.
+                    current = run_id
+                    while True:
+                        previous = self.conn.execute(
+                            "SELECT p.run_id,p.status FROM runs r JOIN run_identities ri ON ri.run_id=r.run_id "
+                            "JOIN stage_checkpoints s ON s.run_id=r.run_id AND s.stage='setup' "
+                            "AND s.idempotency_key='setup' AND s.status='succeeded' "
+                            "JOIN run_identities pi ON pi.task_key=ri.task_key "
+                            "JOIN runs p ON p.run_id=pi.run_id AND p.config_path=r.config_path AND p.rowid<r.rowid "
+                            "WHERE r.run_id=? AND json_type(s.payload_json,'$.resume')='true' "
+                            "ORDER BY p.rowid DESC LIMIT 1", (current,),
+                        ).fetchone()
+                        if previous is None or previous["status"] != "cancelled":
+                            break
+                        current = str(previous["run_id"])
+                        prior_ids.append(current)
+                    prior_ids.reverse()
                 with _ordered_delivery_rows(self.conn, run_id) as rows:
                     if prior_ids:
                         def chained() -> Iterator[dict[str, Any]]:

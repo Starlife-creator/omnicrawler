@@ -852,8 +852,21 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
             jsonl = resources.enter_context(staged.open("w", encoding="utf-8"))
             files["jsonl"] = str(path)
             encode_record = json.JSONEncoder(ensure_ascii=False, allow_nan=False).encode
+        from .live_export import active_export
+
+        live = active_export.get()
+        if live is not None and live.privacy != privacy:
+            live = None
         for row in resources.enter_context(state.delivery_record_rows(run_id, include_resumed=True)):
-            label, data, evidence = _project_delivery_record(row, privacy, redactions)
+            line = live.lookup(row, redactions) if live is not None and jsonl is not None else None
+            if line is None:
+                label, data, evidence = _project_delivery_record(row, privacy, redactions)
+            else:
+                prepared = json.loads(line)
+                label = RecordLabel(row["record_id"], row["run_id"], prepared["source_url"],
+                                    row["record_type"], row["created_at"])
+                data, evidence = prepared["data"], prepared["evidence"]
+                del prepared
             del row["data_json"], row["evidence_json"]
             if spool_stream is not None:
                 pickle.dump({
@@ -874,7 +887,7 @@ def _stage_delivery(config: AppConfig, state: StateStore, run_id: str | None,
                 if fingerprints is not None:
                     fingerprints.append(row["request_fingerprint"])
                 row.update(source_url=label.source_url, data=data, evidence=evidence)
-                written = jsonl.write(encode_record(row) + "\n")
+                written = jsonl.write((line if line is not None else encode_record(row)) + "\n")
                 if fingerprints is not None:
                     longest_jsonl_line = max(longest_jsonl_line, written)
             else:
