@@ -69,7 +69,7 @@ build = [
   "pyinstaller>=6,<7",
 ]
 security = ["keyring>=25,<27", "cryptography>=44,<52"]
-storage = ["boto3>=1.35,<2", "duckdb>=1.2,<3", "pyarrow>=18,<27"]
+storage = ["boto3>=1.35,<2", "duckdb>=1.2,<3", "pyarrow>=18,<28"]
 postgresql = ["psycopg[binary]>=3.2,<4"]
 search = ["opensearch-py>=2.8,<4"]
 document = [
@@ -86,7 +86,7 @@ full = [
   "crawl4ai>=0.5,<1",
   "PySide6>=6.5,<7", "ruamel.yaml>=0.17,<1", "psutil>=5.9,<8", "requests>=2.28,<3",
   "keyring>=25,<27", "cryptography>=44,<52",
-  "boto3>=1.35,<2", "duckdb>=1.2,<3", "pyarrow>=18,<27",
+  "boto3>=1.35,<2", "duckdb>=1.2,<3", "pyarrow>=18,<28",
   "psycopg[binary]>=3.2,<4", "opensearch-py>=2.8,<4",
   "python-docx>=1.1,<2", "python-pptx>=1.0,<2", "chardet>=5,<8",
 ]
@@ -104,7 +104,7 @@ full-macos = [
   "crawl4ai>=0.5,<1",
   "PySide6>=6.5,<7", "ruamel.yaml>=0.17,<1", "psutil>=5.9,<8", "requests>=2.28,<3",
   "keyring>=25,<27", "cryptography>=44,<52",
-  "boto3>=1.35,<2", "duckdb>=1.2,<3", "pyarrow>=18,<27",
+  "boto3>=1.35,<2", "duckdb>=1.2,<3", "pyarrow>=18,<28",
   "psycopg[binary]>=3.2,<4", "opensearch-py>=2.8,<4",
   "python-docx>=1.1,<2", "python-pptx>=1.0,<2", "chardet>=5,<8",
 ]
