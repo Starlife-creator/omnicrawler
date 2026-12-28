@@ -334,9 +334,9 @@ def test_verifier_uses_one_approved_snapshot_and_no_second_redaction(tmp_path, m
     open_rows = StateStore.delivery_record_rows
     reads = []
 
-    def record(state, run_id):
+    def record(state, run_id, **kwargs):
         reads.append(run_id)
-        return open_rows(state, run_id)
+        return open_rows(state, run_id, **kwargs)
 
     monkeypatch.setattr(StateStore, "delivery_record_rows", record)
     result = ApplicationService(task).export(current)
