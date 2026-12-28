@@ -232,3 +232,40 @@ def test_live_export_waits_for_bytes_and_wakes_on_consumer_error(monkeypatch):
         if thread.ident:
             thread.join(2)
     assert not live.worker.is_alive() and not thread.is_alive()
+
+
+@pytest.mark.parametrize("limit", [1, 1048576])
+def test_large_page_polls_stop_even_when_queue_never_blocks(tmp_path, monkeypatch, limit):
+    from omnicrawler.pipeline import live_export
+    from omnicrawler.quality.delivery_privacy import DeliveryPrivacy
+    from omnicrawler.state import StateStore
+
+    stop = threading.Event()
+    original = live_export._pack
+    scanned = 0
+
+    def pack(row):
+        nonlocal scanned
+        scanned += 1
+        if scanned == 8:
+            stop.set()
+            time.sleep(0.075)
+        return original(row)
+
+    monkeypatch.setattr(live_export, "_pack", pack)
+    monkeypatch.setattr(live_export.LiveExport, "_write", lambda self, payload: None)
+    with StateStore(tmp_path / "large.sqlite3") as state:
+        run = state.start_run("large", "input")
+        with state.conn:
+            state.conn.executemany(
+                "INSERT INTO records VALUES(?,?,?,?,?,?,?,?)",
+                ((str(i), run, "fp", "https://example.invalid", "item", "{}", "{}", "now")
+                 for i in range(3000)),
+            )
+        live = live_export.LiveExport(DeliveryPrivacy(), limit, stop.is_set, lambda: None)
+        try:
+            live.submit(state, run)
+            assert live.cancelled and scanned <= 9
+        finally:
+            live.close()
+        assert not live.worker.is_alive()

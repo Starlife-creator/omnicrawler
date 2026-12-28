@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from threading import Condition, Thread
+from time import monotonic
 from typing import Any
 
 from ..quality.delivery_privacy import DeliveryPrivacy
@@ -32,6 +33,7 @@ class LiveExport:
         self.project = project
         self.cancelled = self.saturated = False
         self.skipped = 0
+        self.next_poll = monotonic() + 0.05
         self.pending: deque[bytes] = deque()
         self.condition = Condition()
         self.used = self.peak = self.last = self.hits = 0
@@ -50,10 +52,22 @@ class LiveExport:
             self.db.close()
             raise
 
+    def _poll_stop(self) -> bool:
+        # Poll on the producer only, outside both the state and queue locks.
+        if not self.cancelled and monotonic() >= self.next_poll:
+            self.cancelled = self.stopped()
+            self.next_poll = monotonic() + 0.05
+        return self.cancelled
+
     def submit(self, state: StateStore, run_id: str) -> None:
         # rowid is only a prefetch cursor. Replacements, deletions and resumed
         # runs are reconciled against the ordered snapshot at publication.
-        while not self.saturated:
+        while not self.saturated and not self.cancelled:
+            # A large page can keep the consumer busy without a single wait
+            # timeout, or bypass the queue altogether for oversized rows.
+            self.check()
+            if self._poll_stop():
+                return
             with state._lock, closing(state.conn.execute(
                 "SELECT rowid AS _cursor, * FROM records WHERE rowid>? AND run_id=? ORDER BY rowid LIMIT 1",
                 (self.last, run_id),
@@ -64,27 +78,24 @@ class LiveExport:
             row = dict(item)
             self.last = row.pop("_cursor")
             self.enqueue(_pack(row))
-            if self.cancelled:
-                return
 
     def enqueue(self, payload: bytes) -> None:
         size = len(payload)
         if size > self.limit:
             self.skipped += 1
             return
-        with self.condition:
-            while self.used + size > self.limit or len(self.pending) >= 256:
+        while not self._poll_stop():
+            with self.condition:
                 self.check()
-                if not self.condition.wait(timeout=0.05) and self.stopped():
-                    self.cancelled = True
+                if self.finished:
+                    raise RuntimeError("JSONL export already drained")
+                if self.used + size <= self.limit and len(self.pending) < 256:
+                    self.pending.append(payload)
+                    self.used += size
+                    self.peak = max(self.peak, self.used)
+                    self.condition.notify_all()
                     return
-            self.check()
-            if self.finished:
-                raise RuntimeError("JSONL export already drained")
-            self.pending.append(payload)
-            self.used += size
-            self.peak = max(self.peak, self.used)
-            self.condition.notify_all()
+                self.condition.wait(timeout=0.05)
 
     def check(self) -> None:
         if self.error is not None:
