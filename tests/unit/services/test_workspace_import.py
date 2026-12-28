@@ -342,6 +342,7 @@ def test_import_rebinds_packaged_pdf_workbench_paths(tmp_path):
     manager.package(package, kind="complete")
     destination = tmp_path / "新 工作区"
     preview = workspace_import.preview_package(package, destination)
+    assert not preview["config_reference_issues"] and not destination.exists()
     result = workspace_import.import_package(package, destination, expected_sha256=preview["package_sha256"])
     assert not result["review_required"] and destination.is_dir()
     workspace = load_config(destination / "config.yaml").workspace
@@ -353,3 +354,38 @@ def test_import_rebinds_packaged_pdf_workbench_paths(tmp_path):
     assert moved["normalization"]["entity_master_csv"] == str(workspace / "pdf/templates/pdf/entity_master.csv")
     metadata = json.loads((workspace / "pdf/project.yaml.template-base.json").read_text(encoding="utf8"))
     assert metadata["path"] == str(workspace / "pdf/project.yaml.template-base.yaml")
+
+def test_pdf_workbench_external_paths_are_reported_and_preserved(tmp_path):
+    import yaml
+
+    manager, _package_path, _run = _package(tmp_path)
+    pdf = manager.root / "pdf"
+    pdf.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    external_dir = outside / "pdfs"
+    external_dir.mkdir()
+    external_entity = outside / "entity_master.csv"
+    external_entity.write_text("standard_name,aliases\nAcme,ACME Corp\n", encoding="utf8")
+    project = pdf / "project.yaml"
+    project.write_text(yaml.safe_dump({
+        "input_dir": str(external_dir),
+        "work_dir": str(pdf / "work"),
+        "output_dir": str(manager.root / "output/pdf"),
+        "database": str(pdf / "work/pipeline.sqlite3"),
+        "normalization": {"entity_master_csv": str(external_entity)},
+    }), encoding="utf8")
+    package = tmp_path / "pdf-external.zip"
+    manager.package(package, kind="complete")
+    destination = tmp_path / "new"
+    preview = workspace_import.preview_package(package, destination)
+    assert preview["config_reference_issues"].get("external_or_unknown_origin", 0) >= 2
+    assert not destination.exists()
+    result = workspace_import.import_package(package, destination, expected_sha256=preview["package_sha256"])
+    assert result["review_required"] is True
+    reasons = {(item.get("config_field"), item.get("reason")) for item in result["unresolved_references"]}
+    assert ("pdf.project.yaml:input_dir", "external_or_unknown_origin") in reasons
+    assert ("pdf.project.yaml:normalization.entity_master_csv", "external_or_unknown_origin") in reasons
+    moved = yaml.safe_load((destination / "workspace/pdf/project.yaml").read_text(encoding="utf8"))
+    assert moved["input_dir"] == str(external_dir)
+    assert moved["normalization"]["entity_master_csv"] == str(external_entity)

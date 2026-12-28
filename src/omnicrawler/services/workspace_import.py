@@ -222,6 +222,16 @@ def _rebind_pdf_workbench(workspace: Path, final_workspace: Path, origin: str) -
                 if (_relative(value, origin) is None
                         and (PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute())):
                     issues.append({"config_field": f"pdf.project.yaml:{field}", "reason": "external_or_unknown_origin"})
+            normalization = raw.get("normalization")
+            entity_path = normalization.get("entity_master_csv") if isinstance(normalization, dict) else None
+            if isinstance(entity_path, str) and entity_path:
+                relative = _relative(entity_path, origin)
+                if relative is None and (PureWindowsPath(entity_path).is_absolute() or PurePosixPath(entity_path).is_absolute()):
+                    issues.append({"config_field": "pdf.project.yaml:normalization.entity_master_csv",
+                                   "reason": "external_or_unknown_origin"})
+                elif relative is not None and not workspace.joinpath(*relative).is_file():
+                    issues.append({"config_field": "pdf.project.yaml:normalization.entity_master_csv",
+                                   "reason": "referenced_file_not_in_package"})
 
             def _rebase(value: object) -> object:
                 nonlocal changed
@@ -354,6 +364,46 @@ def _package_platform(manifest: dict[str, Any]) -> str:
     return "compatible" if declared["system"].strip().lower() == platform.system().lower() else "mismatch"
 
 
+def _preview_pdf_workbench(archive: zipfile.ZipFile, hashes: dict[str, str], origin: str) -> list[dict[str, str]]:
+    """Non-extracting preview of nested PDF workbench references."""
+    issues: list[dict[str, str]] = []
+    def external(value: object, label: str) -> None:
+        if isinstance(value, str) and value and _relative(value, origin) is None and (
+                PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute()):
+            issues.append({"config_field": f"pdf.project.yaml:{label}", "reason": "external_or_unknown_origin"})
+    project_name = "project/workspace/pdf/project.yaml"
+    if project_name in hashes:
+        if archive.getinfo(project_name).file_size > 2_000_000:
+            issues.append({"config_field": "pdf.project.yaml", "reason": "invalid_pdf_project_config"})
+        else:
+            try:
+                raw = yaml.safe_load(archive.read(project_name))
+            except (OSError, ValueError, yaml.YAMLError, UnicodeError):
+                raw = object()
+                issues.append({"config_field": "pdf.project.yaml", "reason": "invalid_pdf_project_config"})
+            if isinstance(raw, dict):
+                for field in ("input_dir", "work_dir", "output_dir", "database"):
+                    external(raw.get(field), field)
+                normalization = raw.get("normalization")
+                entity = normalization.get("entity_master_csv") if isinstance(normalization, dict) else None
+                if isinstance(entity, str) and entity:
+                    relative = _relative(entity, origin)
+                    if relative is None:
+                        external(entity, "normalization.entity_master_csv")
+                    elif "project/workspace/" + "/".join(relative) not in hashes:
+                        issues.append({"config_field": "pdf.project.yaml:normalization.entity_master_csv",
+                                       "reason": "referenced_file_not_in_package"})
+    base_name = "project/workspace/pdf/project.yaml.template-base.json"
+    if base_name in hashes:
+        try:
+            payload = json.loads(archive.read(base_name))
+        except (OSError, ValueError):
+            issues.append({"config_field": "pdf.project.yaml.template-base.json", "reason": "invalid_pdf_project_metadata"})
+        else:
+            if isinstance(payload, dict):
+                external(payload.get("path"), "template-base.json:path")
+    return issues
+
 def _verified_preview(archive: zipfile.ZipFile, destination: Path) -> dict[str, Any]:
     members, manifest, hashes = _package_index(archive)
     if (type(manifest["format"]) is not int or not isinstance(manifest.get("exports_included", False), bool)
@@ -390,6 +440,7 @@ def _verified_preview(archive: zipfile.ZipFile, destination: Path) -> dict[str, 
         original, manifest, hashes, destination / "workspace",
         lambda relative: Path("project", "workspace", *relative) in included,
     )
+    issues.extend(_preview_pdf_workbench(archive, hashes, origin))
     # Only after the non-logging YAML parse: reject duplicate task keys without
     # loading the original path, expanding variables or resolving credentials.
     parse_yaml_mapping(Path("config.yaml"), yaml_text=original)
