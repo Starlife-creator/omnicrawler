@@ -329,8 +329,11 @@ def test_import_rebinds_packaged_pdf_workbench_paths(tmp_path):
         "work_dir": str(pdf / "work"),
         "output_dir": str(manager.root / "output/pdf"),
         "database": str(pdf / "work/pipeline.sqlite3"),
+        "normalization": {"entity_master_csv": str(pdf / "templates/pdf/entity_master.csv")},
         "parser": {"workers": 1},
     }), encoding="utf8")
+    (pdf / "templates/pdf").mkdir(parents=True)
+    (pdf / "templates/pdf/entity_master.csv").write_text("standard_name,aliases\nAcme,ACME Corp\n", encoding="utf8")
     template_base = pdf / "project.yaml.template-base.json"
     template_base.write_text(json.dumps({
         "version": 1, "sha256": "0" * 64, "path": str(pdf / "project.yaml.template-base.yaml"),
@@ -347,5 +350,6 @@ def test_import_rebinds_packaged_pdf_workbench_paths(tmp_path):
     assert moved["work_dir"] == str(workspace / "pdf/work")
     assert moved["output_dir"] == str(workspace / "output/pdf")
     assert moved["database"] == str(workspace / "pdf/work/pipeline.sqlite3")
+    assert moved["normalization"]["entity_master_csv"] == str(workspace / "pdf/templates/pdf/entity_master.csv")
     metadata = json.loads((workspace / "pdf/project.yaml.template-base.json").read_text(encoding="utf8"))
     assert metadata["path"] == str(workspace / "pdf/project.yaml.template-base.yaml")

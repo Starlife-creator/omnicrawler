@@ -219,12 +219,24 @@ def _rebind_pdf_workbench(workspace: Path, final_workspace: Path, origin: str) -
                 value = raw.get(field)
                 if not isinstance(value, str) or not value:
                     continue
-                relative = _relative(value, origin)
-                if relative is not None:
-                    raw[field] = str(final_workspace.joinpath(*relative))
-                    changed = True
-                elif PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute():
+                if (_relative(value, origin) is None
+                        and (PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute())):
                     issues.append({"config_field": f"pdf.project.yaml:{field}", "reason": "external_or_unknown_origin"})
+
+            def _rebase(value: object) -> object:
+                nonlocal changed
+                if isinstance(value, dict):
+                    return {key: _rebase(item) for key, item in value.items()}
+                if isinstance(value, list):
+                    return [_rebase(item) for item in value]
+                if isinstance(value, str):
+                    relative = _relative(value, origin)
+                    if relative is not None:
+                        changed = True
+                        return str(final_workspace.joinpath(*relative))
+                return value
+
+            raw = _rebase(raw)
             if changed:
                 atomic_write_text(project, yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
     template_base = workspace / "pdf" / "project.yaml.template-base.json"
