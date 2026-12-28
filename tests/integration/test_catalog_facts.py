@@ -435,12 +435,16 @@ def test_multi_record_shared_facts_expire_and_quote_per_record(tmp_path, monkeyp
     assert json.loads(receipt)["refresh_sha256"] == preview2["confirm_sha256"]
 
 
-def test_license_change_is_rejected_as_other_context(tmp_path):
-    identity = [*KEYS, "license"]
+@pytest.mark.parametrize(("extra_key", "first", "second"), [
+    ("license", "commercial", "personal"),
+    ("contract", "framework-2026", "spot-2026"),
+])
+def test_license_or_contract_change_is_rejected_as_other_context(tmp_path, extra_key, first, second):
+    identity = [*KEYS, extra_key]
     base = ["tools", "sku-58", "green", "CN", "CNY", "included", "box"]
-    a = multi_task(tmp_path / "source", "catalog", [dict(zip(identity, [*base, "commercial"], strict=True),
+    a = multi_task(tmp_path / "source", "catalog", [dict(zip(identity, [*base, first], strict=True),
                                                     maker="Arc", model="E3", price="100")], identity=identity)
-    b = multi_task(tmp_path / "target", "comparison", [dict(zip(identity, [*base, "personal"], strict=True))],
+    b = multi_task(tmp_path / "target", "comparison", [dict(zip(identity, [*base, second], strict=True))],
                     identity=identity)
     with pytest.raises(ValueError):
         facts.grant(a, b, ["model=300"])

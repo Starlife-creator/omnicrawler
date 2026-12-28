@@ -19,7 +19,7 @@ from .delivery_views import load_unique_json
 from .revision_export import _write
 
 _KEYS = ["namespace", "sku", "variant", "region", "currency", "tax", "unit"]
-_OPTIONAL_IDENTITY = ["license"]
+_OPTIONAL_IDENTITY = ["license", "contract"]
 _LIMITS = {"maker": 2592000, "model": 2592000, "price": 3600}
 _ERRORS = (FileLockBusyError, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
            RecursionError, OverflowError, UnicodeError)
