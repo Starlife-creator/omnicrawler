@@ -21,6 +21,9 @@ def test_research_package_scrubs_paths_and_restores_with_new_identity(tmp_path: 
         "plugins: {permission_grants: {demo: {version: 1.0.0, artifact_sha256: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", creator_fingerprint: creator, permissions: [records:read]}}}\n",
         encoding="utf-8",
     )
+    raw = yaml.safe_load(config_path.read_text(encoding="utf8"))
+    raw["plugins"]["paths"] = [str(tmp_path / "external-plugin")]
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf8")
     config = load_config(config_path)
     output = config.workspace / "output"
     output.mkdir(parents=True)
@@ -33,10 +36,13 @@ def test_research_package_scrubs_paths_and_restores_with_new_identity(tmp_path: 
     with zipfile.ZipFile(package) as archive:
         assert all(str(sender) not in archive.read(name).decode("utf-8", errors="ignore") for name in archive.namelist())
         source = yaml.safe_load(archive.read("project/config.source.redacted.yaml"))
+        for name in ("project/config.source.redacted.yaml", "project/config.redacted.yaml"):
+            assert yaml.safe_load(archive.read(name))["plugins"]["paths"] == []
     assert source["plugins"]["permission_grants"] == {}
     restored = tmp_path / "receiver"
     restore_package(package, restored, new_identity=True)
     restored_config = yaml.safe_load((restored / "project/config.redacted.yaml").read_text(encoding="utf-8"))
+    assert load_config(restored / "project/config.redacted.yaml").section("plugins")["paths"] == []
     assert restored_config["project"]["task_id"] != "sender-old"
     assert restored_config["project"]["task_id"]
     assert restored_config["plugins"]["permission_grants"] == {}

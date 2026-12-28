@@ -233,20 +233,14 @@ def _rebind_pdf_workbench(workspace: Path, final_workspace: Path, origin: str) -
                     issues.append({"config_field": "pdf.project.yaml:normalization.entity_master_csv",
                                    "reason": "referenced_file_not_in_package"})
 
-            def _rebase(value: object) -> object:
-                nonlocal changed
-                if isinstance(value, dict):
-                    return {key: _rebase(item) for key, item in value.items()}
-                if isinstance(value, list):
-                    return [_rebase(item) for item in value]
-                if isinstance(value, str):
-                    relative = _relative(value, origin)
-                    if relative is not None:
+            # Only schema-defined paths move. Literal labels and field values are user data.
+            for key in ("input_dir", "work_dir", "output_dir", "database", "entity_master_csv"):
+                section = normalization if key == "entity_master_csv" else raw
+                if isinstance(section, dict) and isinstance(section.get(key), str):
+                    parts = _relative(section[key], origin)
+                    if parts is not None:
+                        section[key] = str(final_workspace.joinpath(*parts))
                         changed = True
-                        return str(final_workspace.joinpath(*relative))
-                return value
-
-            raw = _rebase(raw)
             if changed:
                 atomic_write_text(project, yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
     template_base = workspace / "pdf" / "project.yaml.template-base.json"

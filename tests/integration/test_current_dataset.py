@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import tracemalloc
+from pathlib import Path
 
 import pytest
 import yaml
 
 from omnicrawler.cli import main
+from omnicrawler.core.comparison_scope import _comparison_scope
 from omnicrawler.core.config import load_config
 from omnicrawler.sdk.data import DatasetReader
 from omnicrawler.services.application_service import ApplicationService
@@ -109,3 +113,145 @@ def test_current_dataset_requires_semantic_history(tmp_path):
     path = create_starter(tmp_path / "dataset")
     with pytest.raises(ValueError, match="状态库不存在"):
         materialize_current_dataset(load_config(path), tmp_path / "out")
+
+def _history(tmp_path, count=1):
+    path, _ = _dataset(tmp_path)
+    config = load_config(path)
+    workspace = config.workspace
+    workspace.mkdir(exist_ok=True)
+    conn = sqlite3.connect(workspace / "state.sqlite3")
+    try:
+        conn.execute("CREATE TABLE runs(run_id,project_name,status)")
+        conn.execute("INSERT INTO runs VALUES('run','A','succeeded')")
+        conn.execute("CREATE TABLE run_identities(run_id,task_key)")
+        conn.execute("INSERT INTO run_identities VALUES('run',?)", ("id:" + config.section("project")["task_id"],))
+        conn.execute("CREATE TABLE stage_checkpoints(run_id,stage,idempotency_key,payload_json)")
+        conn.execute("INSERT INTO stage_checkpoints VALUES('run','setup','setup',?)",
+                     (json.dumps({"comparison_scope": _comparison_scope(config)}),))
+        conn.execute("CREATE TABLE semantic_changes(id INTEGER PRIMARY KEY,run_id,source_url,"
+                     "record_type,identity,change_type,after_json,created_at)")
+        raw = json.dumps({"name": "x" * 4096})
+        conn.executemany("INSERT INTO semantic_changes VALUES(?, 'run', '', 'item', ?, 'added', ?, '')",
+                         ((i, str(i), raw) for i in range(count)))
+        conn.commit()
+    finally:
+        conn.close()
+    return config
+
+
+def test_history_special_path(tmp_path):
+    config = _history(tmp_path)
+    destination = config.workspace.rename(tmp_path / "历史 #1")
+    config.workspace = destination
+    assert materialize_current_dataset(config)["records"] == 1
+
+
+def test_rebuild_is_window_bounded(tmp_path):
+    config = _history(tmp_path, 4000)
+    tracemalloc.start()
+    try:
+        report = materialize_current_dataset(config)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert report["records"] == 4000
+    assert peak < 8 * 1024 * 1024
+    with Path(report["records_path"]).open(encoding="utf8") as stream:
+        assert [json.loads(line)["identity"] for line in stream] == [str(i) for i in range(4000)]
+
+
+def test_rebuild_never_overwrites_source_or_unrelated_output(tmp_path):
+    config = _history(tmp_path)
+    for target in (config.workspace, config.workspace / "output", tmp_path / "other"):
+        output = target / "output"
+        output.mkdir(parents=True)
+        old = output / "records.jsonl"
+        old.write_bytes(b"unrelated")
+        with pytest.raises(ValueError):
+            materialize_current_dataset(config, target)
+        assert old.read_bytes() == b"unrelated"
+
+
+def test_rebuild_restores_pair_after_publish_failure_and_interrupted_swap(tmp_path, monkeypatch):
+    config = _history(tmp_path)
+    target = tmp_path / "copy"
+    materialize_current_dataset(config, target)
+    output = target / "output"
+    old = {p.name: p.read_bytes() for p in output.iterdir()}
+    original = Path.rename
+
+    def interrupt(self, dest):
+        if Path(dest) == output and self.name.startswith(".current-stage-"):
+            raise OSError("injected")
+        return original(self, dest)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "rename", interrupt)
+        with pytest.raises(OSError, match="injected"):
+            materialize_current_dataset(config, target)
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == old
+    output.rename(target / ".current-previous")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "rename", interrupt)
+        with pytest.raises(OSError, match="injected"):
+            materialize_current_dataset(config, target)
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == old
+    (output / "records.jsonl").write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        materialize_current_dataset(config, target)
+    assert (output / "records.jsonl").read_bytes() == b"changed"
+
+def test_explicit_removal_tracking_does_not_require_delivery_of_notifications(tmp_path):
+    path, data_file = _dataset(tmp_path)
+    raw = yaml.safe_load(path.read_text(encoding="utf8"))
+    raw["updates"]["notifications"] = {"enabled": False, "include_removed": True}
+    path.write_text(yaml.safe_dump(raw), encoding="utf8")
+    config = load_config(path)
+    items = [{"name": name, "price": 1, "in_stock": True, "region": "north"} for name in ("A", "B")]
+    for sample in (items, items[:1], items):
+        _write(data_file, sample)
+        assert ApplicationService(path).run()["status"] == "succeeded"
+        result = materialize_current_dataset(config)
+        assert result["records"] == len(sample)
+        assert set(_lines(config.workspace / "current")) == {row["name"] for row in sample}
+
+def test_rebuild_does_not_discard_late_edits(tmp_path, monkeypatch):
+    from omnicrawler.services import current_dataset
+
+    config = _history(tmp_path)
+    target = tmp_path / "copy"
+    materialize_current_dataset(config, target)
+    write = current_dataset._write_snapshot
+
+    def late(*args):
+        result = write(*args)
+        (target / "output" / "notes.txt").write_bytes(b"keep")
+        return result
+
+    monkeypatch.setattr(current_dataset, "_write_snapshot", late)
+    with pytest.raises(ValueError):
+        materialize_current_dataset(config, target)
+    assert (target / "output" / "notes.txt").read_bytes() == b"keep"
+
+def test_rebuild_rejects_foreign_history_and_empty_replacement(tmp_path):
+    config = _history(tmp_path)
+    other = _history(tmp_path / "second")
+    out = tmp_path / "current"
+    old = materialize_current_dataset(config, out)
+    with pytest.raises(ValueError, match="归属"):
+        materialize_current_dataset(other, out)
+    db = sqlite3.connect(config.workspace / "state.sqlite3")
+    try:
+        db.execute("INSERT INTO runs VALUES('foreign','B','succeeded')")
+        db.execute("INSERT INTO run_identities VALUES('foreign','id:other')")
+        db.execute("INSERT INTO stage_checkpoints SELECT 'foreign',stage,idempotency_key,payload_json FROM stage_checkpoints")
+        db.execute("INSERT INTO semantic_changes VALUES(1,'foreign','','item','0','removed',NULL,'')")
+        db.commit()
+        assert materialize_current_dataset(config, out)["records_sha256"] == old["records_sha256"]
+        db.execute("DELETE FROM semantic_changes")
+        db.commit()
+        with pytest.raises(ValueError, match="成功历史"):
+            materialize_current_dataset(config, out)
+        assert json.loads(Path(old["summary_path"]).read_bytes())["records_sha256"] == old["records_sha256"]
+    finally:
+        db.close()

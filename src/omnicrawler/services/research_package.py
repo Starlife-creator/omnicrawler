@@ -136,10 +136,12 @@ def _restore_new_identity(payload: bytes) -> bytes:
     project = project if isinstance(project, dict) else {}
     project["task_id"] = uuid.uuid4().hex
     document["project"] = project
-    plugins = document.get("plugins")
+    document.pop("plugin_paths", None)
+    plugins = document.setdefault("plugins", {})
     if isinstance(plugins, dict):
         plugins["permission_grants"] = {}
         plugins["enabled_market_plugins"] = []
+        plugins["paths"] = []
         plugins.pop("approved_permissions", None)
     return yaml.safe_dump(document, allow_unicode=True, sort_keys=False).encode("utf-8")
 
@@ -214,8 +216,13 @@ def create_research_package(
     if not include_artifacts:
         source_config = _scrub_value(source_config, replacements)
     safe_config = _redact(source_config)
+    if not include_artifacts and isinstance(safe_config, dict):
+        safe_config.pop("plugin_paths", None)
+        safe_config.setdefault("plugins", {})
     if not include_artifacts and isinstance(safe_config.get("plugins"), dict):
         plugins = safe_config["plugins"]
+        # A receiver chooses their own plugin search paths, including external ones.
+        plugins["paths"] = []
         if "permission_grants" in plugins:
             plugins["permission_grants"] = {}
         if plugins.get("enabled_market_plugins"):

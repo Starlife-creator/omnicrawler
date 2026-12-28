@@ -91,7 +91,7 @@ def finalize_removed(
 ) -> dict[str, Any]:
     """Atomically retain the fact, presence tombstone and durable target event."""
     binding = notification_binding(config)
-    if not binding or config.section("updates").get("notifications", {}).get("include_removed") is not True:
+    if config.section("updates").get("notifications", {}).get("include_removed") is not True:
         return {"removed": 0, "reasons": ["disabled"]}
     with _removal_transaction(state):
         # Bind history selection, comparison, event identity and tombstones to the same snapshot.
@@ -107,19 +107,21 @@ def finalize_removed(
             record_type, identity = item["identity"].split("|", 1)
             source_url = item["source_url"]
             change = compare_record_data(item["before"], None, identity=identity)
-            details = {**change.to_dict(), "confirmed": True, "before_run": previous,
-                       "before_source_urls": item["before_source_urls"]}
-            event_id = uuid.uuid5(uuid.NAMESPACE_URL, json_text([run_id, task_key, scope, record_type, identity, "removed"])).hex
-            event = {
-                "envelope_version": 1, "source_kind": "record_fields", "event_id": event_id,
-                "rule_id": binding["rule_id"], "rule_name": binding["name"], "task_key": task_key,
-                "run_id": run_id, "comparison_scope": scope, "config_sha256": binding["config_sha256"],
-                "url": source_url, "detected_at": now, "previous_hash": semantic_hash(item["before"]),
-                "current_hash": None, "previous_content": json_text(item["before"]), "current_content": None,
-                "diff_summary": "removed", "notification_eligible": True, "suppression_reason": "",
-                "details": details, "observed_change_type": "removed",
-            }
-            enqueue_event(state.conn, binding["rule_id"], event, targets=[binding["target_id"]], desktop=False)
+            # Persist confirmed removal even when no outbound notices are configured.
+            if binding:
+                details = {**change.to_dict(), "confirmed": True, "before_run": previous,
+                           "before_source_urls": item["before_source_urls"]}
+                event_id = uuid.uuid5(uuid.NAMESPACE_URL, json_text([run_id, task_key, scope, record_type, identity, "removed"])).hex
+                event = {
+                    "envelope_version": 1, "source_kind": "record_fields", "event_id": event_id,
+                    "rule_id": binding["rule_id"], "rule_name": binding["name"], "task_key": task_key,
+                    "run_id": run_id, "comparison_scope": scope, "config_sha256": binding["config_sha256"],
+                    "url": source_url, "detected_at": now, "previous_hash": semantic_hash(item["before"]),
+                    "current_hash": None, "previous_content": json_text(item["before"]), "current_content": None,
+                    "diff_summary": "removed", "notification_eligible": True, "suppression_reason": "",
+                    "details": details, "observed_change_type": "removed",
+                }
+                enqueue_event(state.conn, binding["rule_id"], event, targets=[binding["target_id"]], desktop=False)
             state.conn.execute(
                 "INSERT INTO semantic_changes(run_id,source_url,record_type,identity,change_type,similarity,"
                 "added_json,removed_json,modified_json,before_json,after_json,baseline,created_at) "

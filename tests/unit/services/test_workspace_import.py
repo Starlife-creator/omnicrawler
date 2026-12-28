@@ -331,6 +331,7 @@ def test_import_rebinds_packaged_pdf_workbench_paths(tmp_path):
         "database": str(pdf / "work/pipeline.sqlite3"),
         "normalization": {"entity_master_csv": str(pdf / "templates/pdf/entity_master.csv")},
         "parser": {"workers": 1},
+        "description": str(pdf / "keep-this-literal"),
     }), encoding="utf8")
     (pdf / "templates/pdf").mkdir(parents=True)
     (pdf / "templates/pdf/entity_master.csv").write_text("standard_name,aliases\nAcme,ACME Corp\n", encoding="utf8")
@@ -349,6 +350,7 @@ def test_import_rebinds_packaged_pdf_workbench_paths(tmp_path):
     moved = yaml.safe_load((workspace / "pdf/project.yaml").read_text(encoding="utf8"))
     assert moved["input_dir"] == str(workspace / "artifacts/pdf")
     assert moved["work_dir"] == str(workspace / "pdf/work")
+    assert moved["description"] == str(pdf / "keep-this-literal")
     assert moved["output_dir"] == str(workspace / "output/pdf")
     assert moved["database"] == str(workspace / "pdf/work/pipeline.sqlite3")
     assert moved["normalization"]["entity_master_csv"] == str(workspace / "pdf/templates/pdf/entity_master.csv")
