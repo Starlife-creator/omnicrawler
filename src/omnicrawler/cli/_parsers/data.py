@@ -8,6 +8,9 @@ from ...services.table_format_names import normalize_format_spec
 
 
 def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    current = sub.add_parser("current-dataset", help="从已保存的语义历史重建当前有效的本地数据集")
+    current.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
+    current.add_argument("--output", "-o", default=None, help="输出目录（默认工作区下 current）")
     package = sub.add_parser("research-package", help="创建脱敏、带校验和的研究复现包")
     package.add_argument("--config", "-c", required=True, help="任务配置文件路径（YAML）")
     package.add_argument("--output", "-o", required=True, help="研究包输出路径（.zip）")

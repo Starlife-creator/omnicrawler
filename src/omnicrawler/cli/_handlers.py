@@ -1357,6 +1357,15 @@ def _run_regression(args: argparse.Namespace) -> None:
     raise SystemExit(0 if report["ok"] else 1)
 
 
+@_register("current-dataset")
+def _run_current_dataset(args: argparse.Namespace) -> None:
+    from ..services.current_dataset import materialize_current_dataset
+
+    config = load_config(args.config)
+    target = Path(args.output).expanduser() if args.output else None
+    _json(materialize_current_dataset(config, target))
+
+
 @_register("research-package")
 def _run_research_package(args: argparse.Namespace) -> None:
     from ..services.research_package import create_research_package
