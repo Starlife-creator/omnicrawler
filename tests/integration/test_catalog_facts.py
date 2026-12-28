@@ -37,6 +37,18 @@ def task(root, name, extra, *, run=True):
     return path
 
 
+def _json_scalars(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _json_scalars(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _json_scalars(item)
+    else:
+        yield value
+
+
 def multi_task(root, name, rows, *, identity=KEYS, run=True):
     root.mkdir()
     (root / "catalog.json").write_text(json.dumps(rows), encoding="utf8")
@@ -423,16 +435,18 @@ def test_multi_record_shared_facts_expire_and_quote_per_record(tmp_path, monkeyp
     c = multi_task(tmp_path / "quote", "quote", quote_rows, identity=identity, run=False)
     preview2 = refresh(a, b, gid, c, 300)
     assert preview2["status"] == "preview" and preview2["format"] == "public-catalog-multi-refresh-v1"
-    assert "201" not in json.dumps(preview2) and not (c.parent / "work").exists()
+    assert not {"201", "202"}.intersection(_json_scalars(preview2))
+    assert not (c.parent / "work").exists()
     result = refresh(a, b, gid, c, 300, confirm=preview2["confirm_sha256"])
     assert result["status"] == "referenced" and result["needs_collection"] == []
     assert [record["values"] for record in result["values_by_record"]] == [
         {"maker": "Arc", "model": "E3", "price": "201"},
         {"maker": "Arc", "model": "E3", "price": "202"},
     ]
-    receipt = (b.parent / "work" / result["receipt"]).read_bytes()
-    assert b"201" not in receipt and b"values_by_record" not in receipt
-    assert json.loads(receipt)["refresh_sha256"] == preview2["confirm_sha256"]
+    receipt = json.loads((b.parent / "work" / result["receipt"]).read_bytes())
+    assert "values_by_record" not in receipt and "values" not in receipt
+    assert not {"201", "202"}.intersection(_json_scalars(receipt))
+    assert receipt["refresh_sha256"] == preview2["confirm_sha256"]
 
 
 @pytest.mark.parametrize(("extra_key", "first", "second"), [
