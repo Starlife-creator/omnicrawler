@@ -4,7 +4,10 @@ import hashlib
 import json
 
 import pytest
+import yaml
 
+from omnicrawler.core.config import load_config
+from omnicrawler.services import document_facade
 from omnicrawler.services.application_service import ApplicationService
 
 from .test_native_pdf_main_records import _pdf, _setup, signed_workbench  # noqa: F401
@@ -59,3 +62,34 @@ def test_blank_page_keeps_other_pages_through_updates_and_replay(  # noqa: F811
     rows = [json.loads(line) for line in (work / "output/records.jsonl").read_text(encoding="utf-8").splitlines()]
     page_rows = [row for row in rows if row["record_type"] == "pdf_page"]
     assert len(page_rows) == 14 and 8 not in {row["data"]["page_no"] for row in page_rows}
+
+@pytest.mark.parametrize("mode", ["documents", "pages_and_documents"])
+def test_three_page_group_preserves_cross_page_record_lineage(tmp_path, signed_workbench, mode):  # noqa: F811, ANN001
+    work, task, config = _setup(tmp_path, signed_workbench, mode)
+    source = tmp_path / "sample.pdf"
+    _pdf(source, [
+        "Invoice QA-2026-0008, alpha reference on the first page.",
+        "Continuation text belongs to the same first invoice.",
+        "Continuation text on the third page of the same invoice.",
+        "Invoice QA-2026-0019, second invoice should not be merged.",
+    ])
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    with document_facade.document_project(load_config(task)):
+        module = document_facade.require_document()
+        directory = __import__("pathlib").Path(module.__file__).parent
+    if not (directory / "omnicrawler_docs/pdfx/record_groups.py").is_file():
+        pytest.skip("Requires the document-workbench page-group candidate source")
+    project = tmp_path / "document.yaml"
+    settings = yaml.safe_load(project.read_text(encoding="utf-8"))
+    settings["extraction"] = {"record_grouping": {"mode": "page_groups", "documents": {digest: [[1, 3], [4, 4]]}}}
+    project.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    result = ApplicationService(task).run()
+    assert result["status"] == "succeeded"
+    rows = [json.loads(line) for line in (work / "output/records.jsonl").read_text(encoding="utf-8").splitlines()]
+    docs = [row["data"] for row in rows if row["record_type"] == "pdf_document"]
+    assert sorted((row["fields"]["invoice"], row["field_pages"]["invoice"],
+                   row["page_group"]["first_page"], row["page_group"]["last_page"]) for row in docs) == [
+                       ("QA-2026-0008", 1, 1, 3), ("QA-2026-0019", 4, 4, 4),
+                   ]
+    pages = [row["data"]["page_no"] for row in rows if row["record_type"] == "pdf_page"]
+    assert pages == ([1, 2, 3, 4] if mode == "pages_and_documents" else [])
