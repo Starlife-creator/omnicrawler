@@ -315,3 +315,37 @@ def test_workspace_package_without_platform_metadata_stays_not_checked(tmp_path)
     legacy = _rewrite_package_manifest(tmp_path, package, lambda manifest: manifest.pop("platform", None))
     report = workspace_import.preview_package(legacy, tmp_path / "legacy-new")
     assert report["platform"] == "not_checked" and report["review_required"]
+
+
+def test_import_rebinds_packaged_pdf_workbench_paths(tmp_path):
+    import yaml
+
+    manager, _package_path, _run = _package(tmp_path)
+    pdf = manager.root / "pdf"
+    pdf.mkdir(parents=True)
+    project = pdf / "project.yaml"
+    project.write_text(yaml.safe_dump({
+        "input_dir": str(manager.root / "artifacts/pdf"),
+        "work_dir": str(pdf / "work"),
+        "output_dir": str(manager.root / "output/pdf"),
+        "database": str(pdf / "work/pipeline.sqlite3"),
+        "parser": {"workers": 1},
+    }), encoding="utf8")
+    template_base = pdf / "project.yaml.template-base.json"
+    template_base.write_text(json.dumps({
+        "version": 1, "sha256": "0" * 64, "path": str(pdf / "project.yaml.template-base.yaml"),
+    }), encoding="utf8")
+    package = tmp_path / "pdf-workspace.zip"
+    manager.package(package, kind="complete")
+    destination = tmp_path / "新 工作区"
+    preview = workspace_import.preview_package(package, destination)
+    result = workspace_import.import_package(package, destination, expected_sha256=preview["package_sha256"])
+    assert not result["review_required"] and destination.is_dir()
+    workspace = load_config(destination / "config.yaml").workspace
+    moved = yaml.safe_load((workspace / "pdf/project.yaml").read_text(encoding="utf8"))
+    assert moved["input_dir"] == str(workspace / "artifacts/pdf")
+    assert moved["work_dir"] == str(workspace / "pdf/work")
+    assert moved["output_dir"] == str(workspace / "output/pdf")
+    assert moved["database"] == str(workspace / "pdf/work/pipeline.sqlite3")
+    metadata = json.loads((workspace / "pdf/project.yaml.template-base.json").read_text(encoding="utf8"))
+    assert metadata["path"] == str(workspace / "pdf/project.yaml.template-base.yaml")

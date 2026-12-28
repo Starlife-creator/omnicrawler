@@ -198,6 +198,52 @@ def _rebind_database(
     return unresolved
 
 
+def _rebind_pdf_workbench(workspace: Path, final_workspace: Path, origin: str) -> list[dict[str, str]]:
+    """Relocate a packaged PDF workbench project to the imported workspace.
+
+    The PDF project is a nested YAML document, not part of the main task
+    config.  Its input/work/output/database paths must not silently keep
+    targeting the sender's machine after a workspace migration.
+    """
+    issues: list[dict[str, str]] = []
+    project = workspace / "pdf" / "project.yaml"
+    if project.is_file():
+        try:
+            raw = yaml.safe_load(project.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            raw = None
+            issues.append({"config_field": "pdf.project.yaml", "reason": "invalid_pdf_project_config"})
+        if isinstance(raw, dict):
+            changed = False
+            for field in ("input_dir", "work_dir", "output_dir", "database"):
+                value = raw.get(field)
+                if not isinstance(value, str) or not value:
+                    continue
+                relative = _relative(value, origin)
+                if relative is not None:
+                    raw[field] = str(final_workspace.joinpath(*relative))
+                    changed = True
+                elif PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute():
+                    issues.append({"config_field": f"pdf.project.yaml:{field}", "reason": "external_or_unknown_origin"})
+            if changed:
+                atomic_write_text(project, yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
+    template_base = workspace / "pdf" / "project.yaml.template-base.json"
+    if template_base.is_file():
+        try:
+            payload = json.loads(template_base.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            issues.append({"config_field": "pdf.project.yaml.template-base.json", "reason": "invalid_pdf_project_metadata"})
+        else:
+            if isinstance(payload, dict) and isinstance(payload.get("path"), str):
+                relative = _relative(payload["path"], origin)
+                if relative is not None:
+                    payload["path"] = str(final_workspace.joinpath(*relative))
+                    atomic_write_text(template_base, json.dumps(payload, ensure_ascii=False, indent=2))
+                elif PureWindowsPath(payload["path"]).is_absolute() or PurePosixPath(payload["path"]).is_absolute():
+                    issues.append({"config_field": "pdf.project.yaml.template-base.json:path", "reason": "external_or_unknown_origin"})
+    return issues
+
+
 def _package_index(
     archive: zipfile.ZipFile,
 ) -> tuple[dict[str, zipfile.ZipInfo], dict[str, Any], dict[str, str]]:
@@ -416,6 +462,7 @@ def import_package(package: Path, destination: Path, *, expected_sha256: str = "
         raw, origin, unresolved, local_uris = _relocation_config(
             original, manifest, hashes, final_workspace, lambda relative: workspace.joinpath(*relative).is_file(),
         )
+        unresolved.extend(_rebind_pdf_workbench(workspace, final_workspace, origin))
         if "state.sqlite3" in workspace_entries:
             database = workspace / "state.sqlite3"
             if database.is_file() and is_owned_state_database(database):
