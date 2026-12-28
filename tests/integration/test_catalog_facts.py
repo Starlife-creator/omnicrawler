@@ -37,6 +37,23 @@ def task(root, name, extra, *, run=True):
     return path
 
 
+def multi_task(root, name, rows, *, identity=KEYS, run=True):
+    root.mkdir()
+    (root / "catalog.json").write_text(json.dumps(rows), encoding="utf8")
+    path = root / "task.json"
+    path.write_text(json.dumps({
+        "project": {"name": name, "workspace": "work", "task_id": name, "root": "."},
+        "source": {"kind": "file", "local_files": ["catalog.json"]},
+        "extract": {"mode": "json", "item_path": "$[*]", "fields": {k: {"path": k} for k in rows[0]}},
+        "updates": {"identity_fields": identity},
+        "outputs": {"jsonl": True, "csv": False, "xlsx": False},
+    }), encoding="utf8")
+    if run:
+        result = ApplicationService(path).run()
+        assert result["status"] == "succeeded"
+    return path
+
+
 @pytest.fixture
 def pair(tmp_path, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", lambda *_: pytest.fail("unexpected network access"))
@@ -373,3 +390,71 @@ def test_refresh_requires_matching_price_only_profile(pair, monkeypatch, overrid
     monkeypatch.setattr(facts, "_now", lambda: now + timedelta(seconds=61))
     assert refresh(a, b, gid, c, 300) == {"status": "unavailable"}
     assert not (c.parent / "work").exists()
+
+
+def test_multi_record_shared_facts_expire_and_quote_per_record(tmp_path, monkeypatch):
+    identity = [*KEYS, "license"]
+    base = ["tools", "", "green", "CN", "CNY", "included", "box", "commercial"]
+    source_rows = []
+    target_rows = []
+    quote_rows = []
+    for index in (1, 2):
+        source_rows.append(dict(zip(identity, [base[0], f"sku-{index}", *base[2:]], strict=True),
+                                 maker="Arc", model="E3", price=str(100 + index)))
+        target_rows.append(dict(zip(identity, [base[0], f"sku-{index}", *base[2:]], strict=True)))
+        quote_rows.append(dict(zip(identity, [base[0], f"sku-{index}", *base[2:]], strict=True),
+                                price=str(200 + index)))
+    a = multi_task(tmp_path / "source", "catalog", source_rows, identity=identity)
+    b = multi_task(tmp_path / "target", "comparison", target_rows, identity=identity)
+    preview = facts.grant(a, b, ["maker=7200", "model=3600", "price=60"])
+    assert preview["format"] == "public-catalog-multi-v1"
+    assert preview["source"]["record_count"] == 2 and "Arc" not in json.dumps(preview)
+    gid = facts.grant(a, b, ["maker=7200", "model=3600", "price=60"],
+                      confirm=preview["confirm_sha256"])["grant_id"]
+    live = facts.use(a, b, gid)
+    assert live["status"] == "referenced" and live["record_count"] == 2 and live["needs_collection"] == []
+    assert sorted(record["values"]["price"] for record in live["records"]) == ["101", "102"]
+    now = facts._now()
+    monkeypatch.setattr(facts, "_now", lambda: now + timedelta(seconds=61))
+    stale = facts.use(a, b, gid)
+    assert stale["status"] == "referenced" and stale["record_count"] == 2
+    assert stale["needs_collection"] == ["price"]
+    assert all(record["values"] == {"maker": "Arc", "model": "E3"} for record in stale["records"])
+    c = multi_task(tmp_path / "quote", "quote", quote_rows, identity=identity, run=False)
+    preview2 = refresh(a, b, gid, c, 300)
+    assert preview2["status"] == "preview" and preview2["format"] == "public-catalog-multi-refresh-v1"
+    assert "201" not in json.dumps(preview2) and not (c.parent / "work").exists()
+    result = refresh(a, b, gid, c, 300, confirm=preview2["confirm_sha256"])
+    assert result["status"] == "referenced" and result["needs_collection"] == []
+    assert [record["values"] for record in result["values_by_record"]] == [
+        {"maker": "Arc", "model": "E3", "price": "201"},
+        {"maker": "Arc", "model": "E3", "price": "202"},
+    ]
+    receipt = (b.parent / "work" / result["receipt"]).read_bytes()
+    assert b"201" not in receipt and b"values_by_record" not in receipt
+    assert json.loads(receipt)["refresh_sha256"] == preview2["confirm_sha256"]
+
+
+def test_license_change_is_rejected_as_other_context(tmp_path):
+    identity = [*KEYS, "license"]
+    base = ["tools", "sku-58", "green", "CN", "CNY", "included", "box"]
+    a = multi_task(tmp_path / "source", "catalog", [dict(zip(identity, [*base, "commercial"], strict=True),
+                                                    maker="Arc", model="E3", price="100")], identity=identity)
+    b = multi_task(tmp_path / "target", "comparison", [dict(zip(identity, [*base, "personal"], strict=True))],
+                    identity=identity)
+    with pytest.raises(ValueError):
+        facts.grant(a, b, ["model=300"])
+
+
+def test_multi_record_identity_sets_must_match_exactly(tmp_path):
+    identity = [*KEYS, "license"]
+    base = ["tools", "", "green", "CN", "CNY", "included", "box", "commercial"]
+    a = multi_task(tmp_path / "source", "catalog", [
+        dict(zip(identity, [base[0], f"sku-{index}", *base[2:]], strict=True),
+             maker="Arc", model="E3", price=str(100 + index)) for index in (1, 2)
+    ], identity=identity)
+    b = multi_task(tmp_path / "target", "comparison", [
+        dict(zip(identity, [base[0], f"sku-{index}", *base[2:]], strict=True)) for index in (1, 3)
+    ], identity=identity)
+    with pytest.raises(ValueError):
+        facts.grant(a, b, ["model=300"])
