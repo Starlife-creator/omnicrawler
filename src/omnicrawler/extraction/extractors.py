@@ -671,6 +671,8 @@ class HTMLProcessor:
                     doc_fields[str(_name)] = _rule
         if doc_fields:
             fields = {k: v for k, v in fields.items() if str(k) not in doc_fields}
+        keep_missing_required = bool(item_selector and fields and any(
+            isinstance(rule, dict) and rule.get("required") is True for rule in fields.values()))
         # 默认行里的标题来自整页，不必为每条记录重新遍历整棵树。
         page_title = page_heading = ""
         if items and not fields:
@@ -730,7 +732,7 @@ class HTMLProcessor:
                     data["twitter"] = structured["twitter"]
                 if structured["browser_responses"]:
                     data["browser_api_responses"] = structured["browser_responses"]
-            if data:
+            if data or keep_missing_required:
                 records.append(ExtractedRecord(result.final_url, "html_item", data, {"item": index, **evidence}))
         # 文档级字段**只取一次**，单独一条记录。record_type 用 `document`，
         # 让下游能按粒度分流（`record_id` 已按 record_type 分键，不会相撞）。
