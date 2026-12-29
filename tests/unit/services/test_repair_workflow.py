@@ -666,3 +666,51 @@ def test_observe_refuses_new_evidence_after_interrupted_auto_rollback(tmp_path, 
         assert (artifact.read_bytes(), artifact.stat().st_mtime_ns) == active[artifact]
     main(["repair", "rollback", "-c", str(config)])
     assert json.loads(capsys.readouterr().out) == {"status": "no_active_repair"}
+
+
+def test_apply_selected_ai_preview_binds_project_evidence_and_ai_permission(tmp_path, monkeypatch):
+    config, _, evidence, _ = _fixture(tmp_path, count=14)
+    _fixture_provider(monkeypatch)
+    before = config.read_bytes()
+    preview = workflow.execute("preview", config_path=config, evidence=evidence, generate=True)
+    preview_path = tmp_path / "selected-preview.json"
+    preview_path.write_text(json.dumps(preview, ensure_ascii=False), encoding="utf-8")
+    candidate_id = preview["candidates"][0]["candidate"]["candidate_id"]
+    assert config.read_bytes() == before
+    # Selected preview applies exactly that candidate, without regenerating.
+    calls = {"n": 0}
+    def counted(*args, **kwargs):
+        calls["n"] += 1
+        return provider
+    provider = SimpleNamespace(check_content_allowed=lambda *_: None, generate=lambda _: SimpleNamespace(text='{"rule_type":"css","selector":".new"}'))
+    monkeypatch.setattr(workflow, "build_provider", counted)
+    # Cross-project and changed evidence must be rejected before any write.
+    other = tmp_path / "other"
+    other.mkdir()
+    other_config = other / "task.yaml"
+    other_config.write_text(config.read_text(encoding="utf-8").replace("workspace: work", "workspace: other-work"), encoding="utf-8")
+    with pytest.raises(ValueError, match="不一致"):
+        workflow.execute("apply", config_path=other_config, evidence=evidence, preview_path=preview_path, candidate_id=candidate_id)
+    assert not (other / "other-work").exists()
+    original_evidence = evidence.read_bytes()
+    changed = json.loads(original_evidence)
+    changed["current"][0]["html"] += "<!--changed material-->"
+    evidence.write_text(json.dumps(changed), encoding="utf-8")
+    with pytest.raises(ValueError, match="不一致"):
+        workflow.execute("apply", config_path=config, evidence=evidence, preview_path=preview_path, candidate_id=candidate_id)
+    evidence.write_bytes(original_evidence)
+    # Revoking AI after preview changes the bound config and must reject.
+    with pytest.raises(ValueError, match="唯一"):
+        workflow.execute("apply", config_path=config, evidence=evidence, preview_path=preview_path, candidate_id="not-selected")
+    disabled = config.read_text(encoding="utf-8").replace("mode: local", "mode: disabled")
+    config.write_text(disabled, encoding="utf-8")
+    revoked_bytes = config.read_bytes()
+    with pytest.raises(ValueError, match="不一致"):
+        workflow.execute("apply", config_path=config, evidence=evidence, preview_path=preview_path, candidate_id=candidate_id)
+    assert config.read_bytes() == revoked_bytes
+    config.write_bytes(before)
+    result = workflow.execute("apply", config_path=config, evidence=evidence, preview_path=preview_path, candidate_id=candidate_id)
+    assert result["status"] == "applied" and result["candidate_id"] == candidate_id and calls["n"] == 0
+    assert load_config(config).section("extract")["fields"]["title"]["selector"] == ".new"
+    assert workflow.execute("rollback", config_path=config)["status"] == "rolled_back"
+    assert config.read_bytes() == before

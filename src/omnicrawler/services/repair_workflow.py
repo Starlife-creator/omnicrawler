@@ -311,11 +311,22 @@ def execute(
         if evidence is None or preview_path is None or not candidate_id or generate or candidate_path is not None:
             raise ValueError("复跑需要 --evidence、--from-preview 和 --candidate-id，不能同时生成或指定新规则")
         return _replay_preview(load_config(config_path), evidence, preview_path, candidate_id)
-    if preview_path is not None or candidate_id is not None:
-        raise ValueError("--from-preview 和 --candidate-id 只用于 repair replay")
+    preview_apply = action == "apply" and (preview_path is not None or candidate_id is not None)
+    if preview_apply:
+        if preview_path is None or candidate_id is None or generate or candidate_path is not None:
+            raise ValueError("应用预览候选需要 --from-preview 和 --candidate-id，且不能同时生成或指定新规则")
+    elif preview_path is not None or candidate_id is not None:
+        raise ValueError("--from-preview 和 --candidate-id 只用于 repair replay 或 apply")
     if action not in {"preview", "apply", "observe", "rollback", "close"} or not 1 <= max_rounds <= 3:
         raise ValueError("修复动作或轮次无效；轮次限 1–3")
     config = load_config(config_path)
+    preview_candidate: RepairCandidate | None = None
+    if preview_apply:
+        if evidence is None or preview_path is None or candidate_id is None:
+            raise ValueError("应用预览候选需要明确选择的本地快照证据")
+        replay = _replay_preview(config, evidence, preview_path, candidate_id)
+        rule = replay["rule"]
+        preview_candidate = replace(candidate_rule(rule["field"], rule["rule_type"], rule["old_rule"], rule["new_rule"], ()), origin="llm")
     state_path = config.workspace / ".repair-active.json"
     report_path = config.workspace / "repair-preview.json"
     review = None
@@ -407,7 +418,9 @@ def execute(
                         status = "stable"
                 return {"status": status, "comparison": asdict(comparison), "observations": store.snapshot(candidate.candidate_id)}
             candidates: list[RepairCandidate] = []
-            if review is not None:
+            if preview_candidate is not None:
+                candidates = [preview_candidate]
+            elif review is not None:
                 candidates = review.propose(config, build_provider)
             elif generate:
                 ai = config.section("ai")
@@ -508,7 +521,7 @@ def execute(
             prepared.pop("_shadow", None)
             prepared.pop("_repair", None)
             state["prepared_sha256"] = config_digest(prepared)
-            policy = AutoApplyPolicy(llm_enabled=generate)
+            policy = AutoApplyPolicy(llm_enabled=generate or preview_candidate is not None)
             atomic_write(state_path, json.dumps(state, ensure_ascii=False).encode())
             result = observed_auto_apply(config.raw, shadow_config(config.raw, candidate), candidate,
                                          replace(comparison, evidence_sha256=_observation_identity(current, historical)), policy, store,
