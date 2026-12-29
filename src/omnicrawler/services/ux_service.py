@@ -36,6 +36,7 @@ class QuickTaskDraft:
     multi_value_fields: tuple[str, ...] = ()
     post_processing: tuple[str, ...] = ()
     unsupported: tuple[str, ...] = ()
+    deduplicate_by: tuple[str, ...] = ()
 
     @property
     def requires_wizard(self) -> bool:
@@ -51,6 +52,7 @@ class QuickTaskDraft:
             "多值字段": list(self.multi_value_fields),
             "字段来源": "需求指定" if self.fields else "自动推断",
             "后处理": list(self.post_processing),
+            "去重键": list(self.deduplicate_by),
             "附件": self.download_files,
             "PDF处理": self.process_pdf,
             "变化监测": self.monitor_changes,
@@ -102,4 +104,3 @@ def advanced_rule_summary(passthrough: dict[str, object]) -> tuple[int, tuple[st
     ignored = {"config_version", "project", "source", "crawl", "extract", "download", "outputs"}
     active = tuple(sorted(key for key, value in passthrough.items() if key not in ignored and value not in ({}, [], None)))
     return len(active), active
-

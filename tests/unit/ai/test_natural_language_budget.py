@@ -29,7 +29,7 @@ def test_budget_exhaustion_preserves_fields_and_answered_questions(tmp_path):
         {"question": "是否需要登录", "why": "区分公开与私有页面"},
         {"question": "价格是否含税", "why": "口径"},
     ]))
-    request = "抓取 https://example.com/list 的标题和价格，输出 CSV"
+    request = "抓取 https://example.com/list 的 sku、title，按 sku 去重，输出 CSV"
     first = compile_with_ai(request, first_provider)
     assert first.ai_enhanced and len(first.ai_questions) == 2
     budget_provider = _Provider(None)
@@ -40,6 +40,7 @@ def test_budget_exhaustion_preserves_fields_and_answered_questions(tmp_path):
     assert [q["question"] for q in resumed.ai_questions] == ["价格是否含税"]
     assert resumed.answered_questions == ({"question": "是否需要登录", "answer": "否"},)
     assert resumed.task.fields == first.task.fields
+    assert resumed.task.deduplicate_by == first.task.deduplicate_by == ("sku",)
     assert resumed.task.output_formats == first.task.output_formats
     assert any("预算已耗尽" in warning for warning in resumed.task.warnings)
 def test_successful_answer_filters_reasked_question():

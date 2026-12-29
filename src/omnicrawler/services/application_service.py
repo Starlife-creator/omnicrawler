@@ -198,7 +198,7 @@ class ApplicationService:
                              + "；".join(f"{d['id']}: {d['detail']}" for d in revoked))
         unlocked = [
             d for d in local.get("dependencies", [])
-            if d.get("status") in {"missing_required", "unverified"} and d.get("required")
+            if d.get("status") in {"missing_required", "unverified", "unconfirmed"} and d.get("required")
         ]
         if unlocked:
             raise ValueError("缺少锁定的运行依赖（未访问市场）："

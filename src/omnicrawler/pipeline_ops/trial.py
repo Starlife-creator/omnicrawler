@@ -114,6 +114,9 @@ def assess_trial(
         kept = coverage["records"]
         if any(row["required"] and (not kept or row["valid"] != kept) for row in coverage["fields"]):
             return "missing_required"
+        # Retained rows are authoritative: the pre-dedup quality totals can count
+        # more rows than the trial actually kept for delivery.
+        return "matched"
     return "missing_required" if required - valid else "matched"
 
 

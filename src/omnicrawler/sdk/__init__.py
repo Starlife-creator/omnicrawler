@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..pipeline_ops.plan_compiler import TaskPlan, compile_task_plan
+from ..pipeline_ops.plan_compiler import TaskPlan, compile_task_plan, redact_plan_output
 from ..pipeline_ops.task_ir import TaskIR
 from ..pipeline_ops.task_spec import TaskSpec
 from ..services.application_service import ApplicationService
@@ -71,7 +71,8 @@ def compile(config_path: str | Path, *, capabilities: list[str] | None = None) -
 
     Stability: stable
     """
-    return ApplicationService(config_path).compile(available_capabilities=capabilities)
+    # Public SDK output must carry the same secret redaction as the CLI.
+    return redact_plan_output(ApplicationService(config_path).compile(available_capabilities=capabilities))
 
 
 def sample(config_path: str | Path, *, pages: int = 3) -> dict[str, Any]:

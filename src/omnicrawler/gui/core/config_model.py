@@ -285,6 +285,9 @@ class CrawlConfig:
         if draft.fields or not preserve_fields:
             goal.update(requested_fields=list(draft.fields), multi_value_fields=list(draft.multi_value_fields))
         goal.update(goal_warnings=list(draft.warnings), unsupported=list(draft.unsupported))
+        dedup = getattr(draft, "deduplicate_by", ())
+        if dedup:
+            self._extract_passthrough()["deduplicate_by"] = list(dedup)
 
     def validate(self, *, require_seeds: bool = True) -> list[str]:
         """校验完整配置，返回错误列表，空列表表示校验通过。

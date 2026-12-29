@@ -239,6 +239,20 @@ def _extract_post_processing(request: str) -> tuple[str, ...]:
     return tuple(name for name, pattern in _POST_PROCESSING_RULES if re.search(pattern, request))
 
 
+_DEDUP_CLAUSE = re.compile(r"(?:按|以|用)\s*([^，。；,;\n]{1,60}?)\s*去重")
+
+
+def _extract_dedup_keys(request: str) -> tuple[str, ...]:
+    keys: list[str] = []
+    for match in _DEDUP_CLAUSE.finditer(request):
+        for token in _FIELD_SPLIT.split(match.group(1)):
+            name = token.strip().strip("`'\"")
+            if (name and len(name) <= 24 and name not in keys
+                    and not any(word in name for word in _FIELD_TOKEN_REJECT)):
+                keys.append(name)
+    return tuple(keys)
+
+
 def _extract_interaction_demands(request: str) -> tuple[str, ...]:
     """需求里明确要求的交互（点击 / 表单 / iframe）—— 见 :data:`_INTERACTION_RULES` 的边界说明。"""
     return tuple(name for name, pattern in _INTERACTION_RULES if re.search(pattern, request))
@@ -307,6 +321,7 @@ def _apply_request_semantics(
 
     fields = _extract_requested_fields(request)
     post_processing = _extract_post_processing(request)
+    dedup_requests = _extract_dedup_keys(request)
     interactions = _extract_interaction_demands(request)
     requested_formats = _extract_output_formats(request)
     page_count = _extract_page_count(request)
@@ -325,6 +340,14 @@ def _apply_request_semantics(
 
     if fields:
         decisions.append("已从需求中读出字段清单：" + "、".join(fields))
+    dedup = tuple(name for name in dedup_requests if name in fields)
+    unknown_dedup = tuple(name for name in dedup_requests if name not in fields)
+    if dedup:
+        decisions.append("按需求设置去重键：" + "、".join(dedup))
+    if unknown_dedup:
+        warnings.append(
+            "需求中的去重键不在字段清单内，尚未启用：" + "、".join(unknown_dedup)
+        )
     if page_count and page_count != task.max_pages:
         # 既有决策行里写死了默认页数（"最多处理 30 页"）—— 页数被需求改写后必须同步，
         # 否则确认单自相矛盾（决策说 30、访问范围说 50）。
@@ -345,6 +368,7 @@ def _apply_request_semantics(
         fields=fields,
         multi_value_fields=tuple(name for name in fields if re.search(rf"(?:全部|所有)\s*{re.escape(name)}", request)),
         post_processing=post_processing,
+        deduplicate_by=dedup or task.deduplicate_by,
         unsupported=unsupported,
         decisions=tuple(decisions),
         warnings=tuple(warnings),
