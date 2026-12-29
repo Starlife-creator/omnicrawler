@@ -55,7 +55,7 @@ from ._reprocess_source import archived_content_type, latest_source_archives
 from .delivery_cutoff import DeliveryCutoff, DeliveryWorkspaceLimitError
 from .feedback_rotation import FeedbackRotation
 from .ordered_sse import OrderedSse
-from .record_ingress import accept_main_records, accept_stream_records
+from .record_ingress import accept_main_records, accept_stream_records, pending_sink_options
 from .submission_budget import allowed_submission_roles, submission_role, validate_role_reserves
 
 LOGGER = logging.getLogger("omnicrawler")
@@ -1539,10 +1539,10 @@ class _PipelineRun(_PipelineBase):
         pending_writes: list[tuple[str, CrawlRequest, list[ExtractedRecord], tuple[str, ...], int]] = []
 
         def defer_sink_write(
-            target_run: str, request: CrawlRequest, records: list[ExtractedRecord], *,
-            deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
+            target_run: str, request: CrawlRequest, records: list[ExtractedRecord],
         ) -> None:
             if self.record_sinks.sinks:
+                deduplicate_by, row_offset = pending_sink_options()
                 pending_writes.append((target_run, request, records, deduplicate_by, row_offset))
 
         if tracker is not None:

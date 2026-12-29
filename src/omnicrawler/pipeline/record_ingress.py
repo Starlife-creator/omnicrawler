@@ -9,7 +9,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Protocol
 
 from ..core.models import (
     CrawlRequest,
@@ -30,6 +31,15 @@ if TYPE_CHECKING:
 
 
 LOGGER = logging.getLogger(__name__)
+# Sink options travel to a deferred legacy callback without widening its signature.
+_SINK_OPTIONS: ContextVar[tuple[tuple[str, ...], int] | None] = ContextVar(
+    "record_sink_options", default=None,
+)
+
+
+def pending_sink_options() -> tuple[tuple[str, ...], int]:
+    """Options for the sink callback currently being invoked, if any."""
+    return _SINK_OPTIONS.get() or ((), 0)
 
 
 class _RecordHost(Protocol):
@@ -160,14 +170,16 @@ def accept_main_records(
     # Existing mirrors were configured when projected document contents
     # could not leave SQLite. A task must explicitly include this new input.
     if not projected or (records and mirror_projected):
-        sink_options: dict[str, Any] = {}
-        if deduplicate_by:
-            sink_options["deduplicate_by"] = deduplicate_by
-        if row_offset:
-            sink_options["row_offset"] = row_offset
         if write_records is not None:
-            write_records(run_id, request, records, **sink_options)
+            token = _SINK_OPTIONS.set((deduplicate_by, row_offset))
+            try:
+                write_records(run_id, request, records)
+            finally:
+                _SINK_OPTIONS.reset(token)
         else:
-            host.record_sinks.write(run_id, request, records, **sink_options)
+            host.record_sinks.write(
+                run_id, request, records,
+                deduplicate_by=deduplicate_by, row_offset=row_offset,
+            )
     host.metrics.increment("omnicrawler_records_total", inserted if projected else len(records), processor=processor)
     return inserted
