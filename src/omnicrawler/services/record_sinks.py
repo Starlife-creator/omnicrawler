@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 import threading
@@ -82,6 +83,24 @@ def _sink_record_ids(
             run_id, request, records, deduplicate_by=deduplicate_by, row_offset=row_offset,
         )
     )
+
+
+def _sink_write_options(sink: RecordSink, deduplicate_by: tuple[str, ...], row_offset: int) -> dict[str, Any]:
+    """Legacy sinks keep their three-argument contract; capable sinks get chunk context."""
+    if not deduplicate_by and not row_offset:
+        return {}
+    try:
+        parameters = inspect.signature(sink.write).parameters.values()
+    except (TypeError, ValueError):
+        return {}
+    accepts_kwargs = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters)
+    names = {p.name for p in parameters}
+    options: dict[str, Any] = {}
+    if deduplicate_by and (accepts_kwargs or "deduplicate_by" in names):
+        options["deduplicate_by"] = deduplicate_by
+    if row_offset and (accepts_kwargs or "row_offset" in names):
+        options["row_offset"] = row_offset
+    return options
 
 
 @runtime_checkable
@@ -359,13 +378,8 @@ class RecordSinkManager:
     ) -> None:
         for name, sink in self.sinks:
             try:
-                if deduplicate_by or row_offset:
-                    sink.write(
-                        run_id, request, records,
-                        deduplicate_by=deduplicate_by, row_offset=row_offset,
-                    )
-                else:
-                    sink.write(run_id, request, records)
+                options = _sink_write_options(sink, deduplicate_by, row_offset)
+                sink.write(run_id, request, records, **options)
             except Exception as exc:
                 self._record_error(name, exc)
                 if not self.fail_open:

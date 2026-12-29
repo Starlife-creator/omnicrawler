@@ -11,6 +11,7 @@ from omnicrawler.core.models import CrawlRequest, ExtractedRecord, ProjectedReco
 from omnicrawler.services.record_sinks import (
     OpenSearchRecordSink,
     PostgreSQLRecordSink,
+    RecordSinkManager,
     build_record_sink_manager,
 )
 
@@ -266,3 +267,31 @@ def test_chunked_sink_identity_and_business_dedup_match_local(monkeypatch, tmp_p
             assert {row["record_id"] for row in local_rows} == set(connection.rows) == set(client.rows)
             assert any("DO NOTHING" in sql for sql in connection.sql)
             assert all("(excluded" not in sql for sql in connection.sql)
+
+
+def test_sink_manager_preserves_legacy_and_forwards_context_to_capable_sinks():
+    class LegacySink:
+        def __init__(self):
+            self.calls = []
+        def write(self, run_id, request, records):
+            self.calls.append((run_id, request, records))
+            return len(records)
+        def close(self):
+            pass
+
+    class CapableSink:
+        def __init__(self):
+            self.options = None
+        def write(self, run_id, request, records, *, deduplicate_by=(), row_offset=0):
+            self.options = (deduplicate_by, row_offset)
+            return len(records)
+        def close(self):
+            pass
+
+    legacy, capable = LegacySink(), CapableSink()
+    manager = RecordSinkManager(sinks=[("legacy", legacy), ("capable", capable)])
+    request = CrawlRequest("https://example.test/items")
+    records = [ExtractedRecord(request.url, "item", {"sku": 1}, {})]
+    manager.write("run", request, records, deduplicate_by=("sku",), row_offset=37)
+    assert legacy.calls == [("run", request, records)]
+    assert capable.options == (("sku",), 37)
