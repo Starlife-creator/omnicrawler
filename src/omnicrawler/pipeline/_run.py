@@ -39,6 +39,7 @@ from ..pipeline_ops.local_seed_admission import KEY as LOCAL_ADMISSION_KEY
 from ..pipeline_ops.local_seed_admission import STAGE as LOCAL_ADMISSION_STAGE
 from ..pipeline_ops.local_seed_admission import require_complete_local_admission
 from ..pipeline_ops.pdf_stage import after_pdf_stage, run_pdf_stage
+from ..pipeline_ops.plan_execution import mark_plan_node
 from ..pipeline_ops.record_batch_delivery import batch_input_manifest
 from ..pipeline_ops.run_limits import STREAM_SOURCE_KINDS, page_limit, stream_event_capacity, stream_limits
 from ..plugins.plugin_runtime import prepare_request, transform_record
@@ -137,7 +138,18 @@ class _PipelineRun(_PipelineBase):
             return {}
         return {"plan_hash": plan.plan_hash, "plan_version": plan.plan_version,
                 "max_pages": max_pages, "max_requests": max_requests,
-                "mode": "read_only_trial" if self.config.trial else "standard"}
+                "mode": "read_only_trial" if self.config.trial else "standard",
+                "nodes": [node["id"] for node in plan.nodes],
+                "environment_lock": plan.environment_lock}
+
+    def _mark_plan_node(self, run_id: str, node_id: str) -> None:
+        plan_hash = getattr(self, "_active_plan_hash", "")
+        if not plan_hash:
+            return
+        if node_id in self._marked_plan_nodes:
+            return
+        mark_plan_node(self.state, run_id, plan_hash, node_id)
+        self._marked_plan_nodes.add(node_id)
 
     def _local_page_commit(self) -> bool:
         """Only a local built-in pipeline can safely redo unacknowledged extraction."""
@@ -424,6 +436,9 @@ class _PipelineRun(_PipelineBase):
                     if seeds_seen:
                         tracker.set_item_progress(seeds_seen, seeds_seen)
             tracker.end_stage("ingest")
+            execution_plan = self._execution_plan(max_pages=limit, max_requests=max_requests)
+            self._active_plan_hash = str(execution_plan.get("plan_hash", "") or "")
+            self._marked_plan_nodes = set()
             self.state.save_checkpoint(
                 run_id,
                 "setup",
@@ -436,7 +451,7 @@ class _PipelineRun(_PipelineBase):
                     "config_sha256": self._diagnostic_config_digest(),
                     "control_generation": control["generation"],
                     **self._cursor_method_binding(),
-                    "execution_plan": self._execution_plan(max_pages=limit, max_requests=max_requests),
+                    "execution_plan": execution_plan,
                     "semantic_settings": self.config.section("updates"),
                 },
             )
@@ -638,6 +653,7 @@ class _PipelineRun(_PipelineBase):
             publishing = False
             try:
                 result = future.result()
+                self._mark_plan_node(run_id, "fetch")
                 admission.observe(result.elapsed_seconds, domain=_resolve_scope(request.url),
                                   failed=result.status >= 400, rate_limited=result.status == 429)
                 consume_started = time.monotonic()
@@ -1191,6 +1207,8 @@ class _PipelineRun(_PipelineBase):
                 try:
                     with live.replay() if live is not None and status != "cancelled" else nullcontext():
                         exported = self._stage_exports(run_id, status, processed, pdf_summary, callback)
+                    if status in {"succeeded", "partial_success"}:
+                        self._mark_plan_node(run_id, "deliver")
                 except DeliveryWorkspaceLimitError as limit:
                     if limit.cutoff is not cutoff or self._failed_delivery is not None:
                         raise

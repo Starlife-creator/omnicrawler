@@ -54,6 +54,9 @@ class _ReadOnlyWorkflowConnection:
         if "LIKE 'step:%'" in sql:
             assert params == (_RUN_ID,)
             return _Rows({"stage": "fetch", "status": "succeeded", "payload_json": b'{"response_bytes":3}'})
+        if sql.startswith("SELECT COUNT(*) FROM records") or sql.startswith("SELECT COUNT(*) FROM responses"):
+            assert params == (_RUN_ID,)
+            return _Rows([0])
         if "stage='setup' AND idempotency_key='setup'" in sql:
             if "length(CAST(payload_json AS BLOB)) <= ?" in sql:
                 self.setup_query_bound, identity = params

@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -463,6 +463,8 @@ class NaturalLanguageDraft:
     ai_questions: tuple[dict[str, Any], ...] = ()
     ai_risks: tuple[dict[str, str], ...] = ()
     ai_recommendations: tuple[str, ...] = ()
+    budget_exhausted: bool = False
+    answered_questions: tuple[dict[str, Any], ...] = ()
 
 
 def compile_natural_language(request: str, *, fallback_url: str = "") -> NaturalLanguageDraft:
@@ -600,12 +602,63 @@ def compile_natural_language(request: str, *, fallback_url: str = "") -> Natural
     )
 
 
+def _question_key(question: Any) -> str:
+    if isinstance(question, Mapping):
+        return str(question.get("question") or question.get("why") or question.get("id") or "")
+    return str(question or "")
+
+
+def _apply_answers(draft: NaturalLanguageDraft, answers: Mapping[str, str] | None) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+    supplied = {str(key): str(value).strip() for key, value in (answers or {}).items()
+                if str(key).strip() and str(value).strip()}
+    remaining: list[dict[str, Any]] = []
+    answered: list[dict[str, Any]] = list(draft.answered_questions)
+    known = {_question_key(item) for item in answered}
+    for question in draft.ai_questions:
+        key = _question_key(question)
+        if key in supplied:
+            if key not in known:
+                answered.append({"question": key, "answer": supplied[key]})
+                known.add(key)
+        else:
+            remaining.append(question)
+    return tuple(remaining), tuple(answered)
+
+
+def _budget_draft(request: str, previous: NaturalLanguageDraft | None,
+                  answers: Mapping[str, str] | None) -> NaturalLanguageDraft:
+    """Budget exhaustion keeps the understood draft and answers; no new model call."""
+    local = compile_natural_language(request)
+    base = previous or local
+    if previous is not None and local is not None:
+        task = base.task
+        updates: dict[str, Any] = {}
+        if not task.fields and local.task.fields:
+            updates["fields"] = local.task.fields
+        if not task.output_formats and local.task.output_formats:
+            updates["output_formats"] = local.task.output_formats
+        if (not task.url or "placeholder" in task.url) and local.task.url and "placeholder" not in local.task.url:
+            updates["url"] = local.task.url
+        if updates:
+            task = replace(task, **updates)
+        task = replace(task, warnings=tuple(dict.fromkeys((*task.warnings, *local.task.warnings))))
+        base = replace(base, task=task)
+    remaining, answered = _apply_answers(base, answers)
+    task = replace(base.task, warnings=tuple(dict.fromkeys((
+        *base.task.warnings, "AI 预算已耗尽：已保留理解和已回答内容，未再发起模型请求。",
+    ))))
+    return replace(base, task=task, ai_questions=remaining, answered_questions=answered,
+                   budget_exhausted=True, ai_enhanced=bool(previous is not None and previous.ai_enhanced))
+
+
 def compile_with_ai(
     request: str,
     provider: Any,  # OpenAICompatibleProvider or similar
     *,
     available_components: str = "",
     mode: str = "simple",
+    previous_draft: NaturalLanguageDraft | None = None,
+    answers: Mapping[str, str] | None = None,
 ) -> NaturalLanguageDraft:
     """使用 AI provider 增强自然语言解析（E11：与 docstring 契约对齐）。
 
@@ -614,7 +667,8 @@ def compile_with_ai(
 
     Raises:
         RuntimeError: AI 调用失败（网络、超时、额度等）。
-        AIBudgetExceededError: AI 预算超限（RuntimeError 子类，不可重试）。
+        AIBudgetExceededError: 预算耗尽时不再抛出；返回保留已回答内容与已有草稿的
+        NaturalLanguageDraft（budget_exhausted=True），不会发起后续请求。
         AISafetyViolationError: AI 建议越过安全边界被拦截（ValueError 子类，C25）。
         ValueError: AI 返回结果 Schema 校验不通过。
     """
@@ -654,14 +708,14 @@ def compile_with_ai(
     except AIPrivacyBlockedError:
         raise
     except AIBudgetExceededError as exc:
-        # 预算超限不是瞬时故障，不应包装成可重试的"调用失败"；仍落审计
+        # 预算超限不是瞬时故障；保留已有理解与已回答内容，不把异常丢给调用方。
         _append_ai_audit({
             "provider": str(getattr(provider, "name", "unknown")),
             "model": str(getattr(provider, "model", "")),
             "status": "budget_exceeded",
             "error": str(exc)[:300],
         })
-        raise
+        return _budget_draft(request, previous_draft, answers)
     except Exception as exc:
         _append_ai_audit({
             "provider": str(getattr(provider, "name", "unknown")),
@@ -717,6 +771,12 @@ def compile_with_ai(
     # 不同的字段 / 后处理 / 不支持清单 —— 旧实现是两条路径都静默丢弃，只接一处则会变成
     # **开了 AI 反而更差**，那比不接更坏。
     task = _apply_request_semantics(task, request)
+    remaining_questions, answered_questions = _apply_answers(
+        NaturalLanguageDraft(request=request.strip(), task=task, topics=(), schedule="manual",
+                             ai_questions=tuple(draft.unresolved_questions),
+                             answered_questions=previous_draft.answered_questions if previous_draft else ()),
+        answers,
+    )
 
     topics_raw = known.get("topics", [])
     topics_list = topics_raw if isinstance(topics_raw, list) else [topics_raw]
@@ -733,7 +793,8 @@ def compile_with_ai(
              "reason": a.get("reason", ""), "confidence": a.get("confidence", "low")}
             for a in draft.assumptions
         ),
-        ai_questions=tuple(draft.unresolved_questions),
+        ai_questions=remaining_questions,
+        answered_questions=answered_questions,
         ai_risks=tuple(
             {"risk": r.get("risk", ""), "severity": r.get("severity", "medium"),
              "mitigation": r.get("mitigation", "")}

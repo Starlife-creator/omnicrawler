@@ -251,6 +251,17 @@ def require_matching_trial(config: AppConfig, plan_hash: str, *,
                     with paths[fp].open("rb") as handle:
                         if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
                             raise ValueError("本地输入已改变")
+            sample = proof.get("sample_execution")
+            trial_hash = sample.get("plan_hash") if isinstance(sample, dict) else None
+            nodes = sample.get("executed_nodes") if isinstance(sample, dict) else None
+            if (not isinstance(sample, dict) or sample.get("mode") != "read_only_trial"
+                    or sample.get("formal_plan_hash") != plan_hash
+                    or not isinstance(trial_hash, str) or len(trial_hash) != 64
+                    or not isinstance(nodes, list) or not nodes
+                    or any(not isinstance(node, dict) or node.get("plan_hash") != trial_hash
+                           or not isinstance(node.get("id"), str) or not node.get("id")
+                           or node.get("status") != "succeeded" for node in nodes)):
+                raise ValueError("试跑实际执行节点未绑定正式计划")
             return
     except (OSError, AttributeError, ValueError, KeyError, TypeError):
         pass

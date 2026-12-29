@@ -79,6 +79,8 @@ class _PipelineBase:
     run_control: RunControl
     _failed_delivery: tuple[str, dict[str, Any]] | None = None
     _html_text_cuts: tuple[str, int] | None = None
+    _active_plan_hash: str = ""
+    _marked_plan_nodes: set[str]
     regression_library: RegressionLibrary
 
     # --- Method signatures (Callable attributes) ----------------------------
@@ -96,3 +98,4 @@ class _PipelineBase:
     _fetch_checked: Callable[..., FetchResult]
     _save_artifact: Callable[..., Path]
     _handle_result: Callable[..., None]
+    _mark_plan_node: Callable[..., None]

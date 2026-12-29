@@ -335,6 +335,7 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
     from ..templates.capture import trial_reference
     from ..templates.evidence import requires_formal_trial
     from .plan_compiler import compile_task_plan, read_execution_plan
+    from .plan_execution import read_executed_nodes
     from .task_ir import TaskIR
     from .trial import assess_trial, record_candidate, trial_config, trial_feedback
 
@@ -360,6 +361,10 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
                 checkpoint = getattr(pipeline.state, "checkpoint", None)
                 setup = checkpoint(run_id, "setup", "setup") if callable(checkpoint) and run_id else None
                 observed = read_execution_plan(setup["payload"].get("execution_plan")) if isinstance(setup, dict) else {}
+                if observed.get("nodes") and run_id:
+                    observed["executed_nodes"] = read_executed_nodes(
+                        pipeline.state.conn, run_id, observed.get("plan_hash"),
+                    )
                 samples = [dict(row) for row in pipeline.state.conn.execute(
                     "SELECT request_fingerprint, content_sha256, fetched_at FROM responses WHERE run_id=? ORDER BY id",
                     (run_id,))]
@@ -375,6 +380,7 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
         reference = trial_reference(config, result, samples, components, components_consistent=consistent)
         reference.update(decision=decision, plan_hash=plan.plan_hash, limit=limit)
         if observed and observed["mode"] == "read_only_trial":
+            observed["formal_plan_hash"] = plan.plan_hash
             result["sample_execution"] = reference["sample_execution"] = observed
         report = json.dumps(result, ensure_ascii=False, indent=2, default=str).encode()
         proof = json.dumps(reference, ensure_ascii=False, indent=2).encode()

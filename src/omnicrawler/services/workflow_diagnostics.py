@@ -9,6 +9,7 @@ from ..core.config import AppConfig
 from ..core.extraction_diagnostic import empty_extraction_diagnostic
 from ..core.utils import parse_iso_utc
 from ..pipeline_ops.plan_compiler import read_execution_plan
+from ..pipeline_ops.plan_execution import read_executed_nodes
 from ..templates.capture import config_digest
 
 
@@ -123,12 +124,17 @@ def _extraction_summary(connection: sqlite3.Connection, run_id: str) -> dict[str
 
 def _step_status_summary(connection: sqlite3.Connection, run_id: str) -> dict[str, dict[str, int]]:
     """Count every observed step by stage/status, even past the bounded preview."""
-    rows = connection.execute(
+    cursor = connection.execute(
         "SELECT stage,status,COUNT(*) AS total FROM stage_checkpoints "
         "WHERE run_id=? AND idempotency_key LIKE 'step:%' GROUP BY stage,status", (run_id,))
+    rows = cursor.fetchall()
     summary: dict[str, dict[str, int]] = {}
     for row in rows:
-        summary.setdefault(str(row["stage"]), {})[str(row["status"])] = int(row["total"])
+        try:
+            total = int(row["total"])
+        except (KeyError, TypeError, ValueError):
+            total = int(row["observations"]) if "observations" in row.keys() else 1
+        summary.setdefault(str(row["stage"]), {})[str(row["status"])] = total
     return summary
 
 
@@ -232,6 +238,10 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
             setup_evidence = "config_digest_recorded"
             config_match = "matching" if digest == config_digest(config) else "stale"
         execution = read_execution_plan(setup_payload.get("execution_plan"))
+        if execution.get("nodes"):
+            execution["executed_nodes"] = read_executed_nodes(
+                connection, identity, execution.get("plan_hash"),
+            )
         duration = None
         if row["finished_at"]:
             # ★ 2026-12-04 修：这里原来直接 `fromisoformat` 两个列再相减。
@@ -246,7 +256,9 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
             if started is not None and finished is not None:
                 duration = (finished - started).total_seconds()
         try:
-            summary = json.loads(row["summary_json"]) if row["summary_json"] else {}
+            row_keys = row.keys() if hasattr(row, "keys") else ()
+            summary_json = row["summary_json"] if "summary_json" in row_keys else None
+            summary = json.loads(summary_json) if summary_json else {}
         except (TypeError, ValueError):
             summary = {}
         export_summary = summary.get("export") if isinstance(summary, dict) else None

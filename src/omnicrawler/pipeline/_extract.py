@@ -396,6 +396,8 @@ class _PipelineExtract(_PipelineBase):
                         outcome = ProcessResult(records=batch.records)
                         summary.update(producer=selection[0], dataset=selection[1], batch_version=1)
                     summary["records"] = len(outcome.records)
+                    self._mark_plan_node(run_id, "decode")
+                    self._mark_plan_node(run_id, "parse")
                     confirmed_empty = getattr(outcome, "confirmed_empty", False) is True and not outcome.records
                     diagnostic = getattr(outcome, "extraction_diagnostic", None)
                     if confirmed_empty:
@@ -582,6 +584,11 @@ class _PipelineExtract(_PipelineBase):
                         deduplicate_by=deduplicate_by, response=result, occurrence=native_occurrence,
                         write_records=write_records,
                     )
+                    if outcome.records:
+                        for field_name in (fields if isinstance(fields, dict) else {}):
+                            self._mark_plan_node(run_id, "project:" + str(field_name))
+                        self._mark_plan_node(run_id, "merge")
+                        self._mark_plan_node(run_id, "validate")
                     # Observation for the optional run-local ranker: only newly
                     # accepted unique records count, never repeated entities.
                     result.meta["_accepted_new_records"] = int(inserted)
@@ -612,6 +619,11 @@ class _PipelineExtract(_PipelineBase):
                                             deduplicate_by=(IDENTITY_FIELD,), producer_digest=batch.proof["entry_sha256"],
                                             occurrence=(LocalOccurrence(occurrence_id, result)
                                                         if occurrence_id is not None else None))
+                        if outcome.records:
+                            for field_name in (fields if isinstance(fields, dict) else {}):
+                                self._mark_plan_node(run_id, "project:" + str(field_name))
+                            self._mark_plan_node(run_id, "merge")
+                            self._mark_plan_node(run_id, "validate")
                 self._emit(
                     "after_extract",
                     run_id=run_id,
@@ -661,6 +673,7 @@ class _PipelineExtract(_PipelineBase):
                 try:
                     self._enqueue_discovered(result, maximum_depth, discover=discover, summary=summary,
                                              run_id=run_id, feedback=feedback, page=page)
+                    self._mark_plan_node(run_id, "discover")
                     collection = result.meta.get("collection", {})
                     if collection:
                         summary["browser_collection"] = collection

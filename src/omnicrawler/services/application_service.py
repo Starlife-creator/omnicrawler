@@ -196,6 +196,13 @@ class ApplicationService:
         if revoked:
             raise ValueError("本地已知撤销阻止所需能力（未访问市场）："
                              + "；".join(f"{d['id']}: {d['detail']}" for d in revoked))
+        unlocked = [
+            d for d in local.get("dependencies", [])
+            if d.get("status") in {"missing_required", "unverified"} and d.get("required")
+        ]
+        if unlocked:
+            raise ValueError("缺少锁定的运行依赖（未访问市场）："
+                             + "；".join(f"{d['id']}: {d['detail']}" for d in unlocked))
         from ..templates.evidence import requires_formal_trial
 
         require_sample_match = requires_formal_trial(config.raw) or require_sample_match

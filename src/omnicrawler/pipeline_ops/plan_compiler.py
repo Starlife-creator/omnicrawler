@@ -4,7 +4,7 @@ import copy
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.plugin_references import required_data_plugin_roles
@@ -25,6 +25,7 @@ class TaskPlan:
     explanation: tuple[str, ...]
     plan_hash: str
     nodes: tuple[dict[str, Any], ...] = ()
+    environment_lock: dict[str, Any] = field(default_factory=dict)
 
     def to_mapping(self) -> dict[str, Any]:
         return {
@@ -34,6 +35,7 @@ class TaskPlan:
             "conflicts": list(self.conflicts), "warnings": list(self.warnings),
             "explanation": list(self.explanation), "plan_hash": self.plan_hash,
             "nodes": copy.deepcopy(list(self.nodes)),
+            "environment_lock": copy.deepcopy(self.environment_lock),
         }
 
 
@@ -108,12 +110,14 @@ def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | Non
     auth = bool(ir.authorization.get("provider") or ir.authorization.get("options") or ir.authorization.get("url"))
     ai = config.get("ai", {}) if isinstance(config.get("ai"), dict) else {}
     storage = config.get("storage", {}) if isinstance(config.get("storage"), dict) else {}
+    environment_lock = _environment_lock(config)
     permissions = {
         "network_domains": domains,
         "credentials": {"required": auth, "domains": egress.get("credential_domains", domains if auth else [])},
         "ai": {"enabled": ai.get("mode", "disabled") != "disabled", "providers": sorted((ai.get("providers") or {}).keys())},
         "components": list(required),
         "storage": storage,
+        "plugins": _plugin_pins(config),
     }
     # ★ 2026-12-03：「入口数」不能只数 `seeds`。实测（同一坑的第二形态）：
     #
@@ -148,11 +152,12 @@ def compile_task_plan(ir: TaskIR, *, available_capabilities: Iterable[str] | Non
         warnings.append("计划存在冲突，解决前不能正式运行。")
     # Hash executable settings once. Translated text, estimates and a duplicated IR
     # snapshot cannot affect execution. This public identifier is NOT authorization.
-    payload = {"binding_version": 2, "config": _redact_for_hash(config), "capabilities": required}
+    payload = {"binding_version": 3, "config": _redact_for_hash(config),
+               "capabilities": required, "environment_lock": environment_lock}
     plan_hash = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True,
                                          separators=(",", ":"), default=str).encode()).hexdigest()
     return TaskPlan(1, ir.to_mapping(), config, required, permissions, estimates, tuple(conflicts),
-                    tuple(warnings), tuple(explanation), plan_hash, _task_nodes(ir, config))
+                    tuple(warnings), tuple(explanation), plan_hash, _task_nodes(ir, config), environment_lock)
 
 
 def _task_nodes(ir: TaskIR, config: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
@@ -195,6 +200,62 @@ def _task_nodes(ir: TaskIR, config: Mapping[str, Any]) -> tuple[dict[str, Any], 
     return tuple(nodes)
 
 
+JSONPATH_SEMANTICS_VERSION = 1
+
+
+def _declared_plugins(config: Mapping[str, Any]) -> set[str]:
+    raw_outputs = config.get("outputs")
+    raw_extract = config.get("extract")
+    outputs: Mapping[str, Any] = raw_outputs if isinstance(raw_outputs, dict) else {}
+    extract: Mapping[str, Any] = raw_extract if isinstance(raw_extract, dict) else {}
+    names: set[str] = set()
+    for key in ("plugin_exporters",):
+        for name in outputs.get(key, []) or []:
+            if isinstance(name, str) and name.strip() and name.strip().casefold() != "default":
+                names.add(name.strip())
+    exporter = outputs.get("exporter")
+    if isinstance(exporter, str) and exporter.strip() and exporter.strip().casefold() != "default":
+        names.add(exporter.strip())
+    for key in ("parser", "extractor"):
+        name = extract.get(key)
+        if isinstance(name, str) and name.strip() and name.strip().casefold() != "component-article":
+            names.add(name.strip())
+    for item in config.get("transformers", []) or []:
+        name = item.get("name") if isinstance(item, Mapping) else item
+        if isinstance(name, str) and name.strip():
+            names.add(name.strip())
+    return names
+
+
+def _plugin_pins(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    raw_plugins = config.get("plugins")
+    plugins: Mapping[str, Any] = raw_plugins if isinstance(raw_plugins, dict) else {}
+    raw_grants = plugins.get("permission_grants")
+    grants: Mapping[str, Any] = raw_grants if isinstance(raw_grants, dict) else {}
+    pins: dict[str, dict[str, Any]] = {}
+    for name in sorted(_declared_plugins(config)):
+        raw_grant = grants.get(name)
+        grant: Mapping[str, Any] = raw_grant if isinstance(raw_grant, dict) else {}
+        pin = grant.get("artifact_sha256")
+        version = grant.get("version")
+        pins[name] = {
+            "artifact_sha256": pin if isinstance(pin, str) and len(pin) == 64
+            and all(c in "0123456789abcdef" for c in pin.casefold()) else None,
+            "version": version if isinstance(version, str) and version.strip() else None,
+        }
+    return pins
+
+
+def _environment_lock(config: Mapping[str, Any]) -> dict[str, Any]:
+    from .._version import __version__
+
+    return {
+        "engine": {"name": "omnicrawler", "version": __version__},
+        "jsonpath": {"semantics_version": JSONPATH_SEMANTICS_VERSION},
+        "plugins": _plugin_pins(config),
+    }
+
+
 def read_execution_plan(value: Any) -> dict[str, Any]:
     """Keep only the public plan identifier and actually applied run limits."""
     if not isinstance(value, dict):
@@ -208,7 +269,14 @@ def read_execution_plan(value: Any) -> dict[str, Any]:
     mode = value.get("mode")
     if mode not in ("standard", "read_only_trial"):
         return {}
-    return {key: value[key] for key in (*fields, "plan_hash", "mode")}
+    result = {key: value[key] for key in (*fields, "plan_hash", "mode")}
+    nodes = value.get("nodes")
+    if isinstance(nodes, list) and nodes and all(isinstance(item, str) and item for item in nodes):
+        result["nodes"] = list(nodes)
+    environment = value.get("environment_lock")
+    if isinstance(environment, dict) and environment:
+        result["environment_lock"] = copy.deepcopy(environment)
+    return result
 
 
 def diff_plans(before: TaskPlan, after: TaskPlan) -> list[dict[str, Any]]:
