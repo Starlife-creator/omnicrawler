@@ -65,7 +65,7 @@ def test_deterministic_explanation_uses_counted_facts_not_raw_errors(tmp_path: P
     assert result["primary_stage"] == "export"
     assert result["next_action"] == "check_export_destination"
     assert "无需重新抓取" in result["next_step"]
-    assert facts["denominators"] == {"entities": 0, "attempts": 0, "delivered": 2}
+    assert facts["denominators"] == {"entities": 0, "attempts": 1, "delivered": 2}
     ids = {item["code"]: item["id"] for item in facts["findings"]}
     assert result["finding_ids"] == [ids["stage_export"], ids["extraction_counts"]]
     dumped = json.dumps(result, ensure_ascii=False)

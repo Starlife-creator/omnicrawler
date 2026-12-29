@@ -131,3 +131,19 @@ def test_optional_question_divergence_prefers_balanced_split_over_largest_gap():
              "run_id": "a" * 32, "field_coverage": {"records": 18, "fields": rows}}
     assert optional_field_question(cfg, trial) == ("guarantee", 18, 16)
     assert optional_field_question(cfg, trial, strategy="divergence") == ("maximum_quantity", 18, 12)
+
+
+def test_optional_field_answer_changes_only_a_unique_optional_field() -> None:
+    from omnicrawler.gui.core.config_model import CrawlConfig
+    from omnicrawler.gui.views.task_canvas_logic import apply_optional_field_answer
+
+    cfg = CrawlConfig(fields=[_field("price"), _field("title")])
+    assert apply_optional_field_answer(cfg, "price", required=False) is False
+    assert cfg.fields[0].required is False
+    assert apply_optional_field_answer(cfg, "price", required=True) is True
+    assert cfg.fields[0].required is True
+    assert cfg.fields[1].required is False
+    assert apply_optional_field_answer(cfg, "price", required=True) is False
+    assert apply_optional_field_answer(cfg, "missing", required=True) is False
+    cfg.fields = [_field("price"), _field("price")]
+    assert apply_optional_field_answer(cfg, "price", required=True) is False

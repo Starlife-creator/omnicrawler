@@ -339,6 +339,7 @@ class _PipelineExtract(_PipelineBase):
             raise ValueError("extract.parser and extract.extractor cannot both be selected")
         if mode != "auto" and not (parser_name or extractor_name or processor_name in self.registry.processors):
             raise ExtractionError(f"未加载 extract.mode 指定的处理器 {mode!r}。请检查插件是否安装并在此任务启用。")
+        plugin_processor = False
         if parser_name or extractor_name or processor_name in self.registry.processors:
             try:
                 # S2.5.33：提取阶段整体隔离——异常以 ExtractionError 上抛，
@@ -350,6 +351,8 @@ class _PipelineExtract(_PipelineBase):
                     if extractor_name
                     else self._processor(processor_name, config=per_url_config)
                 )
+                from ..plugins.plugin_subprocess_adapter import SubprocessProcessorAdapter
+                plugin_processor = isinstance(processor, SubprocessProcessorAdapter)
                 with self.state.observed_step(run_id, "extract", result.request.fingerprint,
                                               parent_id="fetch:" + result.request.fingerprint) as summary:
                     batch = None
@@ -394,13 +397,22 @@ class _PipelineExtract(_PipelineBase):
                             raise ExtractionError("E_CONTRACT: selected record_batch needs a verified subprocess processor")
                         batch = processor.process_batch(result, selection, run_id)
                         outcome = ProcessResult(records=batch.records)
+                        plugin_processor = True
                         summary.update(producer=selection[0], dataset=selection[1], batch_version=1)
-                    summary["records"] = len(outcome.records)
+                    raw_records = len(outcome.records)
+                    summary["raw_records"] = raw_records
+                    summary["records"] = raw_records
                     self._mark_plan_node(run_id, "decode")
                     self._mark_plan_node(run_id, "parse")
                     confirmed_empty = getattr(outcome, "confirmed_empty", False) is True and not outcome.records
                     diagnostic = getattr(outcome, "extraction_diagnostic", None)
-                    if confirmed_empty:
+                    if plugin_processor and not outcome.records:
+                        # An empty plugin result is not proof that the source has no
+                        # matching records; keep it distinct from confirmed_empty.
+                        summary["collection_state"] = "plugin_empty"
+                        if diagnostic is not None:
+                            summary["extraction_diagnostic"] = diagnostic
+                    elif confirmed_empty:
                         summary["collection_state"] = "confirmed_empty"
                     elif diagnostic is not None:
                         summary["collection_state"] = "no_match"
@@ -502,7 +514,20 @@ class _PipelineExtract(_PipelineBase):
                     and topic_config.get("enabled", False)
                     and topic_config.get("filter_records", True)
                 ):
+                    before_filter = len(outcome.records)
                     outcome.records = filter_records(outcome.records, topic_config)
+                    updated: dict[str, Any] = {"records": len(outcome.records), "raw_records": before_filter,
+                                                "filtered_out": before_filter - len(outcome.records)}
+                    if before_filter > 0 and not outcome.records:
+                        updated["collection_state"] = "filtered_empty"
+                    summary.update(updated)
+                    step_key = "step:" + result.request.fingerprint
+                    existing = self.state.checkpoint(run_id, "extract", step_key)
+                    if isinstance(existing, dict) and isinstance(existing.get("payload"), dict):
+                        payload = dict(existing["payload"])
+                        payload.update(updated)
+                        self.state.save_checkpoint(run_id, "extract", step_key, payload,
+                                                   status=str(existing.get("status") or "succeeded"))
                 # B-2：质量评估使用覆盖后的提取段（fields/quality_threshold/unique_by 同步生效）
                 extract_config = extract_sec
                 fields = extract_config.get("fields", {})

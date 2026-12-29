@@ -59,7 +59,8 @@ def describe(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
         if item and (counts := item.get("extraction_summary")):
             step["check"] = (
                 f"本次已观察 {counts['observed_steps']} 个提取步骤：有记录 {counts['with_records']}，"
-                f"确认空列表 {counts['confirmed_empty']}，未匹配 {counts['no_match']}，失败 {counts['failed']}，"
+                f"确认空列表 {counts['confirmed_empty']}，插件空 {counts.get('plugin_empty', 0)}，"
+                f"筛选空 {counts.get('filtered_empty', 0)}，未匹配 {counts['no_match']}，失败 {counts['failed']}，"
                 f"进行中 {counts['running']}，证据不足 {counts['unknown']}。"
                 "未匹配不等于列表为空，步骤数不代表交付条数。" + step["check"]
             )
@@ -97,6 +98,10 @@ def _extraction_evidence(status: str, payload: dict[str, Any]) -> tuple[str, dic
         state = payload.get("collection_state")
         if state == "confirmed_empty" and "extraction_diagnostic" not in payload:
             return state, {"collection_state": state}
+        if state == "plugin_empty":
+            return state, {"collection_state": state}
+        if state == "filtered_empty":
+            return state, {"collection_state": state}
         if state == "no_match":
             try:
                 diagnostic = empty_extraction_diagnostic(payload.get("extraction_diagnostic"))
@@ -108,7 +113,8 @@ def _extraction_evidence(status: str, payload: dict[str, Any]) -> tuple[str, dic
 
 def _extraction_summary(connection: sqlite3.Connection, run_id: str) -> dict[str, Any]:
     """Stream only this run's observed extract steps, not the truncated UI sample."""
-    counts = dict.fromkeys(("with_records", "confirmed_empty", "no_match", "failed", "running", "unknown"), 0)
+    counts = dict.fromkeys(("with_records", "confirmed_empty", "plugin_empty", "filtered_empty",
+                           "no_match", "failed", "running", "unknown"), 0)
     reasons: dict[str, int] = {}
     rows = connection.execute(
         f"SELECT status,{_STEP_PAYLOAD} FROM stage_checkpoints "
@@ -266,9 +272,16 @@ def read_runtime(config: AppConfig, *, run_id: str = "") -> dict[str, Any]:
         delivered = export_summary.get("records") if isinstance(export_summary, dict) else None
         if delivered is None and isinstance(delivery_summary, dict):
             delivered = delivery_summary.get("records_delivered")
+        attempt_row = connection.execute(
+            "SELECT COALESCE(SUM(CASE WHEN json_valid(payload_json) THEN "
+            "COALESCE(CAST(json_extract(payload_json,'$.attempts') AS INTEGER), 1) ELSE 1 END), 0) "
+            "FROM stage_checkpoints WHERE run_id=? AND stage='fetch' AND idempotency_key LIKE 'step:%'",
+            (identity,),
+        ).fetchone()
+        attempts = int(attempt_row[0]) if attempt_row is not None else 0
         denominators = {
             "entities": int(connection.execute("SELECT COUNT(*) FROM records WHERE run_id=?", (identity,)).fetchone()[0]),
-            "attempts": int(connection.execute("SELECT COUNT(*) FROM responses WHERE run_id=?", (identity,)).fetchone()[0]),
+            "attempts": attempts,
             "delivered": delivered if type(delivered) is int and delivered >= 0 else None,
         }
         return {"state": "observed", "run_id": identity, "status": row["status"],

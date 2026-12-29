@@ -425,7 +425,7 @@ class RunsMixin:
         finally:
             # Only scalar summaries are retained; credentials and full content
             # have no place in the step ledger.
-            for name in ("records", "files", "output_bytes", "response_bytes", "http_status", "discovered", "rejected", "enqueued", "duplicates", "pages_seen"):
+            for name in ("records", "raw_records", "filtered_out", "attempts", "files", "output_bytes", "response_bytes", "http_status", "discovered", "rejected", "enqueued", "duplicates", "pages_seen"):
                 if type(outcome.get(name)) is int and outcome[name] >= 0:
                     payload[name] = outcome[name]
             for name in ("cursor_sha256", "next_cursor_sha256", "next_request_sha256"):
@@ -450,11 +450,11 @@ class RunsMixin:
                 payload["builtin_html"] = True
             if outcome.get("pagination_kind") == "cursor":
                 payload["pagination_kind"] = "cursor"
-            if stage == "extract" and outcome.get("collection_state") == "confirmed_empty":
-                payload["collection_state"] = "confirmed_empty"
-            if stage == "extract" and outcome.get("collection_state") == "no_match":
-                payload["collection_state"] = "no_match"
-                payload["extraction_diagnostic"] = empty_extraction_diagnostic(outcome["extraction_diagnostic"])
+            state = outcome.get("collection_state")
+            if stage == "extract" and state in {"confirmed_empty", "no_match", "plugin_empty", "filtered_empty"}:
+                payload["collection_state"] = state
+                if state == "no_match":
+                    payload["extraction_diagnostic"] = empty_extraction_diagnostic(outcome["extraction_diagnostic"])
             reason = outcome.get("stop_reason")
             if isinstance(reason, str) and reason in {
                 "discovery_disabled", "depth_limit", "invalid_pagination_response", "unsupported_cursor_type",

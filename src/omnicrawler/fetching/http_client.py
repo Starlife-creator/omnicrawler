@@ -502,6 +502,7 @@ class HTTPFetcher:
         last_error: Exception | None = None
         read_only = self.purpose == "fetch" and request.method.upper() in {"GET", "HEAD"} and request.body is None
         for attempt in range(retries):
+            request.meta["_fetch_attempts"] = attempt + 1
             self.limiter.wait(request.url)
             end = self.egress.runtime_deadline if read_only else None
             # The ordinary one-attempt opener can share the source's read

@@ -51,6 +51,9 @@ class _ReadOnlyWorkflowConnection:
         if "GROUP BY stage,error_type" in sql:
             assert params == (_RUN_ID,)
             return _Rows({"stage": "setup", "error_type": "PermissionError", "total": 1})
+        if "json_extract(payload_json,'$.attempts')" in sql:
+            assert params == (_RUN_ID,)
+            return _Rows((1,))
         if "LIKE 'step:%'" in sql:
             assert params == (_RUN_ID,)
             return _Rows({"stage": "fetch", "status": "succeeded", "payload_json": b'{"response_bytes":3}'})

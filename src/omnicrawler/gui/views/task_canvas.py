@@ -52,6 +52,7 @@ from .task_canvas_logic import OUTPUT_FORMATS as _OUTPUT_FORMATS
 from .task_canvas_logic import SOURCE_KIND_SHORT as _SOURCE_KIND_SHORT
 from .task_canvas_logic import TRIAL_PAGES_DEFAULT as _TRIAL_PAGES_DEFAULT
 from .task_canvas_logic import (
+    apply_optional_field_answer,
     checked_trial_fields,
     crawl_fingerprint,
     field_fingerprint,
@@ -476,10 +477,10 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         if answer == buttons.No:
             self._kept_optional = (model.task_id, fingerprint, name, total, missing)
         elif answer == buttons.Yes:
-            model.fields = [replace(field, required=True) if field.name == name else field for field in model.fields]
-            self._render_fields(model)
-            self._mark_dirty(self._DOMAIN_FIELD)
-            ToastManager.instance().info(_("已在草稿中将「{0}」改为必填，请重新试跑。").format(name))
+            if apply_optional_field_answer(model, name, required=True):
+                self._render_fields(model)
+                self._mark_dirty(self._DOMAIN_FIELD)
+                ToastManager.instance().info(_("已在草稿中将「{0}」改为必填，请重新试跑。").format(name))
 
     @staticmethod
     def _trial_coverage(coverage: dict[str, Any]) -> tuple[list[str], bool]:

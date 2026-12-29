@@ -17,6 +17,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any, Literal
 
 from ..core.config_model import CrawlConfig, FieldDef
@@ -183,6 +184,20 @@ def optional_field_question(
 def trial_result_is_current(ok: bool, captured: str | None, current: str) -> bool:
     """Legacy direct callers bind at completion; asynchronous callers pass input identity."""
     return ok and (captured is None or captured == current)
+
+
+def apply_optional_field_answer(config: CrawlConfig, name: str, *, required: bool) -> bool:
+    """Write one answer about an optional field into the editable draft.
+
+    The answer is useful feedback only when it changes a unique optional field to
+    required. Keeping optional, cancelling, or answering a missing/duplicate field
+    must not silently rewrite the draft. Return whether the draft changed."""
+    matches = [field for field in config.fields if field.name == name]
+    if len(matches) != 1 or matches[0].required is True or required is not True:
+        return False
+    config.fields = [replace(field, required=True) if field.name == name else field
+                     for field in config.fields]
+    return True
 
 
 def selector_kind(selector: str) -> Literal["css", "xpath"]:

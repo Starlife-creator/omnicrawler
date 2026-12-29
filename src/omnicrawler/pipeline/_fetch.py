@@ -67,6 +67,9 @@ class _PipelineFetch(_PipelineBase):
                 return result
             finally:
                 request.meta.pop("_browser_action_trace", None)
+                attempts = request.meta.pop("_fetch_attempts", None)
+                if isinstance(attempts, int) and attempts > 0:
+                    summary["attempts"] = attempts
                 if "result" in locals():
                     result.request.meta.pop("_browser_action_trace", None)
                 for ordinal, row in enumerate(trace, 1):

@@ -77,7 +77,8 @@ def minimal_fault_note(config: object, *, run_id: str = "") -> dict:
     state = str(runtime.get("state") or "unknown")
     observed = state == "observed" and isinstance(runtime.get("run_id"), str)
     selected = str(runtime.get("run_id")) if observed else None
-    stages = [item for item in (runtime.get("stages") or []) if isinstance(item, dict)]
+    stages = [item for item in (runtime.get("stages") or [])
+              if isinstance(item, dict) and item.get("stage") != "plan_node"]
     failed = next((item for item in stages
                    if str(item.get("status")) in {"failed", "partial_success", "blocked", "cancelled"}), None)
     stage = str(failed.get("stage")) if failed is not None else None
