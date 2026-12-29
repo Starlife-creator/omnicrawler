@@ -185,12 +185,16 @@ def test_chunked_sink_identity_and_business_dedup_match_local(monkeypatch, tmp_p
         def execute(self, _sql):
             return None
         def executemany(self, _sql, values):
+            self.owner.sql.append(_sql)
             for row in values:
+                if "DO NOTHING" in _sql and row[0] in self.owner.rows:
+                    continue
                 self.owner.rows[row[0]] = (row[4], json.loads(row[5]), json.loads(row[6]))
 
     class _Connection:
         def __init__(self):
             self.rows = {}
+            self.sql = []
         def cursor(self):
             return _Cursor(self)
         def commit(self):
@@ -208,6 +212,8 @@ def test_chunked_sink_identity_and_business_dedup_match_local(monkeypatch, tmp_p
         @staticmethod
         def bulk(client, actions, **_kwargs):
             for action in actions:
+                if action.get("_op_type") == "create" and action["_id"] in client.rows:
+                    continue
                 source = action["_source"]
                 client.rows[action["_id"]] = (
                     source["record_type"], source["data"], source["evidence"],
@@ -224,7 +230,7 @@ def test_chunked_sink_identity_and_business_dedup_match_local(monkeypatch, tmp_p
     for offset in range(30):
         original = records[offset]
         records[590 + offset] = ExtractedRecord(
-            request.url, "item", dict(original.data), dict(original.evidence),
+            request.url, "item", dict(original.data), {"line": offset, "duplicate": True},
         )
     chunks = [(0, 206), (206, 412), (412, 620)]
 
@@ -258,3 +264,5 @@ def test_chunked_sink_identity_and_business_dedup_match_local(monkeypatch, tmp_p
         assert local_parsed == pg_rows == os_rows
         if dedup:
             assert {row["record_id"] for row in local_rows} == set(connection.rows) == set(client.rows)
+            assert any("DO NOTHING" in sql for sql in connection.sql)
+            assert all("(excluded" not in sql for sql in connection.sql)

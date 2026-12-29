@@ -35,10 +35,10 @@ def _opensearch_helpers() -> Any:
     return helpers
 
 
-def _sink_record_ids(
+def _sink_record_plan(
     run_id: str, request: CrawlRequest, records: list[ExtractedRecord], *,
     deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
-) -> Iterator[str]:
+) -> Iterator[tuple[str, bool]]:
     count = len(records)
     if isinstance(request, ProjectedRecordRequest):
         if row_offset:
@@ -49,7 +49,7 @@ def _sink_record_ids(
         if len(request.record_keys) != count:
             raise ValueError("Projected record identities do not match the batch")
         yield from (
-            hashlib.sha256(f"{run_id}:projected:{key}".encode()).hexdigest()
+            (hashlib.sha256(f"{run_id}:projected:{key}".encode()).hexdigest(), True)
             for key in request.record_keys
         )
         return
@@ -64,13 +64,24 @@ def _sink_record_ids(
             if digest is not None:
                 # Use the same stable business identity as the local store.
                 # Non-stable rows keep each backend's own positional encoding.
-                yield record_id
+                yield record_id, True
                 continue
         if isinstance(request, StreamRecordRequest):
             key = stream_record_key(run_id, request, record.record_type, index)
         else:
             key = f"{run_id}:{request.fingerprint}:{index}"
-        yield hashlib.sha256(key.encode()).hexdigest()
+        yield hashlib.sha256(key.encode()).hexdigest(), False
+
+
+def _sink_record_ids(
+    run_id: str, request: CrawlRequest, records: list[ExtractedRecord], *,
+    deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
+) -> Iterator[str]:
+    return (
+        record_id for record_id, _first_wins in _sink_record_plan(
+            run_id, request, records, deduplicate_by=deduplicate_by, row_offset=row_offset,
+        )
+    )
 
 
 @runtime_checkable
@@ -149,7 +160,7 @@ class PostgreSQLRecordSink:
     ) -> int:
         if not records:
             return 0
-        ids = _sink_record_ids(
+        plan = _sink_record_plan(
             run_id, request, records, deduplicate_by=deduplicate_by, row_offset=row_offset,
         )
         now = utcnow()
@@ -159,26 +170,41 @@ class PostgreSQLRecordSink:
                 # 不再预先为全部记录保留第二份绑定元组。最终统一提交一次。
                 for start in range(0, len(records), _PG_BATCH_SIZE):
                     record_chunk = records[start:min(start + _PG_BATCH_SIZE, len(records))]
-                    id_chunk = list(islice(ids, len(record_chunk)))
-                    values = [
-                        (
-                            record_id, run_id, request.fingerprint, record.source_url, record.record_type,
-                            json.dumps(record.data, ensure_ascii=False, default=str),
-                            json.dumps(record.evidence, ensure_ascii=False, default=str), now,
+                    chunk_plan = list(islice(plan, len(record_chunk)))
+                    # Business-key identities are INSERT OR IGNORE locally:
+                    # the first accepted version wins. Positional identities
+                    # replace the previous row for that position. Mirrors must
+                    # follow the same policy or SQLite and external stores diverge.
+                    groups = (True, False)
+                    for first_wins in groups:
+                        selected = [
+                            (record_id, record)
+                            for (record_id, first), record in zip(chunk_plan, record_chunk, strict=True)
+                            if first is first_wins
+                        ]
+                        if not selected:
+                            continue
+                        values = [
+                            (
+                                record_id, run_id, request.fingerprint, record.source_url, record.record_type,
+                                json.dumps(record.data, ensure_ascii=False, default=str),
+                                json.dumps(record.evidence, ensure_ascii=False, default=str), now,
+                            )
+                            for record_id, record in selected
+                        ]
+                        conflict = ("ON CONFLICT(record_id) DO NOTHING" if first_wins else
+                                    "ON CONFLICT(record_id) DO UPDATE SET "
+                                    "data=excluded.data, evidence=excluded.evidence")
+                        cursor.executemany(
+                            f"""
+                            INSERT INTO {self.table}(
+                                record_id, run_id, request_fingerprint, source_url, record_type,
+                                data, evidence, created_at
+                            ) VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s)
+                            {conflict}
+                            """,
+                            values,
                         )
-                        for record_id, record in zip(id_chunk, record_chunk, strict=True)
-                    ]
-                    cursor.executemany(
-                        f"""
-                        INSERT INTO {self.table}(
-                            record_id, run_id, request_fingerprint, source_url, record_type,
-                            data, evidence, created_at
-                        ) VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s)
-                        ON CONFLICT(record_id) DO UPDATE SET
-                            data=excluded.data, evidence=excluded.evidence
-                        """,
-                        values,
-                    )
             self.connection.commit()
         return len(records)
 
@@ -237,7 +263,7 @@ class OpenSearchRecordSink:
     ) -> int:
         if not records:
             return 0
-        ids = _sink_record_ids(
+        plan = _sink_record_plan(
             run_id, request, records, deduplicate_by=deduplicate_by, row_offset=row_offset,
         )
         with self._sdk_request():
@@ -247,9 +273,11 @@ class OpenSearchRecordSink:
             helpers_module = _opensearch_helpers()
             for start in range(0, len(records), _OPENSEARCH_BULK_SIZE):
                 record_chunk = records[start:min(start + _OPENSEARCH_BULK_SIZE, len(records))]
-                id_chunk = list(islice(ids, len(record_chunk)))
-                actions: list[dict[str, Any]] = [
-                    {
+                chunk_plan = list(islice(plan, len(record_chunk)))
+                actions: list[dict[str, Any]] = []
+                has_first_wins = False
+                for (record_id, first_wins), record in zip(chunk_plan, record_chunk, strict=True):
+                    action: dict[str, Any] = {
                         "_index": self.index,
                         "_id": record_id,
                         "_source": {
@@ -262,17 +290,31 @@ class OpenSearchRecordSink:
                             "created_at": utcnow(),
                         },
                     }
-                    for record_id, record in zip(id_chunk, record_chunk, strict=True)
-                ]
+                    if first_wins:
+                        action["_op_type"] = "create"
+                        has_first_wins = True
+                    actions.append(action)
                 if helpers_module is not None:
-                    helpers_module.bulk(self.client, actions, index=self.index)
+                    if has_first_wins:
+                        helpers_module.bulk(self.client, actions, index=self.index, ignore_status=(409,))
+                    else:
+                        helpers_module.bulk(self.client, actions, index=self.index)
                 else:
                     for action in actions:
-                        self.client.index(
-                            index=action["_index"],
-                            id=action["_id"],
-                            body=action["_source"],
-                        )
+                        create = getattr(self.client, "create", None)
+                        if action.get("_op_type") == "create" and callable(create):
+                            try:
+                                create(index=action["_index"], id=action["_id"], body=action["_source"])
+                            except Exception as exc:
+                                status = getattr(exc, "status_code", getattr(exc, "status", None))
+                                if status != 409:
+                                    raise
+                        else:
+                            self.client.index(
+                                index=action["_index"],
+                                id=action["_id"],
+                                body=action["_source"],
+                            )
         return len(records)
 
     def close(self) -> None:
