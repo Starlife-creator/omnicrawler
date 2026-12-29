@@ -52,7 +52,8 @@ def _counts(value: Any) -> dict[str, int]:
 def _extraction_counts(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
-    keys = ("observed_steps", "with_records", "confirmed_empty", "no_match", "failed", "running", "unknown")
+    keys = ("observed_steps", "with_records", "confirmed_empty", "plugin_empty", "filtered_empty",
+            "no_match", "failed", "running", "unknown")
     result: dict[str, Any] = {key: value[key] for key in keys if type(value.get(key)) is int and value[key] >= 0}
     reasons = value.get("no_match_reasons")
     if isinstance(reasons, dict):
@@ -114,9 +115,10 @@ def failure_facts(config: object, *, run_id: str = "") -> dict[str, Any]:
                  f"{item['stage']} 阶段步骤共 {total} 个（{detail}）。", [total, *steps.values()])
         extraction = item.get("extraction_summary")
         if extraction:
-            numbers = [extraction[key] for key in ("observed_steps", "with_records", "confirmed_empty", "no_match", "failed", "running", "unknown") if key in extraction]
+            numbers = [extraction[key] for key in ("observed_steps", "with_records", "confirmed_empty", "plugin_empty", "filtered_empty", "no_match", "failed", "running", "unknown") if key in extraction]
             _add(findings, "extraction_counts",
-                 "提取步骤共 {observed_steps} 个：有记录 {with_records}，确认空列表 {confirmed_empty}，未匹配 {no_match}，失败 {failed}，进行中 {running}，证据不足 {unknown}。"
+                 "提取步骤共 {observed_steps} 个：有记录 {with_records}，确认空列表 {confirmed_empty}，插件空 {plugin_empty}，"
+                 "筛选空 {filtered_empty}，未匹配 {no_match}，失败 {failed}，进行中 {running}，证据不足 {unknown}。"
                  .format(**extraction), numbers)
             for reason, count in extraction.get("no_match_reasons", {}).items():
                 _add(findings, "no_match_reason_" + re.sub(r"[^a-z0-9_]+", "_", reason),
