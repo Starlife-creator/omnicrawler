@@ -187,7 +187,7 @@ class _PipelineExtract(_PipelineBase):
         page: PageCommit | None = None,
         persist_response: bool = True,
         discover: bool = True,
-        write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
+        write_records: Callable[..., None] | None = None,
     ) -> None:
         if "paper_metadata" in self.config.section("extract"):
             from ..core.paper_metadata import check_response

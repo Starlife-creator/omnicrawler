@@ -311,17 +311,24 @@ class RecordsMixin:
 
     def save_records(
         self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],
-        *, deduplicate_by: tuple[str, ...] = (),
+        *, deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
     ) -> int:
-        return self._write_record_rows(run_id, request, records, deduplicate_by=deduplicate_by)[0]
+        return self._write_record_rows(
+            run_id, request, records, deduplicate_by=deduplicate_by, row_offset=row_offset,
+        )[0]
 
     def _write_record_rows(
         self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],
         *, deduplicate_by: tuple[str, ...], projection: Literal["source", "shared"] | None = None,
+        row_offset: int = 0,
     ) -> tuple[int, list[str]]:
         """Return affected rows and, only for host projections, all bound IDs."""
         self._require_run_id(run_id)
+        if type(row_offset) is not int or row_offset < 0:
+            raise ValueError("row_offset 必须为非负整数")
         slots = None
+        if row_offset and (projection is not None or isinstance(request, ProjectedRecordRequest)):
+            raise ValueError("已验证投影身份必须一次完整提交，row_offset 必须为 0")
         if projection is not None:
             if (not isinstance(request, ProjectedRecordRequest) or len(records) != len(request.record_keys)
                     or len(set(request.record_keys)) != len(records)):
@@ -395,7 +402,10 @@ class RecordsMixin:
                     elif elapsed < 0.01 and batch_width < max_width:
                         batch_width = min(max_width, batch_width * 2)
 
-            for index, record in enumerate(records, 1):
+            for local_index, record in enumerate(records, 1):
+                # Callers splitting one source pass the absolute start they
+                # froze before splitting; batch width never changes identity.
+                index = row_offset + local_index
                 record_id, digest, data_json = storage_identity_payload(run_id, request, record, index, deduplicate_by)
                 stable = digest is not None
                 if slots is not None:

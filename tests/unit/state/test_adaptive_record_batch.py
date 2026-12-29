@@ -1,6 +1,7 @@
 """Adaptive and fixed record batch widths keep identity, FTS and stored rows equivalent."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -67,6 +68,87 @@ def test_batch_widths_preserve_rows_and_fts(tmp_path: Path, width, fts: bool, de
             assert width in groups
     else:
         assert 1 <= min(groups) <= max(groups) <= 256 and max(groups) > 1
+
+
+@pytest.mark.parametrize("width", [1, 37, 256, "adaptive"])
+@pytest.mark.parametrize("fts", [False, True])
+@pytest.mark.parametrize("dedup", [(), ("sku",)])
+def test_chunked_writes_with_absolute_offsets_match_single_call(tmp_path: Path, width, fts: bool, dedup):
+    """Absolute source positions stay identical when one source is split into calls."""
+    url = "https://example.test/items"
+    request = CrawlRequest(url)
+    records = [_record(i, url) for i in range(620)]
+    # Crossing chunk boundaries: last 30 rows repeat earlier business entities.
+    for offset in range(30):
+        original = records[offset]
+        records[590 + offset] = ExtractedRecord(
+            source_url=url, record_type="item",
+            data=dict(original.data), evidence=dict(original.evidence),
+        )
+    chunks = [(0, 206), (206, 412), (412, len(records))]
+
+    def run(db, configured, ranges):
+        with StateStore(db, records_fts_enabled=fts, write_batch_size=configured) as state:
+            if fts and not state.fts_enabled:
+                pytest.skip("SQLite build lacks FTS5/trigram")
+            run_id = state.start_run("chunked", "fixture")
+            counts = [state.save_records(
+                run_id, request, records[start:end], deduplicate_by=dedup, row_offset=start,
+            ) for start, end in ranges]
+            rows = state.rows("SELECT record_id,data_json,evidence_json FROM records ORDER BY record_id")
+            fts_count = None
+            if fts:
+                state.conn.execute("INSERT INTO records_fts(records_fts, rank) VALUES('integrity-check', 1)")
+                fts_count = state.rows(
+                    "SELECT COUNT(*) AS n FROM records_fts WHERE records_fts MATCH ?", ("marker1",),
+                )[0]["n"]
+            return run_id, counts, rows, fts_count
+
+    chunk_run, chunk_counts, chunk_rows, chunk_fts = run(
+        tmp_path / f"chunked-{width}-{fts}-{len(dedup)}.sqlite3", width, chunks,
+    )
+    _ref_run, ref_counts, ref_rows, ref_fts = run(
+        tmp_path / f"single-{width}-{fts}-{len(dedup)}.sqlite3", "adaptive", [(0, len(records))],
+    )
+    assert sum(chunk_counts) == sum(ref_counts)
+    chunk_values = sorted((row["data_json"], row["evidence_json"]) for row in chunk_rows)
+    ref_values = sorted((row["data_json"], row["evidence_json"]) for row in ref_rows)
+    assert chunk_values == ref_values
+    assert chunk_fts == ref_fts
+    # Identity is fixed by the absolute position before the split, so the
+    # chunked call must match rebuilding the same rows in one call.
+    from omnicrawler.core.record_storage_identity import storage_identity_payload
+    expected = {}
+    for index, record in enumerate(records, 1):
+        record_id, _digest, _data = storage_identity_payload(
+            chunk_run, request, record, index, dedup,
+        )
+        expected[record_id] = (record.data, record.evidence)
+    actual = {
+        row["record_id"]: (json.loads(row["data_json"]), json.loads(row["evidence_json"]))
+        for row in chunk_rows
+    }
+    assert actual == expected
+    if dedup:
+        assert len(chunk_rows) == 590
+    else:
+        assert len(chunk_rows) == len(records)
+
+
+def test_row_offset_rejects_negative_bool_and_projected_identity(tmp_path: Path):
+    url = "https://example.test/items"
+    request = CrawlRequest(url)
+    with StateStore(tmp_path / "offset.sqlite3") as state:
+        run_id = state.start_run("offset", "fixture")
+        for bad in (-1, True, "2"):
+            with pytest.raises(ValueError):
+                state.save_records(run_id, request, [_record(0, url)], row_offset=bad)  # type: ignore[arg-type]
+        from omnicrawler.core.models import ProjectedRecordRequest
+        projected = ProjectedRecordRequest(
+            url, _fingerprint_pin=request.fingerprint, source_key="a" * 64, record_keys=("a" * 64,),
+        )
+        with pytest.raises(ValueError):
+            state.save_records(run_id, projected, [_record(0, url)], row_offset=1)
 
 
 def test_write_batch_option_rejects_out_of_range_values(tmp_path: Path):

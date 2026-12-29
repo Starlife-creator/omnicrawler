@@ -37,6 +37,9 @@ class LiveExport:
         self.pending: deque[bytes] = deque()
         self.condition = Condition()
         self.used = self.peak = self.last = self.hits = 0
+        self.wait_seconds = 0.0
+        self.wait_events = 0
+        self.spill_peak = 0
         self.finished = False
         self.error: BaseException | None = None
         # SQLite owns the unnamed, auto-deleted temporary file. No workspace
@@ -46,7 +49,8 @@ class LiveExport:
         try:
             self.db.execute("PRAGMA cache_size=-2048")
             self.db.execute("CREATE TABLE lines (digest BLOB PRIMARY KEY, line TEXT, counts TEXT)")
-            self.max_pages = (128 * 1024 * 1024) // self.db.execute("PRAGMA page_size").fetchone()[0]
+            self.page_size = int(self.db.execute("PRAGMA page_size").fetchone()[0])
+            self.max_pages = (128 * 1024 * 1024) // self.page_size
             self.worker.start()
         except BaseException:
             self.db.close()
@@ -84,18 +88,26 @@ class LiveExport:
         if size > self.limit:
             self.skipped += 1
             return
-        while not self._poll_stop():
-            with self.condition:
-                self.check()
-                if self.finished:
-                    raise RuntimeError("JSONL export already drained")
-                if self.used + size <= self.limit and len(self.pending) < 256:
-                    self.pending.append(payload)
-                    self.used += size
-                    self.peak = max(self.peak, self.used)
-                    self.condition.notify_all()
-                    return
-                self.condition.wait(timeout=0.05)
+        waited_at: float | None = None
+        try:
+            while not self._poll_stop():
+                with self.condition:
+                    self.check()
+                    if self.finished:
+                        raise RuntimeError("JSONL export already drained")
+                    if self.used + size <= self.limit and len(self.pending) < 256:
+                        self.pending.append(payload)
+                        self.used += size
+                        self.peak = max(self.peak, self.used)
+                        self.condition.notify_all()
+                        return
+                    if waited_at is None:
+                        waited_at = monotonic()
+                        self.wait_events += 1
+                    self.condition.wait(timeout=0.05)
+        finally:
+            if waited_at is not None:
+                self.wait_seconds += monotonic() - waited_at
 
     def check(self) -> None:
         if self.error is not None:
@@ -122,7 +134,8 @@ class LiveExport:
     def _write(self, payload: bytes) -> None:
         # Stop prefetch at 128 MiB plus at most one line. The final writer
         # streams all misses directly from the authoritative snapshot.
-        if self.saturated or self.db.execute("PRAGMA page_count").fetchone()[0] >= self.max_pages:
+        pages = int(self.db.execute("PRAGMA page_count").fetchone()[0])
+        if self.saturated or pages >= self.max_pages:
             self.saturated = True
             return
         row = json.loads(payload)
@@ -133,6 +146,8 @@ class LiveExport:
         line = json.dumps(row, ensure_ascii=False, allow_nan=False)
         self.db.execute("INSERT OR REPLACE INTO lines VALUES (?,?,?)",
                         (hashlib.sha256(payload).digest(), line, json.dumps(counts)))
+        pages = int(self.db.execute("PRAGMA page_count").fetchone()[0])
+        self.spill_peak = max(self.spill_peak, pages * self.page_size)
 
     def lookup(self, row: dict[str, Any], counts: Counter[str]) -> str | None:
         match = self.db.execute("SELECT line, counts FROM lines WHERE digest=?",

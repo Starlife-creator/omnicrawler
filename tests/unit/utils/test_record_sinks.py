@@ -1,4 +1,5 @@
 import hashlib
+import json
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -167,3 +168,93 @@ def test_host_projected_ids_are_stable_and_never_overwrite_same_request_batches(
         with pytest.raises(ValueError, match="identities"):
             sink.write("run", bad, rows)
     assert len(connection.values) == len(client.documents) == 4
+
+
+def test_chunked_sink_identity_and_business_dedup_match_local(monkeypatch, tmp_path):
+    from omnicrawler.core.models import ExtractedRecord
+    from omnicrawler.services import record_sinks
+    from omnicrawler.state import StateStore
+
+    class _Cursor:
+        def __init__(self, owner):
+            self.owner = owner
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return None
+        def execute(self, _sql):
+            return None
+        def executemany(self, _sql, values):
+            for row in values:
+                self.owner.rows[row[0]] = (row[4], json.loads(row[5]), json.loads(row[6]))
+
+    class _Connection:
+        def __init__(self):
+            self.rows = {}
+        def cursor(self):
+            return _Cursor(self)
+        def commit(self):
+            return None
+        def close(self):
+            return None
+
+    class _Client:
+        def __init__(self):
+            self.rows = {}
+        def close(self):
+            return None
+
+    class _Helpers:
+        @staticmethod
+        def bulk(client, actions, **_kwargs):
+            for action in actions:
+                source = action["_source"]
+                client.rows[action["_id"]] = (
+                    source["record_type"], source["data"], source["evidence"],
+                )
+
+    monkeypatch.setattr(record_sinks, "_opensearch_helpers", lambda: _Helpers())
+    request = CrawlRequest("https://example.test/items")
+    records = [
+        ExtractedRecord(
+            request.url, "item", {"sku": i % 67, "value": f"v{i}"}, {"line": i},
+        )
+        for i in range(620)
+    ]
+    for offset in range(30):
+        original = records[offset]
+        records[590 + offset] = ExtractedRecord(
+            request.url, "item", dict(original.data), dict(original.evidence),
+        )
+    chunks = [(0, 206), (206, 412), (412, 620)]
+
+    for dedup in ((), ("sku",)):
+        local = tmp_path / f"local-{len(dedup)}.sqlite3"
+        with StateStore(local, write_batch_size=37) as state:
+            run_id = state.start_run("chunked", "fixture")
+            for start, end in chunks:
+                state.save_records(
+                    run_id, request, records[start:end], deduplicate_by=dedup, row_offset=start,
+                )
+            local_rows = state.rows(
+                "SELECT record_id,record_type,data_json,evidence_json FROM records ORDER BY record_id",
+            )
+        connection, client = _Connection(), _Client()
+        postgres = PostgreSQLRecordSink("", connection=connection)
+        search = OpenSearchRecordSink([], client=client)
+        for start, end in chunks:
+            options = {"deduplicate_by": dedup, "row_offset": start} if dedup else {"row_offset": start}
+            postgres.write(run_id, request, records[start:end], **options)
+            search.write(run_id, request, records[start:end], **options)
+        pg_rows = sorted(connection.rows.values(), key=repr)
+        os_rows = sorted(client.rows.values(), key=repr)
+        local_parsed = sorted(
+            ((row["record_type"], json.loads(row["data_json"]), json.loads(row["evidence_json"]))
+             for row in local_rows),
+            key=repr,
+        )
+        expected = 590 if dedup else 620
+        assert len(local_rows) == len(connection.rows) == len(client.rows) == expected
+        assert local_parsed == pg_rows == os_rows
+        if dedup:
+            assert {row["record_id"] for row in local_rows} == set(connection.rows) == set(client.rows)

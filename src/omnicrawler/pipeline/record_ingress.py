@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ..core.models import (
     CrawlRequest,
@@ -41,6 +41,7 @@ class _RecordHost(Protocol):
 
 def accept_stream_records(
     state: StateStore, run_id: str, request: CrawlRequest, records: list[ExtractedRecord],
+    *, row_offset: int = 0,
 ) -> tuple[int, StreamRecordRequest]:
     """Commit one message and its high-water mark together, before mirroring.
 
@@ -58,7 +59,7 @@ def accept_stream_records(
                 raise ValueError("流消息序号检查点无效，不能覆盖已接收的记录")
             number = last + 1
         event = StreamRecordRequest(request.url, _fingerprint_pin=fingerprint, event_number=number)
-        inserted = state.save_records(run_id, event, records)
+        inserted = state.save_records(run_id, event, records, row_offset=row_offset)
         state.save_checkpoint(run_id, "stream_event", fingerprint, {"event_number": number})
     return inserted, event
 
@@ -68,10 +69,15 @@ def accept_main_records(
     *, processor: str, deduplicate_by: tuple[str, ...], response: FetchResult | None = None,
     mirror_projected: bool = False, producer_digest: str | None = None,
     occurrence: LocalOccurrence | None = None,
-    write_records: Callable[[str, CrawlRequest, list[ExtractedRecord]], None] | None = None,
+    write_records: Callable[..., None] | None = None,
+    row_offset: int = 0,
 ) -> int:
     """Commit the local batch and its observation together, then deliver to configured sinks."""
+    if type(row_offset) is not int or row_offset < 0:
+        raise ValueError("row_offset 必须为非负整数")
     projected = isinstance(request, ProjectedRecordRequest)
+    if row_offset and projected:
+        raise ValueError("已验证投影身份必须一次完整提交，row_offset 必须为 0")
     if (response is not None) == projected or (response is not None and response.request is not request):
         raise ValueError("主记录批次必须绑定唯一的响应或宿主投影来源")
     state = host.state
@@ -131,7 +137,9 @@ def accept_main_records(
                 identity_fields=tuple(settings.get("identity_fields", [])),
                 ignored_fields=set(settings.get("ignored_fields", ["fetched_at", "updated_at", "crawl_time", "timestamp"])),
             ))
-            inserted = state.save_records(run_id, request, records, deduplicate_by=deduplicate_by)
+            inserted = state.save_records(
+                run_id, request, records, deduplicate_by=deduplicate_by, row_offset=row_offset,
+            )
             state.save_record_observation(run_id, response, records)
         if occurrence is not None and occurrence_receipt is not None:
             status, payload = occurrence_receipt
@@ -152,6 +160,14 @@ def accept_main_records(
     # Existing mirrors were configured when projected document contents
     # could not leave SQLite. A task must explicitly include this new input.
     if not projected or (records and mirror_projected):
-        (write_records or host.record_sinks.write)(run_id, request, records)
+        sink_options: dict[str, Any] = {}
+        if deduplicate_by:
+            sink_options["deduplicate_by"] = deduplicate_by
+        if row_offset:
+            sink_options["row_offset"] = row_offset
+        if write_records is not None:
+            write_records(run_id, request, records, **sink_options)
+        else:
+            host.record_sinks.write(run_id, request, records, **sink_options)
     host.metrics.increment("omnicrawler_records_total", inserted if projected else len(records), processor=processor)
     return inserted

@@ -13,7 +13,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from ..core.config import AppConfig
 from ..core.models import CrawlRequest, ExtractedRecord, ProjectedRecordRequest, StreamRecordRequest
-from ..core.record_storage_identity import stream_record_key
+from ..core.record_storage_identity import storage_identity_payload, stream_record_key
 from ..core.utils import utcnow
 from ..security.egress import EgressBroker
 
@@ -35,32 +35,50 @@ def _opensearch_helpers() -> Any:
     return helpers
 
 
-def _sink_record_ids(run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> Iterator[str]:
+def _sink_record_ids(
+    run_id: str, request: CrawlRequest, records: list[ExtractedRecord], *,
+    deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
+) -> Iterator[str]:
     count = len(records)
     if isinstance(request, ProjectedRecordRequest):
+        if row_offset:
+            raise ValueError("已验证投影身份必须一次完整提交，row_offset 必须为 0")
         # A verified projection may span several batches for the same request.
         # Only host-assigned keys, never record data from an ordinary producer,
         # can opt into this namespace.
         if len(request.record_keys) != count:
             raise ValueError("Projected record identities do not match the batch")
-        return (
+        yield from (
             hashlib.sha256(f"{run_id}:projected:{key}".encode()).hexdigest()
             for key in request.record_keys
         )
-    if isinstance(request, StreamRecordRequest):
-        return (
-            hashlib.sha256(stream_record_key(run_id, request, record.record_type, index).encode()).hexdigest()
-            for index, record in enumerate(records, 1)
-        )
-    return (
-        hashlib.sha256(f"{run_id}:{request.fingerprint}:{index}".encode()).hexdigest()
-        for index in range(1, count + 1)
-    )
+        return
+    if type(row_offset) is not int or row_offset < 0:
+        raise ValueError("row_offset 必须为非负整数")
+    for local_index, record in enumerate(records, 1):
+        index = row_offset + local_index
+        if deduplicate_by:
+            record_id, digest, _ = storage_identity_payload(
+                run_id, request, record, index, deduplicate_by,
+            )
+            if digest is not None:
+                # Use the same stable business identity as the local store.
+                # Non-stable rows keep each backend's own positional encoding.
+                yield record_id
+                continue
+        if isinstance(request, StreamRecordRequest):
+            key = stream_record_key(run_id, request, record.record_type, index)
+        else:
+            key = f"{run_id}:{request.fingerprint}:{index}"
+        yield hashlib.sha256(key.encode()).hexdigest()
 
 
 @runtime_checkable
 class RecordSink(Protocol):
-    def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> int: ...
+    def write(
+        self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord], *,
+        deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
+    ) -> int: ...
     def close(self) -> None: ...
 
 
@@ -125,10 +143,15 @@ class PostgreSQLRecordSink:
             else nullcontext()
         )
 
-    def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> int:
+    def write(
+        self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord], *,
+        deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
+    ) -> int:
         if not records:
             return 0
-        ids = _sink_record_ids(run_id, request, records)
+        ids = _sink_record_ids(
+            run_id, request, records, deduplicate_by=deduplicate_by, row_offset=row_offset,
+        )
         now = utcnow()
         with self._sdk_request():
             with self.connection.cursor() as cursor:
@@ -208,10 +231,15 @@ class OpenSearchRecordSink:
             return nullcontext()
         return self.egress.sdk_request(self.endpoints[0], transport="opensearch-py")
 
-    def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> int:
+    def write(
+        self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord], *,
+        deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
+    ) -> int:
         if not records:
             return 0
-        ids = _sink_record_ids(run_id, request, records)
+        ids = _sink_record_ids(
+            run_id, request, records, deduplicate_by=deduplicate_by, row_offset=row_offset,
+        )
         with self._sdk_request():
             # B-P2-9：可用 helpers.bulk 时按 500/批提交，避免逐条 index 产生海量往返；
             # 未安装 opensearchpy 时回退逐条 index，保持既有契约。每个 action
@@ -283,10 +311,19 @@ class RecordSinkManager:
                 "error_counts": dict(self._error_counts),
             }
 
-    def write(self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord]) -> None:
+    def write(
+        self, run_id: str, request: CrawlRequest, records: list[ExtractedRecord], *,
+        deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
+    ) -> None:
         for name, sink in self.sinks:
             try:
-                sink.write(run_id, request, records)
+                if deduplicate_by or row_offset:
+                    sink.write(
+                        run_id, request, records,
+                        deduplicate_by=deduplicate_by, row_offset=row_offset,
+                    )
+                else:
+                    sink.write(run_id, request, records)
             except Exception as exc:
                 self._record_error(name, exc)
                 if not self.fail_open:

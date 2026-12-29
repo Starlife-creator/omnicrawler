@@ -549,6 +549,9 @@ class _PipelineRun(_PipelineBase):
         # bounded by overlap_ready_bytes. This is intentional prefetch room.
         self._overlap_ready_peak = 0
         self._overlap_ready_bytes_peak = 0
+        self._overlap_backpressure_seconds = 0.0
+        self._overlap_backpressure_events = 0
+        backpressure_started: float | None = None
 
         def pending_result_bytes(future: Future[FetchResult]) -> int:
             try:
@@ -913,6 +916,25 @@ class _PipelineRun(_PipelineBase):
                 self.metrics.gauge("omnicrawler_admission_concurrency", float(admission.current))
                 if overlap_mode:
                     promote_done()
+                    # Producer backpressure: work remains, but the bounded
+                    # ready/outstanding window prevents another claim.
+                    pending_work = (
+                        not frontier_exhausted and delivery_stop_reason is None
+                        and processed + len(inflight) + len(ready) < limit
+                        and attempted < max_requests
+                        and self.state.pending_count() > 0
+                    )
+                    blocked = pending_work and (
+                        len(inflight) + len(ready) >= 2 * admission.current
+                        or ready_bytes >= overlap_ready_byte_limit
+                    )
+                    if blocked:
+                        if backpressure_started is None:
+                            backpressure_started = time.monotonic()
+                            self._overlap_backpressure_events += 1
+                    elif backpressure_started is not None:
+                        self._overlap_backpressure_seconds += time.monotonic() - backpressure_started
+                        backpressure_started = None
                 while (
                     not frontier_exhausted
                     and delivery_stop_reason is None
@@ -994,6 +1016,9 @@ class _PipelineRun(_PipelineBase):
                 self.metrics.gauge(
                     "omnicrawler_frontier_pending", float(self.state.pending_count())
                 )
+            if backpressure_started is not None:
+                self._overlap_backpressure_seconds += time.monotonic() - backpressure_started
+                backpressure_started = None
             try:
                 tracker.end_stage("fetch")
             except Exception:  # noqa: BLE001
@@ -1238,7 +1263,8 @@ class _PipelineRun(_PipelineBase):
                     live.close()
                     self._overlap_export_stats = {
                         "peak_bytes": live.peak, "reused": live.hits, "oversized": live.skipped,
-                        "saturated": live.saturated,
+                        "saturated": live.saturated, "wait_seconds": live.wait_seconds,
+                        "wait_events": live.wait_events, "spill_peak_bytes": live.spill_peak,
                     }
         # Only the initiating caller receives the original object and cause.
         raise completion_error
@@ -1510,11 +1536,14 @@ class _PipelineRun(_PipelineBase):
         self._emit("before_reprocess", run_id=run_id, responses=len(prepared))
         processed = 0
         failures: list[tuple[CrawlRequest, Exception]] = []
-        pending_writes: list[tuple[str, CrawlRequest, list[ExtractedRecord]]] = []
+        pending_writes: list[tuple[str, CrawlRequest, list[ExtractedRecord], tuple[str, ...], int]] = []
 
-        def defer_sink_write(target_run: str, request: CrawlRequest, records: list[ExtractedRecord]) -> None:
+        def defer_sink_write(
+            target_run: str, request: CrawlRequest, records: list[ExtractedRecord], *,
+            deduplicate_by: tuple[str, ...] = (), row_offset: int = 0,
+        ) -> None:
             if self.record_sinks.sinks:
-                pending_writes.append((target_run, request, records))
+                pending_writes.append((target_run, request, records, deduplicate_by, row_offset))
 
         if tracker is not None:
             tracker.begin_stage("reprocess_extract", expected_items=len(prepared))
@@ -1580,8 +1609,10 @@ class _PipelineRun(_PipelineBase):
                     self._refresh_scoped_projected_occurrences(run_id, [row for row, _ in prepared])
                 else:
                     self._refresh_scoped_occurrences(run_id, [row for row, _ in prepared])
-            for target_run, request, records in pending_writes:
-                self.record_sinks.write(target_run, request, records)
+            for target_run, request, records, sink_dedup, sink_offset in pending_writes:
+                self.record_sinks.write(
+                    target_run, request, records, deduplicate_by=sink_dedup, row_offset=sink_offset,
+                )
             if tracker is not None:
                 tracker.end_stage("reprocess_extract")
                 tracker.begin_stage("reprocess_export")
