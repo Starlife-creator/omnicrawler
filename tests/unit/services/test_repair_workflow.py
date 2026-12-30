@@ -497,6 +497,11 @@ def test_replay_selected_ai_preview_does_not_call_model_or_apply(tmp_path, monke
 
 def test_replay_selected_local_preview_does_not_call_model_or_apply(tmp_path, monkeypatch):
     path, candidate, evidence, _bundle = _fixture(tmp_path, count=14)
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "ai: {mode: local, privacy: {allow_page_text: true}}",
+        "ai: {mode: local, privacy: {allow_page_text: true}, default_provider: x, "
+        "providers: {x: {type: openai_compatible, base_url: 'https://example.test/v1', "
+        "model: fixture, api_key: fixture-only}}}"), encoding="utf-8")
     preview = workflow.execute("preview", config_path=path, evidence=evidence, candidate_path=candidate)
     item = preview["candidates"][0]
     assert item["candidate"]["origin"] == "local" and "replay_binding" in preview

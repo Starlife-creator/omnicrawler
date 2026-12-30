@@ -471,7 +471,7 @@ def execute(
                 candidates = [candidate_rule(field, kind, old, new, (training.sample_id,))]
             else:
                 raise ValueError("需要 --candidate 或 --generate")
-            if action == "preview" and generate:
+            if action == "preview" and (generate or candidate_path is not None):
                 config = _offline_config(config)
             evaluated = [(candidate, compare_snapshots(config, candidate, current, historical)) for candidate in candidates]
             # Confidence comes from complete labeled production matches on the
