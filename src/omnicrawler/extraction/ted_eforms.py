@@ -27,6 +27,11 @@ _BAD = "TED 公告结构、身份或日期证据缺失、歧义或超出支持�
 _CHANGES = "/ContractNotice/UBLExtensions/UBLExtension/ExtensionContent/EformsExtension/Changes"
 _NON_LOT_SECTION = re.compile(r"[A-Z][A-Z0-9_-]{0,31}")
 _LOT_SCOPE = re.compile(r"\blots?\b|n[°º]\s*[0-9]", re.I)
+_DEADLINE_CHANGE = re.compile(
+    r"(?:date limite|date de limite|remise des offres|r[ée]ception des offres|dlro)[^.]{0,160}"
+    r"(?:modifi\w*|report\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
+    r"|(?:modifi\w*|report\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
+    r"[^.]{0,160}(?:date limite|date de limite|remise des offres|r[ée]ception des offres|dlro)", re.I)
 _SOURCE_NOTICE = re.compile(r"/(?:[a-z]{2}/)?notice/([0-9]{6}-[0-9]{4})/xml$")
 
 
@@ -80,7 +85,7 @@ def _period(node: Element, path: str, *, opening: bool = False) -> dict[str, Any
     day = _value(node, _B + prefix + "Date")
     time = _value(node, _B + prefix + "Time")
     left = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})" + _ZONE, day)
-    right = re.fullmatch(r"([0-9]{2}:[0-9]{2}:[0-9]{2})" + _ZONE, time)
+    right = re.fullmatch(r"([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.0{1,9})?)" + _ZONE, time)
     if not left or not right:
         raise ValueError(_BAD)
     offset = left[2].replace("Z", "+00:00")
@@ -97,7 +102,8 @@ def _period(node: Element, path: str, *, opening: bool = False) -> dict[str, Any
 
 def _stable_text(project: Element) -> tuple[str, str]:
     name = _value(project, _B + "Name", languageID="FRA")
-    description = _value(project, _B + "Description", languageID="FRA")
+    descriptions = _children(project, _B + "Description")
+    description = (_value(project, _B + "Description", languageID="FRA") if descriptions else "")
     # Lot Notes are free-form procurement text and may legitimately change in a correction.
     return name, hashlib.sha256((name + "\0" + description).encode()).hexdigest()
 
@@ -109,18 +115,22 @@ def _lots(notice: Element, selector: str) -> tuple[dict[str, Any], list[dict[str
     lots: dict[str, Any] = {}
     contrasts: list[dict[str, Any]] = []
     names: set[str] = set()
+    internal_ids: set[str] = set()
     for i, node in enumerate(nodes, 1):
         path = "/ContractNotice/ProcurementProjectLot[" + str(i) + "]"
         key = _value(node, _B + "ID", schemeName="Lot")
         project = _one(node, _A + "ProcurementProject")
         title, identity = _stable_text(project)
         internal = _value(project, _B + "ID") if _children(project, _B + "ID") else None
-        label = " ".join(title.casefold().split())
-        if (key in lots or not re.fullmatch("LOT-[0-9]{4}", key) or label in names or label[0].isdigit()
-                or re.search(r"\b(?:lots?\s+(?:n[°º]\s*)?|n[°º]\s*)[0-9]", title, re.I)
-                or (internal is not None and not re.fullmatch(r"[1-9][0-9]{0,3}", internal))):
+        if (key in lots or not re.fullmatch("LOT-[0-9]{4}", key)
+                or (internal is not None and internal in internal_ids)
+                or (internal is None and identity in names)
+                or (internal is not None and (not 1 <= len(internal) <= 128
+                                              or any(ord(char) < 32 or char in "<>" for char in internal)))):
             raise ValueError(_BAD)
-        names.add(label)
+        names.add(identity)
+        if internal is not None:
+            internal_ids.add(internal)
         process = _one(node, _A + "TenderingProcess")
         base = path + "/TenderingProcess/"
         deadline = "TenderSubmissionDeadlinePeriod"
@@ -146,6 +156,9 @@ def _lots(notice: Element, selector: str) -> tuple[dict[str, Any], list[dict[str
             raise ValueError(_BAD)
         _pick(choices, selector)
         lots[key] = {**selected, **present, "lot_locator": path + "/ID", "lot_context": identity,
+                     "title_sha256": hashlib.sha256(title.encode()).hexdigest(),
+                     "internal_sha256": (hashlib.sha256(internal.encode()).hexdigest()
+                                         if internal is not None else None),
                      "title_locator": path + "/ProcurementProject/Name", "internal_id": internal,
                      "internal_locator": path + "/ProcurementProject/ID" if internal is not None else None}
     return lots, contrasts
@@ -176,6 +189,7 @@ def _claims(changes: Element, reason: Element | None, lots: dict[str, Any]) -> l
         if not text:
             raise ValueError(_BAD)
         path = _CHANGES + "/Change[" + str(index) + "]"
+        deadline_change = _DEADLINE_CHANGE.search(text) is not None
         if len(keys) == 1:
             key = keys[0]
             if key in lots:
@@ -184,6 +198,11 @@ def _claims(changes: Element, reason: Element | None, lots: dict[str, Any]) -> l
                                "scope_locators": [lots[key]["locator"]]})
             elif not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"):
                 raise ValueError(_BAD)
+            elif deadline_change:
+                claims.append({"declared_lots": sorted(lots), "text": text,
+                               "locator": path + "/ChangeDescription",
+                               "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
+                               "scope_locators": [lots[k]["locator"] for k in sorted(lots)]})
             else:
                 claims.append({"declared_lots": [], "non_lot_scope": True, "text": text,
                                "locator": path + "/ChangeDescription",
@@ -191,7 +210,7 @@ def _claims(changes: Element, reason: Element | None, lots: dict[str, Any]) -> l
                                "scope_locators": []})
         else:
             if any(key not in lots and (not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"))
-                   for key in keys) or _LOT_SCOPE.search(text):
+                   for key in keys) or (deadline_change and _LOT_SCOPE.search(text)):
                 raise ValueError(_BAD)
             claims.append({"declared_lots": [], "non_lot_scope": True, "text": text,
                            "locator": path + "/ChangeDescription",
@@ -241,7 +260,8 @@ def parse_ted_notice(data: bytes, selector: str, source: str) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", project_id):
         raise ValueError(_BAD)
     result: dict[str, Any] = {
-        "procedure": procedure, "revision": match.group(1), "published": pub_day.group(1),
+        "procedure": procedure, "revision": notice_id + "-" + version,
+        "publication_number": match.group(1), "published": pub_day.group(1),
         "notice_id": notice_id, "version_id": version, "source_format": "ted_eforms",
         "lots": lots, "contrasts": contrasts, "claims": [],
         "technical_context": hashlib.sha256((project_id + "\0" + project_context).encode()).hexdigest(),
@@ -252,7 +272,9 @@ def parse_ted_notice(data: bytes, selector: str, source: str) -> dict[str, Any]:
     if change_nodes:
         changes = _one(extension, _AC + "Changes")
         parent = _value(changes, _BC + "ChangedNoticeIdentifier").lower()
-        if not re.fullmatch(r"[0-9]{6}-[0-9]{4}", parent) or parent == match.group(1):
+        if (not (re.fullmatch(r"[0-9]{6}-[0-9]{4}", parent)
+                 or re.fullmatch(_ID + "-[0-9]{2}", parent))
+                or parent in {match.group(1), notice_id + "-" + version}):
             raise ValueError(_BAD)
         reasons = _children(changes, _AC + "ChangeReason")
         if len(reasons) > 1:

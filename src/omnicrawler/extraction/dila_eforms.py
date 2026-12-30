@@ -262,6 +262,11 @@ _STRICT_CHANGE_PREFIX = "La section 5 concernant le lot n"
 _STRICT_REASON_PREFIX = "A la suite de la modification des pièces du DCE concernant uniquement"
 _NON_LOT_SECTION = re.compile(r"[A-Z][A-Z0-9_-]{0,31}")
 _LOT_SCOPE = re.compile(r"\blots?\b|n[°º]\s*[0-9]", re.I)
+_DEADLINE_CHANGE = re.compile(
+    r"(?:date limite|date de limite|remise des offres|r[ée]ception des offres|dlro)[^.]{0,160}"
+    r"(?:modifi\w*|report\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
+    r"|(?:modifi\w*|report\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
+    r"[^.]{0,160}(?:date limite|date de limite|remise des offres|r[ée]ception des offres|dlro)", re.I)
 
 
 def _daily_claims(
@@ -307,6 +312,7 @@ def _daily_claims(
             raise ValueError(_BAD)
         path = _CHANGE_PATH + f"/Change[{index}]"
         reason_scope = [_CHANGE_PATH + "/ChangeReason/ReasonDescription"] if reason is not None else []
+        deadline_change = _DEADLINE_CHANGE.search(text) is not None
         if len(keys) == 1:
             key = keys[0]
             if key in lots:
@@ -315,6 +321,12 @@ def _daily_claims(
                                "scope_locators": [*reason_scope, lots[key]["locator"]]})
             elif not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"):
                 raise ValueError(_BAD)
+            elif deadline_change:
+                # A global PROCEDURE section can still narrate an explicit deadline
+                # change. Treat it as an all-lot claim so review compares it to the table.
+                claims.append({"declared_lots": sorted(lots), "text": text, "locator": path + "/ChangeDescription",
+                               "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
+                               "scope_locators": [lots[k]["locator"] for k in sorted(lots)]})
             else:
                 claims.append({"declared_lots": [], "non_lot_scope": True, "text": text,
                                "locator": path + "/ChangeDescription",
@@ -322,7 +334,7 @@ def _daily_claims(
                                "scope_locators": reason_scope})
         else:
             if any(key not in lots and (not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"))
-                   for key in keys) or _LOT_SCOPE.search(text):
+                   for key in keys) or (deadline_change and _LOT_SCOPE.search(text)):
                 raise ValueError(_BAD)
             # A multi-section real eForms change may touch visits, documents and lots together.
             # Its narrative without an explicit lot scope is not a per-lot deadline claim;
@@ -969,7 +981,12 @@ def parse_dila_notice(
         # Descriptive deadline restatements are not instructions. Keep refusing an
         # explicit narrative change in this project-note field instead of projecting
         # its prose onto every lot; the structured lot table remains authoritative.
-        narrative_action = r"\b(?:report\w*|d[ée]cal\w*|annul\w*|prolong\w*|rectifi\w*|modifi\w*|remplac\w*)\b"
+        narrative_action = (
+            r"(?:date limite|remise des offres|r[ée]ception des offres)[^.]{0,120}"
+            r"(?:report\w*|d[ée]cal\w*|prolong\w*|annul\w*)"
+            r"|(?:report\w*|d[ée]cal\w*|prolong\w*|annul\w*)[^.]{0,120}"
+            r"(?:date limite|remise des offres|r[ée]ception des offres)"
+        )
         if (not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", daily_project)
                 or re.search(narrative_action, note, re.I)):
             raise ValueError(_BAD)

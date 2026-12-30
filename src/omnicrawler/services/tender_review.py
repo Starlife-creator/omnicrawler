@@ -98,8 +98,11 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
                 else after.get("parent_idweb") == before.get("idweb"))
     ted_parent = ("idweb" in after and isinstance(after.get("parent"), str)
                   and re.fullmatch(r"[0-9]{6}-[0-9]{4}", after["parent"]) is not None)
+    ted_revision_parent = (after.get("source_format") == before.get("source_format") == "ted_eforms"
+                           and isinstance(after.get("parent"), str)
+                           and after["parent"] == before.get("publication_number"))
     if (after["procedure"] != before["procedure"]
-            or not (after.get("parent") == before["revision"] or ted_parent)
+            or not (after.get("parent") == before["revision"] or ted_parent or ted_revision_parent)
             or not web_link or ("idweb" in after) != ("idweb" in before)):
         return [_predecessor_issue(before, after)]
     if cumulative:
@@ -117,6 +120,11 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
     if old.keys() != new.keys():
         return [{"reason": "incomplete_coverage", "missing": sorted(old.keys() - new.keys()),
                  "unexpected": sorted(new.keys() - old.keys())}]
+    if after.get("source_format") == before.get("source_format") == "ted_eforms":
+        for key in old:
+            identity_field = "internal_sha256" if old[key].get("internal_sha256") is not None else "title_sha256"
+            if old[key].get(identity_field) is None or old[key].get(identity_field) != new[key].get(identity_field):
+                return [{"reason": "ted_identity_mismatch"}]
     if cumulative and (before["daily_all_context"] != after["daily_all_context"] or any(
             old[k]["nondeadline_context"] != new[k]["nondeadline_context"] for k in old)):
         return [{"reason": "dila_nondeadline_context_changed"}]
@@ -325,12 +333,16 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
             raise ValueError("所选标段须唯一且存在于基线")
         selection["keys"] = [[first["procedure"], k] for k in keys]
     by_idweb = {n["idweb"]: n["revision"] for n in notices if "idweb" in n}
+    by_publication = {n["publication_number"]: n["revision"]
+                      for n in notices if n.get("publication_number")}
     revisions = []
     for i, notice in enumerate(notices):
         if i == 0:
             parent = None
         else:
-            parent = by_idweb.get(notice.get("parent_idweb")) or notice.get("parent")
+            parent = (by_idweb.get(notice.get("parent_idweb")) or notice.get("parent"))
+            if parent in by_publication:
+                parent = by_publication[parent]
         revisions.append(_revision(notice, parent))
     bundle = {"schema_version": 1, "base_revision": first["revision"], "selection": selection,
               "revisions": revisions}

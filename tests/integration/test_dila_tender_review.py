@@ -316,6 +316,36 @@ def test_daily_multisection_narrative_naming_a_lot_stays_review(tmp_path):
     assert result["status"] == "needs_review" and "confirm_sha256" not in result
 
 
+def test_daily_multisection_non_deadline_narrative_may_name_lots(tmp_path):
+    def edit(xml: str) -> str:
+        edited = _daily_generic_edit(xml)
+        start = edited.index('<d:ChangeDescription languageID="FRA">')
+        end = edited.index('</d:ChangeDescription>', start) + len('</d:ChangeDescription>')
+        text = ('<d:ChangeDescription languageID="FRA">Actualisation des besoins pour les lots 1 à 3 '
+                'uniquement.</d:ChangeDescription>')
+        return edited[:start] + text + edited[end:]
+
+    result = review_tenders(_daily(tmp_path, edit=edit))
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0049"]
+
+
+def test_daily_non_lot_deadline_claim_is_compared_with_structured_lots(tmp_path):
+    def edit(xml: str) -> str:
+        edited = _daily_generic_edit(xml)
+        marker = ''.join(
+            f'<c:ChangedSection><d:ChangedSectionIdentifier>{key}</d:ChangedSectionIdentifier>'
+            f'</c:ChangedSection>'
+            for key in ('LOT-0049', 'LOT-0001', 'LOT-0003', 'PROCEDURE')
+        )
+        one = ('<c:ChangedSection><d:ChangedSectionIdentifier>PROCEDURE</d:ChangedSectionIdentifier>'
+               '</c:ChangedSection>')
+        return edited.replace(marker, one, 1)
+
+    result = review_tenders(_daily(tmp_path, edit=edit))
+    assert result["status"] == "needs_review" and "confirm_sha256" not in result
+    assert any(issue["reason"] == "deadline_claim_conflicts_with_table" for issue in result["issues"])
+
+
 def _daily_no_project_edit(xml: str, i: int) -> str:
     xml = xml.replace('<b:ID>TEST</b:ID><b:Note languageID="FRA">Informations communes.</b:Note>',
                       '<b:Name languageID="FRA">Exemple</b:Name>'
