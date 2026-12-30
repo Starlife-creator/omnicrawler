@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
@@ -41,6 +42,20 @@ def _read_doc(db: sqlite3.Connection, digest: str, mode: str, url: str, fingerpr
     if type(count) is not int or not 1 <= count <= _MAX_ROWS:
         raise _InvalidDocumentError("page_count_invalid_or_over_limit")
     evidence = {"pdf_sha256": digest, "request_fingerprint": fingerprint}
+    regions_by_record: dict[str, dict[str, Any]] = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='field_regions'").fetchone():
+        for rr in db.execute(
+            "SELECT r.record_id AS record_id,g.field_name,g.region_json FROM field_regions g "
+            "JOIN records r ON r.record_id=g.record_id WHERE r.doc_id=? ORDER BY r.record_id,g.field_name",
+            (digest,),
+        ):
+            try:
+                region = json.loads(rr["region_json"])
+            except (TypeError, ValueError):
+                raise _InvalidDocumentError("invalid_field_region") from None
+            if not isinstance(region, dict):
+                raise _InvalidDocumentError("invalid_field_region")
+            regions_by_record.setdefault(rr["record_id"], {})[rr["field_name"]] = region
     rows: list[ExtractedRecord] = []
     gaps: Counter[str] = Counter()
     used = 0
@@ -83,15 +98,21 @@ def _read_doc(db: sqlite3.Connection, digest: str, mode: str, url: str, fingerpr
                 continue
             detail: dict[str, Any] = {}
             provenance: dict[str, Any] = {}
+            value_details: dict[str, Any] = {}
+            region_details: dict[str, Any] = {}
             missing = []
             if grp is not None and not (type(grp) is int and type(first) is int and type(last) is int
                                         and 1 <= first <= last <= count):
                 raise _InvalidDocumentError("invalid_record_group")
             for n, field in enumerate(db.execute(
-                "SELECT field_name,substr(COALESCE(NULLIF(normalized_value,''),raw_value),1,?),page_no "
-                "FROM field_values WHERE record_id=? ORDER BY field_name LIMIT 1025", (_MAX_TEXT + 1, rid),
+                "SELECT * FROM field_values WHERE record_id=? ORDER BY field_name LIMIT 1025", (rid,),
             )):
-                name, val, page = field
+                row = dict(field)
+                name = row.get("field_name")
+                raw = row.get("raw_value")
+                normalized = row.get("normalized_value")
+                val = normalized if normalized not in (None, "") else raw
+                page = row.get("page_no")
                 if n >= 1024 or not isinstance(name, str) or not name or len(name) > 256:
                     raise _InvalidDocumentError("field_count_or_name_invalid")
                 used += len(name)
@@ -111,11 +132,44 @@ def _read_doc(db: sqlite3.Connection, digest: str, mode: str, url: str, fingerpr
                     raise _InvalidDocumentError("document_size_limit")
                 detail[name] = val
                 provenance[name] = page
+                value_details[name] = {
+                    "raw": raw, "normalized": normalized, "unit": row.get("unit"),
+                    "confidence": row.get("confidence"), "extraction_method": row.get("extraction_method"),
+                    "validation_status": row.get("validation_status"),
+                }
+                region = regions_by_record.get(rid, {}).get(name)
+                if region is not None:
+                    status = region.get("status")
+                    if status == "matched":
+                        matches = region.get("matches")
+                        if not isinstance(matches, list) or not matches or not isinstance(matches[0], dict):
+                            raise _InvalidDocumentError("invalid_field_region")
+                        boxes = matches[0].get("boxes")
+                        valid_boxes = []
+                        if boxes is not None:
+                            if not isinstance(boxes, list):
+                                raise _InvalidDocumentError("invalid_field_region")
+                            for box in boxes:
+                                if (not isinstance(box, list) or len(box) != 4 or
+                                        any(type(value) not in (int, float) or not math.isfinite(value)
+                                            for value in box)):
+                                    raise _InvalidDocumentError("invalid_field_region")
+                                valid_boxes.append(list(box))
+                        region_details[name] = {
+                            "status": "matched" if valid_boxes else "unmapped",
+                            "page_no": page, "boxes": valid_boxes,
+                            "coordinate_system": region.get("coordinate_system"), "dpi": region.get("dpi"),
+                        }
+                    elif status in ("unmapped", "ambiguous", "invalid_structure"):
+                        region_details[name] = {"status": status, "page_no": page}
+                    else:
+                        raise _InvalidDocumentError("invalid_field_region")
             if not detail:
                 gaps["record_without_fields"] += 1
                 continue
             data = {"pdf_sha256": digest, "workbench_record_id": rid, "record_index": idx,
-                    "fields": detail, "field_pages": provenance, "missing_fields": missing,
+                    "fields": detail, "field_pages": provenance, "field_values": value_details,
+                    "field_regions": region_details, "missing_fields": missing,
                     "review_status": review, "validation_status": validation}
             if grp is not None:
                 data["page_group"] = {"index": grp, "first_page": first, "last_page": last}
@@ -141,7 +195,8 @@ def _transform_projection(
     kind, source = record.record_type, record.source_url
     evidence_names = tuple(record.evidence)
     locator_names: tuple[str, ...] = tuple(name for name in
-                          ("pdf_sha256", "page_no", "workbench_record_id", "record_index", "field_pages", "page_group")
+                          ("pdf_sha256", "page_no", "workbench_record_id", "record_index", "field_pages",
+                           "field_values", "field_regions", "page_group")
                           if name in record.data)
     if kind == "pdf_document":
         # The status belongs to the verified workbench snapshot. A

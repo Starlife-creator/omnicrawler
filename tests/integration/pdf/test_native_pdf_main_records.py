@@ -131,6 +131,13 @@ def test_real_pdf_records_and_default_sidecars(tmp_path, signed_workbench):
     assert all(u == "urn:omnicrawler:pdf:"+digest for k,u,_,_ in entries if k.startswith("pdf_"))
     documents = [r for k,r,_ in projected if k == "pdf_document"]
     assert documents[0]["fields"] == {"invoice":"QA-2026-0019"} and documents[0]["field_pages"] == {"invoice":1}
+    assert documents[0]["field_values"]["invoice"]["raw"] == "QA-2026-0019"
+    assert documents[0]["field_values"]["invoice"]["normalized"] == "QA-2026-0019"
+    region = documents[0]["field_regions"]["invoice"]
+    assert region["status"] == "matched" and region["page_no"] == 1
+    assert region["coordinate_system"] == "pdfplumber_points_top_left" and len(region["boxes"]) == 1
+    box = region["boxes"][0]
+    assert len(box) == 4 and box[0] < box[2] and box[1] < box[3]
     assert {r["page_no"] for k,r,_ in projected if k == "pdf_page"} == {1,2}
     assert any("fresh.reader@example.invalid" in str(row) for row in projected)  # original state
     output = work / "output"
@@ -204,6 +211,26 @@ def test_documents_without_values_do_not_replace_previous_good_exports(tmp_path,
     assert "Generic appendix" in page_rows[0]["data"]["text"]
 
 
+def test_pdf_projection_preserves_raw_and_normalized_field_with_bbox(tmp_path, signed_workbench):
+    work, task, _ = _setup(tmp_path, signed_workbench, "documents")
+    _pdf(tmp_path / "sample.pdf", ["Invoice QA-2026-0008. Booking code 0017 on this page."])
+    native = tmp_path / "document.yaml"
+    settings = yaml.safe_load(native.read_text(encoding="utf-8"))
+    settings["fields"].append({"name": "booking", "label": "Booking", "type": "number",
+                               "required": True, "patterns": [r"Booking code (?P<value>0[0-9]{3})"]})
+    native.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    result = ApplicationService(task).run()
+    assert result["status"] == "succeeded"
+    rows = [json.loads(line) for line in (work / "output/records.jsonl").read_text(encoding="utf-8").splitlines()]
+    document = next(row["data"] for row in rows if row["record_type"] == "pdf_document")
+    assert document["fields"]["booking"] == "17"
+    assert document["field_values"]["booking"]["raw"] == "0017"
+    assert document["field_values"]["booking"]["normalized"] == "17"
+    region = document["field_regions"]["booking"]
+    assert region["status"] == "matched" and region["page_no"] == 1 and region["boxes"]
+    assert document["field_regions"]["invoice"]["status"] == "matched"
+
+
 def test_valid_and_invalid_documents_report_partial_without_stale_imports(tmp_path, signed_workbench):
     work, task, config = _setup(tmp_path, signed_workbench, "pages_and_documents")
     _pdf(tmp_path/"sample.pdf", ["Invoice QA-2026-0008, validated digital content for a mixed delivery."])
@@ -260,6 +287,61 @@ def test_record_group_must_match_per_field_lineage():
         db.execute("UPDATE field_values SET page_no=1")
         with pytest.raises(_InvalidDocumentError, match="field_outside_group"):
             _read_doc(db, "hash", "documents", "urn:fixture", "fp", True)
+
+
+def test_real_source_revision_preserves_old_confirmed_generation_and_review(tmp_path, signed_workbench):
+    from omnicrawler.core.config import load_config
+    from omnicrawler.services import document_facade
+
+    work, task, config = _setup(tmp_path, signed_workbench, "pages_and_documents")
+    config["processors"]["pdf"]["require_confirmed_generation"] = True
+    task.write_text(yaml.safe_dump(config), encoding="utf-8")
+    settings = yaml.safe_load((tmp_path / "document.yaml").read_text(encoding="utf-8"))
+    settings["validation"] = {"auto_accept_confidence": 0.99}
+    (tmp_path / "document.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    source = tmp_path / "sample.pdf"
+    _pdf(source, ["Invoice QA-2026-0008, first revision for the confirmed generation."])
+    first = ApplicationService(task).run()
+    assert first["status"] == "succeeded", first
+    generation = first["pdf"]["result"]["confirmed_generation"]
+    base = work / "pdf/db/confirmed-v1/generations" / generation
+    before = {str(p.relative_to(base)): p.read_bytes() for p in base.rglob("*") if p.is_file()}
+    exported = first["pdf"]["result"]["export"]["files"]
+    with Path(exported["review_csv"]).open(encoding="utf-8-sig", newline="") as stream:
+        (row,) = list(csv.DictReader(stream))
+    row["复核决定"] = "accept"
+    row["复核备注"] = "reviewed first revision"
+    review_sheet = tmp_path / "review-a.csv"
+    with review_sheet.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(row))
+        writer.writeheader()
+        writer.writerow(row)
+    with document_facade.document_project(load_config(task)):
+        module = document_facade.require_document()
+        reviewed = module.run_operation("pdf.apply_review", {
+            "config_path": str(tmp_path / "document.yaml"),
+            "review_path": str(review_sheet),
+            "expected_generation": generation,
+            "confirm_generation": True,
+        })
+    assert reviewed.get("ok") is True, reviewed
+    approved = work / "pdf/db/confirmed-v1/generations" / reviewed["confirmed_generation"]
+    with sqlite3.connect(approved / "snapshot.sqlite3") as db:
+        assert db.execute("SELECT COUNT(*) FROM review_receipts").fetchone() == (1,)
+    reviewed_state = {str(p.relative_to(approved)): p.read_bytes() for p in approved.rglob("*") if p.is_file()}
+    approved_id = reviewed["confirmed_generation"]
+    _pdf(source, ["Invoice QA-2026-0019, revised original must not replace the old decision."])
+    second = ApplicationService(task).run()
+    assert second["status"] == "succeeded", second
+    new_generation = second["pdf"]["result"]["confirmed_generation"]
+    assert new_generation not in {generation, approved_id}
+    assert all((base / name).read_bytes() == data for name, data in before.items())
+    assert all((approved / name).read_bytes() == data for name, data in reviewed_state.items())
+    new_base = work / "pdf/db/confirmed-v1/generations" / new_generation
+    with sqlite3.connect(new_base / "snapshot.sqlite3") as db:
+        assert db.execute("SELECT COUNT(*) FROM review_receipts").fetchone() == (0,)
+    with Path(second["pdf"]["result"]["export"]["files"]["review_csv"]).open(encoding="utf-8-sig", newline="") as stream:
+        assert len(list(csv.DictReader(stream))) == 1
 
 
 def test_unrelated_project_is_refused_before_any_workbench_writes(tmp_path, signed_workbench):
