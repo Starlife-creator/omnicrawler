@@ -261,6 +261,7 @@ def _daily_claim(
 _STRICT_CHANGE_PREFIX = "La section 5 concernant le lot n"
 _STRICT_REASON_PREFIX = "A la suite de la modification des pièces du DCE concernant uniquement"
 _NON_LOT_SECTION = re.compile(r"[A-Z][A-Z0-9_-]{0,31}")
+_LOT_SCOPE = re.compile(r"\blots?\b|n[°º]\s*[0-9]", re.I)
 
 
 def _daily_claims(
@@ -292,28 +293,46 @@ def _daily_claims(
     seen = set()
     for index, change in enumerate(change_nodes, 1):
         sections = _children(change, _AC + "ChangedSection")
-        if len(sections) != 1:
+        if not 1 <= len(sections) <= 32:
             raise ValueError(_BAD)
-        key = _value(sections[0], _BC + "ChangedSectionIdentifier")
-        if key in seen:
-            raise ValueError(_BAD)
-        seen.add(key)
+        keys = []
+        for section in sections:
+            key = _value(section, _BC + "ChangedSectionIdentifier")
+            if key in seen:
+                raise ValueError(_BAD)
+            seen.add(key)
+            keys.append(key)
         text = " ".join(_value(change, _BC + "ChangeDescription", languageID="FRA").split())
         if not text:
             raise ValueError(_BAD)
         path = _CHANGE_PATH + f"/Change[{index}]"
         reason_scope = [_CHANGE_PATH + "/ChangeReason/ReasonDescription"] if reason is not None else []
-        if key in lots:
-            claims.append({"declared_lots": [key], "text": text, "locator": path + "/ChangeDescription",
-                           "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
-                           "scope_locators": [*reason_scope, lots[key]["locator"]]})
-        elif not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"):
-            raise ValueError(_BAD)
+        if len(keys) == 1:
+            key = keys[0]
+            if key in lots:
+                claims.append({"declared_lots": [key], "text": text, "locator": path + "/ChangeDescription",
+                               "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
+                               "scope_locators": [*reason_scope, lots[key]["locator"]]})
+            elif not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"):
+                raise ValueError(_BAD)
+            else:
+                claims.append({"declared_lots": [], "non_lot_scope": True, "text": text,
+                               "locator": path + "/ChangeDescription",
+                               "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
+                               "scope_locators": reason_scope})
         else:
+            if any(key not in lots and (not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"))
+                   for key in keys) or _LOT_SCOPE.search(text):
+                raise ValueError(_BAD)
+            # A multi-section real eForms change may touch visits, documents and lots together.
+            # Its narrative without an explicit lot scope is not a per-lot deadline claim;
+            # the structured lot table remains the sole authority for changed lots.
             claims.append({"declared_lots": [], "non_lot_scope": True, "text": text,
                            "locator": path + "/ChangeDescription",
-                           "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
-                           "scope_locators": reason_scope})
+                           "section_locator": path + "/ChangedSection",
+                           "scope_identifiers": keys,
+                           "scope_locators": [*reason_scope,
+                                              *(lots[key]["locator"] for key in keys if key in lots)]})
     return claims
 
 
@@ -869,8 +888,12 @@ def parse_dila_notice(
         daily_project = _value(project, _B + "ID")
         notes = _children(project, _B + "Note")
         note = " ".join(_value(project, _B + "Note", languageID="FRA").split()) if notes else ""
-        sensitive = r"\b(?:date limite|report\w*|décal\w*|annul\w*|prolong\w*|ouverture|échéance)\b"
-        if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", daily_project) or re.search(sensitive, note, re.I):
+        # Descriptive deadline restatements are not instructions. Keep refusing an
+        # explicit narrative change in this project-note field instead of projecting
+        # its prose onto every lot; the structured lot table remains authoritative.
+        narrative_action = r"\b(?:report\w*|d[ée]cal\w*|annul\w*|prolong\w*|rectifi\w*|modifi\w*|remplac\w*)\b"
+        if (not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", daily_project)
+                or re.search(narrative_action, note, re.I)):
             raise ValueError(_BAD)
     nodes = _children(notice, _A + "ProcurementProjectLot")
     if not 1 <= len(nodes) <= 512:
@@ -898,7 +921,9 @@ def parse_dila_notice(
     result: dict[str, Any] = {"procedure": procedure, "revision": revision, "idweb": web, "published": published,
                               "locations": locations, "lots": lots, "contrasts": contrasts, "claims": []}
     if daily_project is not None:
-        result["daily_context"] = hashlib.sha256((daily_project + "\0" + note).encode()).hexdigest()
+        # The project-internal ID is the stable daily identity. The human note often
+        # describes changing deadline or visit text and is not a non-deadline identity field.
+        result["daily_context"] = hashlib.sha256(daily_project.encode()).hexdigest()
     if technical:
         result["technical_context"] = hashlib.sha256((project_id + "\0" + context).encode()).hexdigest()
     if single_issue is not None:

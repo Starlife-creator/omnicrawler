@@ -275,6 +275,46 @@ def test_daily_section_and_explicit_clocks_control_the_real_preview(tmp_path, ca
     assert "TenderSubmissionDeadlinePeriod" in change["after"]["locator"]
 
 
+def _daily_generic_edit(xml: str) -> str:
+    """Real eForms shape: one Change lists several touched sections, no explicit lot scope."""
+    desc = ('<d:ChangeDescription languageID="FRA">Le présent avis comporte les modifications suivantes : '
+            'la date limite de remise des offres est prorogée au 22 juillet 2031 à 14h00 ; '
+            'les visites sont remplacées.</d:ChangeDescription>')
+    start = xml.index('<d:ChangeDescription languageID="FRA">')
+    end = xml.index('</d:ChangeDescription>', start) + len('</d:ChangeDescription>')
+    xml = xml[:start] + desc + xml[end:]
+    old_section = ('<c:ChangedSection><d:ChangedSectionIdentifier>LOT-0049</d:ChangedSectionIdentifier>'
+                   '</c:ChangedSection>')
+    sections = ''.join(
+        f'<c:ChangedSection><d:ChangedSectionIdentifier>{key}</d:ChangedSectionIdentifier></c:ChangedSection>'
+        for key in ('LOT-0049', 'LOT-0001', 'LOT-0003', 'PROCEDURE')
+    )
+    xml = xml.replace(old_section, sections, 1)
+    old_reason = ('A la suite de la modification des pièces du DCE concernant uniquement\n'
+                  '    le lot n°17, il est nécessaire de décaler la date limite de remise des offres uniquement pour ce lot.')
+    xml = xml.replace(old_reason, 'Modification des pièces du DCE et des visites.', 1)
+    xml = xml.replace('Informations communes.',
+                      'Informations communes. Date limite de réception des offres : 22/07/2031 14h00.', 1)
+    return xml
+
+
+def test_daily_multisection_unscoped_narrative_uses_structured_lots_and_allows_note_change(tmp_path):
+    job = _daily(tmp_path, edit=_daily_generic_edit)
+    result = review_tenders(job)
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0049"]
+    assert result["notices"][1]["claims"][0]["non_lot_scope"] is True
+
+
+def test_daily_multisection_narrative_naming_a_lot_stays_review(tmp_path):
+    def edit(xml: str) -> str:
+        edited = _daily_generic_edit(xml)
+        return edited.replace('les visites sont remplacées.',
+                              'la date limite est prorogée pour le lot n°17.', 1)
+
+    result = review_tenders(_daily(tmp_path, edit=edit))
+    assert result["status"] == "needs_review" and "confirm_sha256" not in result
+
+
 @pytest.mark.parametrize(("old", "new"), [
     ("LOT-0049</d:", "LOT-0001</d:"), ("LOT-0049</d:", "LOT-0999</d:"),
     ("<c:ChangedSection>", "<c:ChangedSection/><c:ChangedSection>"), ("<c:Change>", "<c:Change/><c:Change>"),
