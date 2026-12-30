@@ -213,10 +213,11 @@ def review_deadline(
     note = load_unique_json(payload.decode("utf-8"))
     if not isinstance(note, dict):
         raise ValueError("人工纠正格式不符")
-    actor, at, approved = (note.get(k) for k in ("operator_ref", "confirmed_utc", "approved_for_model"))
+    role, actor, at, approved = (note.get(k) for k in (
+        "operator_role", "operator_ref", "confirmed_utc", "approved_for_model"))
     expected = {
         **fixed,
-        "operator_role": "independent_human",
+        "operator_role": role,
         "operator_ref": actor,
         "confirmed_utc": at,
         "correct_value": deadline,
@@ -224,7 +225,9 @@ def review_deadline(
         "approved_for_model": approved,
     }
     if (
-        not isinstance(actor, str)
+        not isinstance(role, str)
+        or role not in {"independent_human", "independent_subagent"}
+        or not isinstance(actor, str)
         or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", actor)
         or not isinstance(at, str)
         or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", at)

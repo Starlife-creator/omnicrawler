@@ -273,14 +273,15 @@ def _replay_preview(
     entry = chosen[0]
     rule = entry["candidate"]
     field, kind, old, new = (rule.get(key) for key in ("field", "rule_type", "old_rule", "new_rule"))
+    origin = rule.get("origin")
     if (not isinstance(field, str) or not isinstance(kind, str) or kind not in {"css", "xpath"} or not isinstance(old, str)
-            or not isinstance(new, str) or not new or len(new) > 4000 or rule.get("origin") != "llm"):
-        raise ValueError("只能复跑已记录的 AI CSS/XPath 候选")
+            or not isinstance(new, str) or not new or len(new) > 4000 or origin not in {"llm", "local"}):
+        raise ValueError("只能复跑已记录的 AI 或本地 CSS/XPath 候选")
     spec = config.section("extract").get("fields", {}).get(field)
     key = "selector" if kind == "css" else kind
     if not isinstance(spec, dict) or spec.get(key) != old:
         raise ValueError("候选原规则与当前任务不一致")
-    candidate = replace(candidate_rule(field, kind, old, new, ()), origin="llm")
+    candidate = replace(candidate_rule(field, kind, old, new, ()), origin=origin)
     if candidate.candidate_id != selected_id:
         raise ValueError("候选规则与预览编号不一致")
     check = compare_snapshots(config, candidate, current, historical)
@@ -290,7 +291,7 @@ def _replay_preview(
     return {
         "status": "replayed",
         "candidate_id": selected_id,
-        "rule": {"field": field, "rule_type": kind, "old_rule": old, "new_rule": new, "origin": "llm"},
+        "rule": {"field": field, "rule_type": kind, "old_rule": old, "new_rule": new, "origin": origin},
         "comparison": result,
         "model_called": False,
         "applied": False,
@@ -483,8 +484,8 @@ def execute(
             ) for candidate, comparison in evaluated]
             report = {"status": "preview", "historical_reference_only": True,
                       "candidates": [{"candidate": asdict(candidate), "comparison": {**asdict(comparison), "improves_safely": comparison.improves_safely}} for candidate, comparison in evaluated]}
-            if action == "preview" and generate:
-                report["replay_binding"] = _replay_binding(config, training, current, historical)
+            if action == "preview" and (generate or candidate_path is not None):
+                report["replay_binding"] = _replay_binding(_offline_config(config), training, current, historical)
             if review is not None:
                 report["deadline_review"] = review.diagnostic
                 payload = json.dumps(report, ensure_ascii=False, indent=2).encode()

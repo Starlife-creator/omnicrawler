@@ -193,6 +193,14 @@ def test_real_cli_dry_by_default_then_explicit_preview_and_replay(task, capsys):
     assert annotation.read_bytes() == saved and not (config.parent / "work/.repair-active.json").exists()
 
 
+@pytest.mark.parametrize("role", ["independent_human", "independent_subagent"])
+def test_independent_role_label_is_explicit_in_checked_annotation(task, role):
+    kw, _stub = task
+    note = _annotation(kw, operator_role=role)
+    result = workflow.execute("preview", **kw, deadline_annotation=str(note))
+    assert result["status"] == "annotation_checked" and result["approved_for_model"] is True
+
+
 @pytest.mark.parametrize(
     "bad",
     [

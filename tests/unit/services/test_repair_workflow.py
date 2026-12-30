@@ -495,6 +495,28 @@ def test_replay_selected_ai_preview_does_not_call_model_or_apply(tmp_path, monke
     assert {str(f): f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()} == before
 
 
+def test_replay_selected_local_preview_does_not_call_model_or_apply(tmp_path, monkeypatch):
+    path, candidate, evidence, _bundle = _fixture(tmp_path, count=14)
+    preview = workflow.execute("preview", config_path=path, evidence=evidence, candidate_path=candidate)
+    item = preview["candidates"][0]
+    assert item["candidate"]["origin"] == "local" and "replay_binding" in preview
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Replay must not contact a provider, take an execution lease, or write state")
+
+    for name in ("build_provider", "_publish", "session_lease", "atomic_write", "ObservationStore"):
+        monkeypatch.setattr(workflow, name, forbidden)
+    preview_path = tmp_path / "local-preview.json"
+    preview_path.write_text(json.dumps(preview), encoding="utf-8")
+    before = {str(f): f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()}
+    replay = workflow.execute("replay", config_path=path, evidence=evidence, preview_path=preview_path,
+                              candidate_id=item["candidate"]["candidate_id"])
+    assert replay["status"] == "replayed" and replay["rule"]["origin"] == "local"
+    assert replay["comparison"] == item["comparison"] and replay["model_called"] is False
+    assert replay["applied"] is False
+    assert {str(f): f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()} == before
+
+
 def test_sdk_replay_without_workspace_reproduces_history_regression(tmp_path, monkeypatch):
     from omnicrawler import sdk
 
