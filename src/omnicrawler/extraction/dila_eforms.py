@@ -186,7 +186,7 @@ def _lots(
             if _children(process, _A + "OpenTenderEvent"):
                 opening = _period(_one(process, _A + "OpenTenderEvent"), base + "OpenTenderEvent", opening=True)
                 olabel = "Date d’ouverture des plis"
-                if opening["offset"] != selected["offset"] or opening["wall_deadline"] <= selected["wall_deadline"]:
+                if opening["offset"] != selected["offset"] or opening["wall_deadline"] < selected["wall_deadline"]:
                     raise ValueError(_BAD)
                 choices.append((olabel, opening["raw"], opening["locator"]))
                 contrasts_here.append({**opening, "lot": key, "label": olabel, "selected_locator": selected["locator"]})
@@ -267,6 +267,11 @@ _DEADLINE_CHANGE = re.compile(
     r"(?:modifi\w*|r[ée]port\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
     r"|(?:modifi\w*|r[ée]port\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
     r"[^.]{0,160}(?:date limite|date de limite|remise des offres|r[ée]ception des offres|dlro)", re.I)
+_NARRATIVE_ACTION = re.compile(
+    r"(?:date limite|remise des offres|r[ée]ception des offres)[^.]{0,120}"
+    r"(?:r[ée]port\w*|d[ée]cal\w*|prolong\w*|annul\w*)"
+    r"|(?:r[ée]port\w*|d[ée]cal\w*|prolong\w*|annul\w*)[^.]{0,120}"
+    r"(?:date limite|remise des offres|r[ée]ception des offres)", re.I)
 
 
 def _daily_claims(
@@ -867,10 +872,14 @@ def _daily_technical(
     procedure: str, revision: str, web: str, published: str,
 ) -> dict[str, Any]:
     """Narrow daily profile with explicit per-lot narratives and no project internal ID."""
-    if _children(project, _B + "ID") or _children(project, _B + "Note"):
+    if _children(project, _B + "ID"):
         raise ValueError(_BAD)
     _value(project, _B + "Name", languageID="FRA")
     _value(project, _B + "Description", languageID="FRA")
+    if _children(project, _B + "Note"):
+        note = " ".join(_value(project, _B + "Note", languageID="FRA").split())
+        if _NARRATIVE_ACTION.search(note):
+            raise ValueError(_BAD)
     _closed_value(notice, _B + "ID", schemeName="notice-id")
     _closed_value(notice, _B + "VersionID")
     _closed_value(notice, _B + "ContractFolderID")
@@ -986,14 +995,8 @@ def parse_dila_notice(
         # Descriptive deadline restatements are not instructions. Keep refusing an
         # explicit narrative change in this project-note field instead of projecting
         # its prose onto every lot; the structured lot table remains authoritative.
-        narrative_action = (
-            r"(?:date limite|remise des offres|r[ée]ception des offres)[^.]{0,120}"
-            r"(?:r[ée]port\w*|d[ée]cal\w*|prolong\w*|annul\w*)"
-            r"|(?:r[ée]port\w*|d[ée]cal\w*|prolong\w*|annul\w*)[^.]{0,120}"
-            r"(?:date limite|remise des offres|r[ée]ception des offres)"
-        )
         if (not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", daily_project)
-                or re.search(narrative_action, note, re.I)):
+                or _NARRATIVE_ACTION.search(note)):
             raise ValueError(_BAD)
     nodes = _children(notice, _A + "ProcurementProjectLot")
     if not 1 <= len(nodes) <= 512:

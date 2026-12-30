@@ -147,7 +147,7 @@ def _lots(notice: Element, selector: str) -> tuple[dict[str, Any], list[dict[str
             opening = field == "OpenTenderEvent"
             other = _period(_one(process, _A + field), base + field, opening=opening)
             if (other["offset"] != selected["offset"]
-                    or (opening and other["wall_deadline"] <= selected["wall_deadline"])
+                    or (opening and other["wall_deadline"] < selected["wall_deadline"])
                     or (not opening and other["wall_deadline"] > selected["wall_deadline"])):
                 raise ValueError(_BAD)
             choices.append((text, other["raw"], other["locator"]))
@@ -256,16 +256,21 @@ def parse_ted_notice(data: bytes, selector: str, source: str) -> dict[str, Any]:
         raise ValueError(_BAD) from exc
     lots, contrasts = _lots(root, selector)
     project = _one(root, _A + "ProcurementProject")
-    project_id = _value(project, _B + "ID")
     _, project_context = _stable_text(project)
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", project_id):
-        raise ValueError(_BAD)
+    project_ids = _children(project, _B + "ID")
+    if project_ids:
+        project_id = _value(project, _B + "ID")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", project_id):
+            raise ValueError(_BAD)
+        technical_context = hashlib.sha256((project_id + "\0" + project_context).encode()).hexdigest()
+    else:
+        technical_context = hashlib.sha256(project_context.encode()).hexdigest()
     result: dict[str, Any] = {
         "procedure": procedure, "revision": notice_id + "-" + version,
         "publication_number": match.group(1), "published": pub_day.group(1),
         "notice_id": notice_id, "version_id": version, "source_format": "ted_eforms",
         "lots": lots, "contrasts": contrasts, "claims": [],
-        "technical_context": hashlib.sha256((project_id + "\0" + project_context).encode()).hexdigest(),
+        "technical_context": technical_context,
         "locations": {"procedure": "/ContractNotice/ContractFolderID", "revision": "/ContractNotice/ID",
                        "version": "/ContractNotice/VersionID", "published": "/ContractNotice/UBLExtensions/UBLExtension/ExtensionContent/EformsExtension/Publication/PublicationDate"},
     }

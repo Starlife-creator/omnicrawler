@@ -415,6 +415,49 @@ def test_daily_technical_profile_without_project_id_reaches_semantic_conflict_ga
                                      and "format_gate" not in x for x in result["issues"])
 
 
+def _daily_no_project_note(job: Path, text: str) -> None:
+    spec = json.loads(job.read_bytes())
+    note = f'<b:Note languageID="FRA">{text}</b:Note>'
+    for i, item in enumerate(spec["notices"]):
+        xml = _daily_no_project_edit(_daily_xml(i), i)
+        xml = xml.replace('<b:Name languageID="FRA">Exemple</b:Name>'
+                          '<b:Description languageID="FRA">Description</b:Description>',
+                          '<b:Name languageID="FRA">Exemple</b:Name>'
+                          '<b:Description languageID="FRA">Description</b:Description>' + note, 1)
+        (job.parent / item["file"]).write_text(xml, encoding="utf-8")
+
+
+def test_daily_technical_profile_accepts_non_narrative_project_note(tmp_path):
+    job = _daily(tmp_path)
+    _daily_no_project_note(job, "Pour l’heure limite, il s’agit de l’heure locale.")
+    result = review_tenders(job)
+    assert result["status"] == "needs_review" and "confirm_sha256" not in result
+    assert result["issues"] and all("format_gate" not in x for x in result["issues"])
+
+
+def test_daily_technical_profile_rejects_deadline_narrative_in_note(tmp_path):
+    job = _daily(tmp_path)
+    _daily_no_project_note(job, "La date limite de remise des offres est reportée au 22 juillet 2031.")
+    result = review_tenders(job)
+    assert result["status"] == "needs_review" and "confirm_sha256" not in result
+    assert any(x.get("format_gate") == "daily_project_id_missing" for x in result["issues"])
+
+
+def test_daily_opening_at_submission_deadline_is_not_treated_as_earlier(tmp_path):
+    job = _daily(tmp_path)
+    spec = json.loads(job.read_bytes())
+    for i, item in enumerate(spec["notices"]):
+        xml = _daily_xml(i)
+        if i:
+            xml = _daily_generic_edit(xml)
+        xml = xml.replace(
+            '<b:OccurrenceTime>15:00:00+02:00</b:OccurrenceTime>',
+            '<b:OccurrenceTime>14:00:00+02:00</b:OccurrenceTime>')
+        (tmp_path / item["file"]).write_text(xml, encoding="utf-8")
+    result = review_tenders(job)
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0049"]
+
+
 @pytest.mark.parametrize(("old", "new"), [
     ("LOT-0049</d:", "LOT-0001</d:"), ("LOT-0049</d:", "LOT-0999</d:"),
     ("<c:ChangedSection>", "<c:ChangedSection/><c:ChangedSection>"), ("<c:Change>", "<c:Change/><c:Change>"),

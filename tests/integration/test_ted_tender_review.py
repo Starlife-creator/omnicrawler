@@ -77,3 +77,33 @@ def test_ted_ubl_multisection_generic_narrative_changes_only_structured_lot(tmp_
 def test_ted_ubl_wrong_predecessor_is_not_accepted(tmp_path):
     result = review_tenders(_job(tmp_path, lambda xml: xml.replace("123456-2031", "999999-2031")))
     assert result["status"] == "needs_review" and "confirm_sha256" not in result
+
+
+def test_ted_project_internal_id_is_optional_when_project_text_is_stable(tmp_path):
+    job = _job(tmp_path)
+    spec = json.loads(job.read_text(encoding="utf-8"))
+    for item in spec["notices"]:
+        path = tmp_path / item["file"]
+        xml = path.read_text(encoding="utf-8").replace(
+            "<cac:ProcurementProject><cbc:ID>TEST</cbc:ID>", "<cac:ProcurementProject>", 1)
+        path.write_text(xml, encoding="utf-8")
+    result = review_tenders(job)
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0002"]
+
+
+def test_ted_opening_at_submission_deadline_is_not_treated_as_earlier(tmp_path):
+    job = _job(tmp_path)
+    spec = json.loads(job.read_text(encoding="utf-8"))
+    for i, item in enumerate(spec["notices"]):
+        path = tmp_path / item["file"]
+        xml = path.read_text(encoding="utf-8")
+        for day in (20, 22 if i else 20):
+            xml = xml.replace(
+                "</cac:TenderSubmissionDeadlinePeriod></cac:TenderingProcess>",
+                "</cac:TenderSubmissionDeadlinePeriod><cac:OpenTenderEvent>"
+                f"<cbc:OccurrenceDate>2031-07-{day}+02:00</cbc:OccurrenceDate>"
+                "<cbc:OccurrenceTime>14:00:00+02:00</cbc:OccurrenceTime></cac:OpenTenderEvent>"
+                "</cac:TenderingProcess>", 1)
+        path.write_text(xml, encoding="utf-8")
+    result = review_tenders(job)
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0002"]
