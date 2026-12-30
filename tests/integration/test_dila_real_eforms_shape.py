@@ -30,7 +30,7 @@ def _lot(key: str, title: str, day: int, *, internal_id: str | None = None,
 def _xml(*, correction: bool, deadline_days: tuple[int, int] = (20, 20),
          sections: tuple[str, ...] = (), idweb: str = "31-101", published: str = "2031-07-01",
          sdk: str = "eforms-sdk-1.13", internal_ids: bool = False, question: bool = False,
-         reason_code: str = "cor-buy", reason_list_name: bool = True) -> bytes:
+         reason_code: str = "cor-buy", reason_list_name: bool = True, omit_reason: bool = False) -> bytes:
     notice_id = "11111111-1111-1111-1111-111111111111" if not correction else "33333333-3333-3333-3333-333333333333"
     changes = ""
     previous = ""
@@ -41,10 +41,11 @@ def _xml(*, correction: bool, deadline_days: tuple[int, int] = (20, 20),
             <c:ChangedSection><d:ChangedSectionIdentifier>{key}</d:ChangedSectionIdentifier></c:ChangedSection></c:Change>"""
             for key in sections)
         reason_attr = ' listName="change-corrig-justification"' if reason_list_name else ""
-        changes = f"""<c:Changes><d:ChangedNoticeIdentifier>823377-2031</d:ChangedNoticeIdentifier>
-        {change_nodes}<c:ChangeReason><b:ReasonCode{reason_attr}>{reason_code}</b:ReasonCode>
+        reason = ("" if omit_reason else f"""<c:ChangeReason><b:ReasonCode{reason_attr}>{reason_code}</b:ReasonCode>
         <d:ReasonDescription languageID="FRA">Date limite de remise des plis : 22 juillet 2031 14h00</d:ReasonDescription>
-        </c:ChangeReason></c:Changes>"""
+        </c:ChangeReason>""")
+        changes = f"""<c:Changes><d:ChangedNoticeIdentifier>823377-2031</d:ChangedNoticeIdentifier>
+        {change_nodes}{reason}</c:Changes>"""
         previous = "<ANNONCE_ANTERIEUR><IDWEB>31-101</IDWEB></ANNONCE_ANTERIEUR>"
     return f"""<o:ann xmlns:o="http://boamp.journal-officiel.gouv.fr/XML/3.2.5"
     xmlns:b="urn:boamp:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
@@ -100,6 +101,22 @@ def test_real_shape_still_rejects_lot_number_inside_a_business_title() -> None:
     xml = _xml(correction=False).replace(b"Gros oeuvre", b"Lot 2 Gros oeuvre", 1)
     with pytest.raises(ValueError):
         parse_dila_notice(xml, "time.reception-des-offres", _url("31-101", "2031-07-01"))
+
+
+def test_business_title_lot_number_must_match_the_structural_lot() -> None:
+    good = _xml(correction=False).replace(b"Gros oeuvre", "Lot n°1 - Gros oeuvre".encode(), 1)
+    result = parse_dila_notice(good, "time.reception-des-offres", _url("31-101", "2031-07-01"))
+    assert "LOT-0001" in result["lots"]
+    bad = good.replace("Lot n°1".encode(), "Lot n°2".encode(), 1)
+    with pytest.raises(ValueError):
+        parse_dila_notice(bad, "time.reception-des-offres", _url("31-101", "2031-07-01"))
+
+
+def test_generic_correction_without_a_reason_keeps_true_no_change(tmp_path) -> None:
+    report = _review(tmp_path, deadlines=(20, 20), sections=("PROCEDURE",), omit_reason=True)
+    assert report["status"] == "no_selected_changes" and report["issues"] == []
+    claim = report["notices"][1]["claims"][0]
+    assert claim["non_lot_scope"] is True and claim["scope_locators"] == []
 
 
 def test_generic_change_section_scope_selects_one_real_lot(tmp_path) -> None:

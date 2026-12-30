@@ -104,7 +104,7 @@ def _period(node: Element, path: str, *, opening: bool = False) -> dict[str, str
             "date_locator": path + "/" + prefix + "Date", "time_locator": path + "/" + prefix + "Time"}
 
 
-def _identity(project: Element, title: str, daily_project: str | None, seen: set[str]) -> dict[str, Any]:
+def _identity(project: Element, title: str, daily_project: str | None, seen: set[str], key: str) -> dict[str, Any]:
     if daily_project is None:
         number = _LOT_NO.match(title)
         if not number:
@@ -118,8 +118,11 @@ def _identity(project: Element, title: str, daily_project: str | None, seen: set
         binding: dict[str, Any] = {"business_number": int(identity)}
     else:
         # Internal references are stability checks, not authority for a lot's business number.
-        if re.search(r"\b(?:lots?\s+(?:n[°º]\s*)?|n[°º]\s*)[0-9]", title, re.I):
-            raise ValueError(_BAD)
+        expected_number = int(key.rsplit("-", 1)[1])
+        for mention in re.finditer(r"\blots?\s*(?:n[°º]\s*)?([0-9]+)", title, re.I):
+            if int(mention.group(1)) != expected_number or re.match(
+                    r"\s*(?:,|et|ou|/|&)\s*[0-9]+", title[mention.end():], re.I):
+                raise ValueError(_BAD)
         ids = _children(project, _B + "ID")
         if ids:
             identity = _value(project, _B + "ID")
@@ -154,7 +157,7 @@ def _lots(
             raise ValueError(_BAD)
         project = _one(node, _A + "ProcurementProject")
         title = _value(project, _B + "Name", languageID="FRA")
-        binding = _identity(project, title, daily_project, seen)
+        binding = _identity(project, title, daily_project, seen, key)
         titles[key] = [("Titre", title, path + "/ProcurementProject/Name")]
         process = _one(node, _A + "TenderingProcess")
         base = path + "/TenderingProcess/"
@@ -261,7 +264,8 @@ _NON_LOT_SECTION = re.compile(r"[A-Z][A-Z0-9_-]{0,31}")
 
 
 def _daily_claims(
-    project: str, changes: Element, reason: Element, lots: dict[str, Any], contrasts: list[dict[str, str]],
+    project: str, changes: Element, reason: Element | None, lots: dict[str, Any],
+    contrasts: list[dict[str, str]],
 ) -> list[dict[str, Any]]:
     """Keep the strict prose rule and also read real eForms section lists.
 
@@ -272,15 +276,17 @@ def _daily_claims(
     change_nodes = _children(changes, _AC + "Change")
     descriptions = [_value(node, _BC + "ChangeDescription", languageID="FRA") for node in change_nodes]
     reason_text = (" ".join(_value(reason, _BC + "ReasonDescription", languageID="FRA").split())
-                   if _children(reason, _BC + "ReasonDescription") else "")
+                   if reason is not None and _children(reason, _BC + "ReasonDescription") else "")
     strict = any(text.startswith(_STRICT_CHANGE_PREFIX) for text in descriptions) or reason_text.startswith(
         _STRICT_REASON_PREFIX)
     if strict:
+        if reason is None:
+            raise ValueError(_BAD)
         return [_daily_claim(project, changes, reason, lots, contrasts)]
 
     if not 1 <= len(change_nodes) <= 512:
         raise ValueError(_BAD)
-    if _one(reason, _B + "ReasonCode").get("listName") != "change-corrig-justification":
+    if reason is not None and _one(reason, _B + "ReasonCode").get("listName") != "change-corrig-justification":
         raise ValueError(_BAD)
     claims: list[dict[str, Any]] = []
     seen = set()
@@ -296,18 +302,18 @@ def _daily_claims(
         if not text:
             raise ValueError(_BAD)
         path = _CHANGE_PATH + f"/Change[{index}]"
+        reason_scope = [_CHANGE_PATH + "/ChangeReason/ReasonDescription"] if reason is not None else []
         if key in lots:
             claims.append({"declared_lots": [key], "text": text, "locator": path + "/ChangeDescription",
                            "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
-                           "scope_locators": [_CHANGE_PATH + "/ChangeReason/ReasonDescription",
-                                              lots[key]["locator"]]})
+                           "scope_locators": [*reason_scope, lots[key]["locator"]]})
         elif not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"):
             raise ValueError(_BAD)
         else:
             claims.append({"declared_lots": [], "non_lot_scope": True, "text": text,
                            "locator": path + "/ChangeDescription",
                            "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
-                           "scope_locators": [_CHANGE_PATH + "/ChangeReason/ReasonDescription"]})
+                           "scope_locators": reason_scope})
     return claims
 
 
@@ -906,11 +912,16 @@ def parse_dila_notice(
             raise ValueError(_BAD)
         previous_ids = [_value(node, "IDWEB") for node in previous_nodes]
         previous = previous_ids[-1]
-        reason = _one(changes, _AC + "ChangeReason")
-        reason_code = _one(reason, _B + "ReasonCode")
-        if ((_value(reason, _B + "ReasonCode") != "cor-buy"
-                and reason_code.get("listName") != "change-corrig-justification")
-                or not (re.fullmatch(_ID + "-[0-9]{2}", parent)
+        reasons = _children(changes, _AC + "ChangeReason")
+        if len(reasons) > 1:
+            raise ValueError(_BAD)
+        reason = reasons[0] if reasons else None
+        if reason is not None:
+            reason_code = _one(reason, _B + "ReasonCode")
+            if (_value(reason, _B + "ReasonCode") != "cor-buy"
+                    and reason_code.get("listName") != "change-corrig-justification"):
+                raise ValueError(_BAD)
+        if (not (re.fullmatch(_ID + "-[0-9]{2}", parent)
                         or re.fullmatch(r"[0-9]{6}-[0-9]{4}", parent))
                 or any(not re.fullmatch("[0-9]{2}-[0-9]{1,8}", item) or item == web for item in previous_ids)
                 or len(set(previous_ids)) != len(previous_ids)):
@@ -918,13 +929,17 @@ def parse_dila_notice(
         locations["parent"] = _CHANGE_PATH + "/ChangedNoticeIdentifier"
         locations["parent_idweb"] = _REF + "/ANNONCE_ANTERIEUR/IDWEB"
         if single_issue is not None:
+            if reason is None:
+                raise ValueError(_BAD)
             claims = [_single_claim(changes, reason, lots, contrasts[0], single_issue)]
         elif technical:
+            if reason is None:
+                raise ValueError(_BAD)
             claims = [_whole_claim(changes, reason, lots)]
         elif daily_project is not None:
             claims = _daily_claims(daily_project, changes, reason, lots, contrasts)
         else:
-            if len(changes) != 2 or len(reason) != 1:
+            if reason is None or len(changes) != 2 or len(reason) != 1:
                 raise ValueError(_BAD)
             note = _value(_one(notice, _A + "ProcurementProject"), _B + "Note", languageID="FRA")
             claims = _extension_claims(note, titles, lots)
