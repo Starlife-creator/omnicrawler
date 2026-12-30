@@ -14,7 +14,7 @@ import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from copy import deepcopy
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..core.archive_security import (
@@ -26,6 +26,7 @@ from ..core.archive_security import (
 )
 from ..core.config import AppConfig, load_config
 from ..core.database_lease import database_maintenance, pending_restore_path
+from ..core.file_lock import file_lock
 from ..core.utils import atomic_write, utcnow
 from ..quality.artifact_integrity import verify_artifacts
 from ..security.security_audit import scan_config_text
@@ -422,9 +423,11 @@ class WorkspaceManager:
                 finally:
                     destination.close()
                     source.close()
+            output_files = _output_file_hashes(self.root)
             (stage / "snapshot.json").write_text(json.dumps({
                 "reason": reason, "created_at": utcnow(), "app_compatibility": "1.3+",
                 "files": {path.name: _sha256(path) for path in stage.iterdir() if path.is_file()},
+                "output": output_files,
             }, ensure_ascii=False, indent=2), encoding="utf-8")
             # Rollback accepts files directly in snapshots/. Keep the in-progress
             # archive outside that set, but on the same filesystem for publication.
@@ -432,7 +435,11 @@ class WorkspaceManager:
                 staged = Path(pending) / "archive.partial"
                 with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as archive:
                     for path in stage.iterdir():
-                        archive.write(path, path.name)
+                        if path.is_file():
+                            archive.write(path, path.name)
+                    for relative in sorted(output_files):
+                        archive.write(self.root / "output" / Path(*relative.split("/")),
+                                      "output/" + relative)
                 staged.replace(target)
         return target
 
@@ -448,38 +455,73 @@ class WorkspaceManager:
     @contextmanager
     def _staged_snapshot(
         self, snapshot: Path, *, restoring_original: bool = False
-    ) -> Iterator[tuple[bytes, Path | None]]:
+    ) -> Iterator[tuple[bytes, Path | None, Path | None]]:
         with tempfile.TemporaryDirectory(prefix="omnicrawler-restore-") as temporary:
             stage = Path(temporary)
-            with zipfile.ZipFile(snapshot) as archive:
-                members = validate_zip_archive(archive, required=("config.yaml",))
-                config = read_zip_member(archive, members["config.yaml"],
-                                         maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes)
-                staged_config = stage / "config.yaml"
-                staged_config.write_bytes(config)
-                load_config(self.config.path, yaml_text=config.decode("utf-8"))
-                database: Path | None = None
-                if "state.sqlite3" in members:
-                    database = stage / "state.sqlite3"
-                    copy_zip_member(archive, members["state.sqlite3"], database)
-                    with closing(sqlite3.connect(database)) as connection:
-                        if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                            raise ValueError("快照数据库完整性校验失败")
-                        # A journal preimage only restores the exact state that existed before
-                        # the attempted rollback. Rejecting it could strand a mixed config/DB.
-                        if not restoring_original:
-                            version = connection.execute("PRAGMA user_version").fetchone()[0]
-                            if version > SCHEMA_VERSION:
-                                raise ValueError(f"快照数据库版本 {version} 高于当前支持的 {SCHEMA_VERSION}；请升级程序")
-                if "snapshot.json" in members:
-                    metadata = json.loads(read_zip_member(archive, members["snapshot.json"],
-                                                          maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes))
-                    expected = metadata.get("files") if isinstance(metadata, dict) else None
-                    if expected is not None:
-                        actual = {path.name: _sha256(path) for path in stage.iterdir() if path.is_file()}
-                        if expected != actual:
-                            raise ValueError("快照文件哈希校验失败")
-            yield config, database
+            output_stage: Path | None = None
+            try:
+                with zipfile.ZipFile(snapshot) as archive:
+                    members = validate_zip_archive(archive, required=("config.yaml",))
+                    config = read_zip_member(archive, members["config.yaml"],
+                                             maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes)
+                    staged_config = stage / "config.yaml"
+                    staged_config.write_bytes(config)
+                    load_config(self.config.path, yaml_text=config.decode("utf-8"))
+                    database: Path | None = None
+                    if "state.sqlite3" in members:
+                        database = stage / "state.sqlite3"
+                        copy_zip_member(archive, members["state.sqlite3"], database)
+                        with closing(sqlite3.connect(database)) as connection:
+                            if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                                raise ValueError("快照数据库完整性校验失败")
+                            # A journal preimage only restores the exact state that existed before
+                            # the attempted rollback. Rejecting it could strand a mixed config/DB.
+                            if not restoring_original:
+                                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                                if version > SCHEMA_VERSION:
+                                    raise ValueError(f"快照数据库版本 {version} 高于当前支持的 {SCHEMA_VERSION}；请升级程序")
+                    output_metadata: object = None
+                    if "snapshot.json" in members:
+                        metadata = json.loads(read_zip_member(archive, members["snapshot.json"],
+                                                              maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes))
+                        expected = metadata.get("files") if isinstance(metadata, dict) else None
+                        if expected is not None:
+                            actual = {path.name: _sha256(path) for path in stage.iterdir() if path.is_file()}
+                            if expected != actual:
+                                raise ValueError("快照文件哈希校验失败")
+                        if isinstance(metadata, dict) and "output" in metadata:
+                            output_metadata = metadata["output"]
+                    if output_metadata is not None:
+                        if not isinstance(output_metadata, dict):
+                            raise ValueError("快照输出清单无效")
+                        temp_root = self.root / "temp"
+                        temp_root.mkdir(parents=True, exist_ok=True)
+                        output_stage = Path(tempfile.mkdtemp(prefix=".restore-output-", dir=temp_root))
+                        listed: set[str] = set()
+                        for name, expected_digest in output_metadata.items():
+                            parts = _snapshot_output_parts(name)
+                            relative = PurePosixPath(*parts).as_posix()
+                            if relative in listed:
+                                raise ValueError("快照输出清单重复")
+                            listed.add(relative)
+                            info = members.get("output/" + relative)
+                            if info is None or info.is_dir():
+                                raise ValueError("快照输出文件缺失")
+                            destination = output_stage.joinpath(*parts)
+                            actual_digest = copy_zip_member(archive, info, destination)
+                            if actual_digest != expected_digest:
+                                raise ValueError("快照输出文件哈希校验失败")
+                        extras = [name for name, info in members.items()
+                                  if name.startswith("output/") and not info.is_dir()
+                                  and name[7:] not in listed]
+                        if extras:
+                            raise ValueError("快照含未登记输出文件")
+                    elif any(name.startswith("output/") for name in members):
+                        raise ValueError("快照输出清单缺失")
+                yield config, database, output_stage
+            finally:
+                if output_stage is not None:
+                    shutil.rmtree(output_stage, ignore_errors=True)
 
     def _apply_staged(self, config: bytes, database: Path | None) -> None:
         destination = self.root / "state.sqlite3"
@@ -489,6 +531,14 @@ class WorkspaceManager:
             for path in (destination, Path(str(destination) + "-wal"), Path(str(destination) + "-shm")):
                 path.unlink(missing_ok=True)
         atomic_write(self.config.path, config)
+
+    def _apply_output(self, staged: Path) -> None:
+        target = self.root / "output"
+        if target.is_symlink() or (target.exists() and not target.is_dir()):
+            raise ValueError("工作区输出路径不是可替换目录")
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(staged, target)
 
     def _recover_pending_rollback(self) -> bool:
         pending = pending_restore_path(self.root / "state.sqlite3")
@@ -501,17 +551,23 @@ class WorkspaceManager:
                 raise ValueError("回滚恢复快照缺失或路径无效")
             if _sha256(preserved) != record.get("sha256"):
                 raise ValueError("回滚恢复快照已改变")
-            with self._staged_snapshot(preserved, restoring_original=True) as (config, database):
+            with self._staged_snapshot(preserved, restoring_original=True) as (config, database, output):
+                if output is not None:
+                    self._apply_output(output)
                 self._apply_staged(config, database)
             pending.unlink()
         return True
 
     def rollback(self, snapshot: Path) -> dict[str, Any]:
+        with file_lock(self.root / ".export-delivery.lock", busy_message="同一工作区正在交付，请稍后重试"):
+            return self._rollback(snapshot)
+
+    def _rollback(self, snapshot: Path) -> dict[str, Any]:
         self._recover_pending_rollback()
         snapshot = snapshot.resolve()
         if snapshot.parent != (self.root / "snapshots").resolve() or not snapshot.is_file():
             raise ValueError("只能回滚当前工作区snapshots目录中的有效快照")
-        with self._staged_snapshot(snapshot) as (config, database):
+        with self._staged_snapshot(snapshot) as (config, database, output):
             config = _keep_current_permission_state(self.config.path, config)
             with database_maintenance(self.root / "state.sqlite3"):
                 preserved = self.snapshot("before_rollback")
@@ -519,16 +575,49 @@ class WorkspaceManager:
                 atomic_write(pending, json.dumps({"preserved": preserved.name, "sha256": _sha256(preserved)},
                                                 ensure_ascii=False).encode())
                 try:
+                    if output is not None:
+                        self._apply_output(output)
                     self._apply_staged(config, database)
                 except BaseException:
                     # The journal remains if compensation also fails, blocking stores
                     # until health/rollback can restore the original pair on restart.
-                    with self._staged_snapshot(preserved, restoring_original=True) as (old_config, old_database):
+                    with self._staged_snapshot(preserved, restoring_original=True) as (old_config, old_database, old_output):
+                        if old_output is not None:
+                            self._apply_output(old_output)
                         self._apply_staged(old_config, old_database)
                     pending.unlink()
                     raise
                 pending.unlink()
         return {"restored": str(snapshot), "rollback_snapshot": str(preserved)}
+
+
+def _snapshot_output_parts(name: object) -> tuple[str, ...]:
+    if (not isinstance(name, str) or not name or name.startswith("/")
+            or "\\" in name or ":" in name):
+        raise ValueError("快照输出路径无效")
+    parts = tuple(name.split("/"))
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError("快照输出路径无效")
+    return parts
+
+
+def _output_file_hashes(root: Path) -> dict[str, str]:
+    directory = root / "output"
+    if not directory.is_dir():
+        return {}
+    result: dict[str, str] = {}
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory)
+        if any(part.startswith(".delivery-") for part in relative.parts):
+            continue
+        if path.is_symlink():
+            raise ValueError("工作区输出目录不能包含符号链接")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise ValueError("工作区输出目录包含不支持的文件类型")
+        result[relative.as_posix()] = _sha256(path)
+    return result
 
 
 def _sha256(path: Path) -> str:

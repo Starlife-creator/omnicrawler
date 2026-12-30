@@ -7,6 +7,7 @@ import sys
 import time
 import zipfile
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +25,42 @@ def manager(tmp_path):
     value = WorkspaceManager(load_config(config))
     value.initialize()
     return value
+
+
+def test_rollback_restores_delivery_bytes_and_preserves_replaced_output(tmp_path):
+    value = manager(tmp_path)
+    output = value.root / "output"
+    nested = output / "nested"
+    nested.mkdir(parents=True, exist_ok=True)
+    (output / "records.jsonl").write_bytes(b'{"id":"A"}\n')
+    (nested / "page.txt").write_text("A page", encoding="utf-8")
+    snapshot = value.snapshot("A accepted")
+    (output / "records.jsonl").write_bytes(b'{"id":"B"}\n')
+    (nested / "page.txt").write_text("B page", encoding="utf-8")
+    restored = value.rollback(snapshot)
+    assert (output / "records.jsonl").read_bytes() == b'{"id":"A"}\n'
+    assert (nested / "page.txt").read_text(encoding="utf-8") == "A page"
+    with zipfile.ZipFile(Path(restored["rollback_snapshot"])) as archive:
+        assert archive.read("output/records.jsonl") == b'{"id":"B"}\n'
+        assert archive.read("output/nested/page.txt") == b"B page"
+
+
+def test_tampered_snapshot_output_is_refused_before_publish(tmp_path):
+    value = manager(tmp_path)
+    output = value.root / "output"
+    (output / "records.jsonl").write_bytes(b'{"id":"A"}\n')
+    snapshot = value.snapshot("A accepted")
+    (output / "records.jsonl").write_bytes(b'{"id":"B"}\n')
+    bad = value.root / "snapshots" / "bad-output.zip"
+    with zipfile.ZipFile(snapshot) as source, zipfile.ZipFile(bad, "w") as target:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            if info.filename == "output/records.jsonl":
+                data = b'{"id":"tampered"}\n'
+            target.writestr(info, data)
+    with pytest.raises(ValueError, match="哈希"):
+        value.rollback(bad)
+    assert (output / "records.jsonl").read_bytes() == b'{"id":"B"}\n'
 
 
 def test_invalid_snapshot_config_cannot_replace_current_config(tmp_path):
