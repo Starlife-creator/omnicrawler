@@ -13,17 +13,24 @@ from omnicrawler.services.tender_lookup import lookup_tenders
 from omnicrawler.services.tender_review import review_tenders
 
 
-def _lot(key: str, title: str, day: int) -> str:
+def _lot(key: str, title: str, day: int, *, internal_id: str | None = None,
+         question: bool = False) -> str:
+    internal = f"<b:ID>{internal_id}</b:ID>" if internal_id is not None else ""
+    qa = ("""<a:AdditionalInformationRequestPeriod>
+    <b:EndDate>2031-07-10+02:00</b:EndDate><b:EndTime>12:00:00+02:00</b:EndTime>
+    </a:AdditionalInformationRequestPeriod>""" if question else "")
     return f"""<a:ProcurementProjectLot><b:ID schemeName="Lot">{key}</b:ID>
-    <a:TenderingProcess><a:TenderSubmissionDeadlinePeriod>
+    <a:TenderingProcess>{qa}<a:TenderSubmissionDeadlinePeriod>
     <b:EndDate>2031-07-{day:02d}+02:00</b:EndDate><b:EndTime>14:00:00+02:00</b:EndTime>
     </a:TenderSubmissionDeadlinePeriod></a:TenderingProcess>
-    <a:ProcurementProject><b:Name languageID="FRA">{title}</b:Name></a:ProcurementProject>
+    <a:ProcurementProject>{internal}<b:Name languageID="FRA">{title}</b:Name></a:ProcurementProject>
     </a:ProcurementProjectLot>"""
 
 
 def _xml(*, correction: bool, deadline_days: tuple[int, int] = (20, 20),
-         sections: tuple[str, ...] = (), idweb: str = "31-101", published: str = "2031-07-01") -> bytes:
+         sections: tuple[str, ...] = (), idweb: str = "31-101", published: str = "2031-07-01",
+         sdk: str = "eforms-sdk-1.13", internal_ids: bool = False, question: bool = False,
+         reason_code: str = "cor-buy", reason_list_name: bool = True) -> bytes:
     notice_id = "11111111-1111-1111-1111-111111111111" if not correction else "33333333-3333-3333-3333-333333333333"
     changes = ""
     previous = ""
@@ -33,8 +40,9 @@ def _xml(*, correction: bool, deadline_days: tuple[int, int] = (20, 20),
             Date limite de réception des offres : 22/07/2031 à 14h00</d:ChangeDescription>
             <c:ChangedSection><d:ChangedSectionIdentifier>{key}</d:ChangedSectionIdentifier></c:ChangedSection></c:Change>"""
             for key in sections)
+        reason_attr = ' listName="change-corrig-justification"' if reason_list_name else ""
         changes = f"""<c:Changes><d:ChangedNoticeIdentifier>823377-2031</d:ChangedNoticeIdentifier>
-        {change_nodes}<c:ChangeReason><b:ReasonCode listName="change-corrig-justification">cor-buy</b:ReasonCode>
+        {change_nodes}<c:ChangeReason><b:ReasonCode{reason_attr}>{reason_code}</b:ReasonCode>
         <d:ReasonDescription languageID="FRA">Date limite de remise des plis : 22 juillet 2031 14h00</d:ReasonDescription>
         </c:ChangeReason></c:Changes>"""
         previous = "<ANNONCE_ANTERIEUR><IDWEB>31-101</IDWEB></ANNONCE_ANTERIEUR>"
@@ -49,14 +57,16 @@ def _xml(*, correction: bool, deadline_days: tuple[int, int] = (20, 20),
     <x:UBLExtensions><x:UBLExtension><x:ExtensionContent><e:EformsExtension>
     {changes}<c:NoticeSubType><b:SubTypeCode listName="notice-subtype">16</b:SubTypeCode></c:NoticeSubType>
     </e:EformsExtension></x:ExtensionContent></x:UBLExtension></x:UBLExtensions>
-    <b:UBLVersionID>2.3</b:UBLVersionID><b:CustomizationID>eforms-sdk-1.13</b:CustomizationID>
+    <b:UBLVersionID>2.3</b:UBLVersionID><b:CustomizationID>{sdk}</b:CustomizationID>
     <b:ID schemeName="notice-id">{notice_id}</b:ID>
     <b:ContractFolderID>22222222-2222-2222-2222-222222222222</b:ContractFolderID>
     <b:VersionID>01</b:VersionID><b:NoticeLanguageCode>FRA</b:NoticeLanguageCode>
     <a:ProcurementProject><b:ID>26S0140</b:ID><b:Name languageID="FRA">Travaux</b:Name>
     <b:Description languageID="FRA">Travaux</b:Description></a:ProcurementProject>
-    {_lot("LOT-0001", "Gros oeuvre", deadline_days[0])}
-    {_lot("LOT-0002", "Charpente", deadline_days[1])}</ContractNotice></EFORMS></DONNEES>
+    {_lot("LOT-0001", "Gros oeuvre", deadline_days[0],
+          internal_id="Lot 1" if internal_ids else None, question=question)}
+    {_lot("LOT-0002", "Charpente", deadline_days[1],
+          internal_id="Lot 2" if internal_ids else None, question=question)}</ContractNotice></EFORMS></DONNEES>
     <GESTION><REFERENCE><IDWEB>{idweb}</IDWEB>{previous}</REFERENCE>
     <INDEXATION><DATE_PUBLICATION>{published}</DATE_PUBLICATION></INDEXATION></GESTION></o:ann>""".encode()
 
@@ -65,9 +75,10 @@ def _url(idweb: str, published: str) -> str:
     return f"https://echanges.dila.gouv.fr/OPENDATA/BOAMP/{published[:4]}/{published[5:7]}/{published[8:10]}/{idweb}.xml"
 
 
-def _review(tmp_path: Path, *, deadlines=(20, 20), sections=("LOT-0002",)) -> dict:
-    first = _xml(correction=False, deadline_days=(20, 20), idweb="31-101", published="2031-07-01")
-    second = _xml(correction=True, deadline_days=deadlines, sections=sections, idweb="31-102", published="2031-07-02")
+def _review(tmp_path: Path, *, deadlines=(20, 20), sections=("LOT-0002",), **options) -> dict:
+    first = _xml(correction=False, deadline_days=(20, 20), idweb="31-101", published="2031-07-01", **options)
+    second = _xml(correction=True, deadline_days=deadlines, sections=sections, idweb="31-102",
+                  published="2031-07-02", **options)
     (tmp_path / "31-101.xml").write_bytes(first)
     (tmp_path / "31-102.xml").write_bytes(second)
     job = tmp_path / "job.json"
@@ -104,7 +115,28 @@ def test_generic_change_section_scope_selects_one_real_lot(tmp_path) -> None:
 def test_generic_non_lot_change_is_real_no_change_for_deadlines(tmp_path) -> None:
     report = _review(tmp_path, deadlines=(20, 20), sections=("PROCEDURE",))
     assert report["status"] == "no_selected_changes" and report["issues"] == []
-    assert report["notices"][1]["claims"] == [] and report["affected_lots"] == []
+    claim, = report["notices"][1]["claims"]
+    assert claim["non_lot_scope"] is True and claim["declared_lots"] == []
+    assert report["affected_lots"] == []
+
+
+def test_procedure_scope_deadline_change_is_derived_from_lot_table(tmp_path) -> None:
+    report = _review(tmp_path, deadlines=(20, 22), sections=("PROCEDURE",))
+    assert report["status"] == "ready_for_review" and report["issues"] == []
+    assert report["affected_lots"] == ["LOT-0002"]
+    assert report["notices"][1]["claims"][0]["non_lot_scope"] is True
+
+
+def test_sdk_1_14_text_lot_ids_question_period_and_update_add_are_read(tmp_path) -> None:
+    report = _review(tmp_path, deadlines=(20, 22), sections=("PROCEDURE",),
+                     sdk="eforms-sdk-1.14", internal_ids=True, question=True,
+                     reason_code="update-add")
+    assert report["status"] == "ready_for_review" and report["issues"] == []
+    assert report["affected_lots"] == ["LOT-0002"]
+    first = report["notices"][0]
+    assert "internal_sha256" in first["lots"]["LOT-0001"]
+    assert len(first["contrasts"]) == 2
+    assert all(row["label"].startswith("Date limite de demande") for row in first["contrasts"])
 
 
 def test_generic_scope_cannot_mislable_a_changed_lot(tmp_path) -> None:

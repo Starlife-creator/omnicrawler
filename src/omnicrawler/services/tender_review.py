@@ -135,8 +135,11 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
                 or after["single_issue"][:10] < before["single_issue"][:10]):
             return [{"reason": "dila_previous_values_mismatch"}]
     if "daily_context" in after:
-        old_opening = {r["lot"]: r["wall_deadline"] for r in before["contrasts"]}
-        new_opening = {r["lot"]: r["wall_deadline"] for r in after["contrasts"]}
+        opening_label = "Date d’ouverture des plis"
+        old_opening = {r["lot"]: r["wall_deadline"] for r in before["contrasts"]
+                       if r.get("label") == opening_label}
+        new_opening = {r["lot"]: r["wall_deadline"] for r in after["contrasts"]
+                       if r.get("label") == opening_label}
         if old_opening or new_opening:
             if (set(old_opening) != set(old) or set(new_opening) != set(old)
                     or changed != {k for k in old if new_opening[k] != old_opening[k]}
@@ -149,6 +152,8 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
     structural = {key for c in after["claims"] if c.get("section_locator") for key in c.get("declared_lots", [])}
     issues = []
     for claim in after["claims"]:
+        if claim.get("non_lot_scope") is True:
+            continue
         expected = structural if claim.get("section_locator") else set(claim.get("declared_lots", []))
         if claim.get("scope_unresolved"):
             issues.append({"reason": "deadline_scope_unresolved", **claim})

@@ -27,6 +27,7 @@ _BASE = "/ann/DONNEES/EFORMS/ContractNotice"
 _REF = "/ann/GESTION/REFERENCE"
 _ZONE = r"(Z|[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)"
 _BAD = "DILA 公告结构、身份或日期证据缺失、歧义或超出支持范围"
+_CUSTOMIZATIONS = ("eforms-sdk-1.13", "eforms-sdk-1.14")
 
 
 class DilaFormatGateError(ValueError):
@@ -122,7 +123,8 @@ def _identity(project: Element, title: str, daily_project: str | None, seen: set
         ids = _children(project, _B + "ID")
         if ids:
             identity = _value(project, _B + "ID")
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", identity):
+            if (not 1 <= len(identity) <= 64
+                    or any(ord(char) < 32 or char in "<>" for char in identity)):
                 raise ValueError(_BAD)
             binding = {"internal_sha256": hashlib.sha256(identity.encode()).hexdigest(),
                        "title_sha256": hashlib.sha256(title.encode()).hexdigest()}
@@ -160,29 +162,35 @@ def _lots(
         questions = "AdditionalInformationRequestPeriod"
         selected = _period(_one(process, _A + deadline), base + deadline)
         choices = [(_DEADLINE, selected["raw"], selected["locator"])]
+        contrasts_here = []
         if daily_project is None:
             other = _period(_one(process, _A + questions), base + questions)
             label = "Date limite de demande d’informations complémentaires"
             choices.append((label, other["raw"], other["locator"]))
+            contrasts_here.append({**other, "lot": key, "label": label, "selected_locator": selected["locator"]})
         else:
             if _children(process, _A + questions):
-                raise ValueError(_BAD)
+                question = _period(_one(process, _A + questions), base + questions)
+                qlabel = "Date limite de demande d’informations complémentaires"
+                if question["offset"] != selected["offset"] or question["wall_deadline"] > selected["wall_deadline"]:
+                    raise ValueError(_BAD)
+                choices.append((qlabel, question["raw"], question["locator"]))
+                contrasts_here.append({**question, "lot": key, "label": qlabel,
+                                       "selected_locator": selected["locator"]})
             if _children(project, _B + "ID"):
                 binding["internal_locator"] = path + "/ProcurementProject/ID"
             binding["title_locator"] = path + "/ProcurementProject/Name"
             if _children(process, _A + "OpenTenderEvent"):
-                other = _period(_one(process, _A + "OpenTenderEvent"), base + "OpenTenderEvent", opening=True)
-                label = "Date d’ouverture des plis"
-                if other["offset"] != selected["offset"] or other["wall_deadline"] <= selected["wall_deadline"]:
+                opening = _period(_one(process, _A + "OpenTenderEvent"), base + "OpenTenderEvent", opening=True)
+                olabel = "Date d’ouverture des plis"
+                if opening["offset"] != selected["offset"] or opening["wall_deadline"] <= selected["wall_deadline"]:
                     raise ValueError(_BAD)
-                choices.append((label, other["raw"], other["locator"]))
-            else:
-                other = None
-        # Apply the user's agreed rule to the same two competing fields, never to raw markup.
+                choices.append((olabel, opening["raw"], opening["locator"]))
+                contrasts_here.append({**opening, "lot": key, "label": olabel, "selected_locator": selected["locator"]})
+        # Apply the user's agreed rule to the visible fields, never to raw markup.
         _pick(choices, selector)
         lots[key] = {**selected, "lot_locator": path + "/ID", **binding}
-        if other is not None:
-            contrasts.append({**other, "lot": key, "label": label, "selected_locator": selected["locator"]})
+        contrasts.extend(contrasts_here)
     return lots, titles, contrasts
 
 
@@ -234,7 +242,8 @@ def _daily_claim(
         raise ValueError(_BAD)
     # The explicit section selects the lot. A coincidentally matching suffix or clock never selects it.
     check = hashlib.sha256((project + statement[1]).encode()).hexdigest()
-    opening = next((row for row in contrasts if row["lot"] == key), None)
+    opening = next((row for row in contrasts if row["lot"] == key
+                    and row.get("label") == "Date d’ouverture des plis"), None)
     if (opening is None or "internal_locator" not in lots[key]
             or lots[key].get("internal_sha256") != check or _wall(statement.groups()[1:6]) != lots[key]["wall_deadline"]
             or _wall(statement.groups()[6:]) != opening["wall_deadline"]):
@@ -262,7 +271,8 @@ def _daily_claims(
     """
     change_nodes = _children(changes, _AC + "Change")
     descriptions = [_value(node, _BC + "ChangeDescription", languageID="FRA") for node in change_nodes]
-    reason_text = " ".join(_value(reason, _BC + "ReasonDescription", languageID="FRA").split())
+    reason_text = (" ".join(_value(reason, _BC + "ReasonDescription", languageID="FRA").split())
+                   if _children(reason, _BC + "ReasonDescription") else "")
     strict = any(text.startswith(_STRICT_CHANGE_PREFIX) for text in descriptions) or reason_text.startswith(
         _STRICT_REASON_PREFIX)
     if strict:
@@ -270,10 +280,9 @@ def _daily_claims(
 
     if not 1 <= len(change_nodes) <= 512:
         raise ValueError(_BAD)
-    if (_value(reason, _B + "ReasonCode") != "cor-buy"
-            or _one(reason, _B + "ReasonCode").get("listName") != "change-corrig-justification"):
+    if _one(reason, _B + "ReasonCode").get("listName") != "change-corrig-justification":
         raise ValueError(_BAD)
-    claims = []
+    claims: list[dict[str, Any]] = []
     seen = set()
     for index, change in enumerate(change_nodes, 1):
         sections = _children(change, _AC + "ChangedSection")
@@ -294,6 +303,11 @@ def _daily_claims(
                                               lots[key]["locator"]]})
         elif not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"):
             raise ValueError(_BAD)
+        else:
+            claims.append({"declared_lots": [], "non_lot_scope": True, "text": text,
+                           "locator": path + "/ChangeDescription",
+                           "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
+                           "scope_locators": [_CHANGE_PATH + "/ChangeReason/ReasonDescription"]})
     return claims
 
 
@@ -800,7 +814,7 @@ def parse_dila_notice(
     envelope = _one(body, "EFORMS")
     notice = _one(envelope, "ContractNotice")
     if (len(body) != 1 or len(envelope) != 1 or _value(notice, _B + "UBLVersionID") != "2.3"
-            or _value(notice, _B + "CustomizationID") != "eforms-sdk-1.13"
+            or _value(notice, _B + "CustomizationID") not in _CUSTOMIZATIONS
             or _value(notice, _B + "NoticeLanguageCode") != "FRA"):
         raise ValueError(_BAD)
     management = _one(root, "GESTION")
@@ -893,7 +907,9 @@ def parse_dila_notice(
         previous_ids = [_value(node, "IDWEB") for node in previous_nodes]
         previous = previous_ids[-1]
         reason = _one(changes, _AC + "ChangeReason")
-        if (_value(reason, _B + "ReasonCode") != "cor-buy"
+        reason_code = _one(reason, _B + "ReasonCode")
+        if ((_value(reason, _B + "ReasonCode") != "cor-buy"
+                and reason_code.get("listName") != "change-corrig-justification")
                 or not (re.fullmatch(_ID + "-[0-9]{2}", parent)
                         or re.fullmatch(r"[0-9]{6}-[0-9]{4}", parent))
                 or any(not re.fullmatch("[0-9]{2}-[0-9]{1,8}", item) or item == web for item in previous_ids)
