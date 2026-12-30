@@ -349,8 +349,8 @@ def _daily_claims(
             # A multi-section real eForms change may touch visits, documents and lots together.
             # Its narrative without an explicit lot scope is not a per-lot deadline claim;
             # the structured lot table remains the sole authority for changed lots.
-            claims.append({"declared_lots": [], "non_lot_scope": True, "text": text,
-                           "locator": path + "/ChangeDescription",
+            claims.append({"declared_lots": [], "non_lot_scope": True, "deadline_claim": deadline_change,
+                           "text": text, "locator": path + "/ChangeDescription",
                            "section_locator": path + "/ChangedSection",
                            "scope_identifiers": keys,
                            "scope_locators": [*reason_scope,
@@ -995,7 +995,7 @@ def parse_dila_notice(
         # Descriptive deadline restatements are not instructions. Keep refusing an
         # explicit narrative change in this project-note field instead of projecting
         # its prose onto every lot; the structured lot table remains authoritative.
-        if (not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", daily_project)
+        if (not re.fullmatch(r"[A-Za-z0-9._ /-]{1,96}", daily_project)
                 or _NARRATIVE_ACTION.search(note)):
             raise ValueError(_BAD)
     nodes = _children(notice, _A + "ProcurementProjectLot")

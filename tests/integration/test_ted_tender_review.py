@@ -91,6 +91,19 @@ def test_ted_project_internal_id_is_optional_when_project_text_is_stable(tmp_pat
     assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0002"]
 
 
+def test_ted_project_internal_id_with_spaces_is_accepted(tmp_path):
+    job = _job(tmp_path)
+    spec = json.loads(job.read_text(encoding="utf-8"))
+    for item in spec["notices"]:
+        path = tmp_path / item["file"]
+        xml = path.read_text(encoding="utf-8").replace(
+            "<cac:ProcurementProject><cbc:ID>TEST</cbc:ID>",
+            "<cac:ProcurementProject><cbc:ID>TEST 2026</cbc:ID>", 1)
+        path.write_text(xml, encoding="utf-8")
+    result = review_tenders(job)
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0002"]
+
+
 def test_ted_opening_at_submission_deadline_is_not_treated_as_earlier(tmp_path):
     job = _job(tmp_path)
     spec = json.loads(job.read_text(encoding="utf-8"))

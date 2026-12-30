@@ -162,6 +162,9 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
     issues = []
     for claim in after["claims"]:
         if claim.get("non_lot_scope") is True:
+            if claim.get("deadline_claim") and not changed:
+                issues.append({"reason": "deadline_claim_conflicts_with_table",
+                               "changed_lots": [], "expected_lots": sorted(after["lots"]), **claim})
             continue
         expected = structural if claim.get("section_locator") else set(claim.get("declared_lots", []))
         if claim.get("scope_unresolved"):

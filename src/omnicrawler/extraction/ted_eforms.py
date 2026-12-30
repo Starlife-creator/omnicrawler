@@ -213,8 +213,8 @@ def _claims(changes: Element, reason: Element | None, lots: dict[str, Any]) -> l
             if any(key not in lots and (not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"))
                    for key in keys) or (deadline_change and _LOT_SCOPE.search(text)):
                 raise ValueError(_BAD)
-            claims.append({"declared_lots": [], "non_lot_scope": True, "text": text,
-                           "locator": path + "/ChangeDescription",
+            claims.append({"declared_lots": [], "non_lot_scope": True, "deadline_claim": deadline_change,
+                           "text": text, "locator": path + "/ChangeDescription",
                            "section_locator": path + "/ChangedSection",
                            "scope_identifiers": keys,
                            "scope_locators": [lots[key]["locator"] for key in keys if key in lots]})
@@ -260,7 +260,7 @@ def parse_ted_notice(data: bytes, selector: str, source: str) -> dict[str, Any]:
     project_ids = _children(project, _B + "ID")
     if project_ids:
         project_id = _value(project, _B + "ID")
-        if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", project_id):
+        if not re.fullmatch(r"[A-Za-z0-9._ /-]{1,96}", project_id):
             raise ValueError(_BAD)
         technical_context = hashlib.sha256((project_id + "\0" + project_context).encode()).hexdigest()
     else:

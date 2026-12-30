@@ -443,6 +443,28 @@ def test_daily_technical_profile_rejects_deadline_narrative_in_note(tmp_path):
     assert any(x.get("format_gate") == "daily_project_id_missing" for x in result["issues"])
 
 
+def test_daily_multisection_deadline_narrative_without_table_change_conflicts(tmp_path):
+    def edit(xml: str) -> str:
+        return _daily_generic_edit(xml).replace("2031-07-22+02:00", "2031-07-20+02:00")
+
+    result = review_tenders(_daily(tmp_path, edit))
+    assert result["status"] == "needs_review" and "confirm_sha256" not in result
+    assert any(issue["reason"] == "deadline_claim_conflicts_with_table" for issue in result["issues"])
+
+
+def test_daily_project_internal_id_with_spaces_is_accepted(tmp_path):
+    job = _daily(tmp_path)
+    spec = json.loads(job.read_bytes())
+    for i, item in enumerate(spec["notices"]):
+        xml = _daily_xml(i)
+        if i:
+            xml = _daily_generic_edit(xml)
+        xml = xml.replace("<b:ID>TEST</b:ID>", "<b:ID>TEST 2026</b:ID>", 1)
+        (tmp_path / item["file"]).write_text(xml, encoding="utf-8")
+    result = review_tenders(job)
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0049"]
+
+
 def test_daily_opening_at_submission_deadline_is_not_treated_as_earlier(tmp_path):
     job = _daily(tmp_path)
     spec = json.loads(job.read_bytes())
