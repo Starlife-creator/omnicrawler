@@ -222,7 +222,7 @@ def test_missing_declared_business_keys_do_not_earn_fallback_reward(tmp_path, le
                                                        max_pages=2, max_requests=2)
     assert result["status"] == "succeeded"
     assert visits == ["/robots.txt", "/", "/catalog/missing"]
-    assert records == ["BASE"]  # missing declared sku/price yields no accepted row at this entry
+    assert records == ["BASE", ""]  # missing declared fields stay as a review-only selected item
     assert receipt is not None
     assert receipt["observations"] == 1 and receipt["seen_entities"] == 1
     assert receipt["last_reward"] == 0 and receipt["last_error"] < 0
