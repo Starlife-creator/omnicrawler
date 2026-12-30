@@ -117,12 +117,18 @@ def _identity(project: Element, title: str, daily_project: str | None, seen: set
         binding: dict[str, Any] = {"business_number": int(identity)}
     else:
         # Internal references are stability checks, not authority for a lot's business number.
-        identity = _value(project, _B + "ID")
-        if (not re.fullmatch(re.escape(daily_project) + r"[1-9][0-9]{0,3}", identity)
-                or re.search(r"\b(?:lots?\s+(?:n[°º]\s*)?|n[°º]\s*)[0-9]", title, re.I)):
+        if re.search(r"\b(?:lots?\s+(?:n[°º]\s*)?|n[°º]\s*)[0-9]", title, re.I):
             raise ValueError(_BAD)
-        binding = {"internal_sha256": hashlib.sha256(identity.encode()).hexdigest(),
-                   "title_sha256": hashlib.sha256(title.encode()).hexdigest()}
+        ids = _children(project, _B + "ID")
+        if ids:
+            identity = _value(project, _B + "ID")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", identity):
+                raise ValueError(_BAD)
+            binding = {"internal_sha256": hashlib.sha256(identity.encode()).hexdigest(),
+                       "title_sha256": hashlib.sha256(title.encode()).hexdigest()}
+        else:
+            identity = "title:" + title
+            binding = {"title_sha256": hashlib.sha256(title.encode()).hexdigest()}
     if identity in seen:
         raise ValueError(_BAD)
     seen.add(identity)
@@ -153,22 +159,30 @@ def _lots(
         deadline = "TenderSubmissionDeadlinePeriod"
         questions = "AdditionalInformationRequestPeriod"
         selected = _period(_one(process, _A + deadline), base + deadline)
+        choices = [(_DEADLINE, selected["raw"], selected["locator"])]
         if daily_project is None:
             other = _period(_one(process, _A + questions), base + questions)
             label = "Date limite de demande d’informations complémentaires"
+            choices.append((label, other["raw"], other["locator"]))
         else:
             if _children(process, _A + questions):
                 raise ValueError(_BAD)
-            other = _period(_one(process, _A + "OpenTenderEvent"), base + "OpenTenderEvent", opening=True)
-            label = "Date d’ouverture des plis"
-            if other["offset"] != selected["offset"] or other["wall_deadline"] <= selected["wall_deadline"]:
-                raise ValueError(_BAD)
-            binding["internal_locator"] = path + "/ProcurementProject/ID"
+            if _children(project, _B + "ID"):
+                binding["internal_locator"] = path + "/ProcurementProject/ID"
             binding["title_locator"] = path + "/ProcurementProject/Name"
+            if _children(process, _A + "OpenTenderEvent"):
+                other = _period(_one(process, _A + "OpenTenderEvent"), base + "OpenTenderEvent", opening=True)
+                label = "Date d’ouverture des plis"
+                if other["offset"] != selected["offset"] or other["wall_deadline"] <= selected["wall_deadline"]:
+                    raise ValueError(_BAD)
+                choices.append((label, other["raw"], other["locator"]))
+            else:
+                other = None
         # Apply the user's agreed rule to the same two competing fields, never to raw markup.
-        _pick([(_DEADLINE, selected["raw"], selected["locator"]), (label, other["raw"], other["locator"])], selector)
+        _pick(choices, selector)
         lots[key] = {**selected, "lot_locator": path + "/ID", **binding}
-        contrasts.append({**other, "lot": key, "label": label, "selected_locator": selected["locator"]})
+        if other is not None:
+            contrasts.append({**other, "lot": key, "label": label, "selected_locator": selected["locator"]})
     return lots, titles, contrasts
 
 
@@ -220,8 +234,9 @@ def _daily_claim(
         raise ValueError(_BAD)
     # The explicit section selects the lot. A coincidentally matching suffix or clock never selects it.
     check = hashlib.sha256((project + statement[1]).encode()).hexdigest()
-    opening = next(row for row in contrasts if row["lot"] == key)
-    if (lots[key]["internal_sha256"] != check or _wall(statement.groups()[1:6]) != lots[key]["wall_deadline"]
+    opening = next((row for row in contrasts if row["lot"] == key), None)
+    if (opening is None or "internal_locator" not in lots[key]
+            or lots[key].get("internal_sha256") != check or _wall(statement.groups()[1:6]) != lots[key]["wall_deadline"]
             or _wall(statement.groups()[6:]) != opening["wall_deadline"]):
         raise ValueError(_BAD)
     return {"declared_lots": [key], "declared_number": int(statement[1]), "text": text,
@@ -229,6 +244,57 @@ def _daily_claim(
             "locator": _CHANGE_PATH + "/Change/ChangeDescription",
             "scope_locators": [_CHANGE_PATH + "/ChangeReason/ReasonDescription",
                                _BASE + "/ProcurementProject/ID", lots[key]["internal_locator"], opening["locator"]]}
+
+
+_STRICT_CHANGE_PREFIX = "La section 5 concernant le lot n"
+_STRICT_REASON_PREFIX = "A la suite de la modification des pièces du DCE concernant uniquement"
+_NON_LOT_SECTION = re.compile(r"[A-Z][A-Z0-9_-]{0,31}")
+
+
+def _daily_claims(
+    project: str, changes: Element, reason: Element, lots: dict[str, Any], contrasts: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Keep the strict prose rule and also read real eForms section lists.
+
+    A real correction lists every touched section. Non-lot sections are not a
+    deadline claim. For a lot section, the claim only names the explicit
+    structural scope; review still compares the old and new deadline tables.
+    """
+    change_nodes = _children(changes, _AC + "Change")
+    descriptions = [_value(node, _BC + "ChangeDescription", languageID="FRA") for node in change_nodes]
+    reason_text = " ".join(_value(reason, _BC + "ReasonDescription", languageID="FRA").split())
+    strict = any(text.startswith(_STRICT_CHANGE_PREFIX) for text in descriptions) or reason_text.startswith(
+        _STRICT_REASON_PREFIX)
+    if strict:
+        return [_daily_claim(project, changes, reason, lots, contrasts)]
+
+    if not 1 <= len(change_nodes) <= 512:
+        raise ValueError(_BAD)
+    if (_value(reason, _B + "ReasonCode") != "cor-buy"
+            or _one(reason, _B + "ReasonCode").get("listName") != "change-corrig-justification"):
+        raise ValueError(_BAD)
+    claims = []
+    seen = set()
+    for index, change in enumerate(change_nodes, 1):
+        sections = _children(change, _AC + "ChangedSection")
+        if len(sections) != 1:
+            raise ValueError(_BAD)
+        key = _value(sections[0], _BC + "ChangedSectionIdentifier")
+        if key in seen:
+            raise ValueError(_BAD)
+        seen.add(key)
+        text = " ".join(_value(change, _BC + "ChangeDescription", languageID="FRA").split())
+        if not text:
+            raise ValueError(_BAD)
+        path = _CHANGE_PATH + f"/Change[{index}]"
+        if key in lots:
+            claims.append({"declared_lots": [key], "text": text, "locator": path + "/ChangeDescription",
+                           "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
+                           "scope_locators": [_CHANGE_PATH + "/ChangeReason/ReasonDescription",
+                                              lots[key]["locator"]]})
+        elif not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"):
+            raise ValueError(_BAD)
+    return claims
 
 
 def _stable_text(project: Element) -> tuple[str, str]:
@@ -781,7 +847,8 @@ def parse_dila_notice(
                 "不会用采购程序 ID 替代，原件保留待核。",
             )
         daily_project = _value(project, _B + "ID")
-        note = " ".join(_value(project, _B + "Note", languageID="FRA").split())
+        notes = _children(project, _B + "Note")
+        note = " ".join(_value(project, _B + "Note", languageID="FRA").split()) if notes else ""
         sensitive = r"\b(?:date limite|report\w*|décal\w*|annul\w*|prolong\w*|ouverture|échéance)\b"
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", daily_project) or re.search(sensitive, note, re.I):
             raise ValueError(_BAD)
@@ -820,10 +887,17 @@ def parse_dila_notice(
     if _children(extension, _AC + "Changes") or _children(ref, "ANNONCE_ANTERIEUR"):
         changes = _one(extension, _AC + "Changes")
         parent = _value(changes, _BC + "ChangedNoticeIdentifier").lower()
-        previous = _value(_one(ref, "ANNONCE_ANTERIEUR"), "IDWEB")
+        previous_nodes = _children(ref, "ANNONCE_ANTERIEUR")
+        if not previous_nodes:
+            raise ValueError(_BAD)
+        previous_ids = [_value(node, "IDWEB") for node in previous_nodes]
+        previous = previous_ids[-1]
         reason = _one(changes, _AC + "ChangeReason")
         if (_value(reason, _B + "ReasonCode") != "cor-buy"
-                or not re.fullmatch(_ID + "-[0-9]{2}", parent) or not re.fullmatch("[0-9]{2}-[0-9]{1,8}", previous)):
+                or not (re.fullmatch(_ID + "-[0-9]{2}", parent)
+                        or re.fullmatch(r"[0-9]{6}-[0-9]{4}", parent))
+                or any(not re.fullmatch("[0-9]{2}-[0-9]{1,8}", item) or item == web for item in previous_ids)
+                or len(set(previous_ids)) != len(previous_ids)):
             raise ValueError(_BAD)
         locations["parent"] = _CHANGE_PATH + "/ChangedNoticeIdentifier"
         locations["parent_idweb"] = _REF + "/ANNONCE_ANTERIEUR/IDWEB"
@@ -832,11 +906,13 @@ def parse_dila_notice(
         elif technical:
             claims = [_whole_claim(changes, reason, lots)]
         elif daily_project is not None:
-            claims = [_daily_claim(daily_project, changes, reason, lots, contrasts)]
+            claims = _daily_claims(daily_project, changes, reason, lots, contrasts)
         else:
             if len(changes) != 2 or len(reason) != 1:
                 raise ValueError(_BAD)
             note = _value(_one(notice, _A + "ProcurementProject"), _B + "Note", languageID="FRA")
             claims = _extension_claims(note, titles, lots)
         result.update(parent=parent, parent_idweb=previous, claims=claims)
+        if len(previous_ids) > 1:
+            result["wrapper_history"] = previous_ids
     return result

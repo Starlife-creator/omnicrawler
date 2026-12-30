@@ -56,9 +56,9 @@ def _rule(root: Path, spec: Any) -> dict[str, str]:
             "preview_sha256": hashlib.sha256(data).hexdigest()}
 
 
-def _revision(notice: dict[str, Any], first: bool) -> dict[str, Any]:
+def _revision(notice: dict[str, Any], parent: str | None) -> dict[str, Any]:
     return {
-        "revision": notice["revision"], "parent": None if first else notice.get("parent"),
+        "revision": notice["revision"], "parent": parent,
         "evidence": {"source": notice["source"], "sha256": notice["sha256"]},
         "writes": [{"key": [notice["procedure"], key], "values": {"wall_deadline": row["wall_deadline"]},
                     "locators": {"wall_deadline": row["locator"]}} for key, row in notice["lots"].items()],
@@ -95,7 +95,10 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
         return [{"reason": "dila_identity_mismatch"}]
     web_link = (before.get("idweb") in after["wrapper_history"] if cumulative
                 else after.get("parent_idweb") == before.get("idweb"))
-    if (after["procedure"] != before["procedure"] or after.get("parent") != before["revision"]
+    ted_parent = ("idweb" in after and isinstance(after.get("parent"), str)
+                  and re.fullmatch(r"[0-9]{6}-[0-9]{4}", after["parent"]) is not None)
+    if (after["procedure"] != before["procedure"]
+            or not (after.get("parent") == before["revision"] or ted_parent)
             or not web_link or ("idweb" in after) != ("idweb" in before)):
         return [_predecessor_issue(before, after)]
     if cumulative:
@@ -134,9 +137,11 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
     if "daily_context" in after:
         old_opening = {r["lot"]: r["wall_deadline"] for r in before["contrasts"]}
         new_opening = {r["lot"]: r["wall_deadline"] for r in after["contrasts"]}
-        if (changed != {k for k in old if new_opening[k] != old_opening[k]}
-                or any(new_opening[k] < old_opening[k] for k in changed)):
-            return [{"reason": "dila_opening_conflict"}]
+        if old_opening or new_opening:
+            if (set(old_opening) != set(old) or set(new_opening) != set(old)
+                    or changed != {k for k in old if new_opening[k] != old_opening[k]}
+                    or any(new_opening[k] < old_opening[k] for k in changed)):
+                return [{"reason": "dila_opening_conflict"}]
     if "idweb" in after and any(new[k]["wall_deadline"] < old[k]["wall_deadline"] for k in changed):
         return [{"reason": "dila_extension_contradicted"}]
     # Distinct structural changes can each declare part of the correction. A statement
@@ -310,8 +315,16 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
                 or len(set(keys)) != len(keys)):
             raise ValueError("所选标段须唯一且存在于基线")
         selection["keys"] = [[first["procedure"], k] for k in keys]
+    by_idweb = {n["idweb"]: n["revision"] for n in notices if "idweb" in n}
+    revisions = []
+    for i, notice in enumerate(notices):
+        if i == 0:
+            parent = None
+        else:
+            parent = by_idweb.get(notice.get("parent_idweb")) or notice.get("parent")
+        revisions.append(_revision(notice, parent))
     bundle = {"schema_version": 1, "base_revision": first["revision"], "selection": selection,
-              "revisions": [_revision(n, i == 0) for i, n in enumerate(notices)]}
+              "revisions": revisions}
     encoded = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode()
     if len(encoded) > 2 * 1024 * 1024:
         raise ValueError("生成的修订包超过 2 MiB，请缩小范围")
