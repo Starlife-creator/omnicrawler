@@ -49,6 +49,10 @@ def _task(root, label, plugin, settings, *, valid=True, optional=False, verify_j
 
 def _fixtures(monkeypatch, *, in_process=False):
     """No actual worker here: test host decisions on every platform; signed test below supplies a real worker."""
+    from omnicrawler.services import offline_dependency_resolution
+    # The exporter is supplied by the registry spy below, not by an installed market package.
+    monkeypatch.setattr(offline_dependency_resolution, "resolve_local_dependencies",
+                        lambda config, **kwargs: {"dependencies": []})
     build = core.build_registry
     def registry(*args, **kwargs):
         reg = build(*args, **kwargs)
