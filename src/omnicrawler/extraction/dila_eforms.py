@@ -264,8 +264,8 @@ _NON_LOT_SECTION = re.compile(r"[A-Z][A-Z0-9_-]{0,31}")
 _LOT_SCOPE = re.compile(r"\blots?\b|n[°º]\s*[0-9]", re.I)
 _DEADLINE_CHANGE = re.compile(
     r"(?:date limite|date de limite|remise des offres|r[ée]ception des offres|dlro)[^.]{0,160}"
-    r"(?:modifi\w*|report\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
-    r"|(?:modifi\w*|report\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
+    r"(?:modifi\w*|r[ée]port\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
+    r"|(?:modifi\w*|r[ée]port\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
     r"[^.]{0,160}(?:date limite|date de limite|remise des offres|r[ée]ception des offres|dlro)", re.I)
 
 
@@ -280,7 +280,13 @@ def _daily_claims(
     structural scope; review still compares the old and new deadline tables.
     """
     change_nodes = _children(changes, _AC + "Change")
-    descriptions = [_value(node, _BC + "ChangeDescription", languageID="FRA") for node in change_nodes]
+    descriptions = []
+    for node in change_nodes:
+        found = _children(node, _BC + "ChangeDescription")
+        if len(found) > 1:
+            raise ValueError(_BAD)
+        if found:
+            descriptions.append(_value(node, _BC + "ChangeDescription", languageID="FRA"))
     reason_text = (" ".join(_value(reason, _BC + "ReasonDescription", languageID="FRA").split())
                    if reason is not None and _children(reason, _BC + "ReasonDescription") else "")
     strict = any(text.startswith(_STRICT_CHANGE_PREFIX) for text in descriptions) or reason_text.startswith(
@@ -295,7 +301,6 @@ def _daily_claims(
     if reason is not None and _one(reason, _B + "ReasonCode").get("listName") != "change-corrig-justification":
         raise ValueError(_BAD)
     claims: list[dict[str, Any]] = []
-    seen = set()
     for index, change in enumerate(change_nodes, 1):
         sections = _children(change, _AC + "ChangedSection")
         if not 1 <= len(sections) <= 32:
@@ -303,16 +308,16 @@ def _daily_claims(
         keys = []
         for section in sections:
             key = _value(section, _BC + "ChangedSectionIdentifier")
-            if key in seen:
-                raise ValueError(_BAD)
-            seen.add(key)
             keys.append(key)
-        text = " ".join(_value(change, _BC + "ChangeDescription", languageID="FRA").split())
-        if not text:
+        found = _children(change, _BC + "ChangeDescription")
+        if len(found) > 1:
             raise ValueError(_BAD)
+        text = " ".join(_value(change, _BC + "ChangeDescription", languageID="FRA").split()) if found else ""
+        has_description = bool(text)
+        text = text or reason_text
         path = _CHANGE_PATH + f"/Change[{index}]"
         reason_scope = [_CHANGE_PATH + "/ChangeReason/ReasonDescription"] if reason is not None else []
-        deadline_change = _DEADLINE_CHANGE.search(text) is not None
+        deadline_change = has_description and _DEADLINE_CHANGE.search(text) is not None
         if len(keys) == 1:
             key = keys[0]
             if key in lots:
@@ -983,8 +988,8 @@ def parse_dila_notice(
         # its prose onto every lot; the structured lot table remains authoritative.
         narrative_action = (
             r"(?:date limite|remise des offres|r[ée]ception des offres)[^.]{0,120}"
-            r"(?:report\w*|d[ée]cal\w*|prolong\w*|annul\w*)"
-            r"|(?:report\w*|d[ée]cal\w*|prolong\w*|annul\w*)[^.]{0,120}"
+            r"(?:r[ée]port\w*|d[ée]cal\w*|prolong\w*|annul\w*)"
+            r"|(?:r[ée]port\w*|d[ée]cal\w*|prolong\w*|annul\w*)[^.]{0,120}"
             r"(?:date limite|remise des offres|r[ée]ception des offres)"
         )
         if (not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", daily_project)

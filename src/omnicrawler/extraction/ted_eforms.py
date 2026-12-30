@@ -29,8 +29,8 @@ _NON_LOT_SECTION = re.compile(r"[A-Z][A-Z0-9_-]{0,31}")
 _LOT_SCOPE = re.compile(r"\blots?\b|n[°º]\s*[0-9]", re.I)
 _DEADLINE_CHANGE = re.compile(
     r"(?:date limite|date de limite|remise des offres|r[ée]ception des offres|dlro)[^.]{0,160}"
-    r"(?:modifi\w*|report\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
-    r"|(?:modifi\w*|report\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
+    r"(?:modifi\w*|r[ée]port\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
+    r"|(?:modifi\w*|r[ée]port\w*|prolong\w*|d[ée]cal\w*|au lieu|lire|prorog\w*|nouvelle|changement)"
     r"[^.]{0,160}(?:date limite|date de limite|remise des offres|r[ée]ception des offres|dlro)", re.I)
 _SOURCE_NOTICE = re.compile(r"/(?:[a-z]{2}/)?notice/([0-9]{6}-[0-9]{4})/xml$")
 
@@ -172,8 +172,9 @@ def _claims(changes: Element, reason: Element | None, lots: dict[str, Any]) -> l
     nodes = _children(changes, _AC + "Change")
     if not 1 <= len(nodes) <= 512:
         raise ValueError(_BAD)
+    reason_text = (" ".join(_value(reason, _BC + "ReasonDescription", languageID="FRA").split())
+                   if reason is not None and _children(reason, _BC + "ReasonDescription") else "")
     claims: list[dict[str, Any]] = []
-    seen: set[str] = set()
     for index, change in enumerate(nodes, 1):
         sections = _children(change, _AC + "ChangedSection")
         if not 1 <= len(sections) <= 32:
@@ -181,15 +182,15 @@ def _claims(changes: Element, reason: Element | None, lots: dict[str, Any]) -> l
         keys = []
         for section in sections:
             key = _value(section, _BC + "ChangedSectionIdentifier")
-            if key in seen:
-                raise ValueError(_BAD)
-            seen.add(key)
             keys.append(key)
-        text = " ".join(_value(change, _BC + "ChangeDescription", languageID="FRA").split())
-        if not text:
+        found = _children(change, _BC + "ChangeDescription")
+        if len(found) > 1:
             raise ValueError(_BAD)
+        text = " ".join(_value(change, _BC + "ChangeDescription", languageID="FRA").split()) if found else ""
+        has_description = bool(text)
+        text = text or reason_text
         path = _CHANGES + "/Change[" + str(index) + "]"
-        deadline_change = _DEADLINE_CHANGE.search(text) is not None
+        deadline_change = has_description and _DEADLINE_CHANGE.search(text) is not None
         if len(keys) == 1:
             key = keys[0]
             if key in lots:

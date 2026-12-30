@@ -346,6 +346,30 @@ def test_daily_non_lot_deadline_claim_is_compared_with_structured_lots(tmp_path)
     assert any(issue["reason"] == "deadline_claim_conflicts_with_table" for issue in result["issues"])
 
 
+def test_daily_change_without_description_keeps_structured_lots_authoritative(tmp_path):
+    def edit(xml: str) -> str:
+        edited = _daily_generic_edit(xml)
+        start = edited.index('<d:ChangeDescription languageID="FRA">')
+        end = edited.index('</d:ChangeDescription>', start) + len('</d:ChangeDescription>')
+        edited = edited[:start] + edited[end:]
+        return edited.replace('Modification des pièces du DCE et des visites.',
+                              'La date limite de remise des offres est reportée au 22 juillet 2031 à 14h00.', 1)
+
+    result = review_tenders(_daily(tmp_path, edit=edit))
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0049"]
+
+
+def test_daily_repeated_change_sections_do_not_reject_the_whole_notice(tmp_path):
+    def edit(xml: str) -> str:
+        edited = _daily_generic_edit(xml)
+        start = edited.index('<c:Change>')
+        end = edited.index('</c:Change>', start) + len('</c:Change>')
+        return edited[:start] + edited[start:end] * 3 + edited[end:]
+
+    result = review_tenders(_daily(tmp_path, edit=edit))
+    assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0049"]
+
+
 def _daily_no_project_edit(xml: str, i: int) -> str:
     xml = xml.replace('<b:ID>TEST</b:ID><b:Note languageID="FRA">Informations communes.</b:Note>',
                       '<b:Name languageID="FRA">Exemple</b:Name>'
