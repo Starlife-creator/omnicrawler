@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -313,6 +314,51 @@ def test_daily_multisection_narrative_naming_a_lot_stays_review(tmp_path):
 
     result = review_tenders(_daily(tmp_path, edit=edit))
     assert result["status"] == "needs_review" and "confirm_sha256" not in result
+
+
+def _daily_no_project_edit(xml: str, i: int) -> str:
+    xml = xml.replace('<b:ID>TEST</b:ID><b:Note languageID="FRA">Informations communes.</b:Note>',
+                      '<b:Name languageID="FRA">Exemple</b:Name>'
+                      '<b:Description languageID="FRA">Description</b:Description>', 1)
+    xml = xml.replace('</b:Name></a:ProcurementProject>',
+                      '</b:Name><b:Description languageID="FRA">Description</b:Description>'
+                      '</a:ProcurementProject>')
+    xml = re.sub(r'<b:ID>TEST[0-9]+</b:ID>', '', xml)
+    xml = re.sub(r'<a:OpenTenderEvent>.*?</a:OpenTenderEvent>', '', xml, flags=re.S)
+    kind = 'INITIAL' if not i else 'RECTIFICATIF'
+    kinds = ('<TYPE_AVIS><FAMILLE><JOUE/></FAMILLE><PERIMETRE><DIRECTIVE-24/></PERIMETRE>'
+             f'<NATURE><APPEL_OFFRE><STANDARD/></APPEL_OFFRE></NATURE><STATUT><{kind}/></STATUT></TYPE_AVIS>')
+    xml = xml.replace(f'<IDWEB>31-10{i+1}</IDWEB>', f'<IDWEB>31-10{i+1}</IDWEB>{kinds}', 1)
+    issue = (f'<b:IssueDate>2031-07-0{i+1}+02:00</b:IssueDate>'
+             '<b:IssueTime>13:45:12+02:00</b:IssueTime>')
+    xml = xml.replace('<b:VersionID>01</b:VersionID>', issue + '<b:VersionID>01</b:VersionID>', 1)
+    if i:
+        start = xml.index('<c:Changes>')
+        end = xml.index('</c:Changes>') + len('</c:Changes>')
+        text = ('Au lieu de lire Date limite de réception des offres : 20/07/2031 à 14h00. '
+                'Lire Date limite de réception des offres : 22/07/2031 à 14h00.')
+        changes = (f'<c:Changes><d:ChangedNoticeIdentifier>{_IDS[0]}-01</d:ChangedNoticeIdentifier>'
+                   f'<c:Change><d:ChangeDescription languageID="FRA">{text}</d:ChangeDescription>'
+                   '<c:ChangedSection><d:ChangedSectionIdentifier>LOT-0049</d:ChangedSectionIdentifier></c:ChangedSection>'
+                   '</c:Change>'
+                   f'<c:Change><d:ChangeDescription languageID="FRA">{text}</d:ChangeDescription>'
+                   '<c:ChangedSection><d:ChangedSectionIdentifier>LOT-0001</d:ChangedSectionIdentifier></c:ChangedSection>'
+                   '</c:Change><c:ChangeReason><b:ReasonCode listName="change-corrig-justification">update-add'
+                   '</b:ReasonCode><d:ReasonDescription languageID="FRA">Modification du dossier.'
+                   '</d:ReasonDescription></c:ChangeReason></c:Changes>')
+        xml = xml[:start] + changes + xml[end:]
+    return xml
+
+
+def test_daily_technical_profile_without_project_id_reaches_semantic_conflict_gate(tmp_path):
+    job = _daily(tmp_path)
+    spec = json.loads(job.read_bytes())
+    for i, item in enumerate(spec["notices"]):
+        (tmp_path / item["file"]).write_text(_daily_no_project_edit(_daily_xml(i), i), encoding="utf-8")
+    result = review_tenders(job)
+    assert result["status"] == "needs_review" and "confirm_sha256" not in result
+    assert result["issues"] and all(x["reason"] == "deadline_claim_conflicts_with_table"
+                                     and "format_gate" not in x for x in result["issues"])
 
 
 @pytest.mark.parametrize(("old", "new"), [

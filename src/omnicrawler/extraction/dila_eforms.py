@@ -830,6 +830,80 @@ def _cumulative_day(
             "lots": lots, "contrasts": [], "claims": [claim]}
 
 
+def _daily_technical_text(node: Element) -> str:
+    if node.attrib or (node.text or "").strip() or (node.tail or "").strip():
+        raise ValueError(_BAD)
+    children = list(node)
+    if len(children) == 1:
+        return _daily_technical_text(children[0])
+    if children:
+        raise ValueError(_BAD)
+    # DILA encodes these type codes as empty tag names, sometimes nested once.
+    value = node.tag.rsplit("}", 1)[-1]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
+        raise ValueError(_BAD)
+    return value
+
+
+def _daily_technical(
+    notice: Element, project: Element, ref: Element, indexation: Element, extension: Element, selector: str, *,
+    procedure: str, revision: str, web: str, published: str,
+) -> dict[str, Any]:
+    """Narrow daily profile with explicit per-lot narratives and no project internal ID."""
+    if _children(project, _B + "ID") or _children(project, _B + "Note"):
+        raise ValueError(_BAD)
+    _value(project, _B + "Name", languageID="FRA")
+    _value(project, _B + "Description", languageID="FRA")
+    _closed_value(notice, _B + "ID", schemeName="notice-id")
+    _closed_value(notice, _B + "VersionID")
+    _closed_value(notice, _B + "ContractFolderID")
+    _closed_value(indexation, "DATE_PUBLICATION")
+    issue = _notice_issue(notice, published)
+    history_nodes = _children(ref, "ANNONCE_ANTERIEUR")
+    if len(history_nodes) > 1:
+        raise ValueError(_BAD)
+    for entry in history_nodes:
+        _closed_meta(entry)
+    history = [_closed_value(entry, "IDWEB") for entry in history_nodes]
+    if (len(history) != len(set(history)) or any(not re.fullmatch(_WEB_ID, item) or item == web for item in history)
+            or [node.tag for node in ref] != ["IDWEB", "TYPE_AVIS", *(["ANNONCE_ANTERIEUR"] * len(history))]):
+        raise ValueError(_BAD)
+    kinds = _one(ref, "TYPE_AVIS")
+    if ([node.tag for node in kinds] != ["FAMILLE", "PERIMETRE", "NATURE", "STATUT"]
+            or any(not _daily_technical_text(node) for node in kinds)):
+        raise ValueError(_BAD)
+    nodes = _children(notice, _A + "ProcurementProjectLot")
+    lots, contrasts = _technical_lots(nodes, selector)
+    if contrasts or any(row.get("internal_id") is not None for row in lots.values()):
+        raise ValueError(_BAD)
+    result: dict[str, Any] = {
+        "procedure": procedure, "revision": revision, "idweb": web, "published": published,
+        "notice_issued": issue.isoformat(), "lots": lots, "contrasts": contrasts, "claims": [],
+        "locations": {"procedure": _BASE + "/ContractFolderID", "revision": _BASE + "/ID",
+                       "version": _BASE + "/VersionID", "idweb": _REF + "/IDWEB",
+                       "published": "/ann/GESTION/INDEXATION/DATE_PUBLICATION"},
+    }
+    changes_nodes = _children(extension, _AC + "Changes")
+    if changes_nodes:
+        changes = _one(extension, _AC + "Changes")
+        parent = _closed_value(changes, _BC + "ChangedNoticeIdentifier").lower()
+        if not (re.fullmatch(_ID + "-[0-9]{2}", parent) or re.fullmatch(r"[0-9]{6}-[0-9]{4}", parent)):
+            raise ValueError(_BAD)
+        reasons = _children(changes, _AC + "ChangeReason")
+        if len(reasons) > 1:
+            raise ValueError(_BAD)
+        result["claims"] = _daily_claims("", changes, reasons[0] if reasons else None, lots, contrasts)
+        result["parent"] = parent
+        if history:
+            result["parent_idweb"] = history[-1]
+            result["locations"]["parent"] = _CHANGE_PATH + "/ChangedNoticeIdentifier"
+            result["locations"]["parent_idweb"] = _REF + "/ANNONCE_ANTERIEUR/IDWEB"
+    else:
+        if _children(ref, "ANNONCE_ANTERIEUR"):
+            raise ValueError(_BAD)
+    return result
+
+
 
 def parse_dila_notice(
     data: bytes, selector: str, source: str, *, allow_cumulative_day: bool = False,
@@ -868,12 +942,16 @@ def parse_dila_notice(
                 try:
                     return _cumulative_day(notice, project, ref, indexation, extension, selector, procedure=procedure,
                                            revision=revision, web=web, published=published)
-                except ValueError as exc:
-                    raise DilaFormatGateError(
-                        "daily_project_id_missing",
-                        "已读取 DILA 日档 XML，但缺少唯一项目内部 ID（ProcurementProject/ID），"
-                        "且未满足可独立核对的累计全标格式；不使用采购程序 ID 代填，原件保留待核。",
-                    ) from exc
+                except ValueError:
+                    try:
+                        return _daily_technical(notice, project, ref, indexation, extension, selector,
+                                                procedure=procedure, revision=revision, web=web, published=published)
+                    except ValueError as exc:
+                        raise DilaFormatGateError(
+                            "daily_project_id_missing",
+                            "已读取 DILA 日档 XML，但缺少唯一项目内部 ID（ProcurementProject/ID），"
+                            "且未满足可独立核对的累计全标格式；不使用采购程序 ID 代填，原件保留待核。",
+                        ) from exc
             raise DilaFormatGateError(
                 "daily_project_id_missing",
                 "已读取 DILA 日档 XML，但不含唯一的项目内部 ID（ProcurementProject/ID）；"

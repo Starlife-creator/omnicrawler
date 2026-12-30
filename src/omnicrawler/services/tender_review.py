@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from ..extraction.dila_eforms import DilaFormatGateError, parse_dila_notice
 from ..extraction.french_tenders import parse_notice
+from ..extraction.ted_eforms import parse_ted_notice
 from ..security.paths import require_workspace_path
 from .delivery_views import load_unique_json
 from .document_facade import preview_revisions
@@ -253,8 +254,11 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
                 raise ValueError("公告累计超过 16 MiB")
             suffix = Path(item["file"]).suffix.lower()
             if suffix == ".xml":
-                notice = parse_dila_notice(data, rule["selector"], item["source"],
-                                           allow_cumulative_day=cumulative_opt_in)
+                if (url.hostname or "").lower() == "ted.europa.eu":
+                    notice = parse_ted_notice(data, rule["selector"], item["source"])
+                else:
+                    notice = parse_dila_notice(data, rule["selector"], item["source"],
+                                               allow_cumulative_day=cumulative_opt_in)
                 notice["file"] = item["file"]
             else:
                 notice = parse_notice(data, rule["selector"], html_source=suffix in {".htm", ".html"})
