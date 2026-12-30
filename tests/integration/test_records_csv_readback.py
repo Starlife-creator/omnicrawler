@@ -339,9 +339,9 @@ def test_check_reuses_the_only_approved_record_read(tmp_path, monkeypatch, enabl
     open_rows = StateStore.delivery_record_rows
     reads = []
 
-    def observe(state, run_id):
+    def observe(state, run_id, **kwargs):
         reads.append(run_id)
-        return open_rows(state, run_id)
+        return open_rows(state, run_id, **kwargs)
 
     monkeypatch.setattr(StateStore, "delivery_record_rows", observe)
     result = ApplicationService(task).export(current)
