@@ -139,9 +139,13 @@ def lookup_tenders(index: str, *, original: str, lot: str, index_sha256: str,
     if matches:
         after = matches[0]
         # Check all supplied identifiers in both directions, including lots other than the requested one.
-        if (_issues(before, after) or not after["claims"]
+        if (_issues(before, after)
                 or ("technical_context" in before and not _consistent_internal_ids([before, after]))
                 or any(old["offset"] != after["lots"][key]["offset"] for key, old in before["lots"].items())):
+            return {**report, "reason": "conflicting_link", "slot": after["slot"]}
+        changed_lots = {key for key in before["lots"]
+                        if before["lots"][key]["wall_deadline"] != after["lots"][key]["wall_deadline"]}
+        if changed_lots and not after["claims"]:
             return {**report, "reason": "conflicting_link", "slot": after["slot"]}
         if before["lots"][lot]["wall_deadline"] != after["lots"][lot]["wall_deadline"]:
             if review_link is not None:

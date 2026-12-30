@@ -1,12 +1,15 @@
 """Realistic DILA daily eForms shape and generic change-list regression; synthetic and offline."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
+from omnicrawler.core.models import CrawlRequest
 from omnicrawler.extraction.dila_eforms import parse_dila_notice
+from omnicrawler.services.tender_lookup import lookup_tenders
 from omnicrawler.services.tender_review import review_tenders
 
 
@@ -108,3 +111,28 @@ def test_generic_scope_cannot_mislable_a_changed_lot(tmp_path) -> None:
     report = _review(tmp_path, deadlines=(20, 22), sections=("LOT-0001",))
     assert report["status"] == "needs_review" and "confirm_sha256" not in report
     assert report["issues"][0]["reason"] == "deadline_claim_conflicts_with_table"
+
+
+def test_lookup_true_no_change_successor_is_no_match_not_a_conflict(tmp_path) -> None:
+    first = _xml(correction=False, deadline_days=(20, 20), idweb="31-101", published="2031-07-01")
+    second = _xml(correction=True, deadline_days=(20, 20), sections=("PROCEDURE",),
+                  idweb="31-102", published="2031-07-02")
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    receipts = []
+    for name, data, url in (
+            ("31-101.xml", first, _url("31-101", "2031-07-01")),
+            ("31-102.xml", second, _url("31-102", "2031-07-02"))):
+        (raw / name).write_bytes(data)
+        sha = hashlib.sha256(data).hexdigest()
+        fingerprint = CrawlRequest(url).fingerprint
+        (raw / f"{fingerprint}_{sha[:12]}.xml").write_bytes(data)
+        receipts.append({"url": url, "final_url": url, "request_fingerprint": fingerprint,
+                         "status_code": 200, "content_type": "text/xml", "size_bytes": len(data),
+                         "content_sha256": sha})
+    index = tmp_path / "index.json"
+    index.write_text(json.dumps({"version": 1, "complete": True, "receipts": receipts}), encoding="utf8")
+    result = lookup_tenders(str(index), original="31-101", lot="LOT-0002",
+                            index_sha256=hashlib.sha256(index.read_bytes()).hexdigest())
+    assert result["status"] == "no_match_in_index" and result.get("reason") is None
+    assert result["candidates"] == [] and result["original"]["slot"] == 1
