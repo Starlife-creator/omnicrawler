@@ -194,7 +194,8 @@ def _claims(changes: Element, reason: Element | None, lots: dict[str, Any]) -> l
         if len(keys) == 1:
             key = keys[0]
             if key in lots:
-                claims.append({"declared_lots": [key], "text": text, "locator": path + "/ChangeDescription",
+                claims.append({"declared_lots": [key], "text": text, "deadline_claim": deadline_change,
+                               "locator": path + "/ChangeDescription",
                                "section_locator": path + "/ChangedSection/ChangedSectionIdentifier",
                                "scope_locators": [lots[key]["locator"]]})
             elif not _NON_LOT_SECTION.fullmatch(key) or key.startswith("LOT-"):

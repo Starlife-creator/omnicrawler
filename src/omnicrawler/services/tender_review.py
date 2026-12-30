@@ -166,6 +166,8 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
                 issues.append({"reason": "deadline_claim_conflicts_with_table",
                                "changed_lots": [], "expected_lots": sorted(after["lots"]), **claim})
             continue
+        if claim.get("deadline_claim") is False:
+            continue
         expected = structural if claim.get("section_locator") else set(claim.get("declared_lots", []))
         if claim.get("scope_unresolved"):
             issues.append({"reason": "deadline_scope_unresolved", **claim})

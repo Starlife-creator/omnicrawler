@@ -91,6 +91,22 @@ def test_ted_project_internal_id_is_optional_when_project_text_is_stable(tmp_pat
     assert result["status"] == "ready_for_review" and result["affected_lots"] == ["LOT-0002"]
 
 
+def test_ted_non_deadline_single_lot_change_does_not_fake_deadline_conflict(tmp_path):
+    def edit(xml: str) -> str:
+        old = ("Le présent avis comporte les modifications suivantes :\n"
+               "    la date limite de remise des offres est prorogée au 22 juillet 2031 à 14h00 ; les visites sont remplacées.")
+        xml = xml.replace(old, "Visite du site obligatoire devenue facultative.")
+        start = xml.index("<efac:ChangedSection>")
+        end = xml.index("</efac:ChangedSection>", start) + len("</efac:ChangedSection>")
+        xml = (xml[:start] + "<efac:ChangedSection><efbc:ChangedSectionIdentifier>LOT-0002"
+               "</efbc:ChangedSectionIdentifier></efac:ChangedSection>" + xml[end:])
+        return xml.replace("<cbc:EndDate>2031-07-22+02:00</cbc:EndDate>",
+                           "<cbc:EndDate>2031-07-20+02:00</cbc:EndDate>")
+
+    result = review_tenders(_job(tmp_path, edit))
+    assert result["status"] == "no_selected_changes" and not result["issues"]
+
+
 def test_ted_project_internal_id_with_spaces_is_accepted(tmp_path):
     job = _job(tmp_path)
     spec = json.loads(job.read_text(encoding="utf-8"))

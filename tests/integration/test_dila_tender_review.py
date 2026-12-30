@@ -443,6 +443,36 @@ def test_daily_technical_profile_rejects_deadline_narrative_in_note(tmp_path):
     assert any(x.get("format_gate") == "daily_project_id_missing" for x in result["issues"])
 
 
+def _visit_only_change(xml: str) -> str:
+    start = xml.index('<d:ChangeDescription languageID="FRA">')
+    end = xml.index('</d:ChangeDescription>', start) + len('</d:ChangeDescription>')
+    xml = (xml[:start] + '<d:ChangeDescription languageID="FRA">'
+           'Visite du site obligatoire devenue facultative.</d:ChangeDescription>' + xml[end:])
+    start = xml.index('<d:ReasonDescription languageID="FRA">')
+    end = xml.index('</d:ReasonDescription>', start) + len('</d:ReasonDescription>')
+    xml = (xml[:start] + '<d:ReasonDescription languageID="FRA">'
+           'Visite du site obligatoire devenue facultative.</d:ReasonDescription>' + xml[end:])
+    return xml.replace("2031-07-22+02:00", "2031-07-20+02:00")
+
+
+def test_daily_non_deadline_single_lot_change_does_not_fake_deadline_conflict(tmp_path):
+    result = review_tenders(_daily(tmp_path, _visit_only_change))
+    assert result["status"] == "no_selected_changes" and not result["issues"]
+
+
+def test_daily_single_lot_deadline_claim_without_table_change_conflicts(tmp_path):
+    def edit(xml: str) -> str:
+        edited = _daily_generic_edit(xml).replace("2031-07-22+02:00", "2031-07-20+02:00")
+        start = edited.index('<c:ChangedSection>')
+        end = edited.index('</c:ChangedSection>', start) + len('</c:ChangedSection>')
+        return (edited[:start] + '<c:ChangedSection><d:ChangedSectionIdentifier>LOT-0049'
+                '</d:ChangedSectionIdentifier></c:ChangedSection>' + edited[end:])
+
+    result = review_tenders(_daily(tmp_path, edit))
+    assert result["status"] == "needs_review" and "confirm_sha256" not in result
+    assert any(issue["reason"] == "deadline_claim_conflicts_with_table" for issue in result["issues"])
+
+
 def test_daily_multisection_deadline_narrative_without_table_change_conflicts(tmp_path):
     def edit(xml: str) -> str:
         return _daily_generic_edit(xml).replace("2031-07-22+02:00", "2031-07-20+02:00")
