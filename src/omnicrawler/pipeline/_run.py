@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..core.builtin_alias import AliasRejectedError, BuiltinAlias
 from ..core.comparison_scope import _comparison_scope as _comparison_scope
+from ..core.config_identity import config_identity_digest
 from ..core.errors import (
     BrowserNavigationIncompleteError,
     CollectionContractMismatchError,
@@ -449,6 +450,7 @@ class _PipelineRun(_PipelineBase):
                     "revisit_completed": reset_all or reset_api_pagination,
                     "comparison_scope": _comparison_scope(self.config),
                     "config_sha256": self._diagnostic_config_digest(),
+                    "config_identity_sha256": config_identity_digest(self.config),
                     "control_generation": control["generation"],
                     **self._cursor_method_binding(),
                     "execution_plan": execution_plan,

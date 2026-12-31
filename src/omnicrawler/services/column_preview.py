@@ -14,6 +14,7 @@ from typing import Any
 
 from ..core.archived_source import read_archived_source
 from ..core.config import AppConfig
+from ..core.config_identity import config_identity_digest
 from ..core.database_lease import pending_restore_path
 from ..core.json_path_syntax import split_path
 from ..core.models import FetchResult
@@ -154,7 +155,10 @@ def _source(
     db: sqlite3.Connection, config: AppConfig, run_id: str, record_id: str,
 ) -> _VerifiedArchive:
     setup = _checkpoint(db, run_id, "setup", "setup")
-    if setup.get("config_sha256") != config_digest(config) or setup.get("comparison_scope") != _comparison_scope(config):
+    identity = setup.get("config_identity_sha256")
+    matches = (identity == config_identity_digest(config) if isinstance(identity, str)
+               else setup.get("config_sha256") == config_digest(config))
+    if not matches or setup.get("comparison_scope") != _comparison_scope(config):
         raise _BlockedError("当前配置与原运行不符，请使用原任务文件")
     rows = latest_source_archives(_Snapshot(db), run_id, record_sources_only=True, record_id=record_id)
     if len(rows) != 1:
@@ -325,7 +329,7 @@ def _checked_preview(
     candidates = _candidates(db, run_id, fingerprint, result, observed, keys, projected, field, paths,
                              accepted_id=record_id if readback else None)
     digest = result.content_hash
-    context = _digest(["column-v1", config_digest(config), run_id, fingerprint, digest, field, json_path])
+    context = _digest(["column-v1", config_identity_digest(config), run_id, fingerprint, digest, field, json_path])
     for candidate in candidates:
         # Full-row CAS on accept; readback can still verify the target after an unrelated edit.
         candidate["cell_sha256"] = _digest([context, candidate["record_id"], candidate.pop("projection"),
