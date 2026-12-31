@@ -154,7 +154,9 @@ def test_an_announced_pause_with_inflight_fetch_is_not_a_safe_point(tmp_path, mo
         assert future.result(15)["status"] == "cancelled"
 
 
-def test_live_rule_change_preview_scans_scope_and_rejects_stale_bindings(tmp_path: Path) -> None:
+def test_live_rule_change_preview_scans_scope_and_rejects_stale_bindings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from omnicrawler.services.revision_table import LiveTable
     from omnicrawler.services.run_revision_preview import preview_live_rule_change
 
@@ -173,8 +175,17 @@ def test_live_rule_change_preview_scans_scope_and_rejects_stale_bindings(tmp_pat
         "lock_spec": {"lock": "lock-1"},
     }
     before = table.digest()
+    calls: list[dict[str, Any]] = []
+    original_query = table.query
+
+    def counted_query(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        return original_query(*args, **kwargs)
+
+    monkeypatch.setattr(table, "query", counted_query)
     preview = preview_live_rule_change(table, bump, filters={"group": "x"}, page_size=2, **bindings)
     assert preview["scanned"] == 3 and preview["scope_total"] == 3
+    assert len(calls) == 3
     with pytest.raises(ValueError, match="每页行数"):
         preview_live_rule_change(table, bump, page_size=501, **bindings)
     assert preview["affected_ids"] == ["a", "c", "e"] and preview["applied"] is False

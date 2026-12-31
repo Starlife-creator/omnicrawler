@@ -54,9 +54,10 @@ def preview_live_rule_change(
     first = table.query(filters=filters, page_size=1)
     base = first["watermark"]
     total = first["total"]
+    pages = (total + page_size - 1) // page_size
     changes: dict[str, dict[str, Any]] = {}
     scanned = 0
-    for page in range(first["pages"]):
+    for page in range(pages):
         result = table.query(as_of=base, filters=filters, page=page, page_size=page_size)
         if result["watermark"] != base:
             raise ValueError("活表在扫描期间发生变化，请重新获取规则预览")
