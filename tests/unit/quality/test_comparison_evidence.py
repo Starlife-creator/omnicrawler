@@ -187,3 +187,43 @@ def test_xpath_with_one_source_is_eligible(evidence):
     history.response.body = history.response.body.replace(b"</div>", b'<b href="/two">same</b></div>')
     result = compare_snapshots(config, candidate, [current], [history])
     assert result.supporting_samples == ("current:0",) and result.improves_safely
+
+
+def test_four_cell_matrix_old_new_rule_against_old_new_page(evidence):
+    from omnicrawler.extraction.extractors import HTMLProcessor
+
+    config, candidate, current, history = evidence
+    shadow = replace(config, raw=shadow_config(config.raw, candidate))
+    old_engine, new_engine = HTMLProcessor(config), HTMLProcessor(shadow)
+
+    def titles(engine, sample):
+        return [record.data.get("title") for record in engine.process(sample.response).records]
+
+    assert titles(old_engine, history) == ["https://example.test/two"]
+    assert titles(new_engine, history) == ["https://example.test/two"]
+    assert titles(old_engine, current) == []
+    assert titles(new_engine, current) == ["https://example.test/one"]
+    comparison = compare_snapshots(config, candidate, [current], [history])
+    assert (comparison.old_quality, comparison.new_quality) == (0, 1)
+    assert comparison.historical_compatible and comparison.improves_safely
+
+
+def test_reordered_rows_are_false_matches_even_with_new_rule(evidence):
+    config, candidate, _current, _history = evidence
+
+    def sample(identity, html, values):
+        response = FetchResult(CrawlRequest("https://example.test/"), "https://example.test/", 200,
+                               {"content-type": "text/html; charset=utf-8"}, html.encode(), 0)
+        return ComparisonSample(identity, response, tuple({"title": value} for value in values))
+
+    current = sample("reordered",
+                     '<div class="card"><a class="new" href="/b">b</a></div>'
+                     '<div class="card"><a class="new" href="/a">a</a></div>',
+                     ("https://example.test/a", "https://example.test/b"))
+    history = sample("ordered-history",
+                     '<div class="card"><a class="old new" href="/a">a</a></div>'
+                     '<div class="card"><a class="old new" href="/b">b</a></div>',
+                     ("https://example.test/a", "https://example.test/b"))
+    result = compare_snapshots(config, candidate, [current], [history])
+    assert result.new_quality == 0 and result.false_matches == 2
+    assert not result.improves_safely

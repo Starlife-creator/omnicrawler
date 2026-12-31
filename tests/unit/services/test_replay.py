@@ -176,5 +176,48 @@ class ReplayTest(unittest.TestCase):
                 self.assertEqual(result["message"], "capsule_rule_missing")
 
 
+    def test_record_state_ambiguity_is_explicit_and_selectable(self) -> None:
+        html = b"<html><body><h1>one</h1><h2>two</h2></body></html>"
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            with StateStore(temp / "state.sqlite3") as state:
+                run_id = state.start_run("replay_test", "config.yaml")
+                raw = temp / "raw" / "page.html"
+                raw.parent.mkdir(parents=True, exist_ok=True)
+                raw.write_bytes(html)
+                self._seed(state, run_id, raw_path=str(raw), html=html)
+                digest = hashlib.sha256(html).hexdigest()
+                capsules = CapsuleStore(temp / "capsules")
+                capsules.append(run_id, self._capsule(
+                    run_id, input_data={"url": URL, "rule": {"selector": "h1"}, "record_index": 1},
+                    output={"dom_hash": digest}))
+                capsules.append(run_id, self._capsule(
+                    run_id, input_data={"url": URL, "rule": {"selector": "h2"}, "record_index": 2},
+                    output={"dom_hash": digest}))
+                ambiguous = replay_field(run_id, "title", store=state, capsule_dir=temp / "capsules")
+                self.assertEqual(ambiguous["status"], "ambiguous_record")
+                selected = replay_field(run_id, "title", store=state, capsule_dir=temp / "capsules",
+                                        record_index=2)
+                self.assertEqual(selected["status"], "ok")
+                self.assertEqual(selected["value"], "two")
+
+    def test_disabled_component_interaction_fails_closed_without_value(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            with StateStore(temp / "state.sqlite3") as state:
+                run_id = state.start_run("replay_test", "config.yaml")
+                raw = temp / "raw" / "page.html"
+                raw.parent.mkdir(parents=True, exist_ok=True)
+                raw.write_bytes(HTML)
+                self._seed(state, run_id, raw_path=str(raw))
+                capsule = self._capsule(
+                    run_id, input_data={"url": URL, "rule": {"selector": "h1"},
+                                        "extract_config": {"mode": "browser"}})
+                CapsuleStore(temp / "capsules").append(run_id, capsule)
+                result = replay_field(run_id, "title", store=state, capsule_dir=temp / "capsules")
+                self.assertEqual(result["status"], "error")
+                self.assertIn("unsupported_replay_processor", result["message"])
+                self.assertNotIn("value", result)
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
