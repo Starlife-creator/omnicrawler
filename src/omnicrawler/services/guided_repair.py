@@ -66,6 +66,7 @@ class Plan:
     missing: int
     digests: tuple[str, ...]
     review_digest: str = ""
+    unresolved: tuple[str, ...] = ()
 
 
 def _check(cancel: Cancel) -> None:
@@ -425,7 +426,10 @@ def preview(lesson: Lesson, cancel: Cancel = lambda: False) -> Plan:
         raise ValueError("没有可唯一提取的缺失值")
     if hashes != tuple(_digest(p, cancel) for p in files):
         raise ValueError("交付在复核期间发生变化")
-    return Plan(lesson, rule, tuple(changes), controls, missing, hashes, review_digest)
+    resolved = {change.record_id for change in changes}
+    unresolved = tuple(sorted(key for key, row in chosen.items()
+                              if not row[lesson.field].strip() and key not in resolved))
+    return Plan(lesson, rule, tuple(changes), controls, missing, hashes, review_digest, unresolved)
 
 
 def merge(plan: Plan, selected: set[str], cancel: Cancel = lambda: False, *, teach: bool = False) -> Path:

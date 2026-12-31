@@ -499,3 +499,23 @@ def test_native_html_field_absence_needs_explicit_same_field_evidence(tmp_path, 
         with pytest.raises(ValueError, match=rejection):
             preview(lesson)
     assert not (tmp_path / "reviews").exists()
+
+
+def test_preview_exposes_unresolved_gap_ids(tmp_path):
+    from omnicrawler.services.guided_repair import Lesson, preview
+    path = delivery(tmp_path)
+    plan = preview(Lesson(path, "first", "heading", "first-1", "Item 1"))
+    assert plan.unresolved == ("first-4",)
+    assert {item.record_id for item in plan.changes} == {"first-1", "first-2", "first-3"}
+
+
+def test_guided_repair_shows_unresolved_as_manual_check(qapp, tmp_path):
+    from omnicrawler.gui.views.guided_repair import GuidedRepair
+    from omnicrawler.services.guided_repair import Lesson, preview
+    path = delivery(tmp_path)
+    lesson = Lesson(path, "first", "heading", "first-1", "Item 1")
+    panel = GuidedRepair(None, lesson, "example")
+    panel.plan = preview(lesson)
+    panel._counts()
+    assert "需人工必查" in panel.count.text() and "1" in panel.count.text()
+    panel.close()

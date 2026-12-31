@@ -129,8 +129,13 @@ class GuidedRepair(WorkerOwnedWidget):
     def _counts(self) -> None:
         n = len(self._selected())
         self.apply.setEnabled(bool(n) and self.worker is None)
-        self.count.setText(_("合并后本列空值预计从 {0} 降至 {1}").format(
-            self.plan.missing, self.plan.missing - n) if self.plan else "")
+        if self.plan:
+            text = _("合并后本列空值预计从 {0} 降至 {1}").format(self.plan.missing, self.plan.missing - n)
+            if self.plan.unresolved:
+                text += _("；本批 {0} 条无可靠归档，需人工必查").format(len(self.plan.unresolved))
+            self.count.setText(text)
+        else:
+            self.count.setText("")
 
     def approved_evidence(self) -> dict[str, tuple[str, str, str]]:
         """Keep the approved source distinct from the unmodified extraction log."""
