@@ -245,6 +245,9 @@ class LiveTable:
                 CREATE TABLE IF NOT EXISTS live_selections (
                     token TEXT PRIMARY KEY, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS live_previews (
+                    token TEXT PRIMARY KEY, payload TEXT NOT NULL
+                );
                 """
             )
         finally:
@@ -529,3 +532,147 @@ class LiveTable:
         finally:
             connection.close()
         return digest.hexdigest()
+
+
+    def _snapshot_rows(self, as_of: int | None) -> tuple[int, int, dict[str, dict[str, Any]]]:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN")
+            current, selected = self._as_of(connection, as_of)
+            where, params = self._where(selected, None)
+            rows = {entity: json.loads(fields) for entity, fields in connection.execute(
+                f"SELECT e.entity, e.fields FROM live_events e WHERE {where} ORDER BY e.entity", params)}
+            connection.rollback()
+        finally:
+            connection.close()
+        return current, selected, rows
+
+    @staticmethod
+    def _bound(name: str, value: Any) -> str:
+        if not isinstance(value, str) or not _SHA.fullmatch(value):
+            raise ValueError(f"{name}须为 64 位小写 SHA-256")
+        return value
+
+    def diff(self, base: int, candidate: int | None = None, *, fields: Sequence[str] | None = None) -> dict[str, Any]:
+        if type(base) is not int or base < 0:
+            raise ValueError("差分基准水位必须是非负整数")
+        if candidate is not None and (type(candidate) is not int or candidate < 0):
+            raise ValueError("差分候选水位必须是非负整数")
+        names: list[str] | None = None
+        if fields is not None:
+            if isinstance(fields, str) or not isinstance(fields, Sequence) or not fields or len(fields) > _LIVE_MAX_FIELDS:
+                raise ValueError("差分字段数量超出范围")
+            names = []
+            for value in fields:
+                name = _live_field(value)
+                if name in names:
+                    raise ValueError("差分字段重复")
+                names.append(name)
+        _, base_as, before = self._snapshot_rows(base)
+        _, candidate_as, after = self._snapshot_rows(candidate)
+        changed: list[dict[str, Any]] = []
+        added: list[str] = []
+        for entity, new in after.items():
+            old = before.get(entity)
+            if old is None:
+                added.append(entity)
+                continue
+            keys = names if names is not None else sorted(set(old) | set(new))
+            diffs = {key: {"before": old.get(key), "after": new.get(key)} for key in keys
+                     if old.get(key) != new.get(key)}
+            if diffs:
+                changed.append({"entity": entity, "fields": diffs})
+        removed = sorted(set(before) - set(after))
+        affected = sorted([item["entity"] for item in changed] + added + removed)
+        return {"base": base_as, "candidate": candidate_as, "changed": changed, "added": added,
+                "removed": removed, "affected_ids": affected, "changed_count": len(changed),
+                "added_count": len(added), "removed_count": len(removed)}
+
+    def preview(self, base_as_of: int, changes: Mapping[str, Mapping[str, Any]], *,
+                rule_sha256: str, input_sha256: str, scope_sha256: str, lock_sha256: str) -> dict[str, Any]:
+        if type(base_as_of) is not int or base_as_of < 0:
+            raise ValueError("预览基准水位必须是非负整数")
+        bindings = [self._bound("规则摘要", rule_sha256), self._bound("输入摘要", input_sha256),
+                    self._bound("范围摘要", scope_sha256), self._bound("锁定摘要", lock_sha256)]
+        if not isinstance(changes, Mapping):
+            raise ValueError("预览变更须为实体到字段的对象")
+        current, base, rows = self._snapshot_rows(base_as_of)
+        if base != current:
+            raise ValueError("影响预览必须基于当前水位")
+        planned: list[dict[str, Any]] = []
+        for entity, new in changes.items():
+            key = _live_entity(entity)
+            if key not in rows:
+                raise ValueError("影响预览包含不存在的实体")
+            after = _live_fields(new)
+            before = rows[key]
+            if before != after:
+                planned.append({"entity": key, "before": before, "after": after})
+        if not planned:
+            raise ValueError("影响预览没有实际变更")
+        marker = hashlib.sha256()
+        for entity, fields in rows.items():
+            marker.update(entity.encode("utf-8"))
+            marker.update(b"\x00")
+            marker.update(_live_json(fields).encode("utf-8"))
+            marker.update(b"\n")
+        production_digest = self.digest()
+        if marker.hexdigest() != production_digest:
+            raise ValueError("实时表在预览期间发生变化，请重新获取")
+        payload = {"base_as_of": base, "current_watermark": current, "rule_sha256": bindings[0],
+                   "input_sha256": bindings[1], "scope_sha256": bindings[2], "lock_sha256": bindings[3],
+                   "production_digest": production_digest, "changes": planned}
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        token = _sha(raw.encode("utf-8"))
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("INSERT OR REPLACE INTO live_previews(token,payload) VALUES(?,?)", (token, raw))
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        return {**payload, "preview_token": token, "applied": False,
+                "affected_ids": [item["entity"] for item in planned], "changed_count": len(planned)}
+
+    def apply_preview(self, token: str, *, rule_sha256: str, input_sha256: str, scope_sha256: str,
+                      lock_sha256: str, watermark: int | None = None, cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
+        if not isinstance(token, str) or not _LIVE_SELECTION.fullmatch(token):
+            raise ValueError("预览令牌格式无效")
+        bindings = [self._bound("规则摘要", rule_sha256), self._bound("输入摘要", input_sha256),
+                    self._bound("范围摘要", scope_sha256), self._bound("锁定摘要", lock_sha256)]
+        connection = self._connect()
+        try:
+            row = connection.execute("SELECT payload FROM live_previews WHERE token=?", (token,)).fetchone()
+        finally:
+            connection.close()
+        if row is None:
+            raise ValueError("预览令牌不存在")
+        payload = json.loads(row[0])
+        for name, expected in zip(("rule_sha256", "input_sha256", "scope_sha256", "lock_sha256"), bindings, strict=True):
+            if payload.get(name) != expected:
+                raise ValueError("规则、输入、范围或锁定已变化，旧预览已失效")
+        current, _, rows = self._snapshot_rows(payload.get("current_watermark"))
+        if current != payload.get("current_watermark") or self.digest() != payload.get("production_digest"):
+            raise ValueError("实时表在预览后发生变化，旧预览已失效")
+        planned = payload.get("changes")
+        if not isinstance(planned, list) or not planned:
+            raise ValueError("预览没有可应用的变更")
+        connection = self._connect()
+        try:
+            versions = {}
+            for item in planned:
+                entity = _live_entity(item.get("entity"))
+                version = connection.execute("SELECT MAX(version) FROM live_events WHERE entity=?", (entity,)).fetchone()
+                versions[entity] = int(version[0]) if version is not None and version[0] is not None else 0
+        finally:
+            connection.close()
+        events = []
+        for item in planned:
+            entity = _live_entity(item.get("entity"))
+            after = _live_fields(item.get("after"))
+            events.append({"entity": entity, "version": versions[entity] + 1, "fields": after})
+        result = self.apply(events, watermark=watermark, cancel=cancel)
+        return {**result, "preview_token": token}

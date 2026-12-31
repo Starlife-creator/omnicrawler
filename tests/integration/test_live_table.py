@@ -1,6 +1,7 @@
 """Local watermarked live-table contract: pages, versions, selections and rollback."""
 from __future__ import annotations
 
+import hashlib
 import tracemalloc
 
 import pytest
@@ -80,3 +81,47 @@ def test_100k_paging_sort_filter_history_and_bounded_view_memory(tmp_path):
     table.apply([{"entity": "e-000001", "version": 2, "fields": {"group": "g3", "score": 100001}}])
     assert table.query(as_of=1, filters={"group": "g3"}, sort="score", descending=True, page_size=1)["total"] == 10000
     assert table.query(filters={"group": "g3"}, sort="score", descending=True, page_size=1)["rows"][0]["fields"]["score"] == 100001
+    diff = table.diff(1, 2)
+    assert diff["affected_ids"] == ["e-000001"] and diff["changed_count"] == 1
+
+
+def test_diff_and_bound_preview_apply_reject_stale(tmp_path):
+    table = LiveTable(tmp_path / "live.sqlite3")
+    table.init(_rows())
+    table.apply([{"entity": "a", "version": 2, "fields": {"group": "x", "score": 20, "label": "new-a"}}])
+    diff = table.diff(1, 2)
+    assert diff["affected_ids"] == ["a"] and diff["changed_count"] == 1
+    assert diff["changed"][0]["fields"]["score"] == {"before": 10, "after": 20}
+    bind = {"rule_sha256": hashlib.sha256(b"rule").hexdigest(),
+            "input_sha256": hashlib.sha256(b"input").hexdigest(),
+            "scope_sha256": hashlib.sha256(b"scope").hexdigest(),
+            "lock_sha256": hashlib.sha256(b"lock").hexdigest()}
+    before = table.digest()
+    preview = table.preview(2, {"b": {"group": "x", "score": 99, "label": "preview-b"},
+                                  "c": {"group": "y", "score": 20, "label": "old-c"}}, **bind)
+    assert preview["affected_ids"] == ["b"] and preview["changed_count"] == 1
+    assert preview["applied"] is False and table.digest() == before
+    assert table.query(filters={"label": "preview-b"})["total"] == 0
+    with pytest.raises(ValueError, match="失效"):
+        table.apply_preview(preview["preview_token"], **{**bind, "rule_sha256": hashlib.sha256(b"other").hexdigest()})
+    with pytest.raises(ValueError, match="失效"):
+        table.apply_preview(preview["preview_token"], **{**bind, "lock_sha256": hashlib.sha256(b"other").hexdigest()})
+    applied = table.apply_preview(preview["preview_token"], **bind)
+    assert applied["applied"] == 1 and applied["watermark"] == 3
+    assert table.query(filters={"label": "preview-b"})["total"] == 1
+    stale = table.preview(3, {"c": {"group": "y", "score": 77, "label": "preview-c"}}, **bind)
+    table.apply([{"entity": "b", "version": 3, "fields": {"group": "x", "score": 5, "label": "unrelated"}}])
+    with pytest.raises(ValueError, match="失效"):
+        table.apply_preview(stale["preview_token"], **bind)
+
+
+def test_preview_apply_cancel_rolls_back(tmp_path):
+    table = LiveTable(tmp_path / "live.sqlite3")
+    table.init(_rows())
+    bind = {"rule_sha256": "a" * 64, "input_sha256": "b" * 64, "scope_sha256": "c" * 64, "lock_sha256": "d" * 64}
+    preview = table.preview(1, {"a": {"group": "x", "score": 77, "label": "cancel-a"}}, **bind)
+    before = table.digest()
+    with pytest.raises(InterruptedError):
+        table.apply_preview(preview["preview_token"], **bind, cancel=lambda: True)
+    assert table.digest() == before and table.query()["watermark"] == 1
+
