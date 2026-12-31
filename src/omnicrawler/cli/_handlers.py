@@ -1797,6 +1797,25 @@ def _run_search(args: argparse.Namespace) -> None:
 
 @_register("reprocess")
 def _run_reprocess(args: argparse.Namespace) -> None:
+    missing_column = getattr(args, "missing_column", None)
+    if getattr(args, "plan_only", False) and not missing_column:
+        raise ValueError("plan-only 仅与 --missing-column 合用")
+    if missing_column:
+        if not args.run_id or not args.json_path:
+            raise ValueError("补列须同时指定 --run-id 与 --json-path")
+        if args.selection or args.record_id or args.preview_field:
+            raise ValueError("补列不能与单格预览或选区混用")
+        from ..services.column_backfill import column_backfill, column_backfill_plan
+
+        column_config = load_config(args.config)
+        policy = load_config(args.column_policy_config) if getattr(args, "column_policy_config", None) else None
+        if args.plan_only:
+            _json(column_backfill_plan(column_config, run_id=args.run_id, field=missing_column,
+                                       json_path=args.json_path, policy_config=policy))
+        else:
+            _json(column_backfill(column_config, run_id=args.run_id, field=missing_column,
+                                  json_path=args.json_path, policy_config=policy))
+        return
     selection = getattr(args, "selection", None)
     if selection is not None:
         if not args.run_id or any(value is not None for value in (args.record_id, args.preview_field, args.json_path)):
