@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
+import shutil
 import sqlite3
+import tempfile
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -180,4 +183,112 @@ def preview_delivery_branches(
         "conditions_sha256": hashlib.sha256(raw).hexdigest(),
         "projected_evidence_sha256": digest, "projected_rows_scanned": seen, "scan_truncated": truncated,
         "branches": counts, "network_requests": 0, "applied": False,
+    }
+
+def _branch_folder(index: int, name: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "branch"
+    return f"{index:02d}-{safe[:48]}"
+
+
+def materialize_delivery_branches(
+    database: Path, run_id: str, view: DeliveryView, conditions: Path, destination: Path, *,
+    privacy: DeliveryPrivacy, config: AppConfig,
+) -> dict[str, Any]:
+    """Persist validated local branch filters as independent child projects.
+
+    Each child is a complete imported project copy plus a branch definition and
+    a local filtered projection. The parent database and configuration are
+    read-only inputs; no network acquisition is performed.
+    """
+    from .workspace import WorkspaceManager
+    from .workspace_import import import_package
+
+    with conditions.open("rb") as stream:
+        raw = stream.read(64 * 1024 + 1)
+    if len(raw) > 64 * 1024:
+        raise ValueError("分支文件超过 64 KiB")
+    branches = _branches(raw, view)
+    preview = preview_delivery_branches(database, run_id, view, conditions, privacy=privacy, config=config)
+    target = destination.expanduser().resolve()
+    if target.exists():
+        raise FileExistsError("目标分支目录已存在，请另选空路径")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging: Path | None = None
+    children: list[dict[str, Any]] = []
+    package_sha = ""
+    try:
+        with tempfile.TemporaryDirectory(prefix=".branch-package-", dir=target.parent) as temporary:
+            package = Path(temporary) / "parent.zip"
+            WorkspaceManager(config).package(package, kind="complete")
+            package_sha = hashlib.sha256(package.read_bytes()).hexdigest()
+            staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.stage-", dir=target.parent))
+            for index, (name, rules) in enumerate(branches.items(), 1):
+                folder = _branch_folder(index, name)
+                child_target = staging / folder
+                import_package(package, child_target, expected_sha256=package_sha)
+                from ..core.config import load_config
+                child_config = load_config(child_target / "config.yaml")
+                branch_dir = child_target / "workspace" / "branch"
+                branch_dir.mkdir(parents=True, exist_ok=True)
+                counts = {"matched": 0, "excluded": 0, "unknown": 0}
+                digest = hashlib.sha256()
+                child_db = child_config.workspace / "state.sqlite3"
+                with _delivery_run(child_db, run_id) as (conn, _receipt):
+                    with closing(_projected_rows(conn, run_id, view.selection, view.quality,
+                                                 privacy=privacy, preview=True)) as rows:
+                        with (branch_dir / "records.jsonl").open("xb") as out:
+                            try:
+                                for row, line in rows:
+                                    state = _matches(row, rules)
+                                    if state is True:
+                                        counts["matched"] += 1
+                                        out.write(line)
+                                        digest.update(line)
+                                    elif state is False:
+                                        counts["excluded"] += 1
+                                    else:
+                                        counts["unknown"] += 1
+                            except _PreviewScanLimitError as exc:
+                                raise ValueError("分支物化超过预览扫描上限") from exc
+                if counts != preview["branches"][name]:
+                    raise ValueError("分支物化计数与预览不一致")
+                definition = {
+                    "format": 1, "branch": name,
+                    "conditions": [{**{"path": list(c.path), "op": c.op},
+                                    **({} if c.op == "is_null" else {"value": c.value})} for c in rules],
+                    "view": view.to_dict(), "view_sha256": preview["view_sha256"],
+                    "conditions_sha256": preview["conditions_sha256"],
+                    "parent_run_id": run_id,
+                }
+                (branch_dir / "definition.json").write_text(
+                    json_text(definition) + "\n", encoding="utf-8")
+                summary = {
+                    "format": "omnicrawler-delivery-branch-v1", "branch": name,
+                    "view": view.name, "view_sha256": preview["view_sha256"],
+                    "conditions_sha256": preview["conditions_sha256"],
+                    "parent_run_id": run_id, "counts": counts, "records": counts["matched"],
+                    "records_sha256": digest.hexdigest(), "network_requests": 0,
+                }
+                (branch_dir / "summary.json").write_text(
+                    json_text(summary) + "\n", encoding="utf-8")
+                children.append({"branch": name, "folder": folder, "path": str(child_target),
+                                 "records": counts["matched"], "counts": counts,
+                                 "definition": str(branch_dir / "definition.json"),
+                                 "summary": str(branch_dir / "summary.json")})
+            staging.rename(target)
+            staging = None
+            for child in children:
+                folder = child["folder"]
+                child["path"] = str(target / folder)
+                child["definition"] = str(target / folder / "workspace" / "branch" / "definition.json")
+                child["summary"] = str(target / folder / "workspace" / "branch" / "summary.json")
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+    return {
+        "status": "branches_materialized", "destination": str(target),
+        "parent_run": preview["parent_run"], "view": view.name,
+        "view_sha256": preview["view_sha256"], "conditions_sha256": preview["conditions_sha256"],
+        "package_sha256": package_sha, "branches": children,
+        "network_requests": 0, "parent_applied": False,
     }

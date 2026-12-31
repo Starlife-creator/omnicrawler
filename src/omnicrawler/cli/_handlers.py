@@ -1698,6 +1698,13 @@ def _run_delivery(args: argparse.Namespace) -> None:
         assert view is not None
         _json(preview_delivery_branches(database, args.run_id, view, Path(args.conditions), privacy=privacy, config=config))
         return
+    if args.delivery_action == "branch-materialize":
+        from ..services.delivery_branches import materialize_delivery_branches
+
+        assert view is not None
+        _json(materialize_delivery_branches(database, args.run_id, view, Path(args.conditions),
+                                          Path(args.destination), privacy=privacy, config=config))
+        return
     if args.delivery_action == "route-preview":
         from ..services.delivery_route_compare import preview_routes
 
