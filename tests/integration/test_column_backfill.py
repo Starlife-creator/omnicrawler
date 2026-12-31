@@ -160,7 +160,8 @@ def test_online_page_variants_are_not_guessed(tmp_path: Path, variant, page, fil
     f = _fixture(tmp_path / variant)
     try:
         f["pages"]["b"] = page
-        config = load_config(f["config"]); policy = load_config(f["policy"])
+        config = load_config(f["config"])
+        policy = load_config(f["policy"])
         summary = column_backfill(config, run_id=f["run"], field="new", json_path="new", policy_config=policy)
         assert summary["records"]["filled"] == filled and summary["records"]["pending"] == pending, summary["records"]
         assert summary["pending_reasons"] == reasons, summary["pending_reasons"]
@@ -187,7 +188,8 @@ def test_manual_identity_edit_is_pending_and_old_columns_stay(tmp_path: Path) ->
 
     f = _fixture(tmp_path)
     try:
-        config = load_config(f["config"]); policy = load_config(f["policy"])
+        config = load_config(f["config"])
+        policy = load_config(f["policy"])
         old_delivery = (f["workspace"] / "output" / "records.jsonl").read_bytes()
         old_records = {json.loads(line)["record_id"]: json.loads(line) for line in old_delivery.splitlines() if line.strip()}
         ids = {payload["data"]["sku"]: record_id for record_id, payload in old_records.items()}
