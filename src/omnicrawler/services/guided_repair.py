@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..core.archived_source import read_archived_source
-from ..core.utils import excel_safe
+from ..core.utils import atomic_write, excel_safe, utcnow
 from ..extraction.extractors import decode_body
 from ..extraction.html_tools import BeautifulSoup
 from ..quality.delivery_privacy import KINDS, DeliveryPrivacy
@@ -108,11 +108,18 @@ def _extract(doc: Any, rule: Rule) -> str:
 
 def _learn(doc: Any, lesson: Lesson, origin: str) -> Rule:
     if lesson.rule_file:
+        if lesson.rule_file.with_name("withdrawn.json").exists():
+            raise ValueError("该教学规则已撤回，不能复用。")
         with lesson.rule_file.open("rb") as stream:
             data = stream.read(512 * 1024 + 1)
         if len(data) > 512 * 1024:
             raise ValueError("复用文件过大")
-        raw = json.loads(data)["rule"]
+        payload = json.loads(data)
+        if not isinstance(payload, dict) or not isinstance(payload.get("rule"), dict):
+            raise ValueError("规则文件缺少可用规则")
+        if payload.get("teaching_consent") is False:
+            raise ValueError("该纠正未同意用于长期教学，不能复用。")
+        raw = payload["rule"]
         rule = Rule(**raw)
         if (rule.origin != origin or rule.field != lesson.field or rule.tag not in _TAGS
                 or (rule.css_class and not _TOKEN.fullmatch(rule.css_class))):
@@ -338,7 +345,7 @@ def preview(lesson: Lesson, cancel: Cancel = lambda: False) -> Plan:
     return Plan(lesson, rule, tuple(changes), controls, missing, hashes)
 
 
-def merge(plan: Plan, selected: set[str], cancel: Cancel = lambda: False) -> Path:
+def merge(plan: Plan, selected: set[str], cancel: Cancel = lambda: False, *, teach: bool = False) -> Path:
     lesson = plan.lesson
     path = lesson.path
     approved = {c.record_id: c for c in plan.changes if c.record_id in selected}
@@ -375,8 +382,41 @@ def merge(plan: Plan, selected: set[str], cancel: Cancel = lambda: False) -> Pat
         receipt = {"rule": asdict(plan.rule), "run_id": lesson.owner, "source_hashes": plan.digests,
                    "example_id": lesson.example, "controls": plan.controls, "missing_before": plan.missing,
                    "missing_after": plan.missing - len(approved), "reused": lesson.rule_file is not None,
+                   "teaching_consent": bool(teach),
                    "changes": [asdict(c) for c in approved.values()], "csv_sha256": _digest(output, cancel)}
         (stage / "review.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
         _check(cancel)
         stage.rename(target)
     return target / "reviewed.csv"
+
+
+def withdraw_teaching(review_file: Path) -> Path:
+    """Withdraw a saved teaching rule; keep its reviewed manual correction intact."""
+    source = Path(review_file)
+    if source.is_symlink():
+        raise ValueError("需要一个已保存的教学规则 review.json")
+    review_file = source.resolve()
+    if (review_file.name != "review.json" or not review_file.is_file()
+            or review_file.parent.parent.name != "reviews"):
+        raise ValueError("需要一个已保存的教学规则 review.json")
+    raw = review_file.read_bytes()
+    if len(raw) > 512 * 1024:
+        raise ValueError("规则文件过大")
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        raise ValueError("教学规则文件损坏") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("rule"), dict):
+        raise ValueError("教学规则文件损坏")
+    reviewed = review_file.with_name("reviewed.csv")
+    if reviewed.is_symlink() or not reviewed.is_file():
+        raise ValueError("教学规则缺少人工复核版")
+    marker = review_file.with_name("withdrawn.json")
+    if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+        raise ValueError("撤回标记路径无效")
+    if not marker.exists():
+        atomic_write(marker, json.dumps({
+            "version": 1, "withdrawn_at": utcnow(),
+            "review_sha256": hashlib.sha256(raw).hexdigest(),
+        }, ensure_ascii=False, indent=2).encode("utf-8"))
+    return marker

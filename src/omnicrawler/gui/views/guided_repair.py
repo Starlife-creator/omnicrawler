@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -20,21 +21,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...services.guided_repair import Lesson, Plan, merge, preview
+from ...services.guided_repair import Lesson, Plan, merge, preview, withdraw_teaching
 from ..core.background_worker import BackgroundWorker
 from ..core.worker_owned_widget import WorkerOwnedWidget
 from ..i18n import _
 
 
 class _ReviewWorker(BackgroundWorker):
-    def __init__(self, parent: QWidget, lesson: Lesson, plan: Plan | None, selected: set[str]):
+    def __init__(self, parent: QWidget, lesson: Lesson, plan: Plan | None, selected: set[str],
+                 teach: bool = False):
         super().__init__(parent)
-        self.lesson, self.plan, self.selected = lesson, plan, selected
+        self.lesson, self.plan, self.selected, self.teach = lesson, plan, selected, teach
 
     def work(self) -> Path | Plan:
         if self.plan is None:
             return preview(self.lesson, self.isInterruptionRequested)
-        return merge(self.plan, self.selected, self.isInterruptionRequested)
+        return merge(self.plan, self.selected, self.isInterruptionRequested, teach=self.teach)
 
 
 class GuidedRepair(WorkerOwnedWidget):
@@ -72,7 +74,9 @@ class GuidedRepair(WorkerOwnedWidget):
         self.answer.returnPressed.connect(self.try_rule.click)
         self.reuse = QPushButton(_("复用上次规则…"))
         self.reuse.clicked.connect(self._reuse)
-        for widget in (self.answer, self.try_rule, self.reuse):
+        self.withdraw = QPushButton(_("撤回已保存教学规则…"))
+        self.withdraw.clicked.connect(self._withdraw)
+        for widget in (self.answer, self.try_rule, self.reuse, self.withdraw):
             actions.addWidget(widget)
         layout.addLayout(actions)
         self.status = QLabel()
@@ -91,9 +95,12 @@ class GuidedRepair(WorkerOwnedWidget):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.grid.itemChanged.connect(self._counts)
         layout.addWidget(self.grid, 1)
-        note = QLabel(_("工作区 reviews 下会保存完整复核版 CSV 和 review.json。原交付不变，可返回原版。"))
+        note = QLabel(_("工作区 reviews 下保存复核版 CSV 和 review.json。只有勾选同意，规则才可用于以后复用；撤回后保留人工复核版，原交付不变。"))
         note.setWordWrap(True)
         layout.addWidget(note)
+        self.consent = QCheckBox(_("同意将本次修正保存为以后可复用的规则"))
+        self.consent.setToolTip(_("不勾选只生成本次复核版；未来规则复用必须明确同意。"))
+        layout.addWidget(self.consent)
         bottom = QHBoxLayout()
         self.count = QLabel()
         bottom.addWidget(self.count)
@@ -143,6 +150,19 @@ class GuidedRepair(WorkerOwnedWidget):
         self._reset()
         self._start(replace(self.lesson, answer=self.answer.text()))
 
+    def _withdraw(self) -> None:
+        path, __ = QFileDialog.getOpenFileName(self, _("选择要撤回的教学规则"),
+                                               str(self.lesson.path.parent.parent / "reviews"),
+                                               "review.json (review.json)")
+        if not path:
+            return
+        try:
+            marker = withdraw_teaching(Path(path))
+        except (OSError, ValueError) as exc:
+            self.status.setText(str(exc))
+            return
+        self.status.setText(_("已撤回教学规则：{0}。原人工复核版保留，该规则不能再复用。").format(marker.parent.name))
+
     def _reuse(self) -> None:
         path, __ = QFileDialog.getOpenFileName(self, _("选择已确认的 review.json"),
                                                str(self.lesson.path.parent.parent / "reviews"), "review.json (review.json)")
@@ -158,7 +178,7 @@ class GuidedRepair(WorkerOwnedWidget):
     def _start(self, lesson: Lesson, plan: Plan | None = None) -> None:
         if self.worker or self._worker_shutdown_requested:
             return
-        worker = _ReviewWorker(self, lesson, plan, self._selected())
+        worker = _ReviewWorker(self, lesson, plan, self._selected(), self.consent.isChecked())
         self.worker = worker
         self._busy(True)
         self.status.setText(_("正在复核原始交付和网页存档…"))
@@ -169,7 +189,7 @@ class GuidedRepair(WorkerOwnedWidget):
         worker.start()
 
     def _busy(self, busy: bool) -> None:
-        for widget in (self.answer, self.try_rule, self.reuse, self.grid):
+        for widget in (self.answer, self.try_rule, self.reuse, self.withdraw, self.consent, self.grid):
             widget.setEnabled(not busy)
         self._counts()
 

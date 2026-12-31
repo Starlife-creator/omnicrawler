@@ -44,7 +44,8 @@ def test_learn_preview_merge_reuse(tmp_path):
     plan = preview(lesson)
     assert [p.value for p in plan.changes] == ["Item 1", "Item 2", "Item 3"]
     assert plan.controls == 1
-    result = merge(plan, {"first-1", "first-3"})
+    result = merge(plan, {"first-1", "first-3"}, teach=True)
+    assert json.loads(result.with_name("review.json").read_text(encoding="utf-8"))["teaching_consent"] is True
     with result.open(encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     assert [r["heading"] for r in rows] == ["Item 0", "Item 1", "", "Item 3", "", ""]
@@ -53,6 +54,59 @@ def test_learn_preview_merge_reuse(tmp_path):
     later = delivery(tmp_path / "later", "second")
     reuse = Lesson(later, "second", "heading", "second-2", rule_file=result.with_name("review.json"))
     assert [p.record_id for p in preview(reuse).changes] == ["second-1", "second-2", "second-3"]
+
+def test_teaching_consent_defaults_to_no_reuse_but_keeps_manual_review(tmp_path):
+    from omnicrawler.services.guided_repair import Lesson, merge, preview
+    path = delivery(tmp_path)
+    result = merge(preview(Lesson(path, "first", "heading", "first-1", "Item 1")), {"first-1"})
+    review = result.with_name("review.json")
+    assert json.loads(review.read_text(encoding="utf-8"))["teaching_consent"] is False
+    with result.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["heading"] for row in rows] == ["Item 0", "Item 1", "", "", "", ""]
+    later = delivery(tmp_path / "later", "second")
+    reuse = Lesson(later, "second", "heading", "second-2", rule_file=review)
+    with pytest.raises(ValueError, match="未同意用于长期教学"):
+        preview(reuse)
+
+
+def test_withdraw_teaching_keeps_manual_review_and_blocks_future_reuse(tmp_path):
+    from omnicrawler.services.guided_repair import Lesson, merge, preview, withdraw_teaching
+    path = delivery(tmp_path)
+    result = merge(preview(Lesson(path, "first", "heading", "first-1", "Item 1")),
+                   {"first-1", "first-3"}, teach=True)
+    review = result.with_name("review.json")
+    review_before, review_sha = review.read_bytes(), hashlib.sha256(review.read_bytes()).hexdigest()
+    csv_before = result.read_bytes()
+    marker = withdraw_teaching(review)
+    assert marker == review.with_name("withdrawn.json")
+    assert json.loads(marker.read_text(encoding="utf-8"))["review_sha256"] == review_sha
+    assert review.read_bytes() == review_before and result.read_bytes() == csv_before
+    with result.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["heading"] for row in rows] == ["Item 0", "Item 1", "", "Item 3", "", ""]
+    marker_before = marker.read_bytes()
+    assert withdraw_teaching(review) == marker and marker.read_bytes() == marker_before
+    later = delivery(tmp_path / "later", "second")
+    reuse = Lesson(later, "second", "heading", "second-2", rule_file=review)
+    with pytest.raises(ValueError, match="已撤回"):
+        preview(reuse)
+    assert not (later.parent / "reviews").exists()
+    with pytest.raises(ValueError, match="review.json"):
+        withdraw_teaching(result)
+
+
+def test_legacy_review_without_consent_field_remains_reusable(tmp_path):
+    from omnicrawler.services.guided_repair import Lesson, merge, preview
+    path = delivery(tmp_path / "old")
+    result = merge(preview(Lesson(path, "first", "heading", "first-1", "Item 1")), {"first-1"}, teach=True)
+    review = result.with_name("review.json")
+    receipt = json.loads(review.read_text(encoding="utf-8"))
+    receipt.pop("teaching_consent")
+    review.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    later = delivery(tmp_path / "later", "second")
+    reuse = Lesson(later, "second", "heading", "second-2", rule_file=review)
+    assert [change.record_id for change in preview(reuse).changes] == ["second-1", "second-2", "second-3"]
 
 
 def test_conflict_changed_source_and_cancel(tmp_path):
@@ -95,6 +149,8 @@ def test_desktop_correction_and_undo(qapp, tmp_path):
     wait(lambda: table._evidence_worker is None)
     table._teach.click()
     panel = table._lesson
+    assert panel.consent.isChecked() is False and panel.withdraw.isEnabled()
+    panel.consent.setChecked(True)
     panel.answer.setText("Item 1")
     panel.try_rule.click()
     wait(lambda: panel.worker is None)
@@ -106,6 +162,9 @@ def test_desktop_correction_and_undo(qapp, tmp_path):
     assert table._model.page_rows[2][2] == "Item 2"
     assert table._model.page_rows[3][2] == ""
     assert table._delivery_evidence is None
+    receipts = list((tmp_path / "reviews").glob("*/review.json"))
+    assert len(receipts) == 1
+    assert json.loads(receipts[0].read_text(encoding="utf-8"))["teaching_consent"] is True
     table._table.setCurrentIndex(table._proxy.index(2, 2))
     assert "h2.headline" in table._evidence.toPlainText()
     assert "SHA-256" in table._evidence.toPlainText()
