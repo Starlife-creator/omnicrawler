@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig
+from ..fetching.page_probe import fetch_static_page
 from ..pipeline_ops.plan_compiler import compile_task_plan, diff_plans, redact_plan_output
 from ..pipeline_ops.task_ir import TaskIR
 from ..runtime.run_control import RunControl
+from ..security.egress import EgressBroker
 from ..templates.capture import config_digest
 from .revision_table import LiveTable
 
@@ -519,3 +521,67 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
         "network_requests": 0, "applied": False,
         "note": "原件清单尚未验真；涉及去重、连接、聚合或未知边时须扩大核对，不凭这份预估复用或发布。",
     })
+
+
+def fetch_approved_gap_evidence(
+    config: AppConfig, gaps: Mapping[str, str], *, approved: Iterable[str],
+    extract: Callable[[Any], str], existing: Mapping[str, Any] | None = None,
+    cancel: Callable[[], bool] = lambda: False, egress: Any | None = None,
+) -> dict[str, Any]:
+    """只访问获批缺口 URL 并抽取值；复用统一出口/robots 页面探测，失败或取消后不完整返回。"""
+    if not isinstance(gaps, Mapping) or not gaps:
+        raise ValueError("缺口在线来源清单不能为空")
+    for entity, url in gaps.items():
+        if not isinstance(entity, str) or not entity:
+            raise ValueError("缺口在线来源的实体标识无效")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise ValueError("缺口在线来源URL无效")
+    if not callable(extract):
+        raise ValueError("缺口在线来源需要抽取函数")
+    if existing is not None and not isinstance(existing, Mapping):
+        raise ValueError("已有缺口值须为实体到值的对象")
+    if isinstance(approved, (str, bytes)):
+        raise ValueError("获批缺口须为实体列表")
+    try:
+        approved_ids = set(approved)
+    except TypeError as exc:
+        raise ValueError("获批缺口须为实体列表") from exc
+    if not approved_ids:
+        raise ValueError("尚未批准任何缺口")
+    if not approved_ids <= set(gaps):
+        raise ValueError("获批缺口必须来自缺口在线来源清单")
+    existing_values = dict(existing or {})
+    broker = egress if egress is not None else EgressBroker(config)
+    values: dict[str, dict[str, Any]] = {}
+    errors: dict[str, dict[str, str]] = {}
+    already_have: list[str] = []
+    page_requests = 0
+    status = "complete"
+    for entity in sorted(approved_ids):
+        if cancel():
+            status = "cancelled"
+            break
+        if entity in existing_values:
+            already_have.append(entity)
+            continue
+        page_requests += 1
+        try:
+            page = fetch_static_page(gaps[entity], config=config, egress=broker)
+            value = extract(page)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("缺口抽取值为空")
+        except Exception as exc:  # 访问、robots、预算或抽取失败均停止，不再消耗后续请求
+            errors[entity] = {"error_type": type(exc).__name__}
+            status = "failed"
+            break
+        status_code = getattr(page, "status", None)
+        values[entity] = {"value": value,
+                          "status": status_code if isinstance(status_code, int) else None}
+    processed = set(already_have) | set(values)
+    return {
+        "status": status, "complete": status == "complete" and processed == approved_ids,
+        "approved_count": len(approved_ids), "skipped_unapproved": sorted(set(gaps) - approved_ids),
+        "already_have": sorted(already_have), "page_requests": page_requests,
+        "values": values, "errors": errors, "applied": False,
+        "note": "只访问获批缺口；robots、域、预算与单页超时由统一出口和页面探测执行；页面访问次数不含探测器内部的 robots/重试",
+    }
