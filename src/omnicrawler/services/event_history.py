@@ -22,6 +22,7 @@ from .column_preview import (
 )
 from .delivery_bundle import _run_receipt
 from .delivery_views import load_unique_json
+from .release_history import replay_release_history
 
 _PROFILE = "source_stage_v1"
 # Source labels, not a workflow: do not infer approval from scheduling, or actual service from either.
@@ -203,3 +204,6 @@ def replay_event_history(config: AppConfig, before: str, after: str, field: str)
     except (OSError, sqlite3.Error, TypeError, ValueError, LookupError, AttributeError, RuntimeError, OverflowError):
         result["reason"] = "unverified_event_history"
     return result
+
+
+__all__ = ["replay_event_history", "replay_release_history"]
