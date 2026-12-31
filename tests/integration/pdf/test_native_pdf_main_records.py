@@ -395,3 +395,64 @@ def test_real_explicit_groups_reach_each_workbench_record(tmp_path, signed_workb
                    r["page_group"]["first_page"],r["page_group"]["last_page"]) for r in docs) == [
                        ("QA-2026-0008",1,1,2),("QA-2026-0019",3,3,3)]
     assert result["pdf"]["main_records"]["records"] == 5
+
+
+def test_rotated_page_pdf_evidence_is_extracted_and_gui_readable(tmp_path, signed_workbench):
+    from pypdf import PdfReader, PdfWriter
+
+    work, task, config = _setup(tmp_path, signed_workbench, "pages_and_documents")
+    source = tmp_path / "before-rotation.pdf"
+    _pdf(source, ["Cover page without an invoice identifier.",
+                  "Invoice QA-2026-0099 with enough digital text."])
+    reader = PdfReader(str(source))
+    writer = PdfWriter()
+    for index, page in enumerate(reader.pages):
+        if index == 1:
+            page.rotate(90)
+        writer.add_page(page)
+    rotated = tmp_path / "rotated.pdf"
+    with rotated.open("wb") as handle:
+        writer.write(handle)
+    assert int(PdfReader(str(rotated)).pages[1].rotation) == 90
+    config["source"]["local_files"] = ["rotated.pdf"]
+    task.write_text(yaml.safe_dump(config), encoding="utf-8")
+    result = ApplicationService(task).run()
+    assert result["status"] == "succeeded", result
+    output = work / "output"
+    exported = [json.loads(line) for line in
+                (output / "records.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    documents = [row for row in exported if row["record_type"] == "pdf_document"]
+    assert len(documents) == 1
+    document = documents[0]
+    assert document["data"]["fields"]["invoice"] == "QA-2026-0099"
+    assert document["data"]["field_pages"]["invoice"] == 2
+    assert document["data"]["field_regions"]["invoice"]["page_no"] == 2
+    pages = [row for row in exported if row["record_type"] == "pdf_page"]
+    second = next(row for row in pages if row["data"]["page_no"] == 2)
+    assert "QA-2026-0099" in second["data"]["text"]
+    qt = pytest.importorskip("PySide6.QtWidgets")
+    from PySide6.QtCore import QModelIndex
+
+    from omnicrawler.gui.views.result_table import ResultTable
+
+    app = qt.QApplication.instance() or qt.QApplication([])
+    table = ResultTable()
+    try:
+        csv_path = output / "records.csv"
+        jsonl_path = output / "records.jsonl"
+        assert table._model.load_file(csv_path)
+        headers = list(table._model.headers)
+        assert "record_id" in headers
+        column = headers.index("record_id")
+        row = next(r for r in range(table._model.rowCount())
+                   if table._model.data(table._model.index(r, column)) == document["record_id"])
+        table._filepath = csv_path
+        table._delivery_evidence = (result["run_id"], jsonl_path)
+        table._evidence_cache[document["record_id"]] = document
+        table._show_evidence(table._proxy.index(row, 0), QModelIndex())
+        text = table._evidence.toPlainText()
+        assert table._current_evidence_record["record_id"] == document["record_id"]
+        assert "pdf_sha256" in text and "field_pages" in text and "QA-2026-0099" in text
+    finally:
+        table.close()
+        app.processEvents()
