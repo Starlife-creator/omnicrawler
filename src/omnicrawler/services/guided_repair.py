@@ -88,6 +88,59 @@ def _origin(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc.lower()}"
 
 
+def _rule_withdrawn(review_file: Path, data: bytes) -> bool:
+    """Check this review and same-workspace copies/links by approved digest."""
+    if review_file.with_name("withdrawn.json").exists():
+        return True
+    folder = review_file.parent.parent
+    if folder.name != "reviews":
+        return False
+    digest = hashlib.sha256(data).hexdigest()
+    for marker in folder.glob("*/withdrawn.json"):
+        if marker == review_file.with_name("withdrawn.json") or marker.is_symlink() or not marker.is_file():
+            continue
+        try:
+            if marker.stat().st_size > 64 * 1024:
+                continue
+            recorded = json.loads(marker.read_bytes())
+        except (OSError, ValueError):
+            continue
+        if isinstance(recorded, dict) and recorded.get("review_sha256") == digest:
+            return True
+    return False
+
+
+def _validate_withdrawal_receipt(payload: Any, csv_sha256: str) -> None:
+    required = {"rule", "run_id", "source_hashes", "example_id", "controls",
+                "missing_before", "missing_after", "reused", "changes", "csv_sha256"}
+    if not isinstance(payload, dict) or not required.issubset(payload):
+        raise ValueError("教学规则回执不完整")
+    if payload.get("csv_sha256") != csv_sha256:
+        raise ValueError("人工复核版与回执摘要不一致")
+    raw = payload["rule"]
+    if not isinstance(raw, dict) or set(raw) != {"origin", "field", "tag", "css_class"}:
+        raise ValueError("教学规则文件损坏")
+    if not all(isinstance(value, str) for value in raw.values()):
+        raise ValueError("教学规则文件损坏")
+    try:
+        rule = Rule(**raw)
+        same_origin = _origin(rule.origin) == rule.origin
+    except (TypeError, ValueError):
+        raise ValueError("教学规则文件损坏") from None
+    if not same_origin or not rule.field or rule.tag not in _TAGS or (
+            rule.css_class and not _TOKEN.fullmatch(rule.css_class)):
+        raise ValueError("教学规则文件损坏")
+    hashes, changes = payload["source_hashes"], payload["changes"]
+    hexes = isinstance(hashes, list) and len(hashes) == 3 and all(
+        isinstance(item, str) and len(item) == 64 and all(ch in "0123456789abcdef" for ch in item)
+        for item in hashes)
+    shaped = isinstance(changes, list) and all(
+        isinstance(change, dict) and set(change) == {"record_id", "url", "value", "sha256"}
+        for change in changes)
+    if not hexes or not shaped:
+        raise ValueError("教学规则回执不完整")
+
+
 def _text(node: Any) -> str:
     return " ".join(node.get_text(" ", strip=True).split())
 
@@ -108,16 +161,22 @@ def _extract(doc: Any, rule: Rule) -> str:
 
 def _learn(doc: Any, lesson: Lesson, origin: str) -> Rule:
     if lesson.rule_file:
-        if lesson.rule_file.with_name("withdrawn.json").exists():
-            raise ValueError("该教学规则已撤回，不能复用。")
-        with lesson.rule_file.open("rb") as stream:
+        try:
+            review_file = lesson.rule_file.resolve(strict=True)
+        except OSError:
+            raise ValueError("规则文件不存在或不可读") from None
+        if not review_file.is_file():
+            raise ValueError("规则文件不存在或不可读")
+        with review_file.open("rb") as stream:
             data = stream.read(512 * 1024 + 1)
         if len(data) > 512 * 1024:
             raise ValueError("复用文件过大")
+        if _rule_withdrawn(review_file, data):
+            raise ValueError("该教学规则已撤回，不能复用。")
         payload = json.loads(data)
         if not isinstance(payload, dict) or not isinstance(payload.get("rule"), dict):
             raise ValueError("规则文件缺少可用规则")
-        if payload.get("teaching_consent") is False:
+        if "teaching_consent" in payload and payload["teaching_consent"] is not True:
             raise ValueError("该纠正未同意用于长期教学，不能复用。")
         raw = payload["rule"]
         rule = Rule(**raw)
@@ -411,6 +470,7 @@ def withdraw_teaching(review_file: Path) -> Path:
     reviewed = review_file.with_name("reviewed.csv")
     if reviewed.is_symlink() or not reviewed.is_file():
         raise ValueError("教学规则缺少人工复核版")
+    _validate_withdrawal_receipt(payload, _digest(reviewed, lambda: False))
     marker = review_file.with_name("withdrawn.json")
     if marker.is_symlink() or (marker.exists() and not marker.is_file()):
         raise ValueError("撤回标记路径无效")

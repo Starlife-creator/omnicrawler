@@ -3,6 +3,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
+import shutil
 
 import pytest
 
@@ -69,6 +71,20 @@ def test_teaching_consent_defaults_to_no_reuse_but_keeps_manual_review(tmp_path)
     with pytest.raises(ValueError, match="未同意用于长期教学"):
         preview(reuse)
 
+@pytest.mark.parametrize("value", [0, "", None, "false", [], {}])
+def test_non_boolean_teaching_consent_is_not_consent(tmp_path, value):
+    from omnicrawler.services.guided_repair import Lesson, merge, preview
+    path = delivery(tmp_path)
+    result = merge(preview(Lesson(path, "first", "heading", "first-1", "Item 1")), {"first-1"}, teach=True)
+    review = result.with_name("review.json")
+    receipt = json.loads(review.read_text(encoding="utf-8"))
+    receipt["teaching_consent"] = value
+    review.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    later = delivery(tmp_path / "later", "second")
+    reuse = Lesson(later, "second", "heading", "second-2", rule_file=review)
+    with pytest.raises(ValueError, match="未同意用于长期教学"):
+        preview(reuse)
+
 
 def test_withdraw_teaching_keeps_manual_review_and_blocks_future_reuse(tmp_path):
     from omnicrawler.services.guided_repair import Lesson, merge, preview, withdraw_teaching
@@ -95,6 +111,34 @@ def test_withdraw_teaching_keeps_manual_review_and_blocks_future_reuse(tmp_path)
     with pytest.raises(ValueError, match="review.json"):
         withdraw_teaching(result)
 
+def test_withdrawal_blocks_copy_and_hardlink_aliases_in_same_reviews(tmp_path):
+    from omnicrawler.services.guided_repair import Lesson, merge, preview, withdraw_teaching
+    path = delivery(tmp_path)
+    result = merge(preview(Lesson(path, "first", "heading", "first-1", "Item 1")), {"first-1"}, teach=True)
+    review = result.with_name("review.json")
+    withdrawn = withdraw_teaching(review)
+    copied_dir = review.parent.parent / "copied"
+    copied_dir.mkdir()
+    copied = copied_dir / "review.json"
+    shutil.copy2(review, copied)
+    candidates = [copied]
+    hard_dir = review.parent.parent / "hardlink"
+    hard_dir.mkdir()
+    hardlink = hard_dir / "review.json"
+    try:
+        os.link(review, hardlink)
+    except OSError:
+        hardlink = None
+    if hardlink is not None:
+        candidates.append(hardlink)
+    for index, candidate in enumerate(candidates):
+        later = delivery(tmp_path / f"later-{index}", "second")
+        reuse = Lesson(later, "second", "heading", "second-2", rule_file=candidate)
+        with pytest.raises(ValueError, match="已撤回"):
+            preview(reuse)
+        assert not (later.parent / "reviews").exists()
+    assert withdrawn.is_file()
+
 
 def test_legacy_review_without_consent_field_remains_reusable(tmp_path):
     from omnicrawler.services.guided_repair import Lesson, merge, preview
@@ -107,6 +151,26 @@ def test_legacy_review_without_consent_field_remains_reusable(tmp_path):
     later = delivery(tmp_path / "later", "second")
     reuse = Lesson(later, "second", "heading", "second-2", rule_file=review)
     assert [change.record_id for change in preview(reuse).changes] == ["second-1", "second-2", "second-3"]
+
+def test_withdraw_rejects_forged_receipt_and_mismatched_csv(tmp_path):
+    from omnicrawler.services.guided_repair import Lesson, merge, preview, withdraw_teaching
+    forged = tmp_path / "reviews" / "forged"
+    forged.mkdir(parents=True)
+    review = forged / "review.json"
+    review.write_text(json.dumps({"rule": {}}), encoding="utf-8")
+    (forged / "reviewed.csv").write_text("not a receipt", encoding="utf-8")
+    with pytest.raises(ValueError, match="回执不完整"):
+        withdraw_teaching(review)
+    assert not (forged / "withdrawn.json").exists()
+    path = delivery(tmp_path / "real")
+    result = merge(preview(Lesson(path, "first", "heading", "first-1", "Item 1")), {"first-1"})
+    real = result.with_name("review.json")
+    receipt = json.loads(real.read_text(encoding="utf-8"))
+    receipt["csv_sha256"] = "0" * 64
+    real.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ValueError, match="摘要不一致"):
+        withdraw_teaching(real)
+    assert not real.with_name("withdrawn.json").exists()
 
 
 def test_conflict_changed_source_and_cancel(tmp_path):
@@ -126,7 +190,8 @@ def test_conflict_changed_source_and_cancel(tmp_path):
         preview(Lesson(bad, "first", "heading", "first-1", "Item 1"))
 
 
-def test_desktop_correction_and_undo(qapp, tmp_path):
+@pytest.mark.parametrize("consent", [False, True])
+def test_desktop_correction_and_undo(qapp, tmp_path, consent):
     from time import monotonic, sleep
 
     from PySide6.QtCore import Qt
@@ -150,7 +215,7 @@ def test_desktop_correction_and_undo(qapp, tmp_path):
     table._teach.click()
     panel = table._lesson
     assert panel.consent.isChecked() is False and panel.withdraw.isEnabled()
-    panel.consent.setChecked(True)
+    panel.consent.setChecked(consent)
     panel.answer.setText("Item 1")
     panel.try_rule.click()
     wait(lambda: panel.worker is None)
@@ -164,7 +229,7 @@ def test_desktop_correction_and_undo(qapp, tmp_path):
     assert table._delivery_evidence is None
     receipts = list((tmp_path / "reviews").glob("*/review.json"))
     assert len(receipts) == 1
-    assert json.loads(receipts[0].read_text(encoding="utf-8"))["teaching_consent"] is True
+    assert json.loads(receipts[0].read_text(encoding="utf-8"))["teaching_consent"] is consent
     table._table.setCurrentIndex(table._proxy.index(2, 2))
     assert "h2.headline" in table._evidence.toPlainText()
     assert "SHA-256" in table._evidence.toPlainText()
