@@ -37,7 +37,7 @@ def preview_live_rule_change(
     scope_spec: object,
     lock_spec: object,
     filters: Mapping[str, Any] | None = None,
-    page_size: int = 1000,
+    page_size: int = 500,
 ) -> dict[str, Any]:
     """对活表当前范围的每一行应用规则函数，产出绑定四类摘要的影响预览。
 
@@ -47,7 +47,7 @@ def preview_live_rule_change(
     """
     if not callable(rule):
         raise ValueError("活表规则预览需要可调用规则")
-    if type(page_size) is not int or not 1 <= page_size <= 1000:
+    if type(page_size) is not int or not 1 <= page_size <= 500:
         raise ValueError("活表规则预览每页行数超出范围")
     if filters is not None and not isinstance(filters, Mapping):
         raise ValueError("活表规则预览筛选须为字段到值的对象")

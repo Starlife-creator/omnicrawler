@@ -175,6 +175,8 @@ def test_live_rule_change_preview_scans_scope_and_rejects_stale_bindings(tmp_pat
     before = table.digest()
     preview = preview_live_rule_change(table, bump, filters={"group": "x"}, page_size=2, **bindings)
     assert preview["scanned"] == 3 and preview["scope_total"] == 3
+    with pytest.raises(ValueError, match="每页行数"):
+        preview_live_rule_change(table, bump, page_size=501, **bindings)
     assert preview["affected_ids"] == ["a", "c", "e"] and preview["applied"] is False
     assert table.digest() == before
     token = preview["preview_token"]
