@@ -109,6 +109,9 @@ class ApplicationService:
         self._config_signature: tuple[int, int] | None = None
         # B-P3-6：配置缓存按 mtime/size 判定，跨线程 reload 竞争由 RLock 串行化。
         self._config_lock = threading.RLock()
+        # Stop may arrive before Pipeline.run resets the cross-process control
+        # file. Keep a service-local event so that request cannot be lost.
+        self._stop_requested = threading.Event()
 
     def _ensure_config(self) -> AppConfig:
         """Return cached config dict, reloading only when the file mtime has changed."""
@@ -166,11 +169,16 @@ class ApplicationService:
             max_pages: int | None = None, callback: Callable[[str, dict[str, Any]], None] | None = None,
             lifecycle_callback: Callable[[str, dict[str, Any]], None] | None = None,
             retry_batch_from: str | None = None) -> dict[str, Any]:
-        return self._run_loaded_config(
-            self._ensure_config(), resume=resume, retry_failed=retry_failed,
-            require_sample_match=require_sample_match, max_pages=max_pages, callback=callback,
-            lifecycle_callback=lifecycle_callback, retry_batch_from=retry_batch_from,
-        )
+        try:
+            return self._run_loaded_config(
+                self._ensure_config(), resume=resume, retry_failed=retry_failed,
+                require_sample_match=require_sample_match, max_pages=max_pages, callback=callback,
+                lifecycle_callback=lifecycle_callback, retry_batch_from=retry_batch_from,
+            )
+        finally:
+            # The service normally owns one run; do not leak a stale stop into a
+            # later run when a caller reuses this instance after completion.
+            self._stop_requested.clear()
 
     def _run_loaded_config(
         self, config: AppConfig, *, resume: bool = False, retry_failed: bool = False,
@@ -251,13 +259,16 @@ class ApplicationService:
                         target("after_extract", {"count": context.get("count", 0), "output_quality": counts})
                     pipeline.registry.register_hook("after_fetch", fetched)
                     pipeline.registry.register_hook("after_extract", extracted)
+                should_stop = self._stop_requested.is_set
                 if _template_launch is not None:
-                    result = pipeline.run(_template_launch=_template_launch)
+                    result = pipeline.run(_template_launch=_template_launch, should_stop=should_stop)
                 elif retry_batch_from is None:
-                    result = pipeline.run(resume=resume, retry_failed=retry_failed, max_pages=max_pages, callback=callback)
+                    result = pipeline.run(resume=resume, retry_failed=retry_failed, max_pages=max_pages,
+                                          callback=callback, should_stop=should_stop)
                 else:
                     result = pipeline.run(resume=resume, retry_failed=retry_failed, max_pages=max_pages,
-                                          callback=callback, retry_batch_from=retry_batch_from)
+                                          callback=callback, retry_batch_from=retry_batch_from,
+                                          should_stop=should_stop)
             if result.get("status") in ("succeeded", "partial_success") and isinstance(result.get("run_id"), str):
                 try:
                     from ..quality.delivery_privacy import delivery_privacy
@@ -292,6 +303,7 @@ class ApplicationService:
         return self._control("resume")
 
     def stop(self) -> dict[str, Any]:
+        self._stop_requested.set()
         return self._control("stop")
 
     def query(self) -> dict[str, Any]:
