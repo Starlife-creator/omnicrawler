@@ -1519,6 +1519,12 @@ def _run_delivery(args: argparse.Namespace) -> None:
     from ..services.delivery_bundle import create_bundle, preview_bundle, verify_bundle
     from ..services.delivery_views import load_unique_json, load_view, save_view
 
+    if args.delivery_action == "fact-recall":
+        from ..services.fact_recall import recall_fact_usage
+
+        _json(recall_fact_usage(Path(args.config), args.field, [Path(item) for item in args.project],
+                               output=Path(args.output) if args.output else None))
+        return
     if args.delivery_action in {"fact-grant", "fact-use", "fact-refresh", "fact-revoke"}:
         from ..services import catalog_facts
 

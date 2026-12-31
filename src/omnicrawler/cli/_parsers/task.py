@@ -87,6 +87,11 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
             facts.add_argument("--price-ttl", required=True, type=int, action=_FixtureArgument,
                                help="补采价格有效秒数，范围 1 到 3600")
             facts.add_argument("--confirm-public", action=_FixtureArgument, help="确认本次公开报价补采的预览摘要")
+    recall = commands.add_parser("fact-recall", help="按发生更正的字段反查明确选定项目中引用该事实的记录与文件")
+    recall.add_argument("-c", "--config", required=True, help="事实来源目录任务 JSON")
+    recall.add_argument("--field", required=True, help="发生更正的字段名")
+    recall.add_argument("--project", required=True, action="append", help="明确选定的消费项目任务 JSON，可重复")
+    recall.add_argument("--output", help="可选：把本次召回报告写到尚未存在的新文件")
     verified = commands.add_parser("read-verified", help="按 SQLite 回执只读预览一份本机内置交付")
     verified.add_argument("--workspace", required=True, help="已有任务的工作区目录")
     verified.add_argument("--run-id", required=True, help="明确指定已成功运行的 ID")
