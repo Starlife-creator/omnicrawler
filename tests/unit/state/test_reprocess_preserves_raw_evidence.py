@@ -94,3 +94,34 @@ def test_reset_record_stage_clears_derived_but_keeps_raw_evidence(tmp_path: Path
         assert raw_path_after == raw_path_before, "raw_path 不应被改写"
         assert Path(str(raw_path_after)).is_file(), "原始归档文件必须仍在磁盘上"
         assert raw.read_bytes() == _HTML, "原始归档内容不得被覆盖"
+
+
+def test_reset_record_stage_keeps_manual_column_revisions(tmp_path: Path) -> None:
+    """A reprocess reset must not retire immutable manual column decisions."""
+    import json
+
+    from omnicrawler.state.schema import COLUMN_REVISION_DDL
+
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        run_id = state.start_run("colrev", "config.yaml")
+        request = CrawlRequest(_URL)
+        state.save_records(run_id, request, [ExtractedRecord(_URL, "item", {"id": 1, "title": "old"})])
+        record_id = state.rows("SELECT record_id FROM records ORDER BY rowid")[0]["record_id"]
+        state.edit_record(record_id, "title", "manual")
+        for ddl in COLUMN_REVISION_DDL:
+            state.conn.execute(ddl)
+        with state.conn:
+            state.conn.execute(
+                "INSERT INTO column_revisions(revision_id,run_id,record_id,field_name,json_path,base_sha256,"
+                "cell_sha256,token,reason_sha256,accepted_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("rev-1", run_id, record_id, "title", "title", "a" * 64, "b" * 64, "t" * 64,
+                 "c" * 64, "2026-01-01T00:00:00+00:00"),
+            )
+        before = state.rows("SELECT * FROM column_revisions ORDER BY revision_id")
+        reset = state.reset_record_stage(run_id)
+        after = state.rows("SELECT * FROM column_revisions ORDER BY revision_id")
+        assert before and after == before
+        assert reset["preserved_records"] == 1
+        assert state.rows("SELECT COUNT(*) AS n FROM records")[0]["n"] == 1
+        assert json.loads(state.rows("SELECT data_json FROM records")[0]["data_json"])["title"] == "manual"
+        assert state.rows("SELECT COUNT(*) AS n FROM record_edits")[0]["n"] == 1
