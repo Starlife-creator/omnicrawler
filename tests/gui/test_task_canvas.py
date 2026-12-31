@@ -1181,3 +1181,32 @@ def test_file_round_trip_rejects_pending_ai_plan_for_same_request(monkeypatch):
     assert new is not None and new is not old
     new.finish(draft)
     assert canvas._ai_plan_draft is draft
+
+def test_trial_cancel_and_timeout_notice_preserves_current_valid_preview(monkeypatch):
+    from omnicrawler.gui.views.task_canvas_logic import crawl_fingerprint
+
+    canvas = _make_canvas(monkeypatch)
+    canvas._url_edit.setText("https://example.org/current")
+    canvas._on_start()
+    current = crawl_fingerprint(canvas._config)
+    details = {"accepted": True, "records": 1, "preview": [{"name": "old"}]}
+    canvas.set_trial_result(True, "valid preview", details, input_fingerprint=current)
+    preview = canvas._trial_preview.text()
+    canvas.set_trial_running(True)
+    assert not canvas._trial_btn.isEnabled()
+    assert not canvas._cancel_trial_btn.isHidden()
+    assert canvas._cancel_trial_btn.isEnabled()
+    canvas.set_trial_running(False)
+    assert canvas._trial_btn.isEnabled()
+    assert canvas._cancel_trial_btn.isHidden()
+
+    canvas.note_trial_outcome("试跑已取消，保留上次有效预览。", input_fingerprint=current)
+    assert canvas._trial_ok and canvas._run_btn.isEnabled()
+    assert canvas._trial_preview.text() == preview
+    assert not canvas._trial_preview.isHidden()
+    assert "取消" in canvas._status_text.text()
+
+    canvas._same_host_chk.click()
+    changed = crawl_fingerprint(canvas._config)
+    canvas.note_trial_outcome("试跑超时", input_fingerprint=changed)
+    assert not canvas._trial_ok and not canvas._run_btn.isEnabled()

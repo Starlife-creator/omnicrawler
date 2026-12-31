@@ -183,7 +183,7 @@ def _valid_receipt(row: Any) -> bool:
         and row["historical_reference_only"] is True
         and isinstance(row["source_kind"], str) and row["source_kind"] in _READ_SOURCES
         and row["decision"] in ("matched", "confirmed_empty", "incomplete", "no_observation", "no_match",
-                                "missing_required", "failed", "partial_success", "cancelled", "paused")
+                                "missing_required", "failed", "partial_success", "cancelled", "timed_out", "paused")
         and isinstance(row["run_id"], str) and re.fullmatch("[0-9a-f]{32}", row["run_id"]) is not None
         and all(isinstance(row[key], str) and re.fullmatch("[0-9a-f]{64}", row[key]) for key in digests)
         and all(type(row[key]) is int and 0 <= row[key] < 2**63 for key in counts)

@@ -202,6 +202,7 @@ class CentralAreaBuilder(_BaseDelegate):
         mw._task_canvas.config_changed.connect(mw._on_workspace_changed)
         mw._task_canvas.save_requested.connect(mw._config_delegate.save_config)
         mw._task_canvas.trial_run_requested.connect(mw._request_trial_run)
+        mw._task_canvas.trial_cancel_requested.connect(mw._request_trial_cancel)
         mw._task_canvas.run_requested.connect(mw._request_run)
         mw._task_canvas.yaml_view_requested.connect(mw._open_yaml_view)
         mw._task_canvas.method_parameters_requested.connect(mw._config_delegate.edit_builtin_method_parameters)

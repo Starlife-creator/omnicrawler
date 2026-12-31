@@ -214,7 +214,10 @@ class SampleRunWorker(BackgroundWorker):
     def work(self) -> Any:
         from ...pipeline_ops.preflight import run_sample
 
-        return run_sample(self._sample_config, pages=self._pages)
+        return run_sample(
+            self._sample_config, pages=self._pages,
+            should_stop=self.isInterruptionRequested,
+        )
 
 
 class CsvLoadWorker(BackgroundWorker):

@@ -68,6 +68,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
     config_changed = Signal()
     save_requested = Signal()
     trial_run_requested = Signal()
+    trial_cancel_requested = Signal()
     run_requested = Signal()
     yaml_view_requested = Signal()
     method_parameters_requested = Signal()
@@ -101,6 +102,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._source_kind_overridden = False
         self._locked = False
         self._trial_ok = False
+        self._trial_running = False
         self._trial_field_hash: str | None = None
         self._trial_config_hash: str | None = None
         self._delivery_ok = True
@@ -285,6 +287,11 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._trial_btn.setToolTip(_("在独立工作区试跑，不会改变正式任务断点"))
         self._trial_btn.clicked.connect(self.trial_run_requested)
         row.addWidget(self._trial_btn)
+        self._cancel_trial_btn = QPushButton(_("取消试跑"))
+        self._cancel_trial_btn.setToolTip(_("停止本次试跑，保留上次有效的预览与试跑凭据"))
+        self._cancel_trial_btn.setVisible(False)
+        self._cancel_trial_btn.clicked.connect(self.trial_cancel_requested)
+        row.addWidget(self._cancel_trial_btn)
         row.addWidget(HelpTooltip("tryrun.plan"))
         self._run_btn = QPushButton(_("开始全量运行"))
         self._run_btn.setProperty("primary", True)
@@ -593,6 +600,33 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self._history_box.setText("\n".join(lines))
         self._history_btn.setVisible(bool(self._trial_history))
 
+    def set_trial_running(self, running: bool) -> None:
+        """Expose cancellation only while this window has a sample job."""
+        self._trial_running = bool(running)
+        self._cancel_trial_btn.setVisible(self._trial_running)
+        self._cancel_trial_btn.setEnabled(self._trial_running and not self._locked)
+        self._trial_btn.setEnabled(not self._trial_running and not self._locked)
+
+    def note_trial_outcome(self, summary: str, *, input_fingerprint: str | None = None) -> None:
+        """Show a timeout/cancel notice without discarding a still-valid preview."""
+        from .task_canvas_logic import crawl_fingerprint
+
+        current = crawl_fingerprint(self._config)
+        if input_fingerprint is not None and input_fingerprint != current:
+            self.set_trial_result(False, summary, None, input_fingerprint=input_fingerprint)
+            return
+        if not (self._trial_ok and self._trial_config_hash == current):
+            self.set_trial_result(False, summary, None, input_fingerprint=input_fingerprint)
+            return
+        self._record_trial_history(False, summary)
+        self._stale_warning.setText(summary)
+        self._stale_warning.setVisible(True)
+        self._trial_result_label.setText(summary)
+        self._status_icon.setText("⚠ ")
+        self._status_text.setText(summary.splitlines()[0])
+        self._collapse_section(self._trial_section, False)
+        self._update_onboarding()
+
     # ------------------------------------------------------------------
     #  输出与交付
     # ------------------------------------------------------------------
@@ -825,7 +859,8 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
             widget.setEnabled(not locked)
         for chk in self._format_checks:
             chk.setEnabled(not locked)
-        self._trial_btn.setEnabled(not locked)
+        self._trial_btn.setEnabled(not locked and not self._trial_running)
+        self._cancel_trial_btn.setEnabled(not locked and self._trial_running)
         self._field_question_btn.setEnabled(not locked)
         self._run_btn.setEnabled(self._trial_ok and self._delivery_ok and not locked)
         if locked:
@@ -908,8 +943,16 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
             stale = _("旧试跑回执已过期，未用于当前配置。")
             if summary:
                 stale += "\n" + summary
-            self._record_trial_history(False, stale)
-            return
+            if self._trial_ok and self._trial_config_hash == current_fingerprint:
+                # Keep a newer accepted preview for the configuration on screen.
+                self._record_trial_history(False, stale)
+                return
+            # The configuration changed without a newer accepted preview: this
+            # callback must not keep the now-stale preview/run button alive.
+            ok = False
+            details = None
+            summary = stale
+            input_fingerprint = current_fingerprint
         if details and "accepted" in details:
             ok = ok and details["accepted"] is True
         if not trial_result_is_current(True, input_fingerprint, current_fingerprint):

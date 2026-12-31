@@ -862,6 +862,10 @@ class MainWindow(QMainWindow):
             return
         self._start_sample_run(self._task_canvas.trial_pages())
 
+    def _request_trial_cancel(self) -> None:
+        """画布「取消试跑」：中断当前只读试跑，不改动正式任务。"""
+        self._run_delegate.cancel_sample_run()
+
     def _request_run(self) -> None:
         """工作台「开始全量运行」：保存配置后交给 run_delegate.run_task()。
 

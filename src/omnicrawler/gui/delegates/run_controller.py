@@ -474,6 +474,9 @@ class RunController(_BaseDelegate):
         if mw._sample_jobs:
             ToastManager.instance().info(_("已有试跑正在收尾，请等待完成后再试。"))
             return
+        # Remember the last accepted binding so a cancelled/timed-out attempt can
+        # keep it usable while the saved configuration is unchanged.
+        previous_trial = self._desktop_trial
         # Invalidate before the next attempt, including failure before a Worker is created.
         self._trial_requested = True
         self._desktop_trial = None
@@ -502,6 +505,23 @@ class RunController(_BaseDelegate):
                 and worker.input_version_current()
             )
 
+        def keep_previous_if_current() -> None:
+            self._desktop_trial = previous_trial if (
+                previous_trial is not None and mw._task_canvas.trial_matches_fields()
+            ) else None
+
+        def set_running(running: bool) -> None:
+            update = getattr(mw._task_canvas, "set_trial_running", None)
+            if callable(update):
+                update(running)
+
+        def notice(summary: str) -> None:
+            update = getattr(mw._task_canvas, "note_trial_outcome", None)
+            if callable(update):
+                update(summary, input_fingerprint=input_fingerprint)
+            else:
+                mw._task_canvas.set_trial_result(False, summary, None, input_fingerprint=input_fingerprint)
+
         def completed(result: dict[str, Any]) -> None:
             if mw._close_after_background_jobs:
                 return
@@ -514,8 +534,14 @@ class RunController(_BaseDelegate):
                 return
             sample = result.get("sample", {})
             status = str(sample.get("status") or "")
+            decision = str(sample.get("decision") or "")
             processed = int(sample.get("processed", 0) or 0)
             records = int(sample.get("records", 0) or 0)
+            if decision == "timed_out":
+                keep_previous_if_current()
+                notice(_("试跑超时：已处理 {0} 页，提取 {1} 条；保留上次有效预览。").format(processed, records))
+                ToastManager.instance().warning(_("试跑超时，未更新预览"))
+                return
             ok = result.get("ok") is True and sample.get("accepted") is True
             self._desktop_trial = None
             if ok and "candidate_receipt" in result:
@@ -550,13 +576,40 @@ class RunController(_BaseDelegate):
             )
             ToastManager.instance().warning(_("小样本试跑未通过，请在工作台查看结果"))
 
+        def interrupted() -> None:
+            if mw._close_after_background_jobs:
+                return
+            if not still_current():
+                mw._task_canvas.set_trial_result(
+                    False, _("配置已变化，请用当前版本重新试跑"), None,
+                    input_fingerprint=input_fingerprint,
+                )
+                ToastManager.instance().warning(_("配置已变化，请用当前版本重新试跑"))
+                return
+            keep_previous_if_current()
+            notice(_("试跑已取消，保留上次有效预览。"))
+            ToastManager.instance().info(_("已取消本次试跑"))
+
         worker.succeeded.connect(completed)
         worker.failed.connect(failed)
+        worker.interrupted.connect(interrupted)
         worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda: set_running(False))
         worker.finished.connect(lambda: mw._finish_sample_job(worker))
         mw._sample_jobs.append(worker)
+        set_running(True)
         worker.start()
         ToastManager.instance().info(_("正在独立工作区试跑 {0} 页，不会改变正式任务断点").format(pages))
+
+    def cancel_sample_run(self) -> None:
+        mw = self._mw
+        jobs = list(mw._sample_jobs)
+        if not jobs:
+            ToastManager.instance().info(_("没有正在运行的试跑。"))
+            return
+        for worker in jobs:
+            worker.requestInterruption()
+        ToastManager.instance().info(_("正在取消试跑，保留上次有效预览。"))
 
     def export_markdown(self, workspace: Path | None = None) -> None:
         mw = self._mw

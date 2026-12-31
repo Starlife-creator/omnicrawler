@@ -30,13 +30,13 @@ def test_sample_worker_parses_only_the_confirmed_version(tmp_path: Path, monkeyp
     path.write_bytes(changed)
     observed = []
 
-    def check_input(config, *, pages):
-        observed.append((config.workspace.name, pages))
+    def check_input(config, *, pages, should_stop=None):
+        observed.append((config.workspace.name, pages, callable(should_stop), should_stop()))
         return {"ok": True}
 
     monkeypatch.setattr(preflight, "run_sample", check_input)
     assert worker.work() == {"ok": True}
-    assert observed == [("trial-work", 1)]
+    assert observed == [("trial-work", 1, True, False)]
     assert not worker.input_version_current()
 
 
@@ -89,6 +89,61 @@ def test_controller_rejects_changed_disk_before_and_after_trial(tmp_path: Path, 
         args = window._task_canvas.set_trial_result.call_args.args
         assert args[0] is False and args[2] is None
         assert "Old failure" not in args[1]
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_cancel_and_timeout_keep_previous_accepted_trial(tmp_path: Path, monkeypatch) -> None:
+    qt = pytest.importorskip("PySide6.QtWidgets")
+    from omnicrawler.gui.core.config_serializer import load_yaml
+    from omnicrawler.gui.core.workers import SampleRunWorker
+    from omnicrawler.gui.delegates.config_manager import ConfigManager
+    from omnicrawler.gui.delegates.run_controller import RunController
+    from omnicrawler.gui.widgets.toast import ToastManager
+
+    app = qt.QApplication.instance() or qt.QApplication([])
+    assert app is not None
+    window = qt.QWidget()
+    window._autosave = None
+    window._yaml_editor = None
+    window._sample_jobs = []
+    window._close_after_background_jobs = False
+    window._task_canvas = Mock()
+    window._task_canvas.trial_matches_fields.return_value = True
+    window._finish_sample_job = Mock()
+    window._config_delegate = ConfigManager(window)
+    path = tmp_path / "task.yaml"
+    path.write_bytes(b"project: {name: Current, workspace: trial-work}\nsource: {seeds: [https://example.com/]}\n")
+    window._config_delegate.activate_document(load_yaml(path), path)
+    start = Mock()
+    monkeypatch.setattr(SampleRunWorker, "start", start)
+    monkeypatch.setattr(ToastManager, "instance", lambda: Mock())
+    controller = RunController(window)
+    previous = object()
+    try:
+        controller._desktop_trial = previous
+        controller.start_sample_run(1)
+        assert controller._desktop_trial is None
+        worker = window._sample_jobs[-1]
+        request = Mock()
+        monkeypatch.setattr(worker, "requestInterruption", request)
+        controller.cancel_sample_run()
+        request.assert_called_once()
+        worker.interrupted.emit()
+        assert controller._desktop_trial is previous
+        assert "取消" in window._task_canvas.note_trial_outcome.call_args.args[0]
+
+        window._sample_jobs.clear()
+        controller._desktop_trial = previous
+        controller.start_sample_run(1)
+        worker = window._sample_jobs[-1]
+        worker.succeeded.emit({"ok": False, "sample": {
+            "decision": "timed_out", "status": "timed_out", "accepted": False,
+            "processed": 1, "records": 0,
+        }})
+        assert controller._desktop_trial is previous
+        assert "超时" in window._task_canvas.note_trial_outcome.call_args.args[0]
     finally:
         window.close()
         app.processEvents()

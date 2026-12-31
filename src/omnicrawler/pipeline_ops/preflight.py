@@ -3,7 +3,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import sqlite3
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -325,8 +328,15 @@ def run_preflight(config: AppConfig) -> dict[str, Any]:
     }
 
 
-def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
-    """Run a disposable read-only trial, returning only bounded redacted observations."""
+def run_sample(
+    config: AppConfig, *, pages: int = 3, should_stop: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Run a disposable read-only trial, returning only bounded redacted observations.
+
+    ``should_stop`` lets a caller stop at the pipeline's checkpoints without
+    touching the formal workspace. Exceeding the trial runtime cap is reported
+    as a distinct ``timed_out`` decision, never as a successful empty result.
+    """
     from ..core.file_lock import file_lock
     from ..core.runtime_paths import portable_data_root
     from ..core.utils import atomic_write
@@ -355,8 +365,14 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
         with tempfile.TemporaryDirectory(prefix=".trial-", dir=config.workspace) as scratch:
             isolated = trial_config(config, Path(scratch), pages)
             limit = isolated.section("crawl")["max_pages"]
+            runtime_caps = [float(value) for section in ("resources", "egress")
+                            for value in [isolated.section(section).get("maximum_runtime_seconds")]
+                            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0]
+            runtime_limit = min(runtime_caps, default=0.0)
+            timeout_observed = False
+            started = time.monotonic()
             with Pipeline(isolated) as pipeline:
-                result = pipeline.run(max_pages=limit)
+                result = pipeline.run(max_pages=limit, should_stop=should_stop)
                 run_id = result.get("run_id", "")
                 checkpoint = getattr(pipeline.state, "checkpoint", None)
                 setup = checkpoint(run_id, "setup", "setup") if callable(checkpoint) and run_id else None
@@ -370,10 +386,32 @@ def run_sample(config: AppConfig, *, pages: int = 3) -> dict[str, Any]:
                     (run_id,))]
                 feedback = (trial_feedback(config, pipeline.state, run_id)
                             if result.get("records") and hasattr(pipeline.state, "rows") else {"preview": []})
+                if run_id:
+                    # Prefer the observed runtime error over a wall-clock guess; a
+                    # timeout can leave a partial result while still being decisive.
+                    try:
+                        messages = pipeline.state.conn.execute(
+                            "SELECT message FROM errors WHERE run_id=? ORDER BY id DESC LIMIT 32", (run_id,)
+                        )
+                        for (message,) in messages:
+                            text = str(message or "")
+                            if "Maximum runtime reached" in text or "网络运行时间预算已用尽" in text:
+                                timeout_observed = True
+                                break
+                    except sqlite3.OperationalError:
+                        pass  # A minimal test/runtime state may not keep the errors table.
         after = ComponentManager(component_root).list() if component_root.is_dir() else []
         consistent = sorted((item["name"], item["version"]) for item in components) == sorted(
             (item["name"], item["version"]) for item in after)
         decision = assess_trial(config, result, samples, consistent, coverage=feedback.get("field_coverage"))
+        elapsed = time.monotonic() - started
+        if (decision not in {"matched", "confirmed_empty", "cancelled"}
+                and (timeout_observed or (runtime_limit > 0 and elapsed >= runtime_limit - 0.05))):
+            # The pipeline records a runtime stop as failed/incomplete. Keep it
+            # separate from an ordinary failure so callers can preserve the
+            # previous accepted preview and report the real reason.
+            decision = "timed_out"
+            result["status"] = "timed_out"
         ok = decision in {"matched", "confirmed_empty"}
         result.update(decision=decision, accepted=ok, limit=limit, scope="read_only_extraction",
                       excluded=["login", "external_storage", "notifications", "plugins", "ai", "attachments", "pdf", "exports"])
