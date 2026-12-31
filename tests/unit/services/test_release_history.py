@@ -184,3 +184,24 @@ def test_invalid_inputs_fail_closed_without_echoing_values():
     ):
         assert result["status"] == "needs_review"
         assert secret not in json.dumps(result)
+
+
+def test_same_day_exact_times_choose_the_later_publication():
+    events = [obs(100, "2025-03-07T08:30:00-05:00", "S1"),
+              obs(200, "2025-03-07T14:00:00-05:00", "S2")]
+    early = read(events, "2025-03-07T09:00:00-05:00")
+    assert early["status"] == "resolved" and early["value"] == 100
+    late = read(events, "2025-03-07T15:00:00-05:00")
+    assert late["status"] == "resolved" and late["value"] == 200
+    assert len(late["history"]) == 2
+    assert late["history"][1]["supersedes"] == late["history"][0]["version_id"]
+
+
+def test_undated_evidence_never_enters_a_public_history():
+    secret = "UNDATED-SECRET-VALUE"
+    item = obs(secret, "2025-02-07T08:30:00-05:00", "U1")
+    item.pop("published_at")
+    result = read([item], "2030-01-01T00:00:00Z")
+    assert result["status"] == "needs_review" and result["reason"] == "invalid_published_at"
+    assert "history" in result and result["history"] == []
+    assert secret not in json.dumps(result)
