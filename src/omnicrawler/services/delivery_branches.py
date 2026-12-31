@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
 import re
 import shutil
 import sqlite3
@@ -17,7 +19,7 @@ from ..core.config import AppConfig
 from ..core.utils import json_text
 from ..quality.delivery_privacy import DeliveryPrivacy
 from .delivery_bundle import _MAX_PREVIEW_SCAN_ROWS, _delivery_run, _PreviewScanLimitError, _projected_rows
-from .delivery_views import _MISSING, DeliveryView, _view_name, field_value, load_unique_json
+from .delivery_views import _MISSING, DeliveryView, _view_name, field_value, load_unique_json, parse_view
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,4 +293,67 @@ def materialize_delivery_branches(
         "view_sha256": preview["view_sha256"], "conditions_sha256": preview["conditions_sha256"],
         "package_sha256": package_sha, "branches": children,
         "network_requests": 0, "parent_applied": False,
+    }
+
+def refresh_delivery_branch(
+    config: AppConfig, run_id: str, *, privacy: DeliveryPrivacy | None = None,
+) -> dict[str, Any]:
+    """Recompute one persistent branch delivery from a verified child run."""
+    policy = privacy or DeliveryPrivacy()
+    branch_root = config.workspace / "branch"
+    definition_path = branch_root / "definition.json"
+    summary_path = branch_root / "summary.json"
+    records_path = branch_root / "records.jsonl"
+    definition = json.loads(definition_path.read_text(encoding="utf-8"))
+    previous = json.loads(summary_path.read_text(encoding="utf-8"))
+    if (not isinstance(definition, dict) or definition.get("format") != 1
+            or not isinstance(definition.get("branch"), str)
+            or not isinstance(definition.get("conditions"), list)
+            or not isinstance(definition.get("view"), dict)
+            or not isinstance(previous, dict)
+            or previous.get("format") != "omnicrawler-delivery-branch-v1"
+            or previous.get("branch") != definition["branch"]):
+        raise ValueError("分支定义或现有摘要无效")
+    view = parse_view(definition["view"])
+    manifest = {"version": 1, "branches": [{"name": definition["branch"], "conditions": definition["conditions"]}]}
+    database = config.workspace / "state.sqlite3"
+    with tempfile.TemporaryDirectory(prefix=".branch-refresh-", dir=branch_root) as temporary:
+        conditions = Path(temporary) / "conditions.json"
+        conditions.write_text(json_text(manifest), encoding="utf-8")
+        preview = preview_delivery_branches(database, run_id, view, conditions, privacy=policy, config=config)
+        rules = _branches(conditions.read_bytes(), view)[definition["branch"]]
+        counts = {"matched": 0, "excluded": 0, "unknown": 0}
+        digest = hashlib.sha256()
+        staged_records = Path(temporary) / "records.jsonl"
+        with _delivery_run(database, run_id) as (conn, _receipt):
+            with closing(_projected_rows(conn, run_id, view.selection, view.quality, privacy=policy, preview=True)) as rows:
+                with staged_records.open("xb") as out:
+                    try:
+                        for row, line in rows:
+                            state = _matches(row, rules)
+                            if state is True:
+                                counts["matched"] += 1
+                                out.write(line)
+                                digest.update(line)
+                            elif state is False:
+                                counts["excluded"] += 1
+                            else:
+                                counts["unknown"] += 1
+                    except _PreviewScanLimitError as exc:
+                        raise ValueError("分支刷新超过预览扫描上限") from exc
+        if counts != preview["branches"][definition["branch"]]:
+            raise ValueError("分支刷新计数与预览不一致")
+        summary = {
+            **previous, "view": view.name, "view_sha256": preview["view_sha256"],
+            "source_run_id": run_id, "counts": counts, "records": counts["matched"],
+            "records_sha256": digest.hexdigest(), "network_requests": 0,
+        }
+        staged_summary = Path(temporary) / "summary.json"
+        staged_summary.write_text(json_text(summary) + "\n", encoding="utf-8")
+        os.replace(staged_records, records_path)
+        os.replace(staged_summary, summary_path)
+    return {
+        "status": "branch_refreshed", "branch": definition["branch"],
+        "source_run_id": run_id, "counts": counts, "records": counts["matched"],
+        "records_sha256": summary["records_sha256"], "network_requests": 0,
     }

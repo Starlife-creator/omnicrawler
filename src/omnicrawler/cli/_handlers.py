@@ -1689,6 +1689,11 @@ def _run_delivery(args: argparse.Namespace) -> None:
             raise ValueError(str(exc)) from exc
         _json(receipt)
         return
+    if args.delivery_action == "branch-refresh":
+        from ..services.delivery_branches import refresh_delivery_branch
+
+        _json(refresh_delivery_branch(config, args.run_id, privacy=privacy))
+        return
     database = config.workspace / "state.sqlite3"
     view_dir = Path(args.view_dir) if args.view_dir else config.workspace / "delivery_views"
     view = load_view(view_dir, args.view) if args.view else None
