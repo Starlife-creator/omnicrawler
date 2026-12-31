@@ -8,6 +8,8 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 from omnicrawler.cli import main
 from omnicrawler.core.config import load_config
 from omnicrawler.services.application_service import ApplicationService
@@ -15,6 +17,7 @@ from omnicrawler.services.column_backfill import column_backfill, column_backfil
 
 
 def _fixture(tmp_path: Path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     hits: dict[str, int] = {}
     pages = {
         "a": {"items": [{"sku": "a1", "old": "x", "new": "n1"}, {"sku": "a2", "old": "y", "new": None}]},
@@ -77,7 +80,7 @@ def _fixture(tmp_path: Path):
             if url.endswith("/b") or url.endswith("/c") or str(url).endswith("/b") or str(url).endswith("/c"):
                 db.execute("UPDATE responses SET raw_path=NULL WHERE run_id=? AND request_fingerprint=?", (run_id, fingerprint))
         db.commit()
-    return {"server": server, "hits": hits, "config": config_path, "policy": policy_path, "run": run_id,
+    return {"server": server, "hits": hits, "pages": pages, "config": config_path, "policy": policy_path, "run": run_id,
             "workspace": workspace, "database": database}
 
 
@@ -136,6 +139,79 @@ def test_backfill_plan_replays_archive_fetches_only_allowed_and_keeps_old(tmp_pa
               "--column-policy-config", str(f["policy"]), "--plan-only"])
         cli_plan = json.loads(capsys.readouterr().out)
         assert cli_plan == plan
+    finally:
+        f["server"].shutdown()
+        f["server"].server_close()
+
+
+
+@pytest.mark.parametrize(("variant", "page", "filled", "pending", "reasons", "value"), [
+    ("missing_zero_reordered",
+     {"items": [{"sku": "b2", "old": "y"}, {"sku": "b1", "old": "x", "new": 0}]}, 3, 3,
+     {"source_not_authorized": 2, "field_missing_or_unverified_in_online_page": 1}, 0),
+    ("wrong_entity",
+     {"items": [{"sku": "b1", "old": "x", "new": 0}, {"sku": "b3", "old": "z", "new": 5}]}, 3, 3,
+     {"source_not_authorized": 2, "entity_missing_in_online_page": 1}, 0),
+    ("duplicate_identity",
+     {"items": [{"sku": "b1", "old": "x", "new": 0}, {"sku": "b1", "old": "y", "new": 1}]}, 2, 4,
+     {"source_not_authorized": 2, "online_page_identity_ambiguous": 2}, None),
+])
+def test_online_page_variants_are_not_guessed(tmp_path: Path, variant, page, filled, pending, reasons, value) -> None:
+    f = _fixture(tmp_path / variant)
+    try:
+        f["pages"]["b"] = page
+        config = load_config(f["config"]); policy = load_config(f["policy"])
+        summary = column_backfill(config, run_id=f["run"], field="new", json_path="new", policy_config=policy)
+        assert summary["records"]["filled"] == filled and summary["records"]["pending"] == pending, summary["records"]
+        assert summary["pending_reasons"] == reasons, summary["pending_reasons"]
+        patch = f["workspace"] / summary["patch"]
+        entries = {json.loads(line)["record_id"]: json.loads(line) for line in (patch / "entries.jsonl").read_text(encoding="utf-8").splitlines()}
+        new_records = {json.loads(line)["record_id"]: json.loads(line) for line in (patch / "records.jsonl").read_bytes().splitlines() if line.strip()}
+        old_records = {json.loads(line)["record_id"]: json.loads(line) for line in (f["workspace"] / "output" / "records.jsonl").read_bytes().splitlines() if line.strip()}
+        ids = {payload["data"]["sku"]: record_id for record_id, payload in old_records.items()}
+        if value is not None:
+            entry = entries[ids["b1"]]
+            assert entry["state"] == "filled" and entry["value"] == value and entry["value_state"] == "value"
+            assert new_records[ids["b1"]]["data"]["new"] == value
+        for sku in ("b1", "b2"):
+            assert set(new_records[ids[sku]]["data"]) <= {"sku", "old", "new"}
+            assert new_records[ids[sku]]["data"]["old"] == old_records[ids[sku]]["data"]["old"]
+        assert {entry["origin"] for entry in entries.values() if entry["state"] == "filled"} <= {"archive", "online"}
+    finally:
+        f["server"].shutdown()
+        f["server"].server_close()
+
+
+def test_manual_identity_edit_is_pending_and_old_columns_stay(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    f = _fixture(tmp_path)
+    try:
+        config = load_config(f["config"]); policy = load_config(f["policy"])
+        old_delivery = (f["workspace"] / "output" / "records.jsonl").read_bytes()
+        old_records = {json.loads(line)["record_id"]: json.loads(line) for line in old_delivery.splitlines() if line.strip()}
+        ids = {payload["data"]["sku"]: record_id for record_id, payload in old_records.items()}
+        now = datetime.now(UTC).isoformat()
+        with closing(sqlite3.connect(f["database"])) as db:
+            db.execute("INSERT INTO record_edits(record_id,field_name,old_value_json,new_value_json,actor,reason,created_at) VALUES(?,?,?,?,?,?,?)",
+                       (ids["a1"], "old", json.dumps("x"), json.dumps("edited-old"), "user", "manual", now))
+            db.execute("INSERT INTO record_edits(record_id,field_name,old_value_json,new_value_json,actor,reason,created_at) VALUES(?,?,?,?,?,?,?)",
+                       (ids["b1"], "sku", json.dumps("b1"), json.dumps("b1-edited"), "user", "manual", now))
+            db.commit()
+        before_db = f["database"].read_bytes()
+        summary = column_backfill(config, run_id=f["run"], field="new", json_path="new", policy_config=policy)
+        assert summary["records"]["filled"] == 3 and summary["records"]["pending"] == 3, summary["records"]
+        assert summary["pending_reasons"] == {"manual_override": 1, "source_not_authorized": 2}
+        assert f["database"].read_bytes() == before_db
+        assert (f["workspace"] / "output" / "records.jsonl").read_bytes() == old_delivery
+        patch = f["workspace"] / summary["patch"]
+        entries = {json.loads(line)["record_id"]: json.loads(line) for line in (patch / "entries.jsonl").read_text(encoding="utf-8").splitlines()}
+        assert entries[ids["b1"]]["state"] == "pending" and entries[ids["b1"]]["reasons"] == ["manual_override"]
+        assert entries[ids["a1"]]["state"] == "filled" and entries[ids["a1"]]["value"] == "n1"
+        new_records = {json.loads(line)["record_id"]: json.loads(line) for line in (patch / "records.jsonl").read_bytes().splitlines() if line.strip()}
+        assert new_records[ids["a1"]]["data"]["old"] == "x" and new_records[ids["b1"]]["data"]["old"] == old_records[ids["b1"]]["data"]["old"]
+        with closing(sqlite3.connect(f["database"])) as db:
+            assert db.execute("SELECT COUNT(*) FROM record_edits").fetchone()[0] == 2
     finally:
         f["server"].shutdown()
         f["server"].server_close()
