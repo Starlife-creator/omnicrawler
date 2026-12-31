@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -157,6 +157,72 @@ def preview_live_rule_change(
     )
     return {**preview, "scanned": scanned, "scope_total": total,
             "scope_filters": dict(filters or {})}
+
+
+def preview_selected_patch(
+    table: LiveTable, selection: str, patches: Mapping[str, Mapping[str, Any]], *,
+    approved: Iterable[str], field_scope: Sequence[str], lock_spec: object,
+    input_spec: object, rule_spec: object = "live-field-patch-v1",
+) -> dict[str, Any]:
+    """只把冻结选区里获批且落在限定字段内的补丁做成预览；未获批项不进入补丁。"""
+    if not isinstance(patches, Mapping) or not patches:
+        raise ValueError("缺口补丁不能为空")
+    if isinstance(approved, (str, bytes)):
+        raise ValueError("获批缺口须为实体列表")
+    try:
+        approved_ids = set(approved)
+    except TypeError as exc:
+        raise ValueError("获批缺口须为实体列表") from exc
+    if not approved_ids or not approved_ids <= set(patches):
+        raise ValueError("获批缺口必须是补丁集合中的实体")
+    if isinstance(field_scope, str) or not field_scope:
+        raise ValueError("补丁字段范围不能为空")
+    scoped = list(field_scope)
+    if len(scoped) > 32 or len(set(scoped)) != len(scoped):
+        raise ValueError("补丁字段范围无效或重复")
+    if any(not isinstance(name, str) or not name for name in scoped):
+        raise ValueError("补丁字段名无效")
+    selected = table.resolve(selection)
+    members = set(selected.get("ids", []))
+    selected_rows = {row["entity"]: row["fields"] for row in selected.get("rows", [])}
+    stamped = int(selected["watermark"])
+    first = table.query(page_size=1)
+    base = int(first["watermark"])
+    changes: dict[str, dict[str, Any]] = {}
+    for entity in sorted(approved_ids):
+        if entity not in members or entity not in selected_rows:
+            raise ValueError("补丁实体不在冻结选区")
+        patch = patches[entity]
+        if not isinstance(patch, Mapping) or not patch or set(patch) - set(scoped):
+            raise ValueError("补丁为空或包含未选字段")
+        history = table.history(entity)
+        if not history:
+            raise ValueError("补丁实体当前不存在")
+        current = history[-1]["fields"]
+        if current != selected_rows[entity]:
+            raise ValueError("选中实体在冻结后已变化，请重新核对选区")
+        merged = {**current, **dict(patch)}
+        if merged != current:
+            changes[entity] = merged
+    if not changes:
+        raise ValueError("获批补丁没有实际变更")
+    if table.query(page_size=1)["watermark"] != base:
+        raise ValueError("实时表在补丁预览期间发生变化")
+    skipped = sorted(set(patches) - approved_ids)
+    preview = table.preview(
+        base, changes,
+        rule_sha256=_preview_digest({"rule": rule_spec, "approved": sorted(approved_ids),
+                                      "fields": sorted(scoped)}, "规则"),
+        input_sha256=_preview_digest({"input": input_spec, "selection": selection,
+                                      "patches": {key: dict(value) for key, value in changes.items()}}, "输入"),
+        scope_sha256=_preview_digest({"selection": selection, "ids": list(selected.get("ids", [])),
+                                      "fields": sorted(scoped)}, "范围"),
+        lock_sha256=_preview_digest(lock_spec, "锁定"),
+    )
+    return {**preview, "selection_token": selection, "selection_watermark": stamped,
+            "approved_count": len(approved_ids), "skipped_unapproved": skipped,
+            "field_scope": sorted(scoped)}
+
 
 
 def _classify(path: str) -> str:
