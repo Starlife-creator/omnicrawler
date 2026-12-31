@@ -133,3 +133,65 @@ def test_evidence_callbacks_do_not_cross_multiline_csv_rows(tmp_path):
     finally:
         table.close()
         app.processEvents()
+
+
+def test_evidence_panel_explains_missing_or_unbound_sources(tmp_path):
+    """Missing evidence files/ownership must produce explicit cannot-review messages."""
+    qt = pytest.importorskip("PySide6.QtWidgets")
+    from PySide6.QtCore import QModelIndex
+
+    from omnicrawler.gui.views.result_table import ResultTable
+
+    app = qt.QApplication.instance() or qt.QApplication([])
+    table = ResultTable()
+    try:
+        csv = tmp_path / "records.csv"
+        csv.write_text("record_id,note\na,one\n", encoding="utf-8")
+        assert table._model.load_file(csv)
+        table._filepath = csv
+        index = table._proxy.index(0, 0)
+
+        table._delivery_evidence = None
+        table._show_evidence(index, QModelIndex())
+        assert "未找到配套的 JSONL 证据文件" in table._evidence.toPlainText()
+
+        table._delivery_evidence = ("owned", None)
+        table._show_evidence(index, QModelIndex())
+        assert "没有可用的 JSONL 证据文件" in table._evidence.toPlainText()
+
+        table._delivery_evidence = ("", tmp_path / "records.jsonl")
+        table._show_evidence(index, QModelIndex())
+        assert "缺少运行 ID" in table._evidence.toPlainText()
+
+        # A stand-alone JSONL can still display evidence, but marks its ownership unverified.
+        jsonl = tmp_path / "records.jsonl"
+        jsonl.write_text("", encoding="utf-8")
+        table._delivery_evidence = None
+        table._evidence_cache["a"] = {"record_id": "a", "run_id": "other",
+                                      "data": {"note": "line1\nline2"}}
+        table._show_evidence(index, QModelIndex())
+        assert "未核实运行归属" in table._evidence.toPlainText()
+        assert "line1" in table._evidence.toPlainText()
+    finally:
+        table.close()
+        app.processEvents()
+
+
+def test_csv_without_record_id_cannot_claim_evidence(tmp_path):
+    qt = pytest.importorskip("PySide6.QtWidgets")
+    from PySide6.QtCore import QModelIndex
+
+    from omnicrawler.gui.views.result_table import ResultTable
+
+    app = qt.QApplication.instance() or qt.QApplication([])
+    table = ResultTable()
+    try:
+        csv = tmp_path / "records.csv"
+        csv.write_text("title,price\nA,1\n", encoding="utf-8")
+        assert table._model.load_file(csv)
+        table._filepath = csv
+        table._show_evidence(table._proxy.index(0, 0), QModelIndex())
+        assert "不包含 record_id" in table._evidence.toPlainText()
+    finally:
+        table.close()
+        app.processEvents()
