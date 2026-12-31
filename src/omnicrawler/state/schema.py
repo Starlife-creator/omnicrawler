@@ -232,6 +232,7 @@ CREATE TABLE IF NOT EXISTS plugin_state (
 
 CREATE INDEX IF NOT EXISTS idx_frontier_status ON frontier(status, priority, depth);
 CREATE INDEX IF NOT EXISTS idx_responses_run ON responses(run_id);
+CREATE INDEX IF NOT EXISTS idx_responses_run_fingerprint ON responses(run_id, request_fingerprint);
 -- ★ 2026-11-25：`save_response` 每次插入前都要问「这个 URL 上一次的内容哈希是什么」，
 -- 查询是 `WHERE final_url=? OR url=? ORDER BY id DESC LIMIT 1`。**原先没有任何
 -- 针对这两列的索引**，于是每次都全表扫 —— 实测（本机）:
@@ -249,6 +250,7 @@ CREATE INDEX IF NOT EXISTS idx_responses_run ON responses(run_id);
 CREATE INDEX IF NOT EXISTS idx_responses_final_url ON responses(final_url, id);
 CREATE INDEX IF NOT EXISTS idx_responses_url ON responses(url, id);
 CREATE INDEX IF NOT EXISTS idx_records_run ON records(run_id);
+CREATE INDEX IF NOT EXISTS idx_records_run_fingerprint ON records(run_id, request_fingerprint);
 CREATE INDEX IF NOT EXISTS idx_record_versions_lookup
     ON record_versions(source_url, record_type, identity, id);
 CREATE INDEX IF NOT EXISTS idx_semantic_changes_run ON semantic_changes(run_id, created_at);
@@ -303,6 +305,12 @@ CREATE INDEX IF NOT EXISTS idx_plugin_state_namespace
 RECORDS_DELIVERY_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_records_delivery_order ON records(run_id, created_at, record_id);
 """
+# Per-source previews and column backfills address one run/fingerprint at a time.
+# These two covering lookups keep archive replay independent of total row count.
+SOURCE_LOOKUP_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_records_run_fingerprint ON records(run_id, request_fingerprint);",
+    "CREATE INDEX IF NOT EXISTS idx_responses_run_fingerprint ON responses(run_id, request_fingerprint);",
+)
 # Keep the original global content inventory; only a genuine repeated capture
 # of the same URL and bytes by another run/request needs a supplemental row.
 ARTIFACT_RECEIPT_DDL = (
