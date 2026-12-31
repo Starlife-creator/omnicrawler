@@ -45,6 +45,36 @@ def test_rollback_restores_delivery_bytes_and_preserves_replaced_output(tmp_path
         assert archive.read("output/nested/page.txt") == b"B page"
 
 
+def test_rollback_restores_current_dataset_and_preserves_replaced(tmp_path):
+    value = manager(tmp_path)
+    output = value.root / "output"
+    current = value.root / "current" / "output"
+    current.mkdir(parents=True)
+    (output / "records.jsonl").write_bytes(b'A\n')
+    (current / "records.jsonl").write_bytes(b'A current\n')
+    (current / "summary.json").write_bytes(b'A summary\n')
+    snapshot = value.snapshot("A accepted")
+    (output / "records.jsonl").write_bytes(b'B\n')
+    (current / "records.jsonl").write_bytes(b'B current\n')
+    restored = value.rollback(snapshot)
+    assert (output / "records.jsonl").read_bytes() == b'A\n'
+    assert (current / "records.jsonl").read_bytes() == b'A current\n'
+    assert (current / "summary.json").read_bytes() == b'A summary\n'
+    with zipfile.ZipFile(Path(restored["rollback_snapshot"])) as archive:
+        assert archive.read("output/records.jsonl") == b'B\n'
+        assert archive.read("current/output/records.jsonl") == b'B current\n'
+
+
+def test_rollback_removes_current_created_after_snapshot(tmp_path):
+    value = manager(tmp_path)
+    snapshot = value.snapshot("no current yet")
+    current = value.root / "current" / "output"
+    current.mkdir(parents=True)
+    (current / "records.jsonl").write_bytes(b'stale current\n')
+    value.rollback(snapshot)
+    assert not (value.root / "current").exists()
+
+
 def test_tampered_snapshot_output_is_refused_before_publish(tmp_path):
     value = manager(tmp_path)
     output = value.root / "output"

@@ -424,10 +424,12 @@ class WorkspaceManager:
                     destination.close()
                     source.close()
             output_files = _output_file_hashes(self.root)
+            current_files = _current_file_hashes(self.root)
             (stage / "snapshot.json").write_text(json.dumps({
                 "reason": reason, "created_at": utcnow(), "app_compatibility": "1.3+",
                 "files": {path.name: _sha256(path) for path in stage.iterdir() if path.is_file()},
                 "output": output_files,
+                "current": current_files,
             }, ensure_ascii=False, indent=2), encoding="utf-8")
             # Rollback accepts files directly in snapshots/. Keep the in-progress
             # archive outside that set, but on the same filesystem for publication.
@@ -440,6 +442,9 @@ class WorkspaceManager:
                     for relative in sorted(output_files):
                         archive.write(self.root / "output" / Path(*relative.split("/")),
                                       "output/" + relative)
+                    for relative in sorted(current_files or {}):
+                        archive.write(self.root / "current" / Path(*relative.split("/")),
+                                      "current/" + relative)
                 staged.replace(target)
         return target
 
@@ -455,10 +460,12 @@ class WorkspaceManager:
     @contextmanager
     def _staged_snapshot(
         self, snapshot: Path, *, restoring_original: bool = False
-    ) -> Iterator[tuple[bytes, Path | None, Path | None]]:
+    ) -> Iterator[tuple[bytes, Path | None, Path | None, Path | None, bool | None]]:
         with tempfile.TemporaryDirectory(prefix="omnicrawler-restore-") as temporary:
             stage = Path(temporary)
             output_stage: Path | None = None
+            current_stage: Path | None = None
+            current_present: bool | None = None
             try:
                 with zipfile.ZipFile(snapshot) as archive:
                     members = validate_zip_archive(archive, required=("config.yaml",))
@@ -481,6 +488,8 @@ class WorkspaceManager:
                                 if version > SCHEMA_VERSION:
                                     raise ValueError(f"快照数据库版本 {version} 高于当前支持的 {SCHEMA_VERSION}；请升级程序")
                     output_metadata: object = None
+                    current_key_present = False
+                    current_metadata: object = None
                     if "snapshot.json" in members:
                         metadata = json.loads(read_zip_member(archive, members["snapshot.json"],
                                                               maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes))
@@ -491,37 +500,28 @@ class WorkspaceManager:
                                 raise ValueError("快照文件哈希校验失败")
                         if isinstance(metadata, dict) and "output" in metadata:
                             output_metadata = metadata["output"]
+                        if isinstance(metadata, dict) and "current" in metadata:
+                            current_key_present = True
+                            current_metadata = metadata["current"]
+                    temp_root = self.root / "temp"
                     if output_metadata is not None:
-                        if not isinstance(output_metadata, dict):
-                            raise ValueError("快照输出清单无效")
-                        temp_root = self.root / "temp"
-                        temp_root.mkdir(parents=True, exist_ok=True)
-                        output_stage = Path(tempfile.mkdtemp(prefix=".restore-output-", dir=temp_root))
-                        listed: set[str] = set()
-                        for name, expected_digest in output_metadata.items():
-                            parts = _snapshot_output_parts(name)
-                            relative = PurePosixPath(*parts).as_posix()
-                            if relative in listed:
-                                raise ValueError("快照输出清单重复")
-                            listed.add(relative)
-                            info = members.get("output/" + relative)
-                            if info is None or info.is_dir():
-                                raise ValueError("快照输出文件缺失")
-                            destination = output_stage.joinpath(*parts)
-                            actual_digest = copy_zip_member(archive, info, destination)
-                            if actual_digest != expected_digest:
-                                raise ValueError("快照输出文件哈希校验失败")
-                        extras = [name for name, info in members.items()
-                                  if name.startswith("output/") and not info.is_dir()
-                                  and name[7:] not in listed]
-                        if extras:
-                            raise ValueError("快照含未登记输出文件")
+                        output_stage = _stage_snapshot_tree(archive, members, output_metadata, "output", temp_root)
                     elif any(name.startswith("output/") for name in members):
                         raise ValueError("快照输出清单缺失")
-                yield config, database, output_stage
+                    if current_key_present:
+                        if current_metadata is None:
+                            current_present = False
+                        else:
+                            current_present = True
+                            current_stage = _stage_snapshot_tree(archive, members, current_metadata, "current", temp_root)
+                    elif any(name.startswith("current/") for name in members):
+                        raise ValueError("快照当前数据集清单缺失")
+                yield config, database, output_stage, current_stage, current_present
             finally:
                 if output_stage is not None:
                     shutil.rmtree(output_stage, ignore_errors=True)
+                if current_stage is not None:
+                    shutil.rmtree(current_stage, ignore_errors=True)
 
     def _apply_staged(self, config: bytes, database: Path | None) -> None:
         destination = self.root / "state.sqlite3"
@@ -532,13 +532,20 @@ class WorkspaceManager:
                 path.unlink(missing_ok=True)
         atomic_write(self.config.path, config)
 
-    def _apply_output(self, staged: Path) -> None:
-        target = self.root / "output"
+    def _apply_derived(self, name: str, staged: Path | None, *, present: bool = True) -> None:
+        target = self.root / name
         if target.is_symlink() or (target.exists() and not target.is_dir()):
-            raise ValueError("工作区输出路径不是可替换目录")
+            raise ValueError(f"工作区{name}路径不是可替换目录")
         if target.exists():
             shutil.rmtree(target)
+        if not present:
+            return
+        if staged is None:
+            raise ValueError(f"缺少工作区{name}快照")
         os.replace(staged, target)
+
+    def _apply_output(self, staged: Path) -> None:
+        self._apply_derived("output", staged)
 
     def _recover_pending_rollback(self) -> bool:
         pending = pending_restore_path(self.root / "state.sqlite3")
@@ -551,9 +558,11 @@ class WorkspaceManager:
                 raise ValueError("回滚恢复快照缺失或路径无效")
             if _sha256(preserved) != record.get("sha256"):
                 raise ValueError("回滚恢复快照已改变")
-            with self._staged_snapshot(preserved, restoring_original=True) as (config, database, output):
+            with self._staged_snapshot(preserved, restoring_original=True) as (config, database, output, current, current_present):
                 if output is not None:
                     self._apply_output(output)
+                if current_present is not None:
+                    self._apply_derived("current", current, present=current_present)
                 self._apply_staged(config, database)
             pending.unlink()
         return True
@@ -567,7 +576,7 @@ class WorkspaceManager:
         snapshot = snapshot.resolve()
         if snapshot.parent != (self.root / "snapshots").resolve() or not snapshot.is_file():
             raise ValueError("只能回滚当前工作区snapshots目录中的有效快照")
-        with self._staged_snapshot(snapshot) as (config, database, output):
+        with self._staged_snapshot(snapshot) as (config, database, output, current, current_present):
             config = _keep_current_permission_state(self.config.path, config)
             with database_maintenance(self.root / "state.sqlite3"):
                 preserved = self.snapshot("before_rollback")
@@ -577,13 +586,17 @@ class WorkspaceManager:
                 try:
                     if output is not None:
                         self._apply_output(output)
+                    if current_present is not None:
+                        self._apply_derived("current", current, present=current_present)
                     self._apply_staged(config, database)
                 except BaseException:
                     # The journal remains if compensation also fails, blocking stores
                     # until health/rollback can restore the original pair on restart.
-                    with self._staged_snapshot(preserved, restoring_original=True) as (old_config, old_database, old_output):
+                    with self._staged_snapshot(preserved, restoring_original=True) as (old_config, old_database, old_output, old_current, old_current_present):
                         if old_output is not None:
                             self._apply_output(old_output)
+                        if old_current_present is not None:
+                            self._apply_derived("current", old_current, present=old_current_present)
                         self._apply_staged(old_config, old_database)
                     pending.unlink()
                     raise
@@ -618,6 +631,62 @@ def _output_file_hashes(root: Path) -> dict[str, str]:
             raise ValueError("工作区输出目录包含不支持的文件类型")
         result[relative.as_posix()] = _sha256(path)
     return result
+
+
+def _current_file_hashes(root: Path) -> dict[str, str] | None:
+    directory = root / "current"
+    if not os.path.lexists(directory):
+        return None
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("工作区当前数据集路径无效")
+    result: dict[str, str] = {}
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory)
+        if relative.parts and relative.parts[0].startswith(".current"):
+            continue
+        if path.is_symlink():
+            raise ValueError("工作区当前数据集不能包含符号链接")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise ValueError("工作区当前数据集包含不支持的文件类型")
+        result[relative.as_posix()] = _sha256(path)
+    return result
+
+
+def _stage_snapshot_tree(
+    archive: zipfile.ZipFile, members: dict[str, zipfile.ZipInfo], metadata: object,
+    name: str, temp_root: Path,
+) -> Path:
+    if not isinstance(metadata, dict):
+        raise ValueError(f"快照{name}清单无效")
+    temp_root.mkdir(parents=True, exist_ok=True)
+    staged = Path(tempfile.mkdtemp(prefix=f".restore-{name}-", dir=temp_root))
+    listed: set[str] = set()
+    try:
+        for key, expected_digest in metadata.items():
+            parts = _snapshot_output_parts(key)
+            relative = PurePosixPath(*parts).as_posix()
+            if relative in listed:
+                raise ValueError(f"快照{name}清单重复")
+            listed.add(relative)
+            info = members.get(name + "/" + relative)
+            if info is None or info.is_dir():
+                raise ValueError(f"快照{name}文件缺失")
+            destination = staged.joinpath(*parts)
+            actual_digest = copy_zip_member(archive, info, destination)
+            if actual_digest != expected_digest:
+                raise ValueError(f"快照{name}文件哈希校验失败")
+        prefix = name + "/"
+        extras = [member for member, info in members.items()
+                  if member.startswith(prefix) and not info.is_dir()
+                  and member[len(prefix):] not in listed]
+        if extras:
+            raise ValueError(f"快照含未登记{name}文件")
+        return staged
+    except BaseException:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
 
 
 def _sha256(path: Path) -> str:
