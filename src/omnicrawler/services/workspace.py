@@ -438,13 +438,18 @@ class WorkspaceManager:
                 with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as archive:
                     for path in stage.iterdir():
                         if path.is_file():
-                            archive.write(path, path.name)
+                            archive.write(path, path.name,
+                                          compress_type=_workspace_compression(_file_sample(path)))
                     for relative in sorted(output_files):
-                        archive.write(self.root / "output" / Path(*relative.split("/")),
-                                      "output/" + relative)
+                        member_path = self.root / "output" / Path(*relative.split("/"))
+                        archive.write(member_path, "output/" + relative,
+                                      compress_type=_workspace_compression(_file_sample(member_path)))
                     for relative in sorted(current_files or {}):
-                        archive.write(self.root / "current" / Path(*relative.split("/")),
-                                      "current/" + relative)
+                        member_path = self.root / "current" / Path(*relative.split("/"))
+                        archive.write(member_path, "current/" + relative,
+                                      compress_type=_workspace_compression(_file_sample(member_path)))
+                with zipfile.ZipFile(staged) as check:
+                    validate_zip_archive(check, required=("config.yaml",))
                 staged.replace(target)
         return target
 
@@ -612,6 +617,11 @@ def _snapshot_output_parts(name: object) -> tuple[str, ...]:
     if any(part in ("", ".", "..") for part in parts):
         raise ValueError("快照输出路径无效")
     return parts
+
+
+def _file_sample(path: Path, limit: int = 64 * 1024) -> bytes:
+    with path.open("rb") as handle:
+        return handle.read(limit)
 
 
 def _output_file_hashes(root: Path) -> dict[str, str]:

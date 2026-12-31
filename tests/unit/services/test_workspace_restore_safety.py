@@ -65,6 +65,17 @@ def test_rollback_restores_current_dataset_and_preserves_replaced(tmp_path):
         assert archive.read("current/output/records.jsonl") == b'B current\n'
 
 
+def test_snapshot_roundtrips_highly_compressible_delivery(tmp_path):
+    value = manager(tmp_path)
+    payload = b'{"region":"north","stock":0,"state":"unchanged"}\n' * 4000
+    output = value.root / "output" / "records.jsonl"
+    output.write_bytes(payload)
+    snapshot = value.snapshot("repetitive delivery")
+    output.write_bytes(b"changed\n")
+    value.rollback(snapshot)
+    assert output.read_bytes() == payload
+
+
 def test_rollback_removes_current_created_after_snapshot(tmp_path):
     value = manager(tmp_path)
     snapshot = value.snapshot("no current yet")
