@@ -224,6 +224,97 @@ def preview_selected_patch(
             "field_scope": sorted(scoped)}
 
 
+def _entity_set(values: Iterable[str], what: str) -> set[str]:
+    if isinstance(values, (str, bytes)):
+        raise ValueError(f"{what}须为实体列表")
+    try:
+        items = set(values)
+    except TypeError as exc:
+        raise ValueError(f"{what}须为实体列表") from exc
+    if any(not isinstance(item, str) or not item for item in items):
+        raise ValueError(f"{what}包含无效实体")
+    return items
+
+
+def summarize_drop_evidence(
+    base_ids: Iterable[str], candidate_ids: Iterable[str],
+    causes: Mapping[str, Iterable[str]], *, selected_ids: Iterable[str] | None = None,
+    detail_limit: int = 1000,
+) -> dict[str, Any]:
+    """把同一降幅按外部证据归类为实体贡献、混因和未解释；只做证据归类，不宣称因果。"""
+    if not isinstance(causes, Mapping) or not causes:
+        raise ValueError("降幅证据至少需要一类来源")
+    if type(detail_limit) is not int or not 1 <= detail_limit <= 100000:
+        raise ValueError("逐实体明细上限无效")
+    base = _entity_set(base_ids, "降幅基准")
+    candidate = _entity_set(candidate_ids, "降幅候选")
+    cause_sets: dict[str, set[str]] = {}
+    for name, ids in causes.items():
+        if not isinstance(name, str) or not name.strip() or len(name) > 64:
+            raise ValueError("降幅来源名称无效")
+        cause_sets[name] = _entity_set(ids, f"来源证据{name}")
+    selected = _entity_set(selected_ids, "冻结选区") if selected_ids is not None else None
+    missing = base - candidate
+    added = candidate - base
+    presence = {name: len(ids & missing) for name, ids in cause_sets.items()}
+    exclusive = {name: 0 for name in cause_sets}
+    mixed = unexplained = 0
+    for entity in missing:
+        matched = [name for name, ids in cause_sets.items() if entity in ids]
+        if len(matched) == 1:
+            exclusive[matched[0]] += 1
+        elif matched:
+            mixed += 1
+        else:
+            unexplained += 1
+    coverage = "complete" if unexplained == 0 else "partial"
+    result: dict[str, Any] = {
+        "base_count": len(base), "candidate_count": len(candidate), "net_drop": len(base) - len(candidate),
+        "missing_count": len(missing), "added_count": len(added),
+        "causes": {name: {"evidence_count": len(ids), "presence_count": presence[name],
+                           "exclusive_count": exclusive[name]} for name, ids in cause_sets.items()},
+        "mixed_count": mixed, "unexplained_count": unexplained,
+        "covered_count": len(missing) - unexplained, "evidence_coverage": coverage,
+        "evidence_outside_missing": {name: len(ids - missing) for name, ids in cause_sets.items()},
+        "interpretation": "evidence_category_not_causality",
+    }
+    if selected is not None:
+        selected_sorted = sorted(selected)
+        shown = selected_sorted[:detail_limit]
+        details = []
+        selected_missing = selected & missing
+        selected_exclusive = {name: 0 for name in cause_sets}
+        selected_mixed = selected_unexplained = 0
+        for entity in selected_missing:
+            matched = [name for name, ids in cause_sets.items() if entity in ids]
+            if len(matched) == 1:
+                selected_exclusive[matched[0]] += 1
+            elif matched:
+                selected_mixed += 1
+            else:
+                selected_unexplained += 1
+        for entity in shown:
+            matched = sorted(name for name, ids in cause_sets.items() if entity in ids)
+            if entity in candidate and entity in base:
+                status = "present"
+            elif entity in missing:
+                status = matched[0] if len(matched) == 1 else ("mixed" if matched else "unexplained")
+            elif entity in added:
+                status = "added"
+            else:
+                status = "not_in_base"
+            details.append({"entity": entity, "status": status, "evidence_causes": matched})
+        result["selected"] = {
+            "count": len(selected), "base_count": len(selected & base),
+            "candidate_count": len(selected & candidate), "missing_count": len(selected_missing),
+            "exclusive_counts": selected_exclusive, "mixed_count": selected_mixed,
+            "unexplained_count": selected_unexplained, "details_truncated": len(selected_sorted) > len(shown),
+            "details": details,
+        }
+    return result
+
+
+
 
 def _classify(path: str) -> str:
     dotted = path + "."
