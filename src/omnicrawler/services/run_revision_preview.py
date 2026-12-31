@@ -757,3 +757,74 @@ def plan_target_gap_fetch(
         "complete_plan": complete,
         "note": "仅依据新目标仍缺类别制定续查计划；未批准、无来源或超预算时不会给出可执行清单",
     }
+
+
+def recheck_selected_rows(
+    table: LiveTable, selection: str, *, field: str, sources: Mapping[str, str],
+    approved: Iterable[str], config: AppConfig, extract: Callable[[Any], str],
+    cancel: Callable[[], bool] = lambda: False, egress: Any | None = None,
+) -> dict[str, Any]:
+    """对冻结选区逐实体复核已批准的来源，只报告变化，不写生产或改变选区。"""
+    field_name = _live_field(field)
+    if not isinstance(sources, Mapping):
+        raise ValueError("复核来源须为实体到URL的对象")
+    for entity, url in sources.items():
+        if not isinstance(entity, str) or not entity:
+            raise ValueError("复核来源的实体标识无效")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise ValueError("复核来源URL无效")
+    if isinstance(approved, (str, bytes)):
+        raise ValueError("获批复核项须为实体列表")
+    try:
+        approved_ids = set(approved)
+    except TypeError as exc:
+        raise ValueError("获批复核项须为实体列表") from exc
+    if not approved_ids:
+        raise ValueError("尚未批准任何复核项")
+    frozen = table.resolve(selection)
+    members = set(frozen.get("ids", []))
+    if not approved_ids <= members:
+        raise ValueError("复核项必须来自冻结选区")
+    rows = {row["entity"]: row["fields"] for row in frozen.get("rows", [])}
+    fetchable = sorted(approved_ids & set(sources))
+    without_source = sorted(approved_ids - set(sources))
+    fetched: dict[str, Any] = {
+        "status": "complete", "complete": True, "page_requests": 0,
+        "values": {}, "errors": {},
+    }
+    if fetchable:
+        fetched = fetch_approved_gap_evidence(
+            config, {entity: sources[entity] for entity in fetchable}, approved=fetchable,
+            extract=extract, cancel=cancel, egress=egress,
+        )
+    before = table.digest()
+    changed: list[dict[str, Any]] = []
+    unchanged: list[str] = []
+    missing_old: list[str] = []
+    failed: list[str] = sorted(set(fetched.get("errors", {})))
+    values = fetched.get("values", {})
+    for entity in fetchable:
+        if entity in failed or entity not in values:
+            if entity not in failed:
+                failed.append(entity)
+            continue
+        old_fields = rows.get(entity, {})
+        new_value = values[entity].get("value") if isinstance(values[entity], Mapping) else None
+        if field_name not in old_fields or old_fields.get(field_name) is None:
+            missing_old.append(entity)
+        elif old_fields.get(field_name) == new_value:
+            unchanged.append(entity)
+        else:
+            changed.append({"entity": entity, "before": old_fields.get(field_name), "after": new_value})
+    after = table.digest()
+    complete = bool(fetched.get("complete")) and not without_source and not failed and before == after
+    return {
+        "status": "selection_recheck" if complete else "selection_recheck_partial",
+        "selection_token": selection, "selection_watermark": frozen.get("watermark"),
+        "field": field_name, "approved_count": len(approved_ids),
+        "page_requests": fetched.get("page_requests", 0), "fetched_count": len(values),
+        "unchanged": sorted(unchanged), "changed": changed, "missing_old": sorted(missing_old),
+        "without_source": without_source, "failed": sorted(set(failed)),
+        "complete": complete, "applied": False, "production_unchanged": before == after,
+        "note": "只复核获批且冻结选区内的来源；未批准/无来源/失败项不冒充已复核，不写生产",
+    }
