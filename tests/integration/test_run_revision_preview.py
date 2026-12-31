@@ -6,6 +6,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,13 +22,13 @@ def test_running_revision_preview_fences_parent_without_mutating_work(tmp_path: 
     workspace = tmp_path / "work"
     for name, value in (("first.json", 1), ("second.json", 2)):
         (tmp_path / name).write_text(json.dumps([{"id": value, "tag": "widget"}]), encoding="utf-8")
-    base = {
+    base: dict[str, Any] = {
         "project": {"name": "revision", "task_id": "revision-test", "root": ".", "workspace": "work"},
         "source": {"kind": "file", "local_files": ["first.json", "second.json"]},
         "crawl": {"concurrency": 1, "max_pages": 10},
         "extract": {"mode": "json", "item_path": "$[*]", "fields": {"id": {"path": "id"}}},
     }
-    changed = {
+    changed: dict[str, Any] = {
         **base,
         "extract": {**base["extract"], "fields": {**base["extract"]["fields"], "tag": {"path": "tag"}}},
         "egress": {"allowed_domains": ["test.example"]},
@@ -151,3 +152,67 @@ def test_an_announced_pause_with_inflight_fetch_is_not_a_safe_point(tmp_path, mo
             RunControl(config.workspace).request_stop()
             release.set()
         assert future.result(15)["status"] == "cancelled"
+
+
+def test_live_rule_change_preview_scans_scope_and_rejects_stale_bindings(tmp_path: Path) -> None:
+    from omnicrawler.services.revision_table import LiveTable
+    from omnicrawler.services.run_revision_preview import preview_live_rule_change
+
+    table = LiveTable(tmp_path / "live.sqlite3")
+    table.init([{"entity": entity, "fields": {"group": group, "score": index}}
+                for index, (entity, group) in enumerate([("a", "x"), ("b", "y"), ("c", "x"),
+                                                           ("d", "y"), ("e", "x")])])
+
+    def bump(_entity: str, fields: dict[str, int]) -> dict[str, int]:
+        return {**fields, "score": fields["score"] + 1}
+
+    bindings: dict[str, object] = {
+        "rule_spec": {"rule": "bump", "version": 1},
+        "input_spec": {"run": "r1", "watermark": 1},
+        "scope_spec": {"target": "x"},
+        "lock_spec": {"lock": "lock-1"},
+    }
+    before = table.digest()
+    preview = preview_live_rule_change(table, bump, filters={"group": "x"}, page_size=2, **bindings)
+    assert preview["scanned"] == 3 and preview["scope_total"] == 3
+    assert preview["affected_ids"] == ["a", "c", "e"] and preview["applied"] is False
+    assert table.digest() == before
+    token = preview["preview_token"]
+    stale = [
+        ("rule", {**bindings, "rule_spec": {"rule": "bump", "version": 2}}),
+        ("input", {**bindings, "input_spec": {"run": "r1", "watermark": 2}}),
+        ("scope", {**bindings, "scope_spec": {"target": "y"}}),
+        ("lock", {**bindings, "lock_spec": {"lock": "lock-2"}}),
+    ]
+    for label, changed_bindings in stale:
+        changed = preview_live_rule_change(
+            table, bump, filters={"group": "x"} if label != "scope" else {"group": "y"},
+            page_size=2, **changed_bindings,
+        )
+        kwargs = {f"{label}_sha256": changed[f"{label}_sha256"]
+                  for label in ("rule", "input", "scope", "lock")}
+        with pytest.raises(ValueError, match="旧预览已失效"):
+            table.apply_preview(token, **kwargs)
+    assert table.digest() == before
+
+    applied = table.apply_preview(
+        token, rule_sha256=preview["rule_sha256"], input_sha256=preview["input_sha256"],
+        scope_sha256=preview["scope_sha256"], lock_sha256=preview["lock_sha256"],
+    )
+    assert applied["applied"] == 3 and applied["watermark"] == 2
+    diff = table.diff(1, 2)
+    assert diff["affected_ids"] == ["a", "c", "e"] and diff["changed_count"] == 3
+    with pytest.raises(ValueError, match="预览后发生变化"):
+        table.apply_preview(
+            token, rule_sha256=preview["rule_sha256"], input_sha256=preview["input_sha256"],
+            scope_sha256=preview["scope_sha256"], lock_sha256=preview["lock_sha256"],
+        )
+
+    later = preview_live_rule_change(table, bump, filters={"group": "y"}, page_size=2, **bindings)
+    table.apply([{"entity": "d", "version": 2, "fields": {"group": "y", "score": 99}}])
+    with pytest.raises(ValueError, match="预览后发生变化"):
+        table.apply_preview(
+            later["preview_token"], rule_sha256=later["rule_sha256"],
+            input_sha256=later["input_sha256"], scope_sha256=later["scope_sha256"],
+            lock_sha256=later["lock_sha256"],
+        )

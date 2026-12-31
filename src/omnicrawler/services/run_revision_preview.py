@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,74 @@ from ..pipeline_ops.plan_compiler import compile_task_plan, diff_plans, redact_p
 from ..pipeline_ops.task_ir import TaskIR
 from ..runtime.run_control import RunControl
 from ..templates.capture import config_digest
+from .revision_table import LiveTable
+
+
+def _preview_digest(value: object, what: str) -> str:
+    """把预览绑定内容规范化后取 SHA-256，避免调用方传入口径不一致的摘要。"""
+    try:
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                         allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{what}摘要内容不可序列化") from exc
+    return hashlib.sha256(raw).hexdigest()
+
+
+def preview_live_rule_change(
+    table: LiveTable,
+    rule: Callable[[str, Mapping[str, Any]], Mapping[str, Any] | None],
+    *,
+    rule_spec: object,
+    input_spec: object,
+    scope_spec: object,
+    lock_spec: object,
+    filters: Mapping[str, Any] | None = None,
+    page_size: int = 1000,
+) -> dict[str, Any]:
+    """对活表当前范围的每一行应用规则函数，产出绑定四类摘要的影响预览。
+
+    规则函数返回新的完整字段对象；返回 ``None`` 表示该行不参与本次规则修改。
+    预览只写预览令牌，不应用生产；范围扫描固定在水位快照上，扫描途中推进水位
+    会使预览失效，避免把不同版本的行混进同一份影响集合。
+    """
+    if not callable(rule):
+        raise ValueError("活表规则预览需要可调用规则")
+    if type(page_size) is not int or not 1 <= page_size <= 1000:
+        raise ValueError("活表规则预览每页行数超出范围")
+    if filters is not None and not isinstance(filters, Mapping):
+        raise ValueError("活表规则预览筛选须为字段到值的对象")
+    first = table.query(filters=filters, page_size=1)
+    base = first["watermark"]
+    total = first["total"]
+    changes: dict[str, dict[str, Any]] = {}
+    scanned = 0
+    for page in range(first["pages"]):
+        result = table.query(as_of=base, filters=filters, page=page, page_size=page_size)
+        if result["watermark"] != base:
+            raise ValueError("活表在扫描期间发生变化，请重新获取规则预览")
+        for row in result["rows"]:
+            scanned += 1
+            updated = rule(row["entity"], dict(row["fields"]))
+            if updated is None:
+                continue
+            if not isinstance(updated, Mapping):
+                raise ValueError("规则函数必须返回完整字段对象或 None")
+            fields = dict(updated)
+            if fields != row["fields"]:
+                changes[row["entity"]] = fields
+    if scanned != total:
+        raise ValueError("活表规则预览未覆盖当前范围内全部行")
+    if not changes:
+        raise ValueError("规则预览没有实际变更")
+    preview = table.preview(
+        base, changes,
+        rule_sha256=_preview_digest(rule_spec, "规则"),
+        input_sha256=_preview_digest(input_spec, "输入"),
+        scope_sha256=_preview_digest({"filters": dict(filters or {}), "spec": scope_spec}, "范围"),
+        lock_sha256=_preview_digest(lock_spec, "锁定"),
+    )
+    return {**preview, "scanned": scanned, "scope_total": total,
+            "scope_filters": dict(filters or {})}
 
 
 def _classify(path: str) -> str:
