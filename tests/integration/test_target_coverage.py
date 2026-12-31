@@ -5,7 +5,11 @@ from pathlib import Path
 import pytest
 
 from omnicrawler.services.revision_table import LiveTable
-from omnicrawler.services.run_revision_preview import preview_target_revision, summarize_target_coverage
+from omnicrawler.services.run_revision_preview import (
+    plan_target_gap_fetch,
+    preview_target_revision,
+    summarize_target_coverage,
+)
 
 
 def _table(tmp_path: Path) -> LiveTable:
@@ -114,3 +118,38 @@ def test_preview_target_revision_rejects_invalid_spec(tmp_path: Path) -> None:
         preview_target_revision(table, old_target={**spec, "extra": 1}, new_target=spec)
     with pytest.raises(ValueError, match="对象"):
         preview_target_revision(table, old_target="bad", new_target=spec)  # type: ignore[arg-type]
+
+
+def test_plan_target_gap_fetch_only_missing_approved_within_budget(tmp_path: Path) -> None:
+    table = _table(tmp_path)
+    old = _target(["painting", "sculpture", "print"])
+    new = _target(["painting", "sculpture", "print", "photo", "drawing"])
+    sources = {"drawing": "https://example.test/drawing", "painting": "https://example.test/painting"}
+    plan = plan_target_gap_fetch(table, old_target=old, new_target=new, sources=sources,
+                                 approved=["drawing"], budget=1)
+    assert plan["missing_categories"] == ["drawing"] and plan["approved_missing"] == ["drawing"]
+    assert plan["missing_without_approval"] == [] and plan["missing_without_source"] == []
+    assert plan["requests_planned"] == 1 and plan["budget"] == 1 and plan["within_budget"] is True
+    assert plan["gaps"] == {"drawing": "https://example.test/drawing"}
+    assert plan["ready_to_fetch"] is True and plan["complete_plan"] is True and plan["applied"] is False
+
+    budget_zero = plan_target_gap_fetch(table, old_target=old, new_target=new, sources=sources,
+                                        approved=["drawing"], budget=0)
+    assert budget_zero["within_budget"] is False and budget_zero["gaps"] == {}
+    assert budget_zero["ready_to_fetch"] is False and budget_zero["complete_plan"] is False
+
+    no_source = plan_target_gap_fetch(table, old_target=old, new_target=new, sources={},
+                                      approved=["drawing"], budget=1)
+    assert no_source["approved_without_source"] == ["drawing"] and no_source["gaps"] == {}
+    assert no_source["ready_to_fetch"] is False and no_source["complete_plan"] is False
+
+    wider = _target(["painting", "sculpture", "print", "photo", "drawing", "newcat"])
+    partial = plan_target_gap_fetch(table, old_target=old, new_target=wider,
+                                    sources={**sources, "newcat": "https://example.test/newcat"},
+                                    approved=["drawing"], budget=2)
+    assert partial["missing_categories"] == ["drawing", "newcat"]
+    assert partial["missing_without_approval"] == ["newcat"] and partial["complete_plan"] is False
+    assert partial["ready_to_fetch"] is True and partial["requests_planned"] == 1
+    with pytest.raises(ValueError, match="仍缺"):
+        plan_target_gap_fetch(table, old_target=old, new_target=new, sources=sources,
+                              approved=["painting"], budget=1)

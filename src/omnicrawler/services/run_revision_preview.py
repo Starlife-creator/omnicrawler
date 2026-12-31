@@ -712,3 +712,48 @@ def preview_target_revision(
         "applied": False,
         "note": "同一水深快照的新旧口径比较；只给出仍需补的类别，不自动采集或写入",
     }
+
+
+def plan_target_gap_fetch(
+    table: LiveTable, *, old_target: Mapping[str, Any], new_target: Mapping[str, Any],
+    sources: Mapping[str, str], approved: Iterable[str], budget: int, as_of: int | None = None,
+) -> dict[str, Any]:
+    """只为新目标下的类别缺口制定获批访问计划；不访问、不写入，超预算不出可执行清单。"""
+    if not isinstance(sources, Mapping):
+        raise ValueError("类别缺口来源须为类别到URL的对象")
+    for name, url in sources.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError("类别缺口来源的名称无效")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise ValueError("类别缺口来源URL无效")
+    if isinstance(approved, (str, bytes)):
+        raise ValueError("获批类别须为列表")
+    try:
+        approved_ids = set(approved)
+    except TypeError as exc:
+        raise ValueError("获批类别须为列表") from exc
+    if type(budget) is not int or budget < 0:
+        raise ValueError("缺口续查预算须为非负整数")
+    report = preview_target_revision(table, old_target=old_target, new_target=new_target, as_of=as_of)
+    missing = set(report["missing_categories"])
+    if not approved_ids <= missing:
+        raise ValueError("批准只能针对新目标下仍缺的类别")
+    source_names = set(sources)
+    fetch_categories = sorted(approved_ids & source_names)
+    approved_without_source = sorted(approved_ids - source_names)
+    within_budget = len(fetch_categories) <= budget
+    complete = within_budget and not approved_without_source and approved_ids == missing
+    gaps = {name: sources[name] for name in fetch_categories} if within_budget else {}
+    return {
+        "status": "target_gap_fetch_plan", "applied": False,
+        "target_changed": report["changed"], "snapshot_as_of": report["snapshot_as_of"],
+        "target_scope_digest": report["new"]["scope_digest"],
+        "missing_categories": sorted(missing), "approved_missing": sorted(approved_ids),
+        "missing_without_approval": sorted(missing - approved_ids),
+        "missing_without_source": sorted(missing - source_names),
+        "approved_without_source": approved_without_source,
+        "requests_planned": len(fetch_categories), "budget": budget, "within_budget": within_budget,
+        "gaps": gaps, "ready_to_fetch": bool(fetch_categories) and within_budget and not approved_without_source,
+        "complete_plan": complete,
+        "note": "仅依据新目标仍缺类别制定续查计划；未批准、无来源或超预算时不会给出可执行清单",
+    }
