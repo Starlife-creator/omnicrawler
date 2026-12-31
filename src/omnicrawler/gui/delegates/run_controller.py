@@ -1,6 +1,7 @@
 """Task execution, stop, progress tracking, and state callbacks."""
 from __future__ import annotations
 
+import hashlib
 import logging as _run_logging
 from copy import deepcopy
 from dataclasses import dataclass
@@ -47,6 +48,42 @@ class RunController(_BaseDelegate):
     def current_workspace(self) -> Path:
         mw = self._mw
         return (mw._project_root / Path(mw._config.workspace).expanduser()).resolve()
+
+    def _snapshot_accepted_proof(self, trial: Any) -> dict[Path, bytes]:
+        """Keep a still-bound prior acceptance so a cancelled attempt cannot erase it."""
+        digest = getattr(trial, "acceptance_sha256", None)
+        if not isinstance(digest, str):
+            return {}
+        try:
+            workspace = self.current_workspace()
+        except (AttributeError, OSError, TypeError, ValueError):
+            return {}
+        acceptance = workspace / "preflight_acceptance.json"
+        try:
+            raw = acceptance.read_bytes()
+        except OSError:
+            return {}
+        if len(raw) > 1024 * 1024 or hashlib.sha256(raw).hexdigest() != digest:
+            return {}
+        snapshots = {acceptance: raw}
+        sample = workspace / "preflight_sample.json"
+        try:
+            sample_raw = sample.read_bytes()
+        except OSError:
+            return snapshots
+        if len(sample_raw) <= 4 * 1024 * 1024:
+            snapshots[sample] = sample_raw
+        return snapshots
+
+    def _restore_accepted_proof(self, snapshots: dict[Path, bytes]) -> bool:
+        from ...core.utils import atomic_write
+
+        try:
+            for path, raw in snapshots.items():
+                atomic_write(path, raw)
+        except (OSError, ValueError):
+            return False
+        return True
 
     def _capture_delivery(self, workspace: Path | None = None) -> _RunDelivery:
         mw = self._mw
@@ -505,10 +542,16 @@ class RunController(_BaseDelegate):
                 and worker.input_version_current()
             )
 
+        previous_proof = self._snapshot_accepted_proof(previous_trial)
+
         def keep_previous_if_current() -> None:
             self._desktop_trial = previous_trial if (
                 previous_trial is not None and mw._task_canvas.trial_matches_fields()
             ) else None
+            if self._desktop_trial is not None and (
+                not previous_proof or not self._restore_accepted_proof(previous_proof)
+            ):
+                self._desktop_trial = None
 
         def set_running(running: bool) -> None:
             update = getattr(mw._task_canvas, "set_trial_running", None)

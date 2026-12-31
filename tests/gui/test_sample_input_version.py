@@ -107,6 +107,7 @@ def test_cancel_and_timeout_keep_previous_accepted_trial(tmp_path: Path, monkeyp
     window = qt.QWidget()
     window._autosave = None
     window._yaml_editor = None
+    window._project_root = tmp_path
     window._sample_jobs = []
     window._close_after_background_jobs = False
     window._task_canvas = Mock()
@@ -116,11 +117,20 @@ def test_cancel_and_timeout_keep_previous_accepted_trial(tmp_path: Path, monkeyp
     path = tmp_path / "task.yaml"
     path.write_bytes(b"project: {name: Current, workspace: trial-work}\nsource: {seeds: [https://example.com/]}\n")
     window._config_delegate.activate_document(load_yaml(path), path)
+    workspace = (tmp_path / Path(window._config.workspace).expanduser()).resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    acceptance = workspace / "preflight_acceptance.json"
+    sample_path = workspace / "preflight_sample.json"
+    old_acceptance = b'{"decision":"matched","run_id":"old"}'
+    old_sample = b'{"records":1}'
+    acceptance.write_bytes(old_acceptance)
+    sample_path.write_bytes(old_sample)
     start = Mock()
     monkeypatch.setattr(SampleRunWorker, "start", start)
     monkeypatch.setattr(ToastManager, "instance", lambda: Mock())
     controller = RunController(window)
-    previous = object()
+    previous = Mock()
+    previous.acceptance_sha256 = sha256(old_acceptance).hexdigest()
     try:
         controller._desktop_trial = previous
         controller.start_sample_run(1)
@@ -130,19 +140,25 @@ def test_cancel_and_timeout_keep_previous_accepted_trial(tmp_path: Path, monkeyp
         monkeypatch.setattr(worker, "requestInterruption", request)
         controller.cancel_sample_run()
         request.assert_called_once()
+        acceptance.write_bytes(b'{"decision":"pending"}')
+        sample_path.write_bytes(b'{"records":2}')
         worker.interrupted.emit()
         assert controller._desktop_trial is previous
+        assert acceptance.read_bytes() == old_acceptance
+        assert sample_path.read_bytes() == old_sample
         assert "取消" in window._task_canvas.note_trial_outcome.call_args.args[0]
 
         window._sample_jobs.clear()
         controller._desktop_trial = previous
         controller.start_sample_run(1)
         worker = window._sample_jobs[-1]
+        acceptance.write_bytes(b'{"decision":"pending"}')
         worker.succeeded.emit({"ok": False, "sample": {
             "decision": "timed_out", "status": "timed_out", "accepted": False,
             "processed": 1, "records": 0,
         }})
         assert controller._desktop_trial is previous
+        assert acceptance.read_bytes() == old_acceptance
         assert "超时" in window._task_canvas.note_trial_outcome.call_args.args[0]
     finally:
         window.close()
