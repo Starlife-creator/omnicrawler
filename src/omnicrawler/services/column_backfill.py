@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from ..core.config import AppConfig
+from ..core.database_lease import pending_restore_path
 from ..core.utils import utcnow
 from ..pipeline._reprocess_source import latest_source_archives
 from ..templates.capture import config_digest
@@ -24,6 +25,7 @@ from .column_preview import (
     _BlockedError,
     _checked_preview,
     _column_snapshot,
+    _database_version,
     _digest,
     _identity,
     _rules,
@@ -208,15 +210,41 @@ def _existing_patch(field_dir: Path, request_key: str) -> tuple[dict[str, Any], 
         return None
     for path in sorted(field_dir.glob("v*")):
         summary_path = path / "summary.json"
-        if not summary_path.is_file():
+        if not path.name.endswith("-" + request_key[:12]):
             continue
         try:
+            if path.is_symlink() or summary_path.is_symlink() or not summary_path.is_file():
+                raise ValueError
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(summary, dict) and summary.get("request_key") == request_key and summary.get("status") in {"complete", "partial"}:
-            return summary, path
+            if (not isinstance(summary, dict) or summary.get("request_key") != request_key
+                    or summary.get("status") not in ("complete", "partial")):
+                raise ValueError
+        except (OSError, ValueError) as exc:
+            raise _BlockedError("补列摘要缺失或不一致，请核对旧补丁") from exc
+        return summary, path
     return None
+
+
+def _check_patch(path: Path, summary: dict[str, Any], raw: bytes, manual: set[str]) -> None:
+    try:
+        if (path.is_symlink() or path.parent.is_symlink() or (path / "summary.json").is_symlink()
+                or summary["format"] != _FORMAT or summary["old_delivery_sha256"] != hashlib.sha256(raw).hexdigest()):
+            raise ValueError
+        for name, digest in (("records.jsonl", summary["records_sha256"]),
+                             ("entries.jsonl", summary["entries"]["sha256"])):
+            file = path / name
+            if file.is_symlink() or not file.is_file():
+                raise ValueError
+            data = file.read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError
+            if name == "entries.jsonl":
+                overrides = {entry["record_id"] for line in data.splitlines()
+                             if "manual_override" in (entry := json.loads(line)).get("reasons", [])}
+                if overrides != manual:
+                    raise ValueError
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+        raise _BlockedError("补列文件不完整或交付、人工修订已变化，不能复用旧补丁") from exc
 
 
 def _read_delivery(config: AppConfig, run_id: str) -> tuple[bytes, dict[str, int]]:
@@ -315,17 +343,23 @@ def column_backfill(
     policy = policy_config or config
     request_key = _request_key(config, policy, run_id, field, json_path)
     field_dir = _field_dir(config.workspace, field)
-    reuse = _existing_patch(field_dir, request_key)
-    if reuse is not None:
-        summary, path = reuse
-        return {**summary, "status": "reused", "reused": True, "patch": path.relative_to(config.workspace).as_posix()}
+    database = config.workspace.resolve() / "state.sqlite3"
+    version_before = _database_version(database)
     with _column_snapshot(config) as db:
         _ensure_run(db, config, run_id)
         keys, projected, _paths = _rules(config, field, json_path)
         _target_absent(db, run_id, field)
-        classes, groups, archives = _classify(config, policy, db, run_id)
         manual = _manual_records(db, run_id, keys, field)
         raw_delivery, delivery_index = _read_delivery(config, run_id)
+        reuse = _existing_patch(field_dir, request_key)
+        if reuse is not None:
+            summary, path = reuse
+            _check_patch(path, summary, raw_delivery, manual)
+            if _read_delivery(config, run_id)[0] != raw_delivery:
+                raise _BlockedError("补列期间交付已变化，请重新核对")
+            return {**summary, "status": "reused", "reused": True, "network_requests": 0,
+                    "patch": path.relative_to(config.workspace).as_posix()}
+        classes, groups, archives = _classify(config, policy, db, run_id)
         entries: list[dict[str, Any]] = []
         pending_reasons: dict[str, int] = defaultdict(int)
         filled_by_fp: set[str] = set()
@@ -467,42 +501,45 @@ def column_backfill(
                                    "request_fingerprint": patched["request_fingerprint"], "observed_at": patched.get("observed_at")}
             output_lines.append((json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8"))
         new_records = b"".join(output_lines)
-        # Versioned immutable patch storage, written only after all reads/validation completed.
-        field_dir.mkdir(parents=True, exist_ok=True)
-        previous_versions = [int(path.name[1:].split("-", 1)[0]) for path in field_dir.glob("v*")
-                             if path.is_dir() and re.match(r"v\d+-", path.name) and (path / "summary.json").is_file()
-                             and json.loads((path / "summary.json").read_text(encoding="utf-8")).get("run_id") == run_id
-                             and json.loads((path / "summary.json").read_text(encoding="utf-8")).get("field") == field]
-        version = max(previous_versions, default=0) + 1
-        final_dir = field_dir / f"v{version:04d}-{request_key[:12]}"
-        temp_dir = Path(tempfile.mkdtemp(prefix=".tmp-", dir=str(field_dir)))
-        moved = False
-        try:
-            entries_bytes = b"".join((json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8") for item in entries)
-            (temp_dir / "entries.jsonl").write_bytes(entries_bytes)
-            (temp_dir / "records.jsonl").write_bytes(new_records)
-            rules = list(keys)
-            summary = {
-                "format": _FORMAT, "status": "complete" if pending_count == 0 else "partial", "run_id": run_id,
-                "field": field, "json_path": json_path, "keys": rules, "version": version,
-                "request_key": request_key, "created_at": utcnow(), "reused": False,
-                "rule": {"json_path": json_path, "keys": rules, "config_sha256": config_digest(config),
-                         "policy_sha256": config_digest(policy)},
-                "sources": _counts(classes, groups), "replayed_sources": len(filled_by_fp),
-                "fetch": {"sources": len(set(fetch_urls)), "business_requests": business_requests},
-                "records": {"total": total, "filled": filled_count, "pending": pending_count,
-                            "value_null": null_count, "manual_override": len(manual)},
-                "pending_reasons": dict(sorted(pending_reasons.items())),
-                "old_delivery_sha256": hashlib.sha256(raw_delivery).hexdigest(),
-                "records_sha256": hashlib.sha256(new_records).hexdigest(),
-                "entries": {"path": "entries.jsonl", "sha256": hashlib.sha256(entries_bytes).hexdigest(), "count": total},
-                "network_requests": business_requests,
-            }
-            (temp_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            os.replace(temp_dir, final_dir)
-            moved = True
-        finally:
-            if not moved:
-                shutil.rmtree(temp_dir, ignore_errors=True)
+    # Versioned immutable patch storage, written only after all reads/validation completed.
+    field_dir.mkdir(parents=True, exist_ok=True)
+    previous_versions = [int(path.name[1:].split("-", 1)[0]) for path in field_dir.glob("v*")
+                         if path.is_dir() and re.match(r"v\d+-", path.name) and (path / "summary.json").is_file()
+                         and json.loads((path / "summary.json").read_text(encoding="utf-8")).get("run_id") == run_id
+                         and json.loads((path / "summary.json").read_text(encoding="utf-8")).get("field") == field]
+    version = max(previous_versions, default=0) + 1
+    final_dir = field_dir / f"v{version:04d}-{request_key[:12]}"
+    temp_dir = Path(tempfile.mkdtemp(prefix=".tmp-", dir=str(field_dir)))
+    moved = False
+    try:
+        entries_bytes = b"".join((json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8") for item in entries)
+        (temp_dir / "entries.jsonl").write_bytes(entries_bytes)
+        (temp_dir / "records.jsonl").write_bytes(new_records)
+        rules = list(keys)
+        summary = {
+            "format": _FORMAT, "status": "complete" if pending_count == 0 else "partial", "run_id": run_id,
+            "field": field, "json_path": json_path, "keys": rules, "version": version,
+            "request_key": request_key, "created_at": utcnow(), "reused": False,
+            "rule": {"json_path": json_path, "keys": rules, "config_sha256": config_digest(config),
+                     "policy_sha256": config_digest(policy)},
+            "sources": _counts(classes, groups), "replayed_sources": len(filled_by_fp),
+            "fetch": {"sources": len(set(fetch_urls)), "business_requests": business_requests},
+            "records": {"total": total, "filled": filled_count, "pending": pending_count,
+                        "value_null": null_count, "manual_override": len(manual)},
+            "pending_reasons": dict(sorted(pending_reasons.items())),
+            "old_delivery_sha256": hashlib.sha256(raw_delivery).hexdigest(),
+            "records_sha256": hashlib.sha256(new_records).hexdigest(),
+            "entries": {"path": "entries.jsonl", "sha256": hashlib.sha256(entries_bytes).hexdigest(), "count": total},
+            "network_requests": business_requests,
+        }
+        (temp_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if (_read_delivery(config, run_id)[0] != raw_delivery
+                or _database_version(database) != version_before or pending_restore_path(database).exists()):
+            raise _BlockedError("补列期间原工作区已变化，请重新核对")
+        os.replace(temp_dir, final_dir)
+        moved = True
+    finally:
+        if not moved:
+            shutil.rmtree(temp_dir, ignore_errors=True)
     return {**summary, "reused": False, "patch": final_dir.relative_to(config.workspace).as_posix()}
 

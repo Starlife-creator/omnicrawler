@@ -95,7 +95,7 @@ class GuidedRepair(WorkerOwnedWidget):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.grid.itemChanged.connect(self._counts)
         layout.addWidget(self.grid, 1)
-        note = QLabel(_("工作区 reviews 下保存复核版 CSV 和 review.json。只有勾选同意，规则才可用于以后复用；撤回后保留人工复核版，原交付不变。"))
+        note = QLabel(_("工作区 reviews 下保存复核版 CSV 和 review.json。只有勾选同意，规则才可用于以后复用；撤回后保留人工复核版，原交付不变。复制或迁移新规则后须重新确认教学。"))
         note.setWordWrap(True)
         layout.addWidget(note)
         self.consent = QCheckBox(_("同意将本次修正保存为以后可复用的规则"))

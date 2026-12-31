@@ -140,6 +140,98 @@ def test_withdrawal_blocks_copy_and_hardlink_aliases_in_same_reviews(tmp_path):
     assert withdrawn.is_file()
 
 
+@pytest.mark.parametrize("where", ["reviews/backup/nested", "backup", "other/reviews/clone"])
+def test_review_copies_cannot_supply_consent(tmp_path, where):
+    from omnicrawler.services.guided_repair import Lesson, merge, preview, withdraw_teaching
+    path = delivery(tmp_path)
+    result = merge(preview(Lesson(path, "first", "heading", "first-1", "Item 1")), {"first-1"}, teach=True)
+    review = result.with_name("review.json")
+    clone = tmp_path / where / "review.json"
+    clone.parent.mkdir(parents=True)
+    shutil.copy2(review, clone)
+    shutil.copy2(result, clone.with_name("reviewed.csv"))
+    later = delivery(tmp_path / "new", "second")
+    candidate = Lesson(later, "second", "heading", "second-2", rule_file=clone)
+    original = Lesson(later, "second", "heading", "second-2", rule_file=review)
+    prior = preview(original)
+    old = result.read_bytes(), later.read_bytes()
+    withdraw_teaching(review)
+    with pytest.raises(ValueError, match="已撤回|原始复核"):
+        preview(candidate)
+    with pytest.raises(ValueError, match="已撤回"):
+        merge(prior, {"second-1"})
+    assert not (later.parent.parent / "reviews").exists()
+    assert old == (result.read_bytes(), later.read_bytes())
+
+
+def test_withdrawal_during_merge_prevents_publish(tmp_path, monkeypatch):
+    from omnicrawler.services import guided_repair as gr
+    path = delivery(tmp_path)
+    result = gr.merge(gr.preview(gr.Lesson(path, "first", "heading", "first-1", "Item 1")), {"first-1"}, teach=True)
+    review = result.with_name("review.json")
+    later = delivery(tmp_path / "new", "second")
+    plan = gr.preview(gr.Lesson(later, "second", "heading", "second-2", rule_file=review))
+    original = gr.excel_safe
+
+    def withdraw_before_publish(*args, **kwargs):
+        gr.withdraw_teaching(review)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gr, "excel_safe", withdraw_before_publish)
+    with pytest.raises(ValueError, match="已撤回"):
+        gr.merge(plan, {"second-1"})
+    assert not list((later.parent.parent / "reviews").glob("*/reviewed.csv"))
+
+
+def test_withdrawn_legacy_review_deep_copies_stay_non_reusable(tmp_path):
+    from omnicrawler.services.guided_repair import Lesson, merge, preview, withdraw_teaching
+    path = delivery(tmp_path)
+    result = merge(preview(Lesson(path, "first", "heading", "first-1", "Item 1")), {"first-1"}, teach=True)
+    review = result.with_name("review.json")
+    receipt = json.loads(review.read_text(encoding="utf-8"))
+    receipt.pop("teaching_scope")
+    review.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    withdraw_teaching(review)
+    clones = []
+    for where in ("reviews/backup/nested", "backup"):
+        clone = tmp_path / where / "review.json"
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(review, clone)
+        shutil.copy2(result, clone.with_name("reviewed.csv"))
+        clones.append(clone)
+    alias = tmp_path / "reviews" / "copy" / "review.json"
+    alias.parent.mkdir()
+    shutil.copy2(review, alias)
+    shutil.copy2(result, alias.with_name("reviewed.csv"))
+    later = delivery(tmp_path / "new", "second")
+    for candidate in clones:
+        with pytest.raises(ValueError, match="原始复核"):
+            preview(Lesson(later, "second", "heading", "second-2", rule_file=candidate))
+    with pytest.raises(ValueError, match="已撤回"):
+        preview(Lesson(later, "second", "heading", "second-2", rule_file=alias))
+    assert not (tmp_path / "new" / "reviews").exists()
+
+
+def test_delivery_changes_while_rechecking_teaching_rule(tmp_path, monkeypatch):
+    from omnicrawler.services import guided_repair as gr
+    first = gr.Lesson(delivery(tmp_path), "first", "heading", "first-1", "Item 1")
+    review = gr.merge(gr.preview(first), {"first-1"}, teach=True).with_name("review.json")
+    later = delivery(tmp_path / "new", "second")
+    plan = gr.preview(gr.Lesson(later, "second", "heading", "second-2", rule_file=review))
+    original = gr._read_rule
+
+    def change(*args):
+        result = original(*args)
+        if list((later.parent.parent / "reviews").glob("*/review.json")):
+            later.write_bytes(b"replacement")
+        return result
+
+    monkeypatch.setattr(gr, "_read_rule", change)
+    with pytest.raises(ValueError, match="原始交付已改变"):
+        gr.merge(plan, {"second-1"})
+    assert not list((later.parent.parent / "reviews").glob("*/reviewed.csv"))
+
+
 def test_legacy_review_without_consent_field_remains_reusable(tmp_path):
     from omnicrawler.services.guided_repair import Lesson, merge, preview
     path = delivery(tmp_path / "old")
@@ -147,6 +239,11 @@ def test_legacy_review_without_consent_field_remains_reusable(tmp_path):
     review = result.with_name("review.json")
     receipt = json.loads(review.read_text(encoding="utf-8"))
     receipt.pop("teaching_consent")
+    review.write_text(json.dumps(receipt), encoding="utf-8")
+    later = delivery(tmp_path / "newer", "second")
+    with pytest.raises(ValueError, match="未同意"):
+        preview(Lesson(later, "second", "heading", "second-2", rule_file=review))
+    receipt.pop("teaching_scope")
     review.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
     later = delivery(tmp_path / "later", "second")
     reuse = Lesson(later, "second", "heading", "second-2", rule_file=review)

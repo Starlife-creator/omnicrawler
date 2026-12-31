@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import stat
@@ -17,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..core.archived_source import read_archived_source
+from ..core.file_lock import file_lock
 from ..core.utils import atomic_write, excel_safe, utcnow
 from ..extraction.extractors import decode_body
 from ..extraction.html_tools import BeautifulSoup
@@ -63,6 +65,7 @@ class Plan:
     controls: int
     missing: int
     digests: tuple[str, ...]
+    review_digest: str = ""
 
 
 def _check(cancel: Cancel) -> None:
@@ -159,31 +162,47 @@ def _extract(doc: Any, rule: Rule) -> str:
     return value
 
 
+def _scope(review: Path) -> str:
+    # Keep new consent local to the approved receipt, without exporting its path.
+    return hashlib.sha256(os.fsencode(os.path.normcase(review))).hexdigest()
+
+
+def _teaching_lock_path(source: Path) -> Path:
+    lock = source.parent.parent / ".teaching.lock"
+    if source.name != "review.json" or lock.parent.name != "reviews" or lock.is_symlink():
+        raise ValueError("请选择原始复核目录中的教学规则")
+    return lock
+
+
+def _read_rule(path: Path, field: str, origin: str, cancel: Cancel) -> tuple[Rule, str]:
+    try:
+        review_file = path.resolve(strict=True)
+    except OSError:
+        raise ValueError("规则文件不存在或不可读") from None
+    if not review_file.is_file():
+        raise ValueError("规则文件不存在或不可读")
+    with review_file.open("rb") as stream:
+        data = stream.read(512 * 1024 + 1)
+    if len(data) > 512 * 1024:
+        raise ValueError("复用文件过大")
+    if _rule_withdrawn(review_file, data):
+        raise ValueError("该教学规则已撤回，不能复用。")
+    payload = json.loads(data)
+    if not isinstance(payload, dict) or not isinstance(payload.get("rule"), dict):
+        raise ValueError("规则文件缺少可用规则")
+    if ("teaching_consent" in payload or "teaching_scope" in payload) and payload.get("teaching_consent") is not True:
+        raise ValueError("该纠正未同意用于长期教学，不能复用。")
+    if (review_file.name != "review.json" or review_file.parent.parent.name != "reviews"
+            or ("teaching_scope" in payload and payload["teaching_scope"] != _scope(review_file))):
+        raise ValueError("请选择原始复核目录中的教学规则。迁移后请重新确认。")
+    _validate_withdrawal_receipt(payload, _digest(review_file.with_name("reviewed.csv"), cancel))
+    rule = Rule(**payload["rule"])
+    if rule.origin != origin or rule.field != field:
+        raise ValueError("规则不适用于本站或当前字段")
+    return rule, hashlib.sha256(data).hexdigest()
+
+
 def _learn(doc: Any, lesson: Lesson, origin: str) -> Rule:
-    if lesson.rule_file:
-        try:
-            review_file = lesson.rule_file.resolve(strict=True)
-        except OSError:
-            raise ValueError("规则文件不存在或不可读") from None
-        if not review_file.is_file():
-            raise ValueError("规则文件不存在或不可读")
-        with review_file.open("rb") as stream:
-            data = stream.read(512 * 1024 + 1)
-        if len(data) > 512 * 1024:
-            raise ValueError("复用文件过大")
-        if _rule_withdrawn(review_file, data):
-            raise ValueError("该教学规则已撤回，不能复用。")
-        payload = json.loads(data)
-        if not isinstance(payload, dict) or not isinstance(payload.get("rule"), dict):
-            raise ValueError("规则文件缺少可用规则")
-        if "teaching_consent" in payload and payload["teaching_consent"] is not True:
-            raise ValueError("该纠正未同意用于长期教学，不能复用。")
-        raw = payload["rule"]
-        rule = Rule(**raw)
-        if (rule.origin != origin or rule.field != lesson.field or rule.tag not in _TAGS
-                or (rule.css_class and not _TOKEN.fullmatch(rule.css_class))):
-            raise ValueError("规则不适用于本站或当前字段")
-        return rule
     answer = " ".join(lesson.answer.split())
     if not answer or len(answer) > 512:
         raise ValueError("请输入原网页中的正确值，最多 512 字")
@@ -383,7 +402,12 @@ def preview(lesson: Lesson, cancel: Cancel = lambda: False) -> Plan:
 
     example = chosen[lesson.example]
     first, digest = document(example)
-    rule = _learn(first, lesson, _origin(example["source_url"]))
+    origin = _origin(example["source_url"])
+    review_digest = ""
+    if lesson.rule_file:
+        rule, review_digest = _read_rule(lesson.rule_file, lesson.field, origin, cancel)
+    else:
+        rule = _learn(first, lesson, origin)
     changes = []
     controls = 0
     for key, row in chosen.items():
@@ -401,7 +425,7 @@ def preview(lesson: Lesson, cancel: Cancel = lambda: False) -> Plan:
         raise ValueError("没有可唯一提取的缺失值")
     if hashes != tuple(_digest(p, cancel) for p in files):
         raise ValueError("交付在复核期间发生变化")
-    return Plan(lesson, rule, tuple(changes), controls, missing, hashes)
+    return Plan(lesson, rule, tuple(changes), controls, missing, hashes, review_digest)
 
 
 def merge(plan: Plan, selected: set[str], cancel: Cancel = lambda: False, *, teach: bool = False) -> Path:
@@ -435,17 +459,29 @@ def merge(plan: Plan, selected: set[str], cancel: Cancel = lambda: False, *, tea
                     pending.remove(identity)
                     row[col] = excel_safe(change.value, max_length=len(change.value))
                 writer.writerow(row)
-        if pending or plan.digests != tuple(_digest(path.with_name(name), cancel)
-                                            for name in ("records.csv", "records.jsonl", "responses.csv")):
-            raise ValueError("原始交付已改变，未发布复核版")
         receipt = {"rule": asdict(plan.rule), "run_id": lesson.owner, "source_hashes": plan.digests,
                    "example_id": lesson.example, "controls": plan.controls, "missing_before": plan.missing,
                    "missing_after": plan.missing - len(approved), "reused": lesson.rule_file is not None,
-                   "teaching_consent": bool(teach),
+                   "teaching_consent": teach is True, "teaching_scope": _scope(target / "review.json"),
                    "changes": [asdict(c) for c in approved.values()], "csv_sha256": _digest(output, cancel)}
         (stage / "review.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
         _check(cancel)
-        stage.rename(target)
+        def publish() -> None:
+            if pending or plan.digests != tuple(_digest(path.with_name(name), cancel)
+                                                for name in ("records.csv", "records.jsonl", "responses.csv")):
+                raise ValueError("原始交付已改变，未发布复核版")
+            _check(cancel)
+            stage.rename(target)
+
+        if lesson.rule_file:
+            source = lesson.rule_file.resolve(strict=True)
+            with file_lock(_teaching_lock_path(source)):
+                rule, digest = _read_rule(source, lesson.field, plan.rule.origin, cancel)
+                if (rule, digest) != (plan.rule, plan.review_digest):
+                    raise ValueError("教学回执已变更，请重新预览")
+                publish()
+        else:
+            publish()
     return target / "reviewed.csv"
 
 
@@ -458,7 +494,13 @@ def withdraw_teaching(review_file: Path) -> Path:
     if (review_file.name != "review.json" or not review_file.is_file()
             or review_file.parent.parent.name != "reviews"):
         raise ValueError("需要一个已保存的教学规则 review.json")
-    raw = review_file.read_bytes()
+    with file_lock(_teaching_lock_path(review_file)):
+        return _withdraw_locked(review_file)
+
+
+def _withdraw_locked(review_file: Path) -> Path:
+    with review_file.open("rb") as stream:
+        raw = stream.read(512 * 1024 + 1)
     if len(raw) > 512 * 1024:
         raise ValueError("规则文件过大")
     try:
@@ -471,6 +513,8 @@ def withdraw_teaching(review_file: Path) -> Path:
     if reviewed.is_symlink() or not reviewed.is_file():
         raise ValueError("教学规则缺少人工复核版")
     _validate_withdrawal_receipt(payload, _digest(reviewed, lambda: False))
+    if "teaching_scope" in payload and payload["teaching_scope"] != _scope(review_file):
+        raise ValueError("请从原始复核目录撤回教学规则")
     marker = review_file.with_name("withdrawn.json")
     if marker.is_symlink() or (marker.exists() and not marker.is_file()):
         raise ValueError("撤回标记路径无效")

@@ -299,13 +299,6 @@ def _replay(observations: Any, *, as_of: Any, basis: Any, period: Any, measure: 
     measure = measure.strip()
     requested_unit = unit.strip() if isinstance(unit, str) else None
     events = _parse_events(observations)
-    editions: dict[str, int] = {}
-    tracks: dict[tuple[str, str, str], list[_Event]] = {}
-    for event in events:
-        tracks.setdefault((event.period, event.measure, event.unit), []).append(event)
-    for group in tracks.values():
-        for index, event in enumerate(sorted(group, key=_order_key), 1):
-            editions[event.version_id] = index
     public_period = [event for event in events
                      if event.period == period and event.public_from <= cutoff]
     if basis == "local":
@@ -336,6 +329,7 @@ def _replay(observations: Any, *, as_of: Any, basis: Any, period: Any, measure: 
         return base
     track_events = [event for event in by_measure if event.unit == requested_unit]
     track_events.sort(key=_order_key)
+    editions = {event.version_id: i for i, event in enumerate(track_events, 1)}
     base["unit"] = requested_unit
     if expected_publications is not None:
         expected_by_as_of = sum(1 for stamp in expected if stamp <= cutoff)

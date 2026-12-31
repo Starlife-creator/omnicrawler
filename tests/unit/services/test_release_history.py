@@ -46,6 +46,17 @@ def read(observations, as_of, basis="public", **kwargs):
     return replay_release_history(observations, as_of=as_of, basis=basis, period="2025-01", **kwargs)
 
 
+def test_late_discovery_does_not_renumber_local_history():
+    events = bls_releases()
+    events[1]["observed_at"] = "2025-03-07T15:00:00Z"
+    cutoff = "2025-03-31T23:59:59-04:00"
+    old = read([events[1]], cutoff, basis="local")
+    later = read(events, cutoff, basis="local")
+    assert old["edition"] == later["edition"] == 1
+    assert old["history"] == later["history"]
+    assert read(events, cutoff)["edition"] == 2
+
+
 def test_three_bls_revisions_public_and_local_views_and_boundaries():
     events = bls_releases()
     first = read(events, "2025-02-28T23:59:59-05:00")

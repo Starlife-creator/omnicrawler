@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,7 +17,7 @@ from omnicrawler.services.application_service import ApplicationService
 from omnicrawler.services.column_backfill import column_backfill, column_backfill_plan
 
 
-def _fixture(tmp_path: Path):
+def _fixture(tmp_path: Path) -> dict[str, Any]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     hits: dict[str, int] = {}
     pages = {
@@ -47,7 +48,7 @@ def _fixture(tmp_path: Path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_port
     workspace = tmp_path / "work"
-    base = {
+    base: dict[str, Any] = {
         "project": {"name": "columns", "task_id": "columns", "workspace": str(workspace), "root": "."},
         "source": {"kind": "rest", "seeds": [f"http://127.0.0.1:{port}/a", f"http://127.0.0.1:{port}/b",
                                                 f"http://localhost:{port}/c"]},
@@ -68,7 +69,7 @@ def _fixture(tmp_path: Path):
     result = ApplicationService(config_path).run()
     assert result["status"] == "succeeded", result
     run_id = result["run_id"]
-    policy = dict(base)
+    policy: dict[str, Any] = dict(base)
     policy["crawl"] = {**base["crawl"], "allow_domains": ["127.0.0.1"]}
     policy["egress"] = {**base["egress"], "allowed_domains": ["127.0.0.1"]}
     policy_path = tmp_path / "policy.yaml"
@@ -82,6 +83,70 @@ def _fixture(tmp_path: Path):
         db.commit()
     return {"server": server, "hits": hits, "pages": pages, "config": config_path, "policy": policy_path, "run": run_id,
             "workspace": workspace, "database": database}
+
+
+@pytest.mark.parametrize("damage", ["missing", "entries", "delivery", "manual", "summary", "during"])
+def test_reuse_rechecks_patch_and_inputs(tmp_path, damage, monkeypatch):
+    f = _fixture(tmp_path)
+    try:
+        config = load_config(f["config"])
+        policy = load_config(f["policy"])
+
+        def run():
+            return column_backfill(config, run_id=f["run"], field="new", json_path="new", policy_config=policy)
+
+        result = run()
+        patch = f["workspace"] / result["patch"]
+        hits = dict(f["hits"])
+        reuse = run()
+        if damage == "missing":
+            (patch / "records.jsonl").unlink()
+        elif damage == "during":
+            from omnicrawler.services import column_backfill as module
+            original = module._check_patch
+
+            def change(*args):
+                original(*args)
+                (f["workspace"] / "output" / "records.jsonl").write_bytes(b"")
+
+            monkeypatch.setattr(module, "_check_patch", change)
+        elif damage == "summary":
+            (patch / "summary.json").unlink()
+        elif damage == "entries":
+            (patch / "entries.jsonl").write_bytes(b"{}")
+        elif damage == "delivery":
+            with (f["workspace"] / "output" / "records.jsonl").open("ab") as stream:
+                stream.write(b"\n")
+        else:
+            monkeypatch.setattr("omnicrawler.services.column_backfill._manual_records", lambda *_: {"changed"})
+        with pytest.raises(ValueError, match="补列"):
+            run()
+        assert f["hits"] == hits and reuse["network_requests"] == 0
+    finally:
+        f["server"].shutdown()
+        f["server"].server_close()
+
+
+def test_snapshot_exit_failure_publishes_nothing(tmp_path, monkeypatch):
+    from omnicrawler.services import column_backfill as module
+    original = module._column_snapshot
+
+    @contextmanager
+    def invalidate(config):
+        with original(config) as db:
+            yield db
+        raise ValueError("snapshot expired")
+
+    f = _fixture(tmp_path)
+    try:
+        monkeypatch.setattr(module, "_column_snapshot", invalidate)
+        with pytest.raises(ValueError, match="snapshot expired"):
+            column_backfill(load_config(f["config"]), run_id=f["run"], field="new",
+                            json_path="new", policy_config=load_config(f["policy"]))
+        assert not list((f["workspace"] / "column_patches").glob("*/*/summary.json"))
+    finally:
+        f["server"].shutdown()
+        f["server"].server_close()
 
 
 def test_backfill_plan_replays_archive_fetches_only_allowed_and_keeps_old(tmp_path: Path, capsys) -> None:
@@ -217,4 +282,3 @@ def test_manual_identity_edit_is_pending_and_old_columns_stay(tmp_path: Path) ->
     finally:
         f["server"].shutdown()
         f["server"].server_close()
-
