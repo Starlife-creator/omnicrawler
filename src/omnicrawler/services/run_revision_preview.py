@@ -666,3 +666,49 @@ def summarize_target_coverage(
         "categories_required": counts, "missing_categories": [name for name, count in counts.items() if count == 0],
         "other_categories": dict(sorted(other.items())),
     }
+
+
+def _target_spec(value: Mapping[str, Any], what: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{what}目标口径须为对象")
+    required = {"year_field", "year_min", "year_max", "category_field", "categories"}
+    allowed = required | {"include_unknown_year"}
+    if not required <= set(value) or set(value) - allowed:
+        raise ValueError(f"{what}目标口径字段无效")
+    categories = value.get("categories")
+    if isinstance(categories, str) or not categories:
+        raise ValueError("目标类别词表不能为空")
+    return {
+        "year_field": value.get("year_field"), "year_min": value.get("year_min"),
+        "year_max": value.get("year_max"), "category_field": value.get("category_field"),
+        "categories": list(categories), "include_unknown_year": value.get("include_unknown_year", False),
+    }
+
+
+def preview_target_revision(
+    table: LiveTable, *, old_target: Mapping[str, Any], new_target: Mapping[str, Any],
+    as_of: int | None = None,
+) -> dict[str, Any]:
+    """在同一水深快照比较旧/新目标口径，只报告补缺计划，不写生产。"""
+    old_spec = _target_spec(old_target, "旧")
+    new_spec = _target_spec(new_target, "新")
+    old = summarize_target_coverage(table, **old_spec, as_of=as_of)
+    new = summarize_target_coverage(table, **new_spec, as_of=old["as_of"])
+    if old["as_of"] != new["as_of"]:
+        raise ValueError("目标修订预览快照不一致")
+    old_required = set(old["categories_required"])
+    new_required = set(new["categories_required"])
+    old_missing = set(old["missing_categories"])
+    new_missing = set(new["missing_categories"])
+    newly_required = sorted(new_required - old_required)
+    return {
+        "status": "target_revision_preview", "changed": old["scope_digest"] != new["scope_digest"],
+        "snapshot_as_of": old["as_of"], "old": old, "new": new,
+        "newly_required": newly_required,
+        "missing_categories": sorted(new_missing),
+        "newly_missing": sorted(new_missing & (new_required - old_required)),
+        "carried_missing": sorted(new_missing & old_missing),
+        "resolved_missing": sorted(old_missing - new_missing),
+        "applied": False,
+        "note": "同一水深快照的新旧口径比较；只给出仍需补的类别，不自动采集或写入",
+    }

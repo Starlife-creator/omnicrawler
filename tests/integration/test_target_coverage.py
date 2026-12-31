@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from omnicrawler.services.revision_table import LiveTable
-from omnicrawler.services.run_revision_preview import summarize_target_coverage
+from omnicrawler.services.run_revision_preview import preview_target_revision, summarize_target_coverage
 
 
 def _table(tmp_path: Path) -> LiveTable:
@@ -79,3 +79,38 @@ def test_target_coverage_rejects_invalid_scope(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="重复"):
         summarize_target_coverage(table, year_field="year", year_min=1800, year_max=1899,
                                   category_field="category", categories=["painting", "painting"])
+
+
+def _target(categories: list[str]) -> dict[str, object]:
+    return {"year_field": "year", "year_min": 1800, "year_max": 1899,
+            "category_field": "category", "categories": categories}
+
+
+def test_preview_target_revision_reports_new_and_carried_gaps(tmp_path: Path) -> None:
+    table = _table(tmp_path)
+    old = _target(["painting", "sculpture", "print"])
+    new = _target(["painting", "sculpture", "print", "photo", "drawing"])
+    report = preview_target_revision(table, old_target=old, new_target=new)
+    assert report["status"] == "target_revision_preview" and report["changed"] is True
+    assert report["old"]["eligible_count"] == report["new"]["eligible_count"]
+    assert report["old"]["missing_categories"] == [] and report["new"]["missing_categories"] == ["drawing"]
+    assert report["newly_required"] == ["drawing", "photo"]
+    assert report["newly_missing"] == ["drawing"] and report["carried_missing"] == []
+    assert report["resolved_missing"] == [] and report["applied"] is False
+
+    smaller = _target(["painting", "sculpture", "print", "photo"])
+    full = _target(["painting", "sculpture", "print", "photo", "drawing"])
+    carried = preview_target_revision(table, old_target=full, new_target=smaller)
+    assert carried["old"]["missing_categories"] == ["drawing"]
+    assert carried["resolved_missing"] == ["drawing"] and carried["carried_missing"] == []
+    same = preview_target_revision(table, old_target=full, new_target=full)
+    assert same["changed"] is False and same["missing_categories"] == ["drawing"]
+
+
+def test_preview_target_revision_rejects_invalid_spec(tmp_path: Path) -> None:
+    table = _table(tmp_path)
+    spec = _target(["painting"])
+    with pytest.raises(ValueError, match="字段无效"):
+        preview_target_revision(table, old_target={**spec, "extra": 1}, new_target=spec)
+    with pytest.raises(ValueError, match="对象"):
+        preview_target_revision(table, old_target="bad", new_target=spec)  # type: ignore[arg-type]
