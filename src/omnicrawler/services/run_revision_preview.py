@@ -18,7 +18,7 @@ from ..pipeline_ops.task_ir import TaskIR
 from ..runtime.run_control import RunControl
 from ..security.egress import EgressBroker
 from ..templates.capture import config_digest
-from .revision_table import LiveTable
+from .revision_table import LiveTable, _live_field
 
 
 def _preview_digest(value: object, what: str) -> str:
@@ -584,4 +584,85 @@ def fetch_approved_gap_evidence(
         "already_have": sorted(already_have), "page_requests": page_requests,
         "values": values, "errors": errors, "applied": False,
         "note": "只访问获批缺口；robots、域、预算与单页超时由统一出口和页面探测执行；页面访问次数不含探测器内部的 robots/重试",
+    }
+
+
+def _year_value(value: Any) -> int | None:
+    if type(value) is int:
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text and text.lstrip("-").isdigit():
+            try:
+                return int(text)
+            except ValueError:
+                return None
+    return None
+
+
+def summarize_target_coverage(
+    table: LiveTable, *, year_field: str, year_min: int, year_max: int,
+    category_field: str, categories: Sequence[str], include_unknown_year: bool = False,
+    as_of: int | None = None, page_size: int = 500,
+) -> dict[str, Any]:
+    """按目标年代与类别词表在同一水深快照上统计覆盖和缺口；未知年代按显式策略处理。"""
+    year_name = _live_field(year_field)
+    category_name = _live_field(category_field)
+    if type(year_min) is not int or type(year_max) is not int or year_min > year_max:
+        raise ValueError("目标年代区间无效")
+    if isinstance(categories, str) or not categories:
+        raise ValueError("目标类别词表不能为空")
+    required: list[str] = []
+    for item in categories:
+        if not isinstance(item, str) or not item:
+            raise ValueError("目标类别名称无效")
+        if item in required:
+            raise ValueError("目标类别重复")
+        required.append(item)
+    if len(required) > 1024:
+        raise ValueError("目标类别数量过多")
+    if type(include_unknown_year) is not bool:
+        raise ValueError("未知年代策略须为布尔值")
+    if type(page_size) is not int or not 1 <= page_size <= 500:
+        raise ValueError("目标覆盖每页行数超出范围")
+    first = table.query(as_of=as_of, page_size=1)
+    base, selected = int(first["watermark"]), int(first["as_of"])
+    total = int(first["total"])
+    pages = (total + page_size - 1) // page_size
+    counts = {name: 0 for name in required}
+    other: dict[str, int] = {}
+    eligible = unknown_year = excluded_year = unknown_category = 0
+    for page in range(pages):
+        result = table.query(as_of=selected, page=page, page_size=page_size)
+        for row in result["rows"]:
+            fields = row["fields"]
+            year = _year_value(fields.get(year_name))
+            if year is None:
+                unknown_year += 1
+                if not include_unknown_year:
+                    continue
+            elif not year_min <= year <= year_max:
+                excluded_year += 1
+                continue
+            eligible += 1
+            category = fields.get(category_name)
+            if not isinstance(category, str) or not category:
+                unknown_category += 1
+            elif category in counts:
+                counts[category] += 1
+            else:
+                other[category] = other.get(category, 0) + 1
+    if table.query(page_size=1)["watermark"] != base:
+        raise ValueError("实时表在目标覆盖核对期间发生变化")
+    digest = _preview_digest({"year_field": year_name, "year_min": year_min, "year_max": year_max,
+                              "category_field": category_name, "categories": required,
+                              "include_unknown_year": include_unknown_year}, "目标口径")
+    return {
+        "watermark": base, "as_of": selected, "scope_digest": digest,
+        "year_field": year_name, "year_min": year_min, "year_max": year_max,
+        "include_unknown_year": include_unknown_year, "category_field": category_name,
+        "eligible_count": eligible, "unknown_year_count": unknown_year,
+        "excluded_year_count": excluded_year, "unknown_category_count": unknown_category,
+        "categories_required": counts, "missing_categories": [name for name, count in counts.items() if count == 0],
+        "other_categories": dict(sorted(other.items())),
     }
