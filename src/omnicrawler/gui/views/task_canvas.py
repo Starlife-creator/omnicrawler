@@ -896,12 +896,23 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         self, ok: bool, summary: str, details: dict[str, Any] | None = None,
         *, input_fingerprint: str | None = None,
     ) -> None:
-        """试跑完成回调：绑定配置指纹并渲染结构化诊断。"""
+        """试跑完成回调：绑定配置指纹并渲染结构化诊断。
+
+        A late callback for an older configuration revision is historical only:
+        it must not clobber a newer accepted preview or the run button.
+        """
         from .task_canvas_logic import trial_result_is_current
 
+        current_fingerprint = crawl_fingerprint(self._config)
+        if input_fingerprint is not None and input_fingerprint != current_fingerprint:
+            stale = _("旧试跑回执已过期，未用于当前配置。")
+            if summary:
+                stale += "\n" + summary
+            self._record_trial_history(False, stale)
+            return
         if details and "accepted" in details:
             ok = ok and details["accepted"] is True
-        if not trial_result_is_current(True, input_fingerprint, crawl_fingerprint(self._config)):
+        if not trial_result_is_current(True, input_fingerprint, current_fingerprint):
             # Even an old failed trial must not offer repairs for the new configuration.
             if ok:
                 summary = _("试跑输入已改变，旧结果仅供参考，请按当前配置重新试跑。") + "\n" + summary

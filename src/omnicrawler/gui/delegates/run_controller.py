@@ -506,6 +506,10 @@ class RunController(_BaseDelegate):
             if mw._close_after_background_jobs:
                 return
             if not still_current():
+                mw._task_canvas.set_trial_result(
+                    False, _("配置已变化，请用当前版本重新试跑"), None,
+                    input_fingerprint=input_fingerprint,
+                )
                 ToastManager.instance().warning(_("配置已变化，请用当前版本重新试跑"))
                 return
             sample = result.get("sample", {})
@@ -532,6 +536,10 @@ class RunController(_BaseDelegate):
             if mw._close_after_background_jobs:
                 return
             if not still_current():
+                mw._task_canvas.set_trial_result(
+                    False, _("配置已变化，请用当前版本重新试跑"), None,
+                    input_fingerprint=input_fingerprint,
+                )
                 ToastManager.instance().warning(_("配置已变化，请用当前版本重新试跑"))
                 return
             self._desktop_trial = None

@@ -49,6 +49,37 @@ def _make_canvas(monkeypatch):
     return canvas
 
 
+
+
+def test_three_reverse_trial_results_never_clobber_the_current_preview(monkeypatch):
+    from omnicrawler.gui.views.task_canvas_logic import crawl_fingerprint
+
+    canvas = _make_canvas(monkeypatch)
+    canvas._url_edit.setText("https://example.org/current")
+    canvas._on_start()
+    current = crawl_fingerprint(canvas._config)
+    details = {"accepted": True, "records": 1, "preview": [{"name": "new"}]}
+    canvas.set_trial_result(True, "newest valid preview", details, input_fingerprint=current)
+    assert canvas._trial_ok and canvas._run_btn.isEnabled()
+    preview_before = canvas._trial_preview.text()
+    summary_before = canvas._trial_result_label.text()
+    for stale in ("revision-B", "revision-A"):
+        canvas.set_trial_result(
+            True, "late success", {"accepted": True, "records": 1, "preview": [{"name": "old"}]},
+            input_fingerprint=stale,
+        )
+        assert canvas._trial_ok and canvas._run_btn.isEnabled()
+        assert canvas._trial_preview.text() == preview_before
+        assert canvas._trial_result_label.text() == summary_before
+        canvas.set_trial_result(False, "late failure", None, input_fingerprint=stale)
+        assert canvas._trial_ok and canvas._run_btn.isEnabled()
+        assert canvas._trial_preview.text() == preview_before
+        assert canvas._trial_result_label.text() == summary_before
+    assert canvas.trial_matches_fields()
+    assert not canvas._trial_history[-1]["ok"]
+    canvas.deleteLater()
+
+
 @pytest.mark.parametrize("edit", ["same_host", "template"])
 def test_late_trial_is_not_applied_to_an_edited_scope(monkeypatch, edit):
     from omnicrawler.gui.views.task_canvas_logic import crawl_fingerprint
