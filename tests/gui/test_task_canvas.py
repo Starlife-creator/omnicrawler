@@ -1210,3 +1210,29 @@ def test_trial_cancel_and_timeout_notice_preserves_current_valid_preview(monkeyp
     changed = crawl_fingerprint(canvas._config)
     canvas.note_trial_outcome("试跑超时", input_fingerprint=changed)
     assert not canvas._trial_ok and not canvas._run_btn.isEnabled()
+
+
+def test_initial_canvas_renders_the_loaded_offline_source(tmp_path, monkeypatch):
+    monkeypatch.setenv(_OFFSCREEN, "offscreen")
+    _ensure_app()
+    from omnicrawler.gui.core.config_serializer import load_yaml
+    from omnicrawler.gui.views.task_canvas import TaskCanvas
+    from omnicrawler.services.getting_started import create_starter
+
+    path = create_starter(tmp_path)
+    canvas = TaskCanvas(load_yaml(path), project_root=str(tmp_path))
+    try:
+        combo = canvas._source_kind_combo
+        assert combo.currentData() == "file"
+        assert "本地文件" in combo.currentText() and "离线" in combo.currentText()
+        assert canvas._fields_model.rowCount() == 3
+    finally:
+        canvas.close()
+
+
+def test_login_required_trial_shows_a_specific_diagnosis(monkeypatch):
+    canvas = _make_canvas(monkeypatch)
+    canvas.set_trial_result(False, "需要登录", {"status": "login_required",
+        "decision": "login_required", "processed": 0, "records": 0})
+    assert "登录" in canvas._trial_diagnosis_label.text()
+    assert not canvas._run_btn.isEnabled()

@@ -612,10 +612,15 @@ class RunController(_BaseDelegate):
                 ToastManager.instance().warning(_("配置已变化，请用当前版本重新试跑"))
                 return
             self._desktop_trial = None
+            if "只读试跑" in message and "登录" in message:
+                summary = _("需要登录：只读试跑不执行登录。请先登录，或改用无需登录的只读样本。")
+                details = dict(status="login_required", decision="login_required",
+                               processed=0, records=0, error=message)
+            else:
+                summary = _("试跑失败：{0}").format(message)
+                details = dict(status="failed", processed=0, records=0, error=message)
             mw._task_canvas.set_trial_result(
-                False, _("试跑失败：{0}").format(message),
-                dict(status="failed", processed=0, records=0, error=message),
-                input_fingerprint=input_fingerprint,
+                False, summary, details, input_fingerprint=input_fingerprint,
             )
             ToastManager.instance().warning(_("小样本试跑未通过，请在工作台查看结果"))
 

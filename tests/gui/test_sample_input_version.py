@@ -160,6 +160,15 @@ def test_cancel_and_timeout_keep_previous_accepted_trial(tmp_path: Path, monkeyp
         assert controller._desktop_trial is previous
         assert acceptance.read_bytes() == old_acceptance
         assert "超时" in window._task_canvas.note_trial_outcome.call_args.args[0]
+
+        window._sample_jobs.clear()
+        controller._desktop_trial = previous
+        controller.start_sample_run(1)
+        worker = window._sample_jobs[-1]
+        worker.failed.emit("只读试跑不能提交数据、登录或使用写操作例外。请提供只读样本。")
+        args = window._task_canvas.set_trial_result.call_args
+        assert args.args[0] is False and args.args[2]["decision"] == "login_required"
+        assert "登录" in args.args[1]
     finally:
         window.close()
         app.processEvents()

@@ -173,6 +173,7 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         for section in (self._draft_section, self._fields_section, self._trial_section, self._delivery_section):
             self._collapse_section(section, True)
 
+        self._rebuild_from_config()
         ThemeManager.instance().theme_changed.connect(self._apply_style)
         self._apply_style()
         self._sync_ui_state()
@@ -544,7 +545,9 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         show_scope = False
         show_fields = False
         error = str(details.get("error") or "").strip()
-        if details.get("decision") == "confirmed_empty":
+        if details.get("decision") == "login_required":
+            diagnosis = _("此任务需要登录；只读试跑不执行登录。请先登录，或改用无需登录的只读样本。")
+        elif details.get("decision") == "confirmed_empty":
             diagnosis = _("这些来源的内容摘要与已确认的空样本一致。")
         elif details.get("decision") == "missing_required":
             diagnosis = _("有记录缺少有效的必填字段，请核对规则和样例。")
@@ -1094,7 +1097,8 @@ class TaskCanvas(FieldsAreaMixin, DraftAreaMixin, IntentAreaMixin, AiPlanReviewM
         """
         index = self._source_kind_combo.findData(kind)
         if index < 0 and kind:
-            self._source_kind_combo.addItem(kind, kind)
+            label = _("本地文件（离线样本）") if kind == "file" else kind
+            self._source_kind_combo.addItem(label, kind)
             index = self._source_kind_combo.findData(kind)
         self._source_kind_combo.blockSignals(True)
         self._source_kind_combo.setCurrentIndex(max(0, index))
