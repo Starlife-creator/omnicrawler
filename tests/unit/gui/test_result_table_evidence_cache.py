@@ -73,3 +73,63 @@ def test_source_actually_trims() -> None:
         if isinstance(node, ast.While) and "_evidence_cache" in ast.unparse(node.test)
     ]
     assert loops, "没有针对 _evidence_cache 的 while 剪切循环"
+
+
+def test_evidence_callbacks_do_not_cross_multiline_csv_rows(tmp_path):
+    """Old worker callbacks must not replace the evidence of the current record."""
+    qt = pytest.importorskip("PySide6.QtWidgets")
+    from PySide6.QtCore import QObject, Signal
+
+    from omnicrawler.gui.views.result_table import ResultTable
+
+    app = qt.QApplication.instance() or qt.QApplication([])
+    table = ResultTable()
+    try:
+        csv = tmp_path / "records.csv"
+        csv.write_text('record_id,note,price\na,"line1\nline2",1\nb,plain,2\n', encoding="utf-8")
+        jsonl = tmp_path / "records.jsonl"
+        jsonl.write_text("", encoding="utf-8")
+        assert table._model.load_file(csv)
+        table._filepath = csv
+        table._delivery_evidence = ("owned", jsonl)
+        assert table._model.rowCount() == 2
+        assert [table._model.data(table._model.index(row, 0)) for row in range(2)] == ["a", "b"]
+        note = table._model.headers.index("note")
+        assert "\n" in table._model.data(table._model.index(0, note))
+
+        class Dummy(QObject):
+            found = Signal(str, dict)
+            not_found = Signal(str)
+            failed = Signal(str)
+            interrupted = Signal()
+
+        worker = Dummy()
+        table._evidence_worker = worker
+        worker.found.connect(table._on_evidence_found)
+        worker.not_found.connect(table._on_evidence_not_found)
+        worker.failed.connect(table._on_evidence_failed)
+        worker.interrupted.connect(table._on_evidence_interrupted)
+        # The user moved from record a to record b while a's worker was still active.
+        table._evidence_target = "b"
+        table._active_evidence_record = "a"
+        before = table._evidence.toPlainText()
+        worker.found.emit("a", {"record_id": "a", "data": {"note": "OLD"}})
+        assert table._current_evidence_record is None
+        assert table._evidence.toPlainText() == before
+        worker.failed.emit("boom")
+        worker.not_found.emit("a")
+        worker.interrupted.emit()
+        assert table._evidence.toPlainText() == before
+        # b is now both the target and the active worker record: it may display.
+        table._active_evidence_record = "b"
+        worker.found.emit("b", {"record_id": "b", "data": {"note": "NEW"}})
+        assert table._current_evidence_record["record_id"] == "b"
+        assert "NEW" in table._evidence.toPlainText()
+        # A late callback for b after the user moved back to a is stale too.
+        table._evidence_target = "a"
+        before = table._evidence.toPlainText()
+        worker.found.emit("b", {"record_id": "b", "data": {"note": "STALE"}})
+        assert table._evidence.toPlainText() == before
+    finally:
+        table.close()
+        app.processEvents()

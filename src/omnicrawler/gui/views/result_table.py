@@ -708,6 +708,9 @@ class ResultTable(WorkerOwnedWidget):
         # A retired worker may still be reading; only the newest requested row should follow it.
         self._reading_evidence = False
         self._queued_evidence: tuple[Path, str] | None = None
+        #: Record currently selected for evidence, and the in-flight worker target.
+        self._evidence_target: str | None = None
+        self._active_evidence_record: str | None = None
         # None means a stand-alone import. A workspace without JSONL still has a binding.
         self._delivery_evidence: tuple[str, Path | None] | None = None
         self._selected_evidence_field: str | None = None
@@ -1291,6 +1294,8 @@ class ResultTable(WorkerOwnedWidget):
     def _clear_row_inspector(self) -> None:
         """Retire the previous row before any queued evidence can update the inspector."""
         self._queued_evidence = None
+        self._evidence_target = None
+        self._active_evidence_record = None
         if self._evidence_worker is not None:
             self._evidence_worker.requestInterruption()
             self._evidence_worker = None
@@ -1486,6 +1491,8 @@ class ResultTable(WorkerOwnedWidget):
             self._selected_evidence_field = self._model.headers[column]
         self._copy_row_json_btn.setEnabled(self._selected_row_dict is not None)
         self._copy_cell_btn.setEnabled(True)
+        self._queued_evidence = None
+        self._evidence_target = None
         if not self._filepath:
             self._render_inspector()
             return
@@ -1498,6 +1505,7 @@ class ResultTable(WorkerOwnedWidget):
         if not record_id:
             self._render_inspector()
             return
+        self._evidence_target = record_id
 
         if self._original is not None:
             receipt = self._review_evidence.get(record_id)
@@ -1543,6 +1551,7 @@ class ResultTable(WorkerOwnedWidget):
         jsonl, record_id = self._queued_evidence
         self._queued_evidence = None
         self._reading_evidence = True
+        self._active_evidence_record = record_id
         owner = self._delivery_evidence[0] if self._delivery_evidence is not None else None
         self._evidence_worker = JsonlSearchWorker(jsonl, record_id, expected_run_id=owner, parent=self)
         self._evidence_worker.found.connect(self._on_evidence_found)
@@ -1567,6 +1576,8 @@ class ResultTable(WorkerOwnedWidget):
         while len(self._evidence_cache) > _EVIDENCE_CACHE_MAX:
             # FIFO：淘汰最早写入的那条。
             self._evidence_cache.pop(next(iter(self._evidence_cache)), None)
+        if record_id != self._evidence_target or self._active_evidence_record != record_id:
+            return
         self._display_evidence(record)
 
     def _display_evidence(self, record: dict) -> None:
@@ -1582,6 +1593,8 @@ class ResultTable(WorkerOwnedWidget):
         """证据查找未命中回调（主线程）。"""
         if self.sender() is not self._evidence_worker:
             return
+        if record_id != self._evidence_target or self._active_evidence_record != record_id:
+            return
         self._current_evidence_record = None
         self._open_evidence_btn.setEnabled(False)
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
@@ -1593,6 +1606,8 @@ class ResultTable(WorkerOwnedWidget):
         """证据查找失败回调（主线程）。"""
         if self.sender() is not self._evidence_worker:
             return
+        if self._active_evidence_record != self._evidence_target:
+            return
         self._current_evidence_record = None
         self._open_evidence_btn.setEnabled(False)
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
@@ -1602,6 +1617,8 @@ class ResultTable(WorkerOwnedWidget):
         """证据查找被取消（主线程）。仅当前任务有效。"""
         if self.sender() is not self._evidence_worker:
             return  # 旧任务迟到的取消信号，已被新任务取代
+        if self._active_evidence_record != self._evidence_target:
+            return
         self._current_evidence_record = None
         self._open_evidence_btn.setEnabled(False)
         self._evidence.setPlaceholderText(_("选择一条记录后，这里显示原始数据、字段证据和质量信息。"))
@@ -1612,6 +1629,7 @@ class ResultTable(WorkerOwnedWidget):
         sender = self.sender()
         if sender is self._evidence_worker:
             self._evidence_worker = None
+            self._active_evidence_record = None
         self._reading_evidence = False
         self._start_next_evidence_lookup()
 
