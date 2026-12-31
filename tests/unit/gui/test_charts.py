@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -30,7 +30,7 @@ from omnicrawler.gui.widgets.charts import (
 
 @pytest.fixture(scope="module")
 def qapp() -> QApplication:
-    return QApplication.instance() or QApplication([])
+    return cast(QApplication, QApplication.instance() or QApplication([]))
 
 
 @pytest.fixture(autouse=True)
@@ -126,7 +126,7 @@ def test_unknown_colour_token_is_rejected(qapp: QApplication) -> None:
     """未知令牌要报错：静默回退某个猜测色会让"颜色没跟主题走"变成隐性缺陷。"""
     chart = BarChart(horizontal=True)
     with pytest.raises(ValueError):
-        chart.set_data([("a", 1.0)], color_token="definitely-not-a-token")
+        chart.set_data([("a", 1.0)], color_token=("definitely-not-" "a-token"))
 
 
 # ── chart_view：两条路径 ─────────────────────────────────
@@ -320,3 +320,26 @@ def test_change_overview_is_invalidated_when_rules_change(qapp: QApplication) ->
 
     assert monitor._overview_chart.has_chart() is False
     assert monitor._overview_note.isHidden() is True
+
+def test_chart_view_live_groups_freeze_members(qapp: QApplication, tmp_path: Path) -> None:
+    from omnicrawler.services.revision_table import LiveTable
+    table = LiveTable(tmp_path / "live.sqlite3")
+    table.init([{"entity": "a", "fields": {"group": "x", "score": 1}},
+                {"entity": "b", "fields": {"group": "y", "score": 2}},
+                {"entity": "c", "fields": {"group": "x", "score": 3}}])
+    view = chart_view_module.ChartView()
+    received: list[tuple[str, dict[str, Any]]] = []
+    view.bucket_selected.connect(lambda label, selection: received.append((label, selection)))
+    groups = view.load_live_groups(table, "group")
+    assert [item["value"] for item in groups["groups"]] == ["x", "y"]
+    assert view._live_picker.count() == 2 and not view._live_picker.isHidden()
+    selection = view.select_category("x")
+    assert received and received[0][0] == "x" and selection["token"] == view.live_selection_token
+    assert [row["entity"] for row in selection["rows"]] == ["a", "c"]
+    table.apply([{"entity": "a", "version": 2, "fields": {"group": "y", "score": 9}}])
+    frozen = table.resolve(selection["token"])
+    assert [row["entity"] for row in frozen["rows"]] == ["a", "c"]
+    assert [row["fields"]["score"] for row in frozen["rows"]] == [1, 3]
+    assert table.query(filters={"group": "x"})["total"] == 1
+    view.clear()
+    assert view.live_selection_token is None and view._live_picker.isHidden()

@@ -11,12 +11,15 @@ worker 加载），UI 线程只做渲染。图表颜色走 `VisualTokens` 语义
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QGraphicsOpacityEffect,
     QLabel,
     QProgressBar,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -33,6 +36,8 @@ class ChartView(QWidget):
     通过 CsvLoadWorker（统一 BackgroundWorker 模式）异步加载 CSV，加载期间显示进度提示。
     可重复调用 load_csv，旧任务会被自动清理。
     """
+
+    bucket_selected = Signal(str, object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -68,6 +73,23 @@ class ChartView(QWidget):
         self._worker: CsvLoadWorker | None = None
         self._filepath: Path | None = None
         self._showing_data = False
+        self._live_table: Any = None
+        self._live_field: str | None = None
+        self._live_filters: dict[str, Any] = {}
+        self._live_labels: tuple[str, ...] = ()
+        self._live_values: list[Any] = []
+        self._live_counts: dict[str, int] = {}
+        self._live_token: str | None = None
+        self._live_picker = QComboBox(self)
+        self._live_picker.setAccessibleName(_("实时图表类别"))
+        self._live_picker.setVisible(False)
+        self._layout.addWidget(self._live_picker)
+        self._live_freeze = QPushButton(_("冻结所选类别"), self)
+        self._live_freeze.setAccessibleName(_("冻结图表所选类别的成员"))
+        self._live_freeze.setVisible(False)
+        self._layout.addWidget(self._live_freeze)
+        self._live_picker.activated.connect(self._on_live_picker)
+        self._live_freeze.clicked.connect(self._freeze_selected_live)
         self.setVisible(False)
 
     # ------------------------------------------------------------------
@@ -83,6 +105,91 @@ class ChartView(QWidget):
         """
         return self._filepath
 
+    @property
+    def live_selection_token(self) -> str | None:
+        return self._live_token
+
+    def load_live_groups(self, table: Any, field: str, *, filters: dict[str, Any] | None = None,
+                         limit: int = 8) -> dict[str, Any]:
+        """Render a live-table distribution without materializing all members."""
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.requestInterruption()
+            self._worker.quit()
+            self._worker.wait(2000)
+        self._worker = None
+        groups = table.group_counts(field, filters=filters, limit=limit)
+        self._remove_bars()
+        self._loading_bar.setVisible(False)
+        self._live_table = table
+        self._live_field = field
+        self._live_filters = dict(filters or {})
+        self._live_labels = tuple(str(item["value"]) for item in groups["groups"])
+        self._live_values = [item["value"] for item in groups["groups"]]
+        self._live_counts = {label: int(item["count"]) for label, item in zip(self._live_labels, groups["groups"], strict=True)}
+        self._live_token = None
+        self._live_picker.clear()
+        self._live_picker.setVisible(bool(self._live_labels))
+        self._live_freeze.setVisible(bool(self._live_labels))
+        if not self._live_labels:
+            self._set_summary(_("结果文件为空"))
+            self.setVisible(True)
+            return cast(dict[str, Any], groups)
+        for label in self._live_labels:
+            self._live_picker.addItem(label)
+        pairs = [(label, float(self._live_counts[label])) for label in self._live_labels]
+        self._set_summary(_("实时字段分布：{0} 类，{1} 条").format(len(pairs), groups["total"]))
+        if charts_available():
+            self._chart.set_data(pairs, value_suffix=_(" 条"))
+            self._chart.setVisible(True)
+        else:
+            top = max(value for _, value in pairs)
+            self._render_progress_bars([(label, round(value * 100 / max(1.0, top))) for label, value in pairs])
+            self._charts_hint.setText(chart_unavailable_hint())
+            self._charts_hint.setVisible(True)
+        self.setVisible(True)
+        self._showing_data = True
+        return cast(dict[str, Any], groups)
+
+    def select_category(self, label: str) -> dict[str, Any]:
+        """Freeze the members of one rendered chart category at the current watermark."""
+        if self._live_table is None or self._live_field is None:
+            raise ValueError("尚未加载实时图表分组")
+        try:
+            index = self._live_labels.index(label)
+        except ValueError:
+            raise ValueError("类别不在当前图表中") from None
+        count = self._live_counts.get(label, 0)
+        if count > 1000:
+            raise ValueError("图表类别成员超过冻结上限，请先缩小筛选")
+        selection = self._live_table.freeze(
+            filters={**self._live_filters, self._live_field: self._live_values[index]}, page_size=1000,
+        )
+        self._live_token = selection["token"]
+        self.bucket_selected.emit(label, selection)
+        return cast(dict[str, Any], selection)
+
+    def _on_live_picker(self, _index: int) -> None:
+        label = self._live_picker.currentText()
+        if label:
+            self._live_freeze.setEnabled(bool(label))
+
+    def _freeze_selected_live(self) -> None:
+        label = self._live_picker.currentText()
+        if label:
+            self.select_category(label)
+
+    def _clear_live_controls(self) -> None:
+        self._live_table = None
+        self._live_field = None
+        self._live_filters = {}
+        self._live_labels = ()
+        self._live_values = []
+        self._live_counts = {}
+        self._live_token = None
+        self._live_picker.clear()
+        self._live_picker.setVisible(False)
+        self._live_freeze.setVisible(False)
+
     def load_csv(self, path: Path, *, sample_limit: int = 50_000) -> bool:
         """异步加载 CSV 文件并绘制字段完整率条形图。
 
@@ -90,6 +197,7 @@ class ChartView(QWidget):
         真正的结果通过 ``finished_loading`` 信号回到主线程后渲染。
         """
         path = Path(path)
+        self._clear_live_controls()
         if not path.is_file():
             self.clear()
             return False
@@ -120,6 +228,7 @@ class ChartView(QWidget):
 
     def clear(self) -> None:
         """清空图表并回到初始状态。"""
+        self._clear_live_controls()
         if self._worker is not None:
             self._worker.requestInterruption()
         self._worker = None
@@ -138,6 +247,7 @@ class ChartView(QWidget):
         self, headers: list, sample_rows: list, present: dict, total_rows: int,
     ) -> None:
         """CSV 加载完成回调。"""
+        self._clear_live_controls()
         if self.sender() is not self._worker:
             return
         self._loading_bar.setVisible(False)

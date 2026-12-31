@@ -588,6 +588,30 @@ class LiveTable:
                 "removed": removed, "affected_ids": affected, "changed_count": len(changed),
                 "added_count": len(added), "removed_count": len(removed)}
 
+    def group_counts(self, field: str, *, filters: Mapping[str, Any] | None = None, as_of: int | None = None,
+                    limit: int = 20) -> dict[str, Any]:
+        name = _live_field(field)
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("实时表分组数量超出范围")
+        if filters is not None and not isinstance(filters, Mapping):
+            raise ValueError("实时表筛选须为字段到值的对象")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN")
+            current, selected = self._as_of(connection, as_of)
+            where, params = self._where(selected, filters)
+            rows = connection.execute(
+                f"SELECT json_extract(e.fields, ?) AS value, COUNT(*) AS count FROM live_events e "
+                f"WHERE {where} GROUP BY value ORDER BY count DESC, value LIMIT ?",
+                ["$." + name, *params, limit],
+            ).fetchall()
+            connection.rollback()
+        finally:
+            connection.close()
+        groups = [{"value": value, "count": int(count)} for value, count in rows]
+        return {"watermark": current, "as_of": selected, "field": name, "filters": dict(filters or {}),
+                "groups": groups, "total": sum(item["count"] for item in groups)}
+
     def preview(self, base_as_of: int, changes: Mapping[str, Mapping[str, Any]], *,
                 rule_sha256: str, input_sha256: str, scope_sha256: str, lock_sha256: str) -> dict[str, Any]:
         if type(base_as_of) is not int or base_as_of < 0:
