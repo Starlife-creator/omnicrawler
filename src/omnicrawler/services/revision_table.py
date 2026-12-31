@@ -6,7 +6,10 @@ import hashlib
 import io
 import json
 import re
+import sqlite3
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from .delivery_views import load_unique_json
@@ -148,3 +151,381 @@ def review_revision_table(recipe: Path, *, confirm=None, with_baseline=False, ou
     result = export_revision_bytes(encoded, files, recipe.parent.resolve(), _sha(encoded), output,
                                    material_file_limit=_MAX_CSV, material_total_limit=2 * _MAX_CSV)
     return {**result, **scope, "output": output.name}
+
+
+
+_LIVE_MAX_INITIAL_ROWS = 200_000
+_LIVE_MAX_BATCH = 200_000
+_LIVE_MAX_PAGE_SIZE = 500
+_LIVE_MAX_FREEZE = 1_000
+_LIVE_MAX_FIELDS = 32
+_LIVE_MAX_FIELD_TEXT = 512
+_LIVE_SELECTION = re.compile(r"[a-f0-9]{64}")
+
+
+def _live_field(name: Any) -> str:
+    if not isinstance(name, str) or not _TOKEN.fullmatch(name):
+        raise ValueError("无效的实时表字段名")
+    return name
+
+
+def _live_entity(value: Any) -> str:
+    if not isinstance(value, str) or not _TOKEN.fullmatch(value):
+        raise ValueError("无效的实时表实体标识")
+    return value
+
+
+def _live_value(value: Any) -> Any:
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if not -(2**53) <= value <= 2**53:
+            raise ValueError("实时表整数值超出安全范围")
+        return value
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("实时表浮点值必须是有限数")
+        return value
+    if isinstance(value, str):
+        if len(value) > _LIVE_MAX_FIELD_TEXT:
+            raise ValueError("实时表字段文本过长")
+        return value
+    raise ValueError("实时表字段只接受有限的标量值")
+
+
+def _live_fields(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or not value or len(value) > _LIVE_MAX_FIELDS:
+        raise ValueError("实时表字段必须是非空的对象")
+    fields: dict[str, Any] = {}
+    for name, item in value.items():
+        field = _live_field(name)
+        if field in fields:
+            raise ValueError("实时表字段名重复")
+        fields[field] = _live_value(item)
+    return fields
+
+
+def _live_json(fields: dict[str, Any]) -> str:
+    return json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _live_filter(value: Any) -> Any:
+    if isinstance(value, (Mapping, list, tuple, set)):
+        raise ValueError("实时表筛选值必须是标量")
+    return _live_value(value)
+
+
+class LiveTable:
+    """Append-only local table with global watermarks and immutable selections.
+
+    Every write batch is atomic. A lower watermark is a late batch and changes
+    nothing. A lower entity version is stale and is reported, never overwrites
+    the current value. Query pages never load the whole table into Python.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        if self.path.exists() and (self.path.is_symlink() or not self.path.is_file()):
+            raise ValueError("实时表路径必须是普通文件")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = self._connect()
+        try:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS live_meta (
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS live_events (
+                    entity TEXT NOT NULL, version INTEGER NOT NULL,
+                    watermark INTEGER NOT NULL, fields TEXT NOT NULL,
+                    PRIMARY KEY (entity, version)
+                );
+                CREATE INDEX IF NOT EXISTS live_events_watermark
+                    ON live_events(watermark);
+                CREATE TABLE IF NOT EXISTS live_selections (
+                    token TEXT PRIMARY KEY, payload TEXT NOT NULL
+                );
+                """
+            )
+        finally:
+            connection.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, timeout=30.0)
+
+    @staticmethod
+    def _current(connection: sqlite3.Connection) -> int:
+        row = connection.execute("SELECT value FROM live_meta WHERE key='watermark'").fetchone()
+        if row is None:
+            return 0
+        try:
+            value = int(row[0])
+        except (TypeError, ValueError):
+            raise ValueError("实时表水位损坏") from None
+        if value < 0:
+            raise ValueError("实时表水位损坏")
+        return value
+
+    @staticmethod
+    def _as_of(connection: sqlite3.Connection, as_of: int | None) -> tuple[int, int]:
+        current = LiveTable._current(connection)
+        if as_of is None:
+            return current, current
+        if type(as_of) is not int or as_of < 0:
+            raise ValueError("实时表水位必须是非负整数")
+        if as_of > current:
+            raise ValueError("实时表查询水位超过当前水位")
+        return current, as_of
+
+    @staticmethod
+    def _items(rows: Any, what: str, limit: int) -> list[Any]:
+        if isinstance(rows, Mapping):
+            items = list(rows.items())
+        else:
+            if isinstance(rows, (str, bytes)) or not isinstance(rows, Iterable):
+                raise ValueError(f"{what}必须是实体列表")
+            items = list(rows)
+        if not items or len(items) > limit:
+            raise ValueError(f"{what}数量超出范围")
+        return items
+
+    def init(self, rows: Mapping[str, Mapping[str, Any]] | Iterable[Mapping[str, Any]], *,
+             watermark: int = 1, cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
+        items = self._items(rows, "初始行", _LIVE_MAX_INITIAL_ROWS)
+        if type(watermark) is not int or watermark < 1:
+            raise ValueError("初始水位必须是正整数")
+        prepared: list[tuple[str, int, int, str]] = []
+        seen: set[str] = set()
+        if isinstance(rows, Mapping):
+            def values():
+                yield from items
+        else:
+            def values():
+                for item in items:
+                    if not isinstance(item, Mapping) or set(item) - {"entity", "fields"}:
+                        raise ValueError("初始行须包含 entity 和 fields")
+                    yield item.get("entity"), item.get("fields")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            if self._current(connection) != 0:
+                raise ValueError("实时表已有数据，不能重复初始化")
+            for index, (entity, fields) in enumerate(values()):
+                if cancel is not None and index % 256 == 0 and cancel():
+                    raise InterruptedError("已取消实时表初始化")
+                key = _live_entity(entity)
+                if key in seen:
+                    raise ValueError("实时表初始实体重复")
+                seen.add(key)
+                prepared.append((key, 1, watermark, _live_json(_live_fields(fields))))
+            connection.executemany("INSERT INTO live_events(entity,version,watermark,fields) VALUES(?,?,?,?)", prepared)
+            connection.execute("INSERT INTO live_meta(key,value) VALUES('watermark',?)", (str(watermark),))
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        return {"rows": len(prepared), "watermark": watermark, "digest": self.digest()}
+
+    def apply(self, events: Iterable[Mapping[str, Any]], *, watermark: int | None = None,
+              cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
+        items = self._items(events, "更新事件", _LIVE_MAX_BATCH)
+        if watermark is not None and (type(watermark) is not int or watermark < 1):
+            raise ValueError("更新水位必须是正整数")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._current(connection)
+            target = current + 1 if watermark is None else watermark
+            if target <= current:
+                return {"watermark": current, "applied": 0, "late_watermark": True,
+                        "stale": len(items), "duplicates": 0, "digest": self.digest()}
+            versions = {entity: int(version) for entity, version in
+                        connection.execute("SELECT entity, MAX(version) FROM live_events GROUP BY entity")}
+            known: dict[tuple[str, int], str] = {}
+            seen: dict[tuple[str, int], str] = {}
+            applied = stale = duplicates = 0
+            for index, event in enumerate(items):
+                if cancel is not None and index % 128 == 0 and cancel():
+                    raise InterruptedError("已取消实时表更新")
+                if not isinstance(event, Mapping) or set(event) - {"entity", "version", "fields"}:
+                    raise ValueError("更新事件须包含 entity、version、fields")
+                entity = _live_entity(event.get("entity"))
+                version = event.get("version")
+                if type(version) is not int or version < 1:
+                    raise ValueError("实体版本必须是正整数")
+                serialized = _live_json(_live_fields(event.get("fields")))
+                key = (entity, version)
+                if key in seen:
+                    if seen[key] != serialized:
+                        raise ValueError("同一实体同一版本出现冲突值")
+                    duplicates += 1
+                    continue
+                seen[key] = serialized
+                if version <= versions.get(entity, 0):
+                    if key not in known:
+                        row = connection.execute("SELECT fields FROM live_events WHERE entity=? AND version=?",
+                                                 (entity, version)).fetchone()
+                        known[key] = row[0] if row is not None else ""
+                    if known[key] == serialized:
+                        duplicates += 1
+                    elif version == versions.get(entity, 0):
+                        raise ValueError("同一实体同一版本出现冲突值")
+                    else:
+                        stale += 1
+                    continue
+                connection.execute("INSERT INTO live_events(entity,version,watermark,fields) VALUES(?,?,?,?)",
+                                   (entity, version, target, serialized))
+                versions[entity] = version
+                applied += 1
+            connection.execute("UPDATE live_meta SET value=? WHERE key='watermark'", (str(target),))
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        return {"watermark": target, "applied": applied, "late_watermark": False,
+                "stale": stale, "duplicates": duplicates, "digest": self.digest()}
+
+    @staticmethod
+    def _where(as_of: int, filters: Mapping[str, Any] | None) -> tuple[str, list[Any]]:
+        clauses = ["e.watermark <= ?", "e.version = (SELECT MAX(v.version) FROM live_events v "
+                   "WHERE v.entity=e.entity AND v.watermark <= ?)"]
+        params: list[Any] = [as_of, as_of]
+        for name, value in (filters or {}).items():
+            field = _live_field(name)
+            clauses.append("json_extract(e.fields, ?) = ?")
+            params.extend(["$." + field, _live_filter(value)])
+        return " AND ".join(clauses), params
+
+    def query(self, *, as_of: int | None = None, sort: str | None = None, descending: bool = False,
+              filters: Mapping[str, Any] | None = None, page: int = 0, page_size: int = 100) -> dict[str, Any]:
+        if type(page) is not int or page < 0:
+            raise ValueError("实时表页码必须是非负整数")
+        if type(page_size) is not int or not 1 <= page_size <= _LIVE_MAX_PAGE_SIZE:
+            raise ValueError("实时表每页行数超出范围")
+        if type(descending) is not bool:
+            raise ValueError("实时表排序方向必须是布尔值")
+        if filters is not None and not isinstance(filters, Mapping):
+            raise ValueError("实时表筛选须为字段到值的对象")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN")
+            current, selected = self._as_of(connection, as_of)
+            where, params = self._where(selected, filters)
+            total = int(connection.execute(f"SELECT COUNT(*) FROM live_events e WHERE {where}", params).fetchone()[0])
+            order = "e.entity" if sort is None else "json_extract(e.fields, ?)"
+            order_params: list[Any] = [] if sort is None else ["$." + _live_field(sort)]
+            rows = connection.execute(
+                f"SELECT e.entity, e.fields FROM live_events e WHERE {where} "
+                f"ORDER BY {order} {'DESC' if descending else 'ASC'}, e.entity LIMIT ? OFFSET ?",
+                [*params, *order_params, page_size, page * page_size],
+            ).fetchall()
+            connection.rollback()
+        finally:
+            connection.close()
+        pages = (total + page_size - 1) // page_size
+        return {"watermark": current, "as_of": selected, "total": total, "page": page,
+                "page_size": page_size, "pages": pages, "sort": sort, "descending": descending,
+                "filters": dict(filters or {}),
+                "rows": [{"entity": entity, "fields": json.loads(fields)} for entity, fields in rows],
+                "applied": False}
+
+    def freeze(self, *, as_of: int | None = None, ids: Sequence[str] | None = None,
+               sort: str | None = None, descending: bool = False,
+               filters: Mapping[str, Any] | None = None, page: int = 0,
+               page_size: int = 500) -> dict[str, Any]:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN")
+            current, selected = self._as_of(connection, as_of)
+            rows: list[dict[str, Any]]
+            if ids is not None:
+                if isinstance(ids, (str, bytes)) or not isinstance(ids, Sequence) or not ids or len(ids) > _LIVE_MAX_FREEZE:
+                    raise ValueError("冻结选区实体数量超出范围")
+                keys = [_live_entity(value) for value in ids]
+                if len(set(keys)) != len(keys):
+                    raise ValueError("冻结选区实体重复")
+                placeholders = ",".join("?" for _ in keys)
+                found = {entity: fields for entity, fields in connection.execute(
+                    f"SELECT e.entity, e.fields FROM live_events e WHERE {self._where(selected, filters)[0]} "
+                    f"AND e.entity IN ({placeholders})", [*self._where(selected, filters)[1], *keys])}
+                rows = [{"entity": key, "fields": json.loads(found[key])} for key in keys if key in found]
+            else:
+                if type(page_size) is not int or not 1 <= page_size <= _LIVE_MAX_FREEZE:
+                    raise ValueError("冻结选区每页行数超出范围")
+                order = "e.entity" if sort is None else "json_extract(e.fields, ?)"
+                order_params: list[Any] = [] if sort is None else ["$." + _live_field(sort)]
+                where, params = self._where(selected, filters)
+                if type(page) is not int or page < 0:
+                    raise ValueError("冻结选区页码必须是非负整数")
+                found_rows = connection.execute(
+                    f"SELECT e.entity, e.fields FROM live_events e WHERE {where} "
+                    f"ORDER BY {order} {'DESC' if descending else 'ASC'}, e.entity LIMIT ? OFFSET ?",
+                    [*params, *order_params, page_size, page * page_size],
+                ).fetchall()
+                rows = [{"entity": entity, "fields": json.loads(fields)} for entity, fields in found_rows]
+            payload = {"as_of": selected, "watermark": current, "rows": rows,
+                       "ids": [row["entity"] for row in rows], "sort": sort, "descending": descending,
+                       "filters": dict(filters or {}), "page": page, "page_size": page_size}
+            connection.rollback()
+        finally:
+            connection.close()
+        if not rows:
+            raise ValueError("冻结选区没有成员")
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        token = _sha(raw.encode("utf-8"))
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("INSERT OR REPLACE INTO live_selections(token,payload) VALUES(?,?)", (token, raw))
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        return {**payload, "token": token,
+                "rows": rows, "members": [row["entity"] for row in rows]}
+
+    def resolve(self, token: str) -> dict[str, Any]:
+        if not isinstance(token, str) or not _LIVE_SELECTION.fullmatch(token):
+            raise ValueError("冻结选区摘要格式无效")
+        connection = self._connect()
+        try:
+            row = connection.execute("SELECT payload FROM live_selections WHERE token=?", (token,)).fetchone()
+        finally:
+            connection.close()
+        if row is None:
+            raise ValueError("冻结选区不存在")
+        return {**json.loads(row[0]), "token": token}
+
+    def history(self, entity: str) -> list[dict[str, Any]]:
+        key = _live_entity(entity)
+        connection = self._connect()
+        try:
+            rows = connection.execute("SELECT version, watermark, fields FROM live_events WHERE entity=? ORDER BY version", (key,)).fetchall()
+        finally:
+            connection.close()
+        return [{"version": version, "watermark": watermark, "fields": json.loads(fields)}
+                for version, watermark, fields in rows]
+
+    def digest(self, as_of: int | None = None) -> str:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN")
+            _, selected = self._as_of(connection, as_of)
+            where, params = self._where(selected, None)
+            digest = hashlib.sha256()
+            for entity, fields in connection.execute(
+                    f"SELECT e.entity, e.fields FROM live_events e WHERE {where} ORDER BY e.entity", params):
+                digest.update(entity.encode("utf-8"))
+                digest.update(b"\x00")
+                digest.update(fields.encode("utf-8"))
+                digest.update(b"\n")
+            connection.rollback()
+        finally:
+            connection.close()
+        return digest.hexdigest()

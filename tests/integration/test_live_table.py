@@ -1,0 +1,82 @@
+"""Local watermarked live-table contract: pages, versions, selections and rollback."""
+from __future__ import annotations
+
+import tracemalloc
+
+import pytest
+
+from omnicrawler.services.revision_table import LiveTable
+
+
+def _rows():
+    return [{"entity": "a", "fields": {"group": "x", "score": 10, "label": "old-a"}},
+            {"entity": "b", "fields": {"group": "x", "score": 30, "label": "old-b"}},
+            {"entity": "c", "fields": {"group": "y", "score": 20, "label": "old-c"}}]
+
+
+def test_watermark_history_freeze_late_duplicate_and_conflict(tmp_path):
+    table = LiveTable(tmp_path / "live.sqlite3")
+    initial = table.init(_rows())
+    first = table.query(sort="score", descending=True, page_size=2)
+    assert first["total"] == 3 and [row["entity"] for row in first["rows"]] == ["b", "c"]
+    assert first["rows"][0]["fields"]["label"] == "old-b"
+    assert table.query(filters={"group": "x"})["total"] == 2
+    frozen = table.freeze(ids=["a", "b"], as_of=1)
+    assert frozen["rows"][0]["fields"]["label"] == "old-a"
+    changed = table.apply([{"entity": "a", "version": 2, "fields": {"group": "x", "score": 99, "label": "new-a"}}])
+    assert changed["watermark"] == 2 and changed["applied"] == 1
+    assert table.query(as_of=1, sort="score", descending=True)["rows"][0]["fields"]["label"] == "old-b"
+    assert table.query(sort="score", descending=True)["rows"][0]["fields"]["label"] == "new-a"
+    assert table.resolve(frozen["token"])["rows"][0]["fields"]["label"] == "old-a"
+    stale = table.apply([{"entity": "a", "version": 1, "fields": {"group": "x", "score": 1, "label": "stale"}}])
+    assert stale["applied"] == 0 and stale["stale"] == 1
+    before = table.digest()
+    late = table.apply([{"entity": "a", "version": 3, "fields": {"group": "x", "score": 1, "label": "late"}}], watermark=1)
+    assert late["late_watermark"] is True and table.digest() == before
+    assert table.history("a")[-1]["fields"]["label"] == "new-a"
+    assert len(table.history("a")) == 2
+    duplicate = table.apply([{"entity": "a", "version": 2, "fields": {"group": "x", "score": 99, "label": "new-a"}}])
+    assert duplicate["applied"] == 0 and duplicate["duplicates"] == 1
+    with pytest.raises(ValueError, match="冲突值"):
+        table.apply([{"entity": "a", "version": 2, "fields": {"group": "x", "score": 1, "label": "conflict"}}])
+    assert table.digest() == before and initial["rows"] == 3
+
+
+def test_cancel_and_generator_failure_roll_back_whole_batch(tmp_path):
+    table = LiveTable(tmp_path / "live.sqlite3")
+    table.init(_rows())
+    before, at = table.digest(), table.query()["watermark"]
+    calls = []
+    def cancel():
+        calls.append(1)
+        return len(calls) > 1
+    with pytest.raises(InterruptedError):
+        table.apply(({"entity": f"x{i}", "version": 1, "fields": {"score": i}} for i in range(300)), cancel=cancel)
+    assert table.digest() == before and table.query()["watermark"] == at
+    def broken():
+        yield {"entity": "y1", "version": 1, "fields": {"score": 1}}
+        raise OSError("disconnect between rows")
+    with pytest.raises(OSError):
+        table.apply(broken())
+    assert table.digest() == before and table.query()["total"] == 3
+
+
+def test_100k_paging_sort_filter_history_and_bounded_view_memory(tmp_path):
+    table = LiveTable(tmp_path / "live.sqlite3")
+    rows = ({"entity": f"e-{i:06d}", "fields": {"group": f"g{i % 10}", "score": (i * 37) % 100000}} for i in range(100000))
+    table.init(rows)
+    tracemalloc.start()
+    page = table.query(sort="score", descending=True, page=200, page_size=100)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert page["total"] == 100000 and page["pages"] == 1000 and len(page["rows"]) == 100
+    scores = [row["fields"]["score"] for row in page["rows"]]
+    assert scores == sorted(scores, reverse=True)
+    first_score = table.query(sort="score", descending=True, page_size=1)["rows"][0]["fields"]["score"]
+    assert first_score == 99999
+    grouped = table.query(filters={"group": "g3"}, page_size=1)
+    assert grouped["total"] == 10000
+    assert peak < 8 * 1024 * 1024, f"paging allocated {peak} bytes"
+    table.apply([{"entity": "e-000001", "version": 2, "fields": {"group": "g3", "score": 100001}}])
+    assert table.query(as_of=1, filters={"group": "g3"}, sort="score", descending=True, page_size=1)["total"] == 10000
+    assert table.query(filters={"group": "g3"}, sort="score", descending=True, page_size=1)["rows"][0]["fields"]["score"] == 100001
