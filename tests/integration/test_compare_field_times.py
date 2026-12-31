@@ -288,3 +288,46 @@ def test_exact_eval_time_uses_only_the_body_not_the_recheck(_ttl_source, capsys,
         entry = row["fields"]["stock"]
         assert entry["status"] == status and entry["age_seconds"] == age
         assert entry["observed_200_at"] == field["last_observed_200_at"]
+
+def test_declared_field_freshness_is_default_and_explicit_override_wins(tmp_path, capsys):
+    from datetime import datetime, timedelta
+
+    task, runs, _ = _run_sequence(tmp_path, "observations")
+    data = json.loads(task.read_text(encoding="utf-8"))
+    data["extract"]["fields"]["stock"]["freshness_seconds"] = 60
+    data["extract"]["fields"]["price"]["freshness_seconds"] = 600
+    task.write_text(json.dumps(data), encoding="utf-8")
+    plain = _compare(task, runs["A"], runs["B"], capsys)
+    assert "field_freshness" not in plain
+    seen = _item(plain)
+    observed = datetime.fromisoformat(seen["fields"]["stock"]["last_observed_200_at"])
+    checked = datetime.fromisoformat(seen["fields"]["stock"]["last_checked_304_at"])
+    assert checked > observed
+    at = (observed + timedelta(seconds=120)).isoformat()
+
+    def freshness(*extra):
+        main(["compare-runs", "-c", str(task), runs["A"], runs["B"], "--freshness-at", at, *extra])
+        report = json.loads(capsys.readouterr().out)
+        row = next(item for item in report["field_freshness"]["rows"] if item["identity"] == seen["identity"])
+        return report["field_freshness"], row["fields"]
+
+    result, fields = freshness()
+    assert fields["stock"]["status"] == "stale" and fields["stock"]["ttl_seconds"] == 60
+    assert fields["stock"]["age_seconds"] == 120 and fields["price"]["status"] == "fresh"
+    assert fields["price"]["ttl_seconds"] == 600 and fields["price"]["age_seconds"] == 120
+    assert fields["stock"]["observed_200_at"] == seen["fields"]["stock"]["last_observed_200_at"]
+    assert result["rule_sources"] == {"stock": "declared", "price": "declared"}
+    assert result["age_basis"] == "verified_200_observation"
+
+    result, fields = freshness("--field-ttl", "stock=300")
+    assert fields["stock"]["status"] == "fresh" and fields["stock"]["ttl_seconds"] == 300
+    assert fields["price"]["status"] == "fresh" and fields["price"]["ttl_seconds"] == 600
+    assert result["rule_sources"] == {"stock": "explicit", "price": "declared"}
+
+    result, fields = freshness("--field-ttl", "stock=30", "--field-ttl", "price=60", "--field-ttl", "sku=300")
+    assert set(fields) == {"stock", "price", "sku"}
+    assert fields["price"]["status"] == "stale" and fields["stock"]["status"] == "stale"
+    assert fields["sku"]["status"] == "fresh" and fields["sku"]["ttl_seconds"] == 300
+    assert result["rule_sources"] == {"stock": "explicit", "price": "explicit", "sku": "explicit"}
+
+

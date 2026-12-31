@@ -1326,19 +1326,28 @@ def _run_compare_runs(args: argparse.Namespace) -> None:
     from ..services.document_facade import compare_runs
     from ..state import StateStore  # 惰性：见模块 docstring
 
-    rules = getattr(args, "field_ttl", None) or []
+    rules = list(getattr(args, "field_ttl", None) or [])
     as_of_arg = getattr(args, "freshness_at", None)
+    config = load_config(args.config)
     freshness = None
+    rule_sources: dict[str, str] = {}
     if rules or as_of_arg is not None:
         from ..services.field_freshness import field_freshness, freshness_policy
 
-        freshness = freshness_policy(rules, as_of_arg)
-    config = load_config(args.config)
+        declared_fields = config.section("extract").get("fields") or {}
+        declared = {name: spec["freshness_seconds"] for name, spec in declared_fields.items()
+                    if isinstance(spec, dict) and type(spec.get("freshness_seconds")) is int} \
+            if isinstance(declared_fields, dict) else {}
+        explicit_names = {rule.rpartition("=")[0] for rule in rules}
+        merged = [f"{name}={seconds}" for name, seconds in declared.items() if name not in explicit_names] + rules
+        freshness = freshness_policy(merged, as_of_arg)
+        rule_sources = {name: ("explicit" if name in explicit_names else "declared") for name in freshness[1]}
     with StateStore(config.workspace / "state.sqlite3") as state:
         report = compare_runs(state, args.before_run, args.after_run,
                               field_times=getattr(args, "field_times", False) or freshness is not None)
     if freshness is not None:
         report["field_freshness"] = field_freshness(report["field_times"], as_of=freshness[0], rules=freshness[1])
+        report["field_freshness"]["rule_sources"] = rule_sources
     if args.output:
         target = Path(args.output).expanduser().resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
