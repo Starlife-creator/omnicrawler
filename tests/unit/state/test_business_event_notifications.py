@@ -114,3 +114,69 @@ def test_explicit_offset_policy_is_only_a_boolean_date_option():
     for field in ({"kind": "status", "require_explicit_offset": True},
                   {"kind": "deadline", "require_explicit_offset": "true"}):
         assert validate_policy({"semantic_fields": {"field": field}})
+
+
+def _price_policy(**extra):
+    return {"semantic_fields": {"price": {"kind": "price", "unit_field": "unit",
+                               "currency_field": "currency"}},
+            "event_types": ["amount_changed"], **extra}
+
+
+def _notification(policy):
+    return {"rule_id": "rule", "target_id": "webhook:test", "config_sha256": "a" * 64,
+            "policy": policy}
+
+
+def test_price_policy_keeps_fixed_negatives_quiet_and_notifies_real_drop_once(tmp_path):
+    policy = _price_policy()
+    base = {"price": 100, "unit": "元", "currency": "CNY"}
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        observe(state, base, policy)
+        observe(state, {**base, "member_price": 80, "tier": "public"}, policy)
+        observe(state, {**base, "member_price": 70, "tier": "member"}, policy)
+        observe(state, {**base, "price": 0.01, "unit": "万元"}, policy)
+        observe(state, {**base, "price": 0.01, "unit": "万元", "spec": "500g"}, policy)
+        observe(state, {**base, "price": 0.01, "unit": "万元", "spec": "400g"}, policy)
+        observe(state, {"price": 80, "unit": "元"}, policy)
+        observe(state, {"price": 80, "currency": "CNY"}, policy)
+        observe(state, {"unit": "元", "currency": "CNY"}, policy)
+        run = state.start_run("business", "task.yaml", task_id="deadline")
+        state.track_semantic_changes(run, [], identity_fields=("id",), notification=_notification(policy))
+        assert not events(state)
+        assert all(event["event_type"] != "amount_changed"
+                   for row in events(state, "suppressed")
+                   for event in row["details"].get("business_events", []))
+        observe(state, {**base, "price": 90}, policy)
+        pending = events(state)
+        assert len(pending) == 1
+        assert pending[0]["details"]["business_events"][0]["event_type"] == "amount_changed"
+        observe(state, {**base, "price": 90}, policy)
+        assert len(events(state)) == 1
+
+
+def test_real_price_drop_waits_for_confirmation_and_notifies_only_once(tmp_path):
+    policy = _price_policy(confirmations=2)
+    base = {"price": 100, "unit": "元", "currency": "CNY"}
+    dropped = {**base, "price": 80}
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        observe(state, base, policy)
+        observe(state, dropped, policy)
+        assert not events(state)
+        assert events(state, "suppressed")[-1]["suppression_reason"] == "awaiting_confirmation"
+        observe(state, dropped, policy)
+        pending = events(state)
+        assert len(pending) == 1
+        assert pending[0]["details"]["business_events"][0]["event_type"] == "amount_changed"
+        observe(state, dropped, policy)
+        assert len(events(state)) == 1
+
+
+def test_a_real_drop_after_a_previous_misread_is_not_dismissed(tmp_path):
+    policy = _price_policy()
+    base = {"price": 110, "unit": "元", "currency": "CNY"}
+    with StateStore(tmp_path / "state.sqlite3") as state:
+        observe(state, base, policy)
+        observe(state, {**base, "price": 80}, policy)
+        pending = events(state)
+        assert len(pending) == 1
+        assert pending[0]["details"]["business_events"][0]["event_type"] == "amount_changed"
