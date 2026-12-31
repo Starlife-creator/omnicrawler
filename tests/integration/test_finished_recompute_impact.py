@@ -168,6 +168,45 @@ def test_sibling_task_receipts_cannot_fill_a_gap(tmp_path: Path) -> None:
     _no_reuse(report)
 
 
+def test_finished_impact_reports_cost_interval_and_refuses_scope_extrapolation(tmp_path: Path) -> None:
+    path = create_starter(tmp_path)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["http"] = {"headers": {"X-Klive": "baseline"}}
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    run = ApplicationService(path).run()["run_id"]
+    base = load_config(path)
+
+    changed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    changed["http"]["headers"]["X-Klive"] = "changed"
+    proposal_path = path.with_name("http-change.yaml")
+    proposal_path.write_text(yaml.safe_dump(changed), encoding="utf-8")
+    report = preview_finished_impact(base, load_config(proposal_path), run)
+    assert report["start_from"] == "review_full_scope"
+    estimate = report["cost_estimate"]
+    assert estimate["same_scope_assumed"] is True and estimate["scope_changed"] is False
+    assert estimate["sample_count"] >= 1 and estimate["verified"] is False
+    seconds = estimate["seconds"]
+    assert seconds["low"] <= seconds["estimate"] <= seconds["high"]
+    with closing(sqlite3.connect(base.workspace / "state.sqlite3")) as db:
+        observed = db.execute("SELECT COUNT(*) FROM responses WHERE run_id=?", (run,)).fetchone()[0]
+    assert estimate["requests"] == {"low": observed, "high": observed}
+
+    scoped = yaml.safe_load(path.read_text(encoding="utf-8"))
+    scoped["crawl"]["max_pages"] = 2
+    scope_path = path.with_name("scope-change.yaml")
+    scope_path.write_text(yaml.safe_dump(scoped), encoding="utf-8")
+    scope_estimate = preview_finished_impact(base, load_config(scope_path), run)["cost_estimate"]
+    assert scope_estimate["scope_changed"] is True
+    assert scope_estimate["requests"] == {"low": None, "high": None}
+    assert scope_estimate["seconds"]["estimate"] is None
+
+    with closing(sqlite3.connect(base.workspace / "state.sqlite3")) as db, db:
+        db.execute("DELETE FROM responses WHERE run_id=?", (run,))
+    no_sample = preview_finished_impact(base, load_config(proposal_path), run)["cost_estimate"]
+    assert no_sample["sample_count"] == 0 and no_sample["seconds"]["estimate"] is None
+
+
+
 def test_local_link_inspection_stays_in_preview_snapshot(tmp_path: Path, monkeypatch) -> None:
     base, proposal, run = _finished_local(tmp_path)
     connect = sqlite3.connect

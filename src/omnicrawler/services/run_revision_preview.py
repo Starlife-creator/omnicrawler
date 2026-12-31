@@ -7,6 +7,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,78 @@ def _preview_digest(value: object, what: str) -> str:
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{what}摘要内容不可序列化") from exc
     return hashlib.sha256(raw).hexdigest()
+
+def _seconds_between(started_at: Any, finished_at: Any) -> float | None:
+    if not isinstance(started_at, str) or not isinstance(finished_at, str):
+        return None
+    try:
+        started = datetime.fromisoformat(started_at)
+        finished = datetime.fromisoformat(finished_at)
+        return max(0.0, (finished - started).total_seconds())
+    except ValueError:
+        return None
+
+
+def _impact_cost_estimate(
+    conn: sqlite3.Connection, run_id: str, base: AppConfig, start: str, sections: set[str],
+) -> dict[str, Any]:
+    """基于上一轮观察到的响应耗时给成本区间，样本数可见，范围变化时不猜请求数。"""
+    stats = conn.execute(
+        "SELECT COUNT(*), COUNT(elapsed_seconds), COALESCE(SUM(elapsed_seconds), 0), "
+        "COALESCE(MIN(elapsed_seconds), 0), COALESCE(MAX(elapsed_seconds), 0) "
+        "FROM responses WHERE run_id=?", (run_id,),
+    ).fetchone()
+    timing = conn.execute("SELECT started_at, finished_at FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    observed_requests = int(stats[0] or 0)
+    sample_count = int(stats[1] or 0)
+    elapsed_sum = float(stats[2] or 0.0)
+    elapsed_min = float(stats[3] or 0.0)
+    elapsed_max = float(stats[4] or 0.0)
+    total_seconds = _seconds_between(timing[0], timing[1]) if timing is not None else None
+    scope_changed = bool(sections & {"source", "crawl"})
+    same_scope = start == "review_full_scope" and not scope_changed
+    if start != "review_full_scope":
+        requests_low: float | int | None = 0
+        requests_high: float | int | None = 0
+        if total_seconds is None:
+            seconds_low = seconds_estimate = seconds_high = None
+        else:
+            seconds_low, seconds_estimate = 0.0, None
+            seconds_high = round(max(0.5, total_seconds), 3)
+        note = "本地/交付/无变化路径不发起网络请求；耗时只给上一轮总时长上界，实跑后回填"
+        method = "prior_run_wall_time_upper_bound"
+    elif scope_changed:
+        requests_low = requests_high = None
+        seconds_low = seconds_estimate = seconds_high = None
+        note = "源或范围改变会改变请求集合，旧响应样本不能直接外推请求数；须先重算范围"
+        method = "unavailable_scope_changed"
+    elif sample_count <= 0 or total_seconds is None:
+        requests_low = requests_high = observed_requests
+        seconds_low = seconds_estimate = seconds_high = None
+        note = "上一轮没有可用的响应耗时样本，不能给耗时区间"
+        method = "prior_run_observed_request_durations"
+    else:
+        concurrency_raw = base.section("crawl").get("concurrency", 1)
+        concurrency = concurrency_raw if isinstance(concurrency_raw, int) and concurrency_raw >= 1 else 1
+        average = elapsed_sum / sample_count
+        fetch_wall = elapsed_sum / concurrency
+        overhead = max(0.0, total_seconds - fetch_wall)
+        requests_low = requests_high = observed_requests
+        seconds_estimate = round(observed_requests * average / concurrency + overhead, 3)
+        seconds_low = round(observed_requests * elapsed_min / concurrency + overhead * 0.5, 3)
+        seconds_high = round(observed_requests * elapsed_max / concurrency + overhead * 1.5 + 1.0, 3)
+        note = "区间来自上一轮真实响应耗时样本；同范围请求数假设下一轮命中相同集合，未验证"
+        method = "prior_run_observed_request_durations"
+    return {
+        "basis": method, "start_from": start, "sample_count": sample_count,
+        "observed_requests": observed_requests,
+        "requests": {"low": requests_low, "high": requests_high},
+        "seconds": {"low": seconds_low, "estimate": seconds_estimate, "high": seconds_high},
+        "run_seconds": round(total_seconds, 3) if total_seconds is not None else None,
+        "same_scope_assumed": same_scope, "scope_changed": scope_changed,
+        "verified": False, "note": note,
+    }
+
 
 
 def preview_live_rule_change(
@@ -242,6 +315,7 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
                         links = "consistent_receipts" if matches else "review_required"
                         if not matches:
                             start = "review_full_scope"
+        cost_estimate = _impact_cost_estimate(conn, run_id, base, start, sections)
 
     dependency_scope: dict[str, Any] | None = None
     if changed_fields or sections:
@@ -283,6 +357,7 @@ def preview_finished_impact(base: AppConfig, proposed: AppConfig, run_id: str) -
         "changed_sections": sorted(sections), "changed_fields": changed_fields, "source_scope": source_scope,
         **({"local_request_links": links} if links else {}),
         **({"dependency_scope": dependency_scope} if dependency_scope is not None else {}),
+        "cost_estimate": cost_estimate,
         "reuse_verified": False, "dependency_index_complete": False,
         "network_requests": 0, "applied": False,
         "note": "原件清单尚未验真；涉及去重、连接、聚合或未知边时须扩大核对，不凭这份预估复用或发布。",
