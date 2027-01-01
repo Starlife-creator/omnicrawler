@@ -380,3 +380,98 @@ def test_304_without_baseline_never_creates_or_renews_evidence(tmp_path, monkeyp
     assert fetcher.requests[0].headers == {}
     assert report["last_success"] is None and report["evidence_version"] == ""
     assert report["unverified"] == 1
+
+
+def test_conditional_304_uses_observed_selector_value_and_keeps_confirmation(tmp_path: Path) -> None:
+    fetcher = _ScriptedFetcher([
+        (200, {"content-type": "text/html; charset=utf-8", "etag": '\"v1\"'}, b'<html><span id="a">12</span></html>'),
+        (200, {"content-type": "text/html; charset=utf-8", "etag": '\"v2\"'}, b'<html><span id="a">22</span></html>'),
+        (304, {"content-type": "text/html; charset=utf-8"}, b""),
+        (304, {"content-type": "text/html; charset=utf-8"}, b""),
+    ])
+    detector = ChangeDetector(
+        data_dir=tmp_path / "monitor", fetcher=fetcher,
+        revisit_advisor=lambda url: {"action": "conditional_revalidate"},
+    )
+    detector.add_rule(MonitorRule(
+        url="https://example.org/page", rule_id="adaptive-sel", selector="#a",
+        consecutive_checks=2, revisit_mode="adaptive",
+        revisit={"min_interval": 0, "max_interval": 100, "latest_interval": 200},
+    ))
+    first = datetime.now(tz=UTC)
+    assert asyncio.run(detector._check_rule("adaptive-sel", first, None, force=True)) is None
+    assert detector._check_results["adaptive-sel"]["status"] == "baseline"
+    second = first + timedelta(seconds=1)
+    assert asyncio.run(detector._check_rule("adaptive-sel", second, None, force=True)) is None
+    assert detector._check_results["adaptive-sel"]["status"] == "awaiting_confirmation"
+    rule = detector.get_rule("adaptive-sel")
+    assert rule.observed_content == "22" and rule.candidate_count == 1
+    third = second + timedelta(seconds=1)
+    event = asyncio.run(detector._check_rule("adaptive-sel", third, None, force=True))
+    assert event is not None and event.current_content == "22"
+    assert fetcher.requests[2].headers.get("If-None-Match") == '\"v2\"'
+    assert rule.last_content == "22"
+    # A further matching 304 after the event is an unchanged confirmation,
+    # not an empty re-extraction through the selector.
+    fourth = third + timedelta(seconds=1)
+    assert asyncio.run(detector._check_rule("adaptive-sel", fourth, None, force=True)) is None
+    assert detector._check_results["adaptive-sel"]["status"] == "unchanged"
+    assert rule.observed_content == "22"
+
+
+def test_shared_conditional_304_keeps_each_rules_selector_value(tmp_path: Path) -> None:
+    fetcher = _ScriptedFetcher([
+        (200, {"content-type": "text/html; charset=utf-8", "etag": '\"v1\"'},
+         b'<html><span id="a">12</span><span id="b">34</span></html>'),
+        (304, {"content-type": "text/html; charset=utf-8"}, b""),
+    ])
+    detector = ChangeDetector(
+        data_dir=tmp_path / "monitor", fetcher=fetcher,
+        revisit_advisor=lambda url: {"action": "conditional_revalidate"},
+    )
+    for rid, selector in (("rule-a", "#a"), ("rule-b", "#b")):
+        detector.add_rule(MonitorRule(
+            url="https://example.org/shared", rule_id=rid, selector=selector,
+            revisit_mode="adaptive",
+            revisit={"min_interval": 0, "max_interval": 100, "latest_interval": 200},
+        ))
+    first = datetime.now(tz=UTC)
+    cache: dict[str, tuple[str | None, str, bool]] = {}
+    assert asyncio.run(detector._check_rule("rule-a", first, cache, force=True)) is None
+    assert asyncio.run(detector._check_rule("rule-b", first, cache, force=True)) is None
+    assert len(fetcher.requests) == 1
+    second = first + timedelta(seconds=1)
+    cache = {}
+    assert asyncio.run(detector._check_rule("rule-a", second, cache, force=True)) is None
+    assert asyncio.run(detector._check_rule("rule-b", second, cache, force=True)) is None
+    assert len(fetcher.requests) == 2, "same-URL rules must share the conditional fetch"
+    assert detector._check_results["rule-a"]["status"] == "unchanged"
+    assert detector._check_results["rule-b"]["status"] == "unchanged"
+    assert detector.get_rule("rule-a").observed_content == "12"
+    assert detector.get_rule("rule-b").observed_content == "34"
+
+
+def test_plan_revisit_does_not_scan_all_stored_objects(tmp_path: Path, monkeypatch) -> None:
+    detector = ChangeDetector(data_dir=tmp_path / "monitor")
+    rules = [_adaptive() for _ in range(1)]
+    rules[0].rule_id = "due-one"
+    for index in range(30):
+        rule = _adaptive()
+        rule.rule_id = f"future-{index}"
+        rules.append(rule)
+    for rule in rules:
+        detector.add_rule(rule)
+    now = datetime.now(tz=UTC).timestamp() + 10
+    due_state = RevisitState(rule_id="due-one", next_due=now - 1, latest_due=now + 100)
+    detector._store.revisit_save("due-one", due_state.to_dict())
+    for index in range(30):
+        future = RevisitState(rule_id=f"future-{index}", next_due=now + 10_000, latest_due=now + 20_000)
+        detector._store.revisit_save(f"future-{index}", future.to_dict())
+    def fail_full_scan():
+        raise AssertionError("plan_revisit must not call revisit_all")
+    monkeypatch.setattr(detector._store, "revisit_all", fail_full_scan)
+    plan = detector.plan_revisit(budget=10, now=datetime.fromtimestamp(now, UTC))
+    assert plan["selected"] == ["due-one"]
+    assert plan["due_objects"] == 1
+    assert plan["overdue"] == []
+

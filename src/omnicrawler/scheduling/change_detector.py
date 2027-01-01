@@ -300,6 +300,7 @@ class ChangeDetector:
         self._revisit_advisor = revisit_advisor
         self._pending_headers: dict[str, str] | None = None
         self._conditional_baseline: str | None = None
+        self._response_not_modified: bool = False
         self._last_response_headers: dict[str, dict[str, str]] = {}
         self._running: bool = True
         # 协作式取消（终态，与 pause/resume 的可逆开关不同）：置位后不再发起新抓取。
@@ -315,10 +316,9 @@ class ChangeDetector:
         # 消除 GUI 侧 "__baseline__" 哨兵假哈希导致的每轮误报变化
         self._baselines: dict[str, dict[str, Any]] = {}
         self._load_baselines()
-        self._revisit: dict[str, RevisitState] = {
-            row["rule_id"]: RevisitState.from_dict(row)
-            for row in self._store.revisit_all()
-        }
+        # Do not scan every persisted revisit object at startup.  Adaptive
+        # scheduling reads only due rows through the next_due index.
+        self._revisit: dict[str, RevisitState] = {}
         # Import the old JSON baseline through CAS once; SQLite owns subsequent
         # updates. A concurrent importer must never overwrite the winning owner.
         persisted = self._store.baselines()
@@ -490,6 +490,7 @@ class ChangeDetector:
         已被请求取消时直接返回 None：**关闭后不得再发起网络 I/O**
         （这是「关闭窗口时有抓取在飞」那类崩溃的入口防线）。
         """
+        self._response_not_modified = False
         if self._cancelled:
             LOGGER.info("变更监测已取消，跳过抓取: %s", url)
             return None
@@ -510,8 +511,10 @@ class ChangeDetector:
                 if (result.status == 304 and headers
                         and getattr(self, "_conditional_baseline", None) is not None):
                     # Matching conditionals + a verified baseline: a fresh 304 is
-                    # a valid unchanged confirmation for the adaptive scheduler.
-                    return self._conditional_baseline
+                    # a valid unchanged confirmation.  It has no body, so the caller
+                    # must not run the CSS selector over already-extracted text.
+                    self._response_not_modified = True
+                    return ""
                 _require_monitor_body(result.status)
                 content_type = result.headers.get("content-type", "")
                 charset = "utf-8"
@@ -621,7 +624,7 @@ class ChangeDetector:
         """检查单条规则。返回 ChangeEvent（有变化时）或 None（无变化）。"""
         return await self._check_rule(rule_id, datetime.now(tz=UTC), None)
 
-    async def _check_rule(self, rule_id: str, now: datetime, html_cache: dict[str, tuple[str | None, str]] | None,
+    async def _check_rule(self, rule_id: str, now: datetime, html_cache: dict[str, tuple[str | None, str, bool]] | None,
                           *, force: bool = False) -> ChangeEvent | None:
         rule = self._rules.get(rule_id)
         self._check_results[rule_id] = {"status": "not_checked"}
@@ -676,16 +679,19 @@ class ChangeDetector:
 
         # 获取页面内容；同一活动周期内同 URL 的相容需求共用一次读取。
         if html_cache is not None and rule.url in html_cache:
-            html, error_type = html_cache[rule.url]
+            html, error_type, not_modified = html_cache[rule.url]
         else:
+            self._response_not_modified = False
             try:
                 html = await self._fetch_content(rule.url)
             finally:
                 self._pending_headers = None
                 self._conditional_baseline = None
+            not_modified = bool(self._response_not_modified)
+            self._response_not_modified = False
             error_type = "" if html is not None else self._fetch_errors.pop(rule.url, "fetch_failed")
             if html_cache is not None:
-                html_cache[rule.url] = (html, error_type)
+                html_cache[rule.url] = (html, error_type, not_modified)
         if html is None:
             self._last_response_headers.pop(rule.url, None)
             if adaptive and state is not None and not self._cancelled:
@@ -700,19 +706,23 @@ class ChangeDetector:
             return None
 
         rule.incomplete_attempt_iso = None
-        # 提取目标区域
-        if rule.ignored_selectors:
-            from ..extraction.html_tools import MiniNode, node_markup, parse_html, select_nodes
-            tree = parse_html(html)
-            for selector in rule.ignored_selectors:
-                for node in select_nodes(tree, selector):
-                    if isinstance(node, MiniNode):
-                        if node.parent is not None and node in node.parent.children:
-                            node.parent.children.remove(node)
-                    else:
-                        node.decompose()
-            html = node_markup(tree)
-        content = self._extract_content(html, rule.selector)
+        # 提取目标区域。304 没有正文，不能把上次提取的文本再当 HTML 套选择器。
+        if not_modified:
+            known = rule.observed_content if rule.observed_content is not None else rule.last_content
+            content = known if known is not None else ""
+        else:
+            if rule.ignored_selectors:
+                from ..extraction.html_tools import MiniNode, node_markup, parse_html, select_nodes
+                tree = parse_html(html)
+                for selector in rule.ignored_selectors:
+                    for node in select_nodes(tree, selector):
+                        if isinstance(node, MiniNode):
+                            if node.parent is not None and node in node.parent.children:
+                                node.parent.children.remove(node)
+                        else:
+                            node.decompose()
+                html = node_markup(tree)
+            content = self._extract_content(html, rule.selector)
         rule.observed_content = content
         current_hash = self._compute_hash(content)
         rule.observed_hash = current_hash
@@ -822,23 +832,34 @@ class ChangeDetector:
         }
 
     def plan_revisit(self, budget: int = 10, now: datetime | None = None) -> dict[str, Any]:
-        """Select at most ``budget`` distinct due URLs; list deferred and overdue objects."""
+        """Select at most ``budget`` distinct due URLs using the persisted due index."""
         now_ts = (now or datetime.now(tz=UTC)).timestamp()
         rules = {rid: rule for rid, rule in self._rules.items()
                  if rule.enabled and rule.revisit_mode == "adaptive"}
-        policies = {rid: rule.revisit_policy() for rid, rule in rules.items()}
-        urls = {rid: rule.url for rid, rule in rules.items()}
-        states = sorted(
-            (self._revisit[rid] for rid in rules if rid in self._revisit),
-            key=lambda state: (state.next_due if state.next_due is not None else float("inf")),
-        )
-        return plan_due(states, policies, urls, now_ts, max(0, int(budget)))
+        due_states: list[RevisitState] = []
+        for row in self._store.revisit_due(now_ts):
+            state = RevisitState.from_dict(row)
+            if state.rule_id not in rules:
+                continue
+            self._revisit[state.rule_id] = state
+            due_states.append(state)
+        policies = {state.rule_id: rules[state.rule_id].revisit_policy() for state in due_states}
+        urls = {state.rule_id: rules[state.rule_id].url for state in due_states}
+        plan = plan_due(due_states, policies, urls, now_ts, max(0, int(budget)))
+        overdue_ids = [state.rule_id for state in due_states
+                       if state.latest_due is not None and state.latest_due <= now_ts]
+        for row in self._store.revisit_overdue(now_ts):
+            state = RevisitState.from_dict(row)
+            if state.rule_id in rules and state.rule_id not in overdue_ids:
+                overdue_ids.append(state.rule_id)
+        plan["overdue"] = overdue_ids
+        return plan
 
     async def check_due(self, budget: int = 10, *, now: datetime | None = None) -> list[ChangeEvent]:
         """Budgeted revisit cycle over adaptive objects; shares one fetch per due URL."""
         moment = now or datetime.now(tz=UTC)
         selected = self.plan_revisit(budget=budget, now=moment)["selected"]
-        html_cache: dict[str, tuple[str | None, str]] = {}
+        html_cache: dict[str, tuple[str | None, str, bool]] = {}
         events: list[ChangeEvent] = []
         for rule_id in selected:
             if self._cancelled or not self._running:
@@ -954,7 +975,7 @@ class ChangeDetector:
                 elif len(selected_urls) < max(0, int(budget)):
                     selected.append(rule_id)
                     selected_urls.add(url)
-            html_cache: dict[str, tuple[str | None, str]] = {}
+            html_cache: dict[str, tuple[str | None, str, bool]] = {}
             for rule_id in selected:
                 if self._cancelled or not self._running:
                     break
