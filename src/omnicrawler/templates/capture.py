@@ -13,14 +13,11 @@ import yaml
 from .._version import __version__
 from ..core.config import AppConfig
 from ..core.utils import atomic_write, json_text, utcnow
+from .formal_receipt import FORMAL_RECEIPT_KIND, config_digest, validate_formal_receipt
 from .parameters import validate_parameters
 from .template_catalog import TemplateMetadata, TemplateRecord
 from .template_health import validate_template
 from .workflow_capture import extend_workflow
-
-
-def config_digest(config: AppConfig) -> str:
-    return hashlib.sha256(json.dumps(config.raw, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def trial_reference(config: AppConfig, result: dict[str, Any], samples: list[dict[str, Any]],
@@ -42,6 +39,9 @@ def capture(config: AppConfig, proof_path: Path, output: Path, *, template_id: s
     if proof_path.stat().st_size > 1024**2:
         raise ValueError("试跑摘要过大")
     proof = json.loads(proof_path.read_text(encoding="utf-8"))
+    formal = isinstance(proof, dict) and proof.get("kind") == FORMAL_RECEIPT_KIND
+    if formal:
+        validate_formal_receipt(proof)
     if not isinstance(proof, dict) or proof.get("format") != 1 or proof.get("config_sha256") != config_digest(config):
         raise ValueError("试跑摘要缺少当前配置绑定，请重新 sample")
     summary = proof.get("summary", {})
@@ -129,12 +129,20 @@ def capture(config: AppConfig, proof_path: Path, output: Path, *, template_id: s
         "samples": [{key: item.get(key) for key in ("request_fingerprint", "content_sha256", "fetched_at")} for item in samples],
         "summary": {key: summary.get(key) for key in ("status", "processed", "records", "failed")},
         "versions": _safe_versions(proof.get("versions", {})), "historical_reference_only": True}
+    if formal:
+        safe_reference.update(kind=FORMAL_RECEIPT_KIND, producer_run_id=str(proof["producer_run_id"]),
+            delivery_sha256=str(proof["delivery_sha256"]), plan_hash=str(proof.get("plan_hash", "")),
+            sample_count=int(proof.get("sample_count") or len(samples)))
     data["template_version"] = 1
+    description = ("正式交付绑定的参数化工作流；新网址、输入、接收者授权均须重新试跑" if formal
+        else "已试跑任务的参数化工作流；新网址、输入、会话均须验证与试跑")
+    limitations = ("参考绑定正式生产者与交付摘要，不是签名；网址、请求正文、动作值、认证请求头与会话名须重新填写；不含凭据、代理或插件；不恢复运行批准" if formal
+        else "保留分页/API/动作/附件语义；网址、请求正文、动作值、认证请求头与会话名须重新填写；不含凭据、代理或插件；不恢复运行批准")
     data["template"] = {"id": template_id, "name": template_id, "category": "user/public-http",
-        "version": "1.0.0", "description": "已试跑任务的参数化工作流；新网址、输入、会话均须验证与试跑",
+        "version": "1.0.0", "description": description,
         "capabilities": ["http", *(["browser"] if "browser" in data else []), *(["api"] if source["kind"] in {"rest", "graphql", "form"} else []), *(["pdf"] if "processors" in data else [])], "min_core_version": __version__, "placeholders": declarations,
         "verified_at": safe_reference["captured_at"], "acceptance_reference": safe_reference,
-        "limitations": "保留分页/API/动作/附件语义；网址、请求正文、动作值、认证请求头与会话名须重新填写；不含凭据、代理或插件；不恢复运行批准"}
+        "limitations": limitations}
     output = output.expanduser().resolve()
     if output.exists() and not force:
         raise FileExistsError("目标已存在；使用 --force 授权覆盖")
@@ -150,6 +158,7 @@ def capture(config: AppConfig, proof_path: Path, output: Path, *, template_id: s
         ConfigHistory(config.root / ".config_history").snapshot(output, reason="before_template_capture")
     atomic_write(output, yaml.safe_dump(data, allow_unicode=True, sort_keys=False).encode())
     return {"created": str(output), "template_id": template_id, "historical_reference_only": True,
+            "reference_kind": "formal_delivery" if formal else "trial",
             "next": "templates render → validate → plan → sample; historical trial never approves a new task"}
 
 

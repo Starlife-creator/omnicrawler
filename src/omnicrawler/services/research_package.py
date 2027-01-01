@@ -3,10 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import re
+import shutil
 import sqlite3
 import tempfile
 import uuid
 import zipfile
+import zlib
+from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -14,6 +19,13 @@ from typing import Any
 import yaml
 
 from .._version import __version__
+from ..core.archive_security import (
+    DEFAULT_ZIP_READ_LIMITS,
+    UnsafePackageError,
+    copy_zip_member,
+    read_zip_member,
+    validate_zip_archive,
+)
 from ..core.config import AppConfig
 from .atomic_output import atomic_output
 
@@ -128,13 +140,13 @@ def _sender_replacements(config: AppConfig) -> list[tuple[str, str]]:
     return normalized
 
 
-def _restore_new_identity(payload: bytes) -> bytes:
+def _restore_new_identity(payload: bytes, *, new_task_id: str | None = None) -> bytes:
     document = yaml.safe_load(payload) or {}
     if not isinstance(document, dict):
         raise ValueError("Invalid research package config")
     project = document.get("project")
     project = project if isinstance(project, dict) else {}
-    project["task_id"] = uuid.uuid4().hex
+    project["task_id"] = new_task_id or uuid.uuid4().hex
     document["project"] = project
     document.pop("plugin_paths", None)
     plugins = document.setdefault("plugins", {})
@@ -303,6 +315,7 @@ def create_research_package(
                 "created_at": environment["created_at"],
                 "include_raw": include_raw,
                 "include_artifacts": include_artifacts,
+                "platform": {"system": platform.system(), "machine": platform.machine()},
                 "files": hashes,
             }
             archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
@@ -319,37 +332,202 @@ def create_backup(config: AppConfig, target: Path, *, include_raw: bool = False)
     )
 
 
-def restore_package(package: Path, target: Path, *, new_identity: bool = False) -> dict[str, Any]:
-    """Restore an empty directory; optionally assign the receiver a fresh identity."""
-    package = package.resolve()
-    target = target.resolve()
-    target.mkdir(parents=True, exist_ok=True)
-    if any(target.iterdir()):
-        raise FileExistsError("Restore target must be an empty directory")
-    with zipfile.ZipFile(package) as archive:
-        manifest = json.loads(archive.read(MANIFEST_NAME))
-        files = manifest.get("files", {})
-        if not isinstance(files, dict):
-            raise ValueError("Invalid package manifest")
-        prepared: list[tuple[Path, bytes]] = []
-        for name, expected in files.items():
-            pure = PurePosixPath(name)
-            if pure.is_absolute() or ".." in pure.parts:
-                raise ValueError(f"Unsafe package path: {name}")
-            payload = archive.read(name)
-            if hashlib.sha256(payload).hexdigest() != expected:
-                raise ValueError(f"Checksum mismatch: {name}")
-            if new_identity and name in {"project/config.redacted.yaml", "project/config.source.redacted.yaml"}:
-                payload = _restore_new_identity(payload)
-            destination = (target / Path(*pure.parts)).resolve()
-            if destination != target and target not in destination.parents:
-                raise ValueError(f"Unsafe restore destination: {name}")
-            prepared.append((destination, payload))
-        for destination, payload in prepared:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(payload)
-    return {"restored": str(target), "files": len(prepared), "verified": True}
+class ShareRestoreCancelledError(RuntimeError):
+    """The receiver cancelled before the restored copy was published."""
 
+
+def _manifest_and_members(archive: zipfile.ZipFile) -> tuple[dict[str, zipfile.ZipInfo], dict[str, Any], dict[str, str]]:
+    members = validate_zip_archive(archive, required=(MANIFEST_NAME, "project/config.redacted.yaml"),
+                                   limits=DEFAULT_ZIP_READ_LIMITS)
+    manifest = json.loads(read_zip_member(archive, members[MANIFEST_NAME],
+                                          maximum_bytes=DEFAULT_ZIP_READ_LIMITS.max_manifest_bytes))
+    if not isinstance(manifest, dict) or manifest.get("format") != 1 or manifest.get("kind") != "research-reproduction":
+        raise ValueError("仅支持研究复现分享结果包")
+    files = manifest.get("files")
+    payloads = {name for name, info in members.items() if not info.is_dir() and name != MANIFEST_NAME}
+    if not isinstance(files, dict):
+        raise ValueError("分享结果包缺少文件清单")
+    missing = sorted(set(files) - payloads)
+    if missing:
+        raise UnsafePackageError("分享结果包缺少必需成员: " + ", ".join(missing[:5]))
+    if payloads - set(files):
+        raise ValueError("分享结果包含未登记成员")
+    for name, digest in files.items():
+        pure = PurePosixPath(name)
+        if (not name or pure.is_absolute() or ".." in pure.parts or "\\" in name or ":" in name
+                or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+            raise ValueError("分享结果包成员路径或摘要无效")
+    return members, manifest, files
+
+
+def _member_digest(archive: zipfile.ZipFile, info: zipfile.ZipInfo, cancel: Callable[[], bool] | None = None) -> str:
+    digest = hashlib.sha256()
+    size = 0
+    with archive.open(info) as stream:
+        while block := stream.read(1024 * 1024):
+            if cancel is not None and cancel():
+                raise ShareRestoreCancelledError("分享结果包恢复已取消，未创建目标")
+            size += len(block)
+            if size > info.file_size:
+                raise UnsafePackageError("分享结果包成员大小超出清单")
+            digest.update(block)
+    if size != info.file_size:
+        raise UnsafePackageError("分享结果包成员大小与清单不符")
+    return digest.hexdigest()
+
+
+def _share_platform(manifest: dict[str, Any], environment: dict[str, Any]) -> str:
+    declared = manifest.get("platform")
+    if declared is None:
+        value = environment.get("platform")
+        if not isinstance(value, str) or not value:
+            return "not_checked"
+        lower = value.casefold()
+        system = ("Windows" if lower.startswith("windows") else "Linux" if lower.startswith("linux")
+                  else "Darwin" if "mac" in lower or lower.startswith("darwin") else "")
+        if not system:
+            return "unknown"
+    elif isinstance(declared, dict) and isinstance(declared.get("system"), str) and declared["system"].strip():
+        system = declared["system"].strip()
+    else:
+        return "unknown"
+    return "compatible" if system.casefold() == platform.system().casefold() else "mismatch"
+
+
+def _target_space(target: Path, minimum: int) -> str:
+    for parent in target.parents:
+        if parent.is_dir():
+            try:
+                free = shutil.disk_usage(parent).free
+            except OSError:
+                return "unknown"
+            return "sufficient" if free >= minimum else "insufficient"
+        if parent.exists() or parent.is_symlink():
+            break
+    return "unknown"
+
+
+def preview_research_package(package: Path, target: Path, *, expected_sha256: str = "",
+                             new_identity: bool = False, cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """Read-only verification bound to the original package bytes, mode and receiver target."""
+    package, target = package.resolve(), target.expanduser().resolve()
+    if not package.is_file():
+        raise FileNotFoundError("找不到分享结果包")
+    try:
+        package_sha = _sha256(package)
+        if expected_sha256 and package_sha != expected_sha256:
+            raise ValueError("分享结果包已变化，请重新检查")
+        with zipfile.ZipFile(package) as archive:
+            members, manifest, files = _manifest_and_members(archive)
+            for name in sorted(files):
+                if _member_digest(archive, members[name], cancel) != files[name]:
+                    raise ValueError("分享结果包文件摘要校验失败")
+            environment_raw = read_zip_member(archive, members["project/environment.json"], maximum_bytes=1024 * 1024) \
+                if "project/environment.json" in members else b"{}"
+            environment = json.loads(environment_raw)
+            if not isinstance(environment, dict):
+                raise ValueError("分享结果包环境信息无效")
+            config_raw = read_zip_member(archive, members["project/config.redacted.yaml"], maximum_bytes=1024 * 1024)
+            loaded = yaml.safe_load(config_raw) or {}
+            if not isinstance(loaded, dict) or not isinstance(loaded.get("project"), dict):
+                raise ValueError("分享结果包配置结构无效")
+            config: dict[str, Any] = loaded
+    except ShareRestoreCancelledError:
+        raise
+    except UnsafePackageError:
+        raise
+    except ValueError:
+        raise
+    except (OSError, zipfile.BadZipFile, zlib.error, yaml.YAMLError, json.JSONDecodeError, RecursionError):
+        raise ValueError("分享结果包预检失败，请核对原包字节与文件摘要") from None
+    raw_plugins = config.get("plugins")
+    plugins: dict[str, Any] = raw_plugins if isinstance(raw_plugins, dict) else {}
+    occupancy = "occupied" if target.exists() or target.is_symlink() else "new"
+    payload_bytes = sum(members[name].file_size for name in files)
+    mode = "backup" if manifest.get("include_artifacts") else "shared_result"
+    output_files = [name for name in files if name.startswith("project/output/")]
+    return {"format": 1, "kind": "research-reproduction", "preview_only": True,
+            "mode": mode, "identity": "new" if new_identity else "preserved",
+            "package_sha256": package_sha, "package_bytes": package.stat().st_size,
+            "files": len(files), "payload_bytes": payload_bytes, "project": str(config["project"].get("name", "")),
+            "source_kind": str((config.get("source") or {}).get("kind", "") if isinstance(config.get("source"), dict) else ""),
+            "state_included": "project/state.sqlite3" in files, "output_files": len(output_files),
+            "outputs_included": bool(output_files), "environment": {key: str(environment.get(key, "")) for key in
+            ("omnicrawler_version", "python", "platform", "created_at")},
+            "platform": _share_platform(manifest, environment), "target": str(target), "target_state": occupancy,
+            "space": _target_space(target, payload_bytes) if occupancy == "new" else "not_checked",
+            "redaction": {"plugins_paths_empty": not bool(plugins.get("paths")),
+                           "permission_grants_empty": not bool(plugins.get("permission_grants")),
+                           "market_plugins_disabled": not bool(plugins.get("enabled_market_plugins"))},
+            "scope": {"purpose": "shared_result_restore", "execution": "not_started", "reauthorization_required": True}}
+
+
+def _rekey_restored_identity(database: Path, old_task_id: str, old_project: str, new_task_id: str,
+                             config_path: str) -> None:
+    keys = {f"id:{old_task_id}"} if old_task_id else set()
+    if old_project:
+        keys.add(f"legacy:{old_project}")
+    with closing(sqlite3.connect(database)) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if keys and "run_identities" in tables:
+            marks = ",".join("?" for _ in keys)
+            connection.execute(f"UPDATE run_identities SET task_key=? WHERE task_key IN ({marks})",
+                               (f"id:{new_task_id}", *sorted(keys)))
+        if "runs" in tables:
+            connection.execute("UPDATE runs SET config_path=?", (config_path,))
+        connection.commit()
+
+
+def restore_package(package: Path, target: Path, *, new_identity: bool = False, expected_sha256: str = "",
+                    cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """Publish a completely verified share copy; rejection or cancellation creates no target."""
+    package, target = package.resolve(), target.expanduser().absolute()
+    if target.exists() or target.is_symlink():
+        raise FileExistsError("Restore target must be an empty directory")
+    preview = preview_research_package(package, target, expected_sha256=expected_sha256,
+                                       new_identity=new_identity)
+    if preview["platform"] == "mismatch":
+        raise ValueError("分享结果包平台与当前环境不匹配，请在同平台接收或重新导出分享包")
+    if preview["space"] == "insufficient":
+        raise OSError("磁盘空间不足，未创建恢复目标")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target = target.parent.resolve() / target.name
+    with tempfile.TemporaryDirectory(prefix=".omnicrawler-share-", dir=target.parent) as temporary:
+        stage = Path(temporary) / "restored"
+        stage.mkdir()
+        with zipfile.ZipFile(package) as archive:
+            members, manifest, files = _manifest_and_members(archive)
+            for name in sorted(files):
+                if cancel is not None and cancel():
+                    raise ShareRestoreCancelledError("分享结果包恢复已取消，未创建目标")
+                destination = stage.joinpath(*PurePosixPath(name).parts)
+                if destination.resolve() != stage and stage not in destination.resolve().parents:
+                    raise ValueError("分享结果包成员路径越界")
+                if copy_zip_member(archive, members[name], destination) != files[name]:
+                    raise ValueError("分享结果包文件摘要校验失败")
+        if _sha256(package) != preview["package_sha256"]:
+            raise ValueError("分享结果包在恢复期间发生变化")
+        if new_identity:
+            project = stage / "project"
+            restored_raw = yaml.safe_load((project / "config.redacted.yaml").read_text(encoding="utf-8")) or {}
+            restored_meta = restored_raw.get("project") if isinstance(restored_raw, dict) else None
+            meta: dict[str, Any] = restored_meta if isinstance(restored_meta, dict) else {}
+            old_task_id = str(meta.get("task_id") or "")
+            old_project = str(meta.get("name") or "")
+            new_task_id = uuid.uuid4().hex
+            for name in ("config.redacted.yaml", "config.source.redacted.yaml"):
+                config_file = project / name
+                if config_file.is_file():
+                    config_file.write_bytes(_restore_new_identity(config_file.read_bytes(), new_task_id=new_task_id))
+            state = project / "state.sqlite3"
+            if state.is_file():
+                _rekey_restored_identity(state, old_task_id, old_project, new_task_id,
+                                         str(target / "project" / "config.redacted.yaml"))
+        if target.exists() or target.is_symlink():
+            raise FileExistsError("Restore target must be an empty directory")
+        stage.rename(target)
+    return {"restored": str(target), "files": len(files), "verified": True, "new_identity": new_identity,
+            "package_sha256": preview["package_sha256"], "mode": preview["mode"], "platform": preview["platform"]}
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
