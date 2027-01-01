@@ -178,13 +178,14 @@ def test_two_scope_columns_reopen_revoke_and_stale_manual_protection(tmp_path, q
     reopened.save.click()
     assert reopened.result() != reopened.DialogCode.Accepted  # scope_value must match target
     # A stale dialog prepared on the old version is rejected after CSV bytes change.
-    stale = IntentEditor(None, path, "r1", "price", "99", "north", "region")
+    stale = IntentEditor(None, path, "r1", "price", "99", "north", "region", base_value="12")
     stale.value.setText("77")
     stale.intent.setCurrentIndex(stale.intent.findData("cell"))
     raw = path.read_bytes().replace(b"r3,north,plastic,8,kg", b"r3,north,plastic,8,kg\n")
     path.write_bytes(raw)
     stale.save.click()
     assert stale.result() != stale.DialogCode.Accepted
+    assert "新版本" in stale.status.text() or "切换" in stale.status.text()
     with StateStore(work / "state.sqlite3") as state:
         ledger = EditIntentLedger(state)
         effective = ledger.write_effective_csv(project=str(path.resolve()), source=str(path),
