@@ -68,6 +68,8 @@ class RevisitPolicy:
     latest_interval: int = 0
     target_probability: float = 0.5
     rate_hint_per_day: float | None = None
+    followup_interval: int = 0
+    followup_window: int = 0
     timezone: str = "UTC"
     calendar: list[str] = field(default_factory=list)
     daily: list[str] = field(default_factory=list)
@@ -80,8 +82,8 @@ class RevisitPolicy:
             raise ValueError("revisit 必须是字典")
         allowed = {
             "importance", "cost", "min_interval", "max_interval", "latest_interval",
-            "target_probability", "rate_hint_per_day", "timezone", "calendar",
-            "daily", "weekdays", "holidays",
+            "target_probability", "rate_hint_per_day", "followup_interval", "followup_window",
+            "timezone", "calendar", "daily", "weekdays", "holidays",
         }
         unknown = set(data) - allowed
         if unknown:
@@ -96,6 +98,8 @@ class RevisitPolicy:
             target_probability=float(data.get("target_probability", 0.5)),
             rate_hint_per_day=(None if data.get("rate_hint_per_day") is None
                                else float(data["rate_hint_per_day"])),
+            followup_interval=int(data.get("followup_interval", 0)),
+            followup_window=int(data.get("followup_window", 0)),
             timezone=str(data.get("timezone", "UTC")),
             calendar=list(data.get("calendar", [])),
             daily=list(data.get("daily", [])),
@@ -124,6 +128,14 @@ class RevisitPolicy:
             not math.isfinite(self.rate_hint_per_day) or self.rate_hint_per_day < 0
         ):
             raise ValueError("revisit.rate_hint_per_day 需要是非负有限数")
+        if type(self.followup_interval) is not int or self.followup_interval < 0:
+            raise ValueError("revisit.followup_interval 需要是非负整数秒")
+        if type(self.followup_window) is not int or self.followup_window < 0:
+            raise ValueError("revisit.followup_window 需要是非负整数秒")
+        if (self.followup_interval > 0) != (self.followup_window > 0):
+            raise ValueError("revisit.followup_interval 与 followup_window 需同时启用")
+        if self.followup_interval > self.max_interval or self.followup_window > self.max_interval * 12:
+            raise ValueError("revisit 变更后复核窗口超出允许范围")
         try:
             ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError) as exc:
@@ -210,6 +222,12 @@ class RevisitPolicy:
         else:
             due = latest
             reason = "latest"
+        if (self.followup_interval > 0 and state.last_change is not None
+                and 0.0 <= now - state.last_change <= self.followup_window):
+            followup = now + self.followup_interval
+            if followup < due:
+                due = followup
+                reason = "followup"
         if self.min_interval > 0:
             due = max(due, now + self.min_interval)
         due = min(due, latest)
@@ -227,6 +245,7 @@ class RevisitState:
     exposure_seconds: float = 0.0
     changes: int = 0
     rate_samples: int = 0
+    last_change: float | None = None
     last_attempt: float | None = None
     last_outcome: str = ""
     unverified: int = 0
@@ -252,7 +271,8 @@ class RevisitState:
             "evidence_version": self.evidence_version, "next_due": self.next_due,
             "latest_due": self.latest_due, "retry_after": self.retry_after,
             "exposure_seconds": self.exposure_seconds, "changes": self.changes,
-            "rate_samples": self.rate_samples, "last_attempt": self.last_attempt,
+            "rate_samples": self.rate_samples, "last_change": self.last_change,
+            "last_attempt": self.last_attempt,
             "last_outcome": self.last_outcome, "unverified": self.unverified,
             "schedule_reason": self.schedule_reason, "version": self.version,
         }
@@ -277,6 +297,7 @@ class RevisitState:
             exposure_seconds=number("exposure_seconds") or 0.0,
             changes=integer("changes"),
             rate_samples=integer("rate_samples"),
+            last_change=number("last_change"),
             last_attempt=number("last_attempt"),
             last_outcome=str(data.get("last_outcome") or ""),
             unverified=integer("unverified"),
@@ -311,6 +332,7 @@ def observe_success(
         state.rate_samples += 1
         if changed:
             state.changes += 1
+            state.last_change = now
     state.last_success = now
     state.evidence_version = evidence_version
     state.last_attempt = now

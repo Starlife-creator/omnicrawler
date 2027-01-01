@@ -281,3 +281,26 @@ def test_check_all_fixed_uses_virtual_clock(tmp_path: Path, monkeypatch) -> None
     state["html"] = "<html>v2</html>"
     events = asyncio.run(detector.check_all(now=t0 + timedelta(seconds=61)))
     assert calls["n"] == 2 and len(events) == 1
+
+
+def test_change_followup_window_rechecks_soon_then_returns_to_normal_schedule() -> None:
+    policy = RevisitPolicy.from_mapping({
+        "min_interval": 0, "max_interval": 86_400, "latest_interval": 86_400,
+        "followup_interval": 10, "followup_window": 30,
+    }, 86_400)
+    state = RevisitState(rule_id="r", last_success=0.0, evidence_version="h1")
+    observe_success(policy, state, 100.0, "h2", changed=True)
+    assert state.schedule_reason == "followup" and state.next_due == 110.0
+    observe_success(policy, state, 110.0, "h2", changed=False)
+    assert state.schedule_reason == "followup" and state.next_due == 120.0
+    observe_success(policy, state, 141.0, "h2", changed=False)
+    assert state.schedule_reason != "followup"
+    assert state.next_due is not None and state.next_due > 141.0
+
+
+def test_followup_configuration_requires_both_bounds() -> None:
+    try:
+        RevisitPolicy.from_mapping({"followup_interval": 10, "followup_window": 0}, 100)
+    except ValueError:
+        return
+    raise AssertionError("partial followup configuration must be rejected")
