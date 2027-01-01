@@ -223,9 +223,15 @@ class EditIntentLedger:
             scope = (scopes or {}).get(record_id, raw.get("scope") if isinstance(raw, Mapping) else None)
             for item in rules:
                 rule = item["rule"] or {}
-                if rule.get("scope") != scope:
-                    continue
-                if not _matches(raw, rule.get("where")):
+                where = rule.get("where")
+                if where:
+                    # A rule's own predicate is authoritative.  Exports may pass one
+                    # display scope column, but rules taught on another column must
+                    # still apply when their predicate matches the original row.
+                    if not _matches(raw, where):
+                        continue
+                elif rule.get("scope") != scope:
+                    # Legacy scope-only rules have no predicate to inspect.
                     continue
                 if item["field"] in manual_fields.get(record_id, set()):
                     continue

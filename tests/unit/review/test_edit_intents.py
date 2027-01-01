@@ -63,6 +63,57 @@ def test_four_intents_are_isolated_and_replay_after_reopen(tmp_path):
         cursor.close()
 
 
+def test_rules_on_two_scope_columns_survive_reopen_revoke_and_manual_priority(tmp_path):
+    import csv
+
+    source = tmp_path / "records.csv"
+    with source.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["record_id", "region", "segment", "price", "unit"])
+        writer.writerow(["r1", "north", "metal", "12", "kg"])
+        writer.writerow(["r2", "south", "metal", "10", "kg"])
+        writer.writerow(["r3", "north", "plastic", "8", "kg"])
+    db = tmp_path / "state.sqlite3"
+    with StateStore(db) as state:
+        ledger = EditIntentLedger(state)
+        snapshot = {"records": source.read_text(encoding="utf-8-sig")}
+        ledger.activate("purchase", "v1", snapshot=snapshot)
+        ledger.propose(op_id="manual-r1-price", kind="cell", project="purchase", base_version="v1",
+                       field="price", targets=("r1",), value="99", actor="alice",
+                       reason="manual edit")
+        ledger.propose(op_id="rule-region-price", kind="rule", project="purchase", base_version="v1",
+                       field="price", value="15", rule={"scope": "north", "where": {"region": "north"}},
+                       actor="alice", reason="north price")
+        ledger.propose(op_id="rule-segment-unit", kind="rule", project="purchase", base_version="v1",
+                       field="unit", value="ton", rule={"scope": "metal", "where": {"segment": "metal"}},
+                       actor="alice", reason="metal unit")
+        by_segment = ledger.write_effective_csv(project="purchase", source=str(source),
+                                                target=str(tmp_path / "by-segment.csv"), scope_field="segment")
+        by_region = ledger.write_effective_csv(project="purchase", source=str(source),
+                                               target=str(tmp_path / "by-region.csv"), scope_field="region")
+        assert by_segment["digest"] == by_region["digest"]
+        for name in ("by-segment.csv", "by-region.csv"):
+            with (tmp_path / name).open(encoding="utf-8-sig", newline="") as stream:
+                rows = {row["record_id"]: row for row in csv.DictReader(stream)}
+            # r1 is both north and metal; manual price beats the region rule.
+            assert rows["r1"] == {"record_id": "r1", "region": "north", "segment": "metal",
+                                   "price": "99", "unit": "ton"}
+            # Each rule applies wherever its own predicate matches, regardless of
+            # which display scope column was used for the export.
+            assert rows["r2"]["price"] == "10" and rows["r2"]["unit"] == "ton"
+            assert rows["r3"]["price"] == "15" and rows["r3"]["unit"] == "kg"
+    # Reopen the ledger, revoke one rule, and verify manual priority and the other rule.
+    with StateStore(db) as state:
+        ledger = EditIntentLedger(state)
+        ledger.revoke(event_id="revoke-unit", project="purchase", target_op="rule-segment-unit",
+                      actor="bob", reason="withdraw one rule")
+        after = ledger.write_effective_csv(project="purchase", source=str(source),
+                                           target=str(tmp_path / "after-revoke.csv"), scope_field="region")
+        with (tmp_path / "after-revoke.csv").open(encoding="utf-8-sig", newline="") as stream:
+            rows = {row["record_id"]: row for row in csv.DictReader(stream)}
+        assert rows["r1"]["price"] == "99" and rows["r1"]["unit"] == "kg"
+        assert rows["r2"]["unit"] == "kg" and rows["r3"]["price"] == "15"
+        assert after["rule_fields"] == 1
 def test_frozen_batch_stale_late_and_double_submit_are_rejected(tmp_path):
     with StateStore(tmp_path / "state.sqlite3") as state:
         ledger = EditIntentLedger(state)
