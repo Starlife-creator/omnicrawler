@@ -1120,8 +1120,12 @@ class _PipelineRun(_PipelineBase):
             outputs = self.config.section("outputs")
             if delivery_stop_reason is not None and status != "cancelled" and not required_batch:
                 tracker.fail()
+                # A budget/navigation stop must not erase pages that already
+                # completed: keep the aggregated partial_success; publish is
+                # still held by the egress_limited/publication_hold branch.
+                stop_status = "partial_success" if status == "partial_success" else "failed"
                 return self._stage_exports(
-                    run_id, "failed", processed, None, callback,
+                    run_id, stop_status, processed, None, callback,
                     egress_limited=delivery_stop_reason == "egress_limit",
                     browser_navigation_incomplete=delivery_stop_reason == "browser_navigation_incomplete",
                     collection_contract_mismatch=delivery_stop_reason == CollectionContractMismatchError.code,
