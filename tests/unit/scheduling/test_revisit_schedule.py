@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from omnicrawler.scheduling.change_detector import ChangeDetector, MonitorRule
@@ -237,3 +237,47 @@ def test_cancel_leaves_revisit_state_untouched(tmp_path: Path, monkeypatch) -> N
     after = detector.revisit_report()
     assert after["adaptive"]["last_success"] == before["adaptive"]["last_success"]
     assert after["adaptive"]["evidence_version"] == before["adaptive"]["evidence_version"]
+
+
+def test_check_all_budget_caps_distinct_urls_and_shares_same_url(tmp_path: Path, monkeypatch) -> None:
+    detector = ChangeDetector(data_dir=tmp_path / "monitor")
+    first = MonitorRule(url="https://example.org/a", rule_id="a1", check_interval=60)
+    second = MonitorRule(url="https://example.org/a", rule_id="a2", check_interval=60)
+    third = MonitorRule(url="https://example.org/b", rule_id="b1", check_interval=60)
+    for rule in (first, second, third):
+        detector.add_rule(rule)
+    fetched: list[str] = []
+
+    async def content(_self, url: str) -> str:
+        fetched.append(url)
+        return "<html>" + url + "</html>"
+
+    monkeypatch.setattr(ChangeDetector, "_fetch_content", content)
+    moment = datetime.now(tz=UTC)
+    assert asyncio.run(detector.check_all(budget=1, now=moment)) == []
+    assert fetched.count("https://example.org/a") == 1
+    assert fetched.count("https://example.org/b") == 0
+    assert asyncio.run(detector.check_all(budget=1, now=moment + timedelta(seconds=1))) == []
+    assert fetched.count("https://example.org/b") == 1
+
+
+def test_check_all_fixed_uses_virtual_clock(tmp_path: Path, monkeypatch) -> None:
+    detector = ChangeDetector(data_dir=tmp_path / "monitor")
+    rule = MonitorRule(url="https://example.org/fixed", rule_id="fixed", check_interval=60)
+    detector.add_rule(rule)
+    state = {"html": "<html>v1</html>"}
+    calls = {"n": 0}
+
+    async def content(_self, _url: str) -> str:
+        calls["n"] += 1
+        return state["html"]
+
+    monkeypatch.setattr(ChangeDetector, "_fetch_content", content)
+    t0 = datetime.now(tz=UTC) + timedelta(seconds=1)
+    assert asyncio.run(detector.check_all(now=t0)) == []
+    assert calls["n"] == 1
+    assert asyncio.run(detector.check_all(now=t0 + timedelta(seconds=30))) == []
+    assert calls["n"] == 1
+    state["html"] = "<html>v2</html>"
+    events = asyncio.run(detector.check_all(now=t0 + timedelta(seconds=61)))
+    assert calls["n"] == 2 and len(events) == 1

@@ -866,21 +866,67 @@ class ChangeDetector:
     def delivery_report(self) -> list[dict[str, Any]]:
         return self._store.report()
 
-    async def check_all(self) -> list[ChangeEvent]:
-        """检查所有已启用的规则。返回所有变化事件列表。"""
+    def _fixed_due(self, rule: MonitorRule, now: datetime) -> bool:
+        if incomplete_poll_deferred(rule.incomplete_attempt_iso, now, rule.check_interval):
+            return False
+        if rule.last_checked is None:
+            return True
+        return (now - rule.last_checked).total_seconds() >= rule.check_interval
+
+    async def check_all(self, *, budget: int | None = None, now: datetime | None = None) -> list[ChangeEvent]:
+        """检查已启用规则；可选 now 便于受控时钟，budget 为每轮不同 URL 的上限。"""
+        moment = now or datetime.now(tz=UTC)
         events: list[ChangeEvent] = []
-        for rule_id in list(self._rules):
-            # 取消后不再开新规则（在飞的那条由调用方等待收尾）
-            if self._cancelled or not self._running:
-                break
-            try:
-                event = await self.check_rule(rule_id)
-                if event:
-                    events.append(event)
-            except Exception as exc:
-                self._check_results[rule_id] = {"status": "failed", "error_type": type(exc).__name__}
-                self._bound_dict(self._check_results, _CHECK_RESULTS_MAX)
-                LOGGER.error("检查规则 %s 异常: %s", rule_id, exc)
+        if budget is not None:
+            candidates: list[tuple[float, str, str]] = []
+            for rule_id, rule in self._rules.items():
+                if not rule.enabled:
+                    continue
+                if rule.revisit_mode == "adaptive":
+                    state = self._revisit.get(rule_id)
+                    if (state is None or state.next_due is None or moment.timestamp() < state.next_due
+                            or (state.retry_after is not None and moment.timestamp() < state.retry_after)):
+                        continue
+                    due_time = state.next_due
+                else:
+                    if not self._fixed_due(rule, moment):
+                        continue
+                    due_time = rule.last_checked.timestamp() if rule.last_checked is not None else moment.timestamp()
+                candidates.append((due_time, rule_id, rule.url))
+            candidates.sort(key=lambda item: (item[0], item[1]))
+            selected: list[str] = []
+            selected_urls: set[str] = set()
+            for _, rule_id, url in candidates:
+                if url in selected_urls:
+                    selected.append(rule_id)
+                elif len(selected_urls) < max(0, int(budget)):
+                    selected.append(rule_id)
+                    selected_urls.add(url)
+            html_cache: dict[str, tuple[str | None, str]] = {}
+            for rule_id in selected:
+                if self._cancelled or not self._running:
+                    break
+                try:
+                    event = await self._check_rule(rule_id, moment, html_cache)
+                    if event:
+                        events.append(event)
+                except Exception as exc:
+                    self._check_results[rule_id] = {"status": "failed", "error_type": type(exc).__name__}
+                    self._bound_dict(self._check_results, _CHECK_RESULTS_MAX)
+                    LOGGER.error("检查规则 %s 异常: %s", rule_id, exc)
+        else:
+            for rule_id in list(self._rules):
+                # 取消后不再开新规则（在飞的那条由调用方等待收尾）
+                if self._cancelled or not self._running:
+                    break
+                try:
+                    event = await self._check_rule(rule_id, moment, None)
+                    if event:
+                        events.append(event)
+                except Exception as exc:
+                    self._check_results[rule_id] = {"status": "failed", "error_type": type(exc).__name__}
+                    self._bound_dict(self._check_results, _CHECK_RESULTS_MAX)
+                    LOGGER.error("检查规则 %s 异常: %s", rule_id, exc)
         if self._durable_delivery and not self._cancelled:
             active = {key for key, rule in self._rules.items() if rule.enabled}
             known = {event.event_id for event in events}
