@@ -139,19 +139,28 @@ def _canonical_records(rows: list[dict[str, Any]]) -> list[str]:
     return sorted(_canonical(row) for row in rows)
 
 
+def _nonempty(data: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in data.items() if value not in (None, "", [], {}, ())}
+
+
 def _row_covers(big: dict[str, Any], small: dict[str, Any], *, strict: bool) -> bool:
     if (big["record_type"] != small["record_type"] or not isinstance(big["data"], dict)
             or not isinstance(small["data"], dict)):
         return False
-    if not all(key in big["data"] and big["data"][key] == value
-               for key, value in small["data"].items()):
+    big_values = _nonempty(big["data"])
+    small_values = _nonempty(small["data"])
+    if not all(key in big_values and big_values[key] == value
+               for key, value in small_values.items()):
         return False
-    return (len(big["data"]) > len(small["data"])) if strict else True
+    return (len(big_values) > len(small_values)) if strict else True
 
 
 def _browser_covers_http(browser: list[dict[str, Any]], http: list[dict[str, Any]]) -> bool:
-    if len(browser) < len(http) or not http:
+    if len(browser) < len(http) or not browser:
         return False
+    if not http:
+        # HTTP delivered no records while the browser delivered real ones.
+        return True
     used: set[int] = set()
     strict = False
     for small in http:
@@ -173,16 +182,42 @@ def _browser_covers_http(browser: list[dict[str, Any]], http: list[dict[str, Any
     return strict or len(browser) > len(http)
 
 
-def compare_route_outputs(http_records: Any, browser_records: Any) -> dict[str, Any]:
-    """Compare already-extracted records; no new route is run inside this check."""
+def _discovery_rows(discovery: Any) -> list[str]:
+    rows: list[str] = []
+    for item in discovery or []:
+        if isinstance(item, str):
+            rows.append(_canonical({"method": "GET", "url": item}))
+        elif isinstance(item, dict):
+            rows.append(_canonical({"method": str(item.get("method", "GET")), "url": str(item.get("url", ""))}))
+        else:
+            rows.append(_canonical({"method": str(getattr(item, "method", "GET")),
+                                    "url": str(getattr(item, "url", ""))}))
+    return sorted(set(rows))
+
+
+def compare_route_outputs(
+    http_records: Any, browser_records: Any, *,
+    http_discovery: Any = None, browser_discovery: Any = None,
+) -> dict[str, Any]:
+    """Compare extracted records and discovered follow-up requests from both routes."""
     http_rows = _record_rows(http_records)
     browser_rows = _record_rows(browser_records)
     same = _canonical_records(http_rows) == _canonical_records(browser_rows)
     browser_superset = False if same else _browser_covers_http(browser_rows, http_rows)
-    decision = "http_equivalent" if same else "browser_required" if browser_superset else None
+    http_links = set(_discovery_rows(http_discovery))
+    browser_links = set(_discovery_rows(browser_discovery))
+    links_cover = http_links <= browser_links
+    if same and http_links == browser_links:
+        decision = "http_equivalent"
+    elif links_cover and (browser_superset or (same and browser_links > http_links)):
+        decision = "browser_required"
+    else:
+        decision = None
     return {
         "decision": decision, "http_records": len(http_rows), "browser_records": len(browser_rows),
         "same": same, "browser_superset": browser_superset,
+        "http_discovery": len(http_links), "browser_discovery": len(browser_links),
+        "discovery_same": http_links == browser_links, "browser_discovery_superset": browser_links > http_links,
     }
 
 
@@ -190,12 +225,15 @@ def record_paired_observation(
     config: AppConfig, request: CrawlRequest, http_records: Any, browser_records: Any, *,
     ttl_seconds: int = DEFAULT_TTL_SECONDS, now: float | None = None, samples: int = 1,
     minimum_samples: int = MINIMUM_SAMPLES, details: dict[str, Any] | None = None,
+    http_discovery: Any = None, browser_discovery: Any = None,
 ) -> dict[str, Any]:
     """Record a verified group or invalidate it on a conflicting paired sample."""
     moment = time.time() if now is None else now
     info = route_group(config, request)
     store = RouteEvidenceStore(_path(config))
-    comparison = compare_route_outputs(http_records, browser_records)
+    comparison = compare_route_outputs(
+        http_records, browser_records, http_discovery=http_discovery, browser_discovery=browser_discovery,
+    )
     if samples < minimum_samples:
         return {**comparison, "decision": None, "reason": "insufficient_samples", "key": info["key"]}
     decision = comparison["decision"]

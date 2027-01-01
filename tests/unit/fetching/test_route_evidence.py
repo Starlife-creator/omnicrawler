@@ -176,3 +176,19 @@ def test_pipeline_http_evidence_revoked_when_browser_decision_needed(tmp_path: P
         assert route_decision_for_request(config, request) is None
     finally:
         state.close()
+
+
+def test_compare_recognizes_browser_only_discovery() -> None:
+    records = [{"record_type": "item", "data": {"id": 1}}]
+    same = compare_route_outputs(records, records)
+    assert same["decision"] == "http_equivalent"
+    more_links = compare_route_outputs(
+        records, records, http_discovery=[], browser_discovery=["https://example.test/page/2"],
+    )
+    assert more_links["decision"] == "browser_required"
+    assert more_links["browser_discovery_superset"] is True
+    # Losing a discovered request on the browser side is not accepted as equivalent.
+    fewer_links = compare_route_outputs(
+        records, records, http_discovery=["https://example.test/page/2"], browser_discovery=[],
+    )
+    assert fewer_links["decision"] is None
