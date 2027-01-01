@@ -146,6 +146,31 @@ class _PipelineFetch(_PipelineBase):
                         declared=str(clamped[0]),
                         effective=str(clamped[1]),
                     )
+        # Verified route coverage: only pinned groups switch transport; a later
+        # failure revokes the group at the decision point below.
+        if not self.config.trial and request.method.upper() == "GET" and request.body is None:
+            from ..fetching.route_evidence import route_decision_for_request
+            route_choice = route_decision_for_request(self.config, request)
+            fallback_allowed = bool(self.config.section("http").get("auto_browser_fallback", True))
+            browser_actions = self.config.section("browser").get("actions", [])
+            if route_choice == "browser_required" and not request.render and fallback_allowed:
+                request = CrawlRequest(
+                    url=request.url, method=request.method, headers=request.headers, body=request.body,
+                    kind=request.kind, render=True, priority=request.priority, depth=request.depth,
+                    parent_url=request.parent_url,
+                    meta={**request.meta, "_route_evidence": "browser_required"},
+                )
+                self.metrics.increment("omnicrawler_browser_decisions_total",
+                                       reason="route_evidence_browser_required", action="upgrade")
+            elif route_choice == "http_equivalent" and request.render and not browser_actions:
+                request = CrawlRequest(
+                    url=request.url, method=request.method, headers=request.headers, body=request.body,
+                    kind=request.kind, render=False, priority=request.priority, depth=request.depth,
+                    parent_url=request.parent_url,
+                    meta={**request.meta, "_route_evidence": "http_equivalent"},
+                )
+                self.metrics.increment("omnicrawler_browser_decisions_total",
+                                       reason="route_evidence_http_equivalent", action="keep_http")
         updates = self.config.section("updates")
         field_proof = (bool(self.config.section("http").get("render_missing_fields"))
                        and self.config.section("http").get("auto_browser_fallback") is True
@@ -155,6 +180,7 @@ class _PipelineFetch(_PipelineBase):
                          or callable(discovery_body) and discovery_body(request))
         should_use_conditional = (
             not requires_body
+            and not request.meta.get("_route_evidence")
             and
             request.method.upper() == "GET"
             and (
@@ -241,6 +267,9 @@ class _PipelineFetch(_PipelineBase):
             return result
         escalated = False
         decision = browser_decision(result)
+        if request.meta.get("_route_evidence") == "http_equivalent" and decision.escalate:
+            from ..fetching.route_evidence import invalidate_route_for_request
+            invalidate_route_for_request(self.config, request, "http_route_needed_browser")
         fallback_enabled = bool(self.config.section("http").get("auto_browser_fallback", True))
         if (public_get and static_list and fallback_enabled and decision.code == "javascript_shell"
                 and not fetcher.cookie_jar):
@@ -255,6 +284,9 @@ class _PipelineFetch(_PipelineBase):
 
             gap = probe(self, result)
             if gap:
+                if request.meta.get("_route_evidence") == "http_equivalent":
+                    from ..fetching.route_evidence import invalidate_route_for_request
+                    invalidate_route_for_request(self.config, request, "field_gap_under_http_evidence")
                 decision = BrowserDecision(True, "required_field_gap", "已声明动态必填字段缺失")
         if name != "browser":
             self.metrics.increment(
@@ -316,6 +348,8 @@ class _PipelineFetch(_PipelineBase):
         if (public_get and self.config.source_kind == "rest" and not escalated
                 and result.final_url == request.url and not fetcher.cookie_jar):
             observation["builtin_http_get"] = True
+        if request.meta.get("_route_evidence"):
+            result = result.with_meta_update({"route_evidence": request.meta["_route_evidence"]})
         self._emit("after_fetch", run_id=run_id, request=request, result=result, engine=name, escalated=escalated)
         return result
 
