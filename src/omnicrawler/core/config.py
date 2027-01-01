@@ -665,7 +665,7 @@ def validate_config(config: AppConfig, *, strict: bool = False) -> tuple[list[st
             # 静态 DOM 里没有列表、但页面内嵌了完整数据时，用它补齐而不是直接判失败。
             "embedded_json", "paper_metadata",
         },
-        "http": set(DEFAULTS["http"]) | {"retry_max", "render_missing_fields", "robots_require_verified_response"},
+        "http": set(DEFAULTS["http"]) | {"retry_max", "render_missing_fields", "robots_require_verified_response", "route_sampling"},
         "incremental": set(DEFAULTS["incremental"]) | {"since_date"},
         # Keep the absent opt-in out of legacy plan/delivery fingerprints.
         "outputs": set(DEFAULTS["outputs"]) | {

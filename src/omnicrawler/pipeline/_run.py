@@ -350,6 +350,10 @@ class _PipelineRun(_PipelineBase):
         if resume or retry_failed:
             require_resume_selection(self.state, selection, retry_failed=retry_failed,
                                      reset_all=reset_all, reset_api_pagination=reset_api_pagination)
+        sample_seed_requests: list[CrawlRequest] | None = None
+        if (not native_local and not resume and not retry_failed and not self.config.trial
+                and self.config.section("http").get("route_sampling") is True):
+            sample_seed_requests = list(self.source.seed())
         # 进度协议初始化：task_id 先用 project_name，run_id 生成后再补
         tracker_task_id = ""
         try:
@@ -393,6 +397,12 @@ class _PipelineRun(_PipelineBase):
             if callback and self.state.working_records_enabled:
                 callback("working_run_started", {"run_id": run_id})
             self._emit("before_run", run_id=run_id, resume=resume, retry_failed=retry_failed)
+            if sample_seed_requests:
+                try:
+                    from ._route_sampling import sample_route_evidence
+                    sample_route_evidence(self, sample_seed_requests, run_id)
+                except Exception as exc:  # sampling is optional; keep the default route
+                    LOGGER.warning("路线配对采样未完成，保留默认路径: %s", exc, exc_info=True)
             commit_pages = dependent_pages and self._local_page_commit()
             if local_seeds is not None:
                 tracker.begin_stage("ingest")
@@ -425,7 +435,8 @@ class _PipelineRun(_PipelineBase):
                     tracker.begin_stage("ingest")
                     seeds_seen = 0
                     selected_inputs: set[str] = set()
-                    for request in self.source.seed():
+                    for request in (sample_seed_requests if sample_seed_requests is not None
+                                    else self.source.seed()):
                         if required_batch:
                             selected_inputs.add(request.fingerprint)
                         self.state.enqueue(request, force=True)

@@ -153,15 +153,19 @@ class _PipelineFetch(_PipelineBase):
             route_choice = route_decision_for_request(self.config, request)
             fallback_allowed = bool(self.config.section("http").get("auto_browser_fallback", True))
             browser_actions = self.config.section("browser").get("actions", [])
-            if route_choice == "browser_required" and not request.render and fallback_allowed:
+            interaction_required = bool(browser_actions)
+            if (route_choice == "browser_required" or interaction_required) and not request.render and fallback_allowed:
                 request = CrawlRequest(
                     url=request.url, method=request.method, headers=request.headers, body=request.body,
                     kind=request.kind, render=True, priority=request.priority, depth=request.depth,
                     parent_url=request.parent_url,
-                    meta={**request.meta, "_route_evidence": "browser_required"},
+                    meta={**request.meta,
+                          "_route_evidence": ("browser_required" if route_choice == "browser_required"
+                                              else "interaction_requires_browser")},
                 )
                 self.metrics.increment("omnicrawler_browser_decisions_total",
-                                       reason="route_evidence_browser_required", action="upgrade")
+                                       reason=("route_evidence_browser_required" if route_choice == "browser_required"
+                                               else "interaction_requires_browser"), action="upgrade")
             elif route_choice == "http_equivalent" and request.render and not browser_actions:
                 request = CrawlRequest(
                     url=request.url, method=request.method, headers=request.headers, body=request.body,

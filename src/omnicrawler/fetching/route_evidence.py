@@ -67,6 +67,10 @@ class RouteEvidenceStore:
                            "group_key TEXT PRIMARY KEY,decision TEXT NOT NULL,"
                            "evidence_json TEXT NOT NULL,verified_at REAL NOT NULL,"
                            "expires_at REAL NOT NULL,invalidated TEXT NOT NULL DEFAULT '')")
+        connection.execute("CREATE TABLE IF NOT EXISTS route_samples("
+                           "group_key TEXT NOT NULL,sample_key TEXT NOT NULL,decision TEXT,"
+                           "comparison_json TEXT NOT NULL,observed_at REAL NOT NULL,"
+                           "PRIMARY KEY(group_key,sample_key))")
         return connection
 
     def lookup(self, key: str, now: float | None = None) -> dict[str, Any] | None:
@@ -107,6 +111,32 @@ class RouteEvidenceStore:
             return []
         with closing(self._open()) as connection:
             return [dict(row) for row in connection.execute("SELECT * FROM route_evidence")]
+
+    def samples(self, group_key: str) -> list[dict[str, Any]]:
+        """Return distinct page samples for one group (never a supplied count)."""
+        if not self.path.is_file():
+            return []
+        with closing(self._open()) as connection:
+            return [dict(row) for row in connection.execute(
+                "SELECT * FROM route_samples WHERE group_key=? ORDER BY observed_at, sample_key", (group_key,))]
+
+    def record_sample(self, group_key: str, sample_key: str, decision: str | None,
+                      comparison: dict[str, Any], observed_at: float) -> None:
+        with closing(self._open()) as connection:
+            connection.execute(
+                "INSERT INTO route_samples(group_key,sample_key,decision,comparison_json,observed_at) "
+                "VALUES(?,?,?,?,?) ON CONFLICT(group_key,sample_key) DO UPDATE SET "
+                "decision=excluded.decision,comparison_json=excluded.comparison_json,"
+                "observed_at=excluded.observed_at",
+                (group_key, sample_key, decision, _canonical(comparison), observed_at))
+            connection.commit()
+
+    def clear_samples(self, group_key: str) -> None:
+        if not self.path.is_file():
+            return
+        with closing(self._open()) as connection:
+            connection.execute("DELETE FROM route_samples WHERE group_key=?", (group_key,))
+            connection.commit()
 
 
 def route_decision_for_request(config: AppConfig, request: CrawlRequest, now: float | None = None) -> str | None:
@@ -221,28 +251,54 @@ def compare_route_outputs(
     }
 
 
+def _observation_sample_key(request: CrawlRequest) -> str:
+    """Stable page identity; repeated observations of one page are one sample."""
+    return hashlib.sha256(_canonical({
+        "method": request.method.upper(), "url": request.url.split("#", 1)[0], "kind": request.kind,
+    }).encode("utf-8")).hexdigest()
+
+
 def record_paired_observation(
     config: AppConfig, request: CrawlRequest, http_records: Any, browser_records: Any, *,
-    ttl_seconds: int = DEFAULT_TTL_SECONDS, now: float | None = None, samples: int = 1,
-    minimum_samples: int = MINIMUM_SAMPLES, details: dict[str, Any] | None = None,
+    ttl_seconds: int = DEFAULT_TTL_SECONDS, now: float | None = None,
+    samples: int | None = None, minimum_samples: int = MINIMUM_SAMPLES,
+    details: dict[str, Any] | None = None,
     http_discovery: Any = None, browser_discovery: Any = None,
 ) -> dict[str, Any]:
-    """Record a verified group or invalidate it on a conflicting paired sample."""
+    """Record one independently paired page observation, never a supplied count.
+
+    A group becomes eligible only after at least three *distinct* pages have
+    matching paired outcomes. ``samples`` is retained for signature
+    compatibility but deliberately ignored: a caller cannot promote one page by
+    passing a number, and repeating one page cannot add independent samples.
+    Any conflicting page invalidates the group immediately.
+    """
+    if ttl_seconds <= 0:
+        raise ValueError("路线证据有效期必须为正")
     moment = time.time() if now is None else now
+    threshold = max(MINIMUM_SAMPLES, int(minimum_samples))
     info = route_group(config, request)
     store = RouteEvidenceStore(_path(config))
     comparison = compare_route_outputs(
         http_records, browser_records, http_discovery=http_discovery, browser_discovery=browser_discovery,
     )
-    if samples < minimum_samples:
-        return {**comparison, "decision": None, "reason": "insufficient_samples", "key": info["key"]}
     decision = comparison["decision"]
-    if decision is None:
+    sample_key = _observation_sample_key(request)
+    store.record_sample(info["key"], sample_key, decision, comparison, moment)
+    window = [row for row in store.samples(info["key"])
+              if float(row["observed_at"]) >= moment - ttl_seconds]
+    decisions = {row["decision"] for row in window if row["decision"] is not None}
+    common = {"key": info["key"], "samples": len(window), "minimum_samples": threshold,
+              "sample_key": sample_key}
+    if decision is None or any(row["decision"] is None for row in window) or len(decisions) > 1:
         store.invalidate(info["key"], "paired_output_mismatch")
-        return {**comparison, "decision": None, "reason": "paired_output_mismatch", "key": info["key"]}
-    if ttl_seconds <= 0:
-        raise ValueError("路线证据有效期必须为正")
-    evidence = {**comparison, "samples": samples, "minimum_samples": minimum_samples,
+        # Start calibration from scratch after an invalidating observation.
+        store.clear_samples(info["key"])
+        return {**comparison, **common, "decision": None, "reason": "paired_output_mismatch"}
+    if len(window) < threshold:
+        return {**comparison, **common, "decision": None, "reason": "insufficient_samples"}
+    evidence = {**comparison, "samples": len(window), "minimum_samples": threshold,
+                "sample_keys": sorted(str(row["sample_key"]) for row in window),
                 **(details or {})}
     store.record(info["key"], decision, evidence, moment, moment + ttl_seconds)
     return {"decision": decision, "key": info["key"], "parts": info["parts"], "evidence": evidence}
