@@ -239,6 +239,8 @@ class RevisitState:
     rule_id: str = ""
     last_success: float | None = None
     evidence_version: str = ""
+    etag: str = ""
+    last_modified: str = ""
     next_due: float | None = None
     latest_due: float | None = None
     retry_after: float | None = None
@@ -272,7 +274,8 @@ class RevisitState:
     def to_dict(self) -> dict[str, Any]:
         return {
             "rule_id": self.rule_id, "last_success": self.last_success,
-            "evidence_version": self.evidence_version, "next_due": self.next_due,
+            "evidence_version": self.evidence_version, "etag": self.etag,
+            "last_modified": self.last_modified, "next_due": self.next_due,
             "latest_due": self.latest_due, "retry_after": self.retry_after,
             "exposure_seconds": self.exposure_seconds, "changes": self.changes,
             "rate_samples": self.rate_samples, "last_change": self.last_change,
@@ -295,6 +298,7 @@ class RevisitState:
             rule_id=str(data.get("rule_id") or ""),
             last_success=number("last_success"),
             evidence_version=str(data.get("evidence_version") or ""),
+            etag=str(data.get("etag") or ""), last_modified=str(data.get("last_modified") or ""),
             next_due=number("next_due"),
             latest_due=number("latest_due"),
             retry_after=number("retry_after"),
@@ -314,6 +318,7 @@ class RevisitState:
             "last_success": _iso(self.last_success),
             "age_seconds": None if self.last_success is None else max(0.0, now - self.last_success),
             "evidence_version": self.evidence_version,
+            "conditional": bool(self.etag or self.last_modified),
             "next_due": _iso(self.next_due), "latest_due": _iso(self.latest_due),
             "retry_after": _iso(self.retry_after), "last_attempt": _iso(self.last_attempt),
             "last_outcome": self.last_outcome, "unverified": self.unverified,

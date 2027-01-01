@@ -7,6 +7,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from omnicrawler.core.models import FetchResult
 from omnicrawler.scheduling.change_detector import ChangeDetector, MonitorRule
 from omnicrawler.scheduling.monitor_store import MonitorStore
 from omnicrawler.scheduling.revisit import (
@@ -316,3 +317,66 @@ def test_rate_hint_is_a_floor_even_after_quiet_checks() -> None:
     assert state.rate(0, policy.max_interval, policy.rate_hint_per_day) == 12 / 86_400
     state.changes = 100
     assert state.rate(0, policy.max_interval, policy.rate_hint_per_day) > 12 / 86_400
+
+
+class _ScriptedFetcher:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def fetch(self, request, *args, **kwargs):
+        self.requests.append(request)
+        status, headers, body = self.responses.pop(0)
+        return FetchResult(request, request.url, status, headers, body, 0.01)
+
+
+def test_matching_304_with_advice_and_baseline_renews_evidence(tmp_path, monkeypatch) -> None:
+    fetcher = _ScriptedFetcher([
+        (200, {"content-type": "text/html; charset=utf-8", "etag": "\"v1\""}, b"<html>same</html>"),
+        (304, {"content-type": "text/html; charset=utf-8"}, b""),
+    ])
+    detector = ChangeDetector(
+        data_dir=tmp_path / "monitor", fetcher=fetcher,
+        revisit_advisor=lambda url: {"action": "conditional_revalidate"},
+    )
+    detector.add_rule(_adaptive())
+    first = datetime.now(tz=UTC)
+    asyncio.run(detector._check_rule("adaptive", first, None, force=True))
+    assert fetcher.requests[0].headers == {}
+    assert detector.revisit_report(now=first)["adaptive"]["conditional"] is True
+    later = first + timedelta(seconds=1)
+    asyncio.run(detector._check_rule("adaptive", later, None, force=True))
+    assert fetcher.requests[1].headers.get("If-None-Match") == "\"v1\""
+    report = detector.revisit_report(now=later)["adaptive"]
+    assert report["unverified"] == 0 and report["last_success"] == later.isoformat()
+
+
+def test_304_without_advice_does_not_renew_evidence(tmp_path, monkeypatch) -> None:
+    fetcher = _ScriptedFetcher([
+        (200, {"content-type": "text/html; charset=utf-8", "etag": "\"v1\""}, b"<html>same</html>"),
+        (304, {"content-type": "text/html; charset=utf-8"}, b""),
+    ])
+    detector = ChangeDetector(data_dir=tmp_path / "monitor", fetcher=fetcher, revisit_advisor=None)
+    detector.add_rule(_adaptive())
+    first = datetime.now(tz=UTC)
+    asyncio.run(detector._check_rule("adaptive", first, None, force=True))
+    later = first + timedelta(seconds=1)
+    asyncio.run(detector._check_rule("adaptive", later, None, force=True))
+    assert fetcher.requests[1].headers == {}
+    report = detector.revisit_report(now=later)["adaptive"]
+    assert report["unverified"] == 1 and report["last_success"] == first.isoformat()
+
+
+def test_304_without_baseline_never_creates_or_renews_evidence(tmp_path, monkeypatch) -> None:
+    fetcher = _ScriptedFetcher([(304, {"content-type": "text/html; charset=utf-8"}, b"")])
+    detector = ChangeDetector(
+        data_dir=tmp_path / "monitor", fetcher=fetcher,
+        revisit_advisor=lambda url: {"action": "conditional_revalidate"},
+    )
+    detector.add_rule(_adaptive())
+    now = datetime.now(tz=UTC)
+    asyncio.run(detector._check_rule("adaptive", now, None, force=True))
+    report = detector.revisit_report(now=now)["adaptive"]
+    assert fetcher.requests[0].headers == {}
+    assert report["last_success"] is None and report["evidence_version"] == ""
+    assert report["unverified"] == 1

@@ -284,6 +284,7 @@ class ChangeDetector:
         egress: Any = None,
         fetcher: Any = None,
         durable_delivery: bool = False,
+        revisit_advisor: Callable[[str], dict[str, Any] | None] | None = None,
     ) -> None:
         self._rules: dict[str, MonitorRule] = {}
         self._history: dict[str, list[ChangeEvent]] = {}
@@ -293,6 +294,13 @@ class ChangeDetector:
         self._store = MonitorStore(self._data_dir)
         self._durable_delivery = durable_delivery
         self._on_notify = on_notify
+        # Optional market/plugin advice for monitor revisits.  Only an explicit
+        # conditional_revalidate advice plus a verified baseline can send
+        # conditional headers; a bare 304 still never creates or renews evidence.
+        self._revisit_advisor = revisit_advisor
+        self._pending_headers: dict[str, str] | None = None
+        self._conditional_baseline: str | None = None
+        self._last_response_headers: dict[str, dict[str, str]] = {}
         self._running: bool = True
         # 协作式取消（终态，与 pause/resume 的可逆开关不同）：置位后不再发起新抓取。
         # 跨线程只做一次布尔赋值（CPython 下原子），不引入锁以免在事件循环里阻塞。
@@ -492,9 +500,18 @@ class ChangeDetector:
                 loop = asyncio.get_running_loop()
                 # fetch 内部 run_until_complete 自建 loop，不能在 running loop 内直调，
                 # 故经 executor 跨线程执行（无 running loop 冲突）
+                headers = getattr(self, "_pending_headers", None)
                 result = await loop.run_in_executor(
-                    None, self._fetcher.fetch, CrawlRequest(url, kind="page")
+                    None, self._fetcher.fetch, CrawlRequest(url, kind="page", headers=dict(headers or {})),
                 )
+                headers_map = getattr(self, "_last_response_headers", None)
+                if headers_map is not None:
+                    headers_map[url] = dict(result.headers or {})
+                if (result.status == 304 and headers
+                        and getattr(self, "_conditional_baseline", None) is not None):
+                    # Matching conditionals + a verified baseline: a fresh 304 is
+                    # a valid unchanged confirmation for the adaptive scheduler.
+                    return self._conditional_baseline
                 _require_monitor_body(result.status)
                 content_type = result.headers.get("content-type", "")
                 charset = "utf-8"
@@ -504,13 +521,16 @@ class ChangeDetector:
             except Exception as exc:  # noqa: BLE001
                 self._fetch_errors[url] = type(exc).__name__
                 self._bound_dict(self._fetch_errors, _FETCH_ERRORS_MAX)
-                LOGGER.warning("共享抓取器获取监控页面失败: %s", type(exc).__name__)
+                LOGGER.warning("共享抓取器获取监控页面失败: %s: %s", type(exc).__name__, exc)
                 return None
         try:
             from ..extraction.extractors import decode_body
             from ..fetching.page_probe import fetch_static_page
 
             result = await asyncio.to_thread(fetch_static_page, url, egress=self.network_broker(url))
+            headers_map = getattr(self, "_last_response_headers", None)
+            if headers_map is not None:
+                headers_map[url] = dict(result.headers or {})
             _require_monitor_body(result.status)
             return decode_body(result)
         except Exception as exc:
@@ -632,15 +652,42 @@ class ChangeDetector:
                     self._check_results[rule_id]["status"] = "not_due"
                     return None
 
+        # A verified baseline plus explicit plugin advice may use a conditional
+        # GET.  The advice is advisory only: without a baseline or validators we
+        # keep the historical unconditional fetch.
+        self._pending_headers = None
+        self._conditional_baseline = None
+        if (adaptive and state is not None and self._revisit_advisor is not None
+                and self._fetcher is not None and state.last_success is not None
+                and (state.etag or state.last_modified)):
+            try:
+                advice = self._revisit_advisor(rule.url)
+            except Exception:  # noqa: BLE001 - advisory errors must not stop monitoring
+                advice = None
+            if isinstance(advice, dict) and advice.get("action") == "conditional_revalidate":
+                headers = {}
+                if state.etag:
+                    headers["If-None-Match"] = str(state.etag)
+                if state.last_modified:
+                    headers["If-Modified-Since"] = str(state.last_modified)
+                if headers:
+                    self._pending_headers = headers
+                    self._conditional_baseline = rule.last_content
+
         # 获取页面内容；同一活动周期内同 URL 的相容需求共用一次读取。
         if html_cache is not None and rule.url in html_cache:
             html, error_type = html_cache[rule.url]
         else:
-            html = await self._fetch_content(rule.url)
+            try:
+                html = await self._fetch_content(rule.url)
+            finally:
+                self._pending_headers = None
+                self._conditional_baseline = None
             error_type = "" if html is not None else self._fetch_errors.pop(rule.url, "fetch_failed")
             if html_cache is not None:
                 html_cache[rule.url] = (html, error_type)
         if html is None:
+            self._last_response_headers.pop(rule.url, None)
             if adaptive and state is not None and not self._cancelled:
                 observe_unverified(rule.revisit_policy(), state, now.timestamp(), error_type)
                 self._persist_revisit(state)
@@ -672,6 +719,11 @@ class ChangeDetector:
 
         # 只有完整校验过的正文才续期；304/204/205/206 与失败已在上面单独记账。
         if adaptive and state is not None:
+            response_headers = self._last_response_headers.pop(rule.url, {})
+            if response_headers.get("etag"):
+                state.etag = str(response_headers["etag"])
+            if response_headers.get("last-modified"):
+                state.last_modified = str(response_headers["last-modified"])
             changed = bool(state.evidence_version) and state.evidence_version != current_hash
             observe_success(rule.revisit_policy(), state, now.timestamp(), current_hash, changed=changed)
             self._persist_revisit(state)
