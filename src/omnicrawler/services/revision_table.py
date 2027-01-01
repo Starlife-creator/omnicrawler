@@ -670,33 +670,73 @@ class LiveTable:
         connection = self._connect()
         try:
             row = connection.execute("SELECT payload FROM live_previews WHERE token=?", (token,)).fetchone()
-        finally:
-            connection.close()
-        if row is None:
-            raise ValueError("预览令牌不存在")
-        payload = json.loads(row[0])
-        for name, expected in zip(("rule_sha256", "input_sha256", "scope_sha256", "lock_sha256"), bindings, strict=True):
-            if payload.get(name) != expected:
-                raise ValueError("规则、输入、范围或锁定已变化，旧预览已失效")
-        current, _, rows = self._snapshot_rows(payload.get("current_watermark"))
-        if current != payload.get("current_watermark") or self.digest() != payload.get("production_digest"):
-            raise ValueError("实时表在预览后发生变化，旧预览已失效")
-        planned = payload.get("changes")
-        if not isinstance(planned, list) or not planned:
-            raise ValueError("预览没有可应用的变更")
-        connection = self._connect()
-        try:
-            versions = {}
+            if row is None:
+                raise ValueError("预览令牌不存在")
+            payload = json.loads(row[0])
+            for name, expected in zip(("rule_sha256", "input_sha256", "scope_sha256", "lock_sha256"), bindings, strict=True):
+                if payload.get(name) != expected:
+                    raise ValueError("规则、输入、范围或锁定已变化，旧预览已失效")
+            # Keep this read before the write lock: callers may schedule a manual
+            # edit between validating the preview and acquiring the write lock.
+            planned = payload.get("changes")
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._current(connection)
+            if current != payload.get("current_watermark"):
+                raise ValueError("实时表在预览后发生变化，旧预览已失效")
+            where, params = self._where(current, None)
+            digest = hashlib.sha256()
+            current_rows: dict[str, dict[str, Any]] = {}
+            for entity, fields in connection.execute(
+                    f"SELECT e.entity, e.fields FROM live_events e WHERE {where} ORDER BY e.entity", params):
+                digest.update(entity.encode("utf-8"))
+                digest.update(b"\x00")
+                digest.update(fields.encode("utf-8"))
+                digest.update(b"\n")
+                current_rows[entity] = json.loads(fields)
+            if digest.hexdigest() != payload.get("production_digest"):
+                raise ValueError("实时表在预览后发生变化，旧预览已失效")
+            if not isinstance(planned, list) or not planned:
+                raise ValueError("预览没有可应用的变更")
+            target = current + 1 if watermark is None else watermark
+            if type(target) is not int or target < 1:
+                raise ValueError("更新水位必须是正整数")
+            if target <= current:
+                connection.rollback()
+                return {"watermark": current, "applied": 0, "late_watermark": True,
+                        "stale": len(planned), "duplicates": 0, "digest": digest.hexdigest(),
+                        "preview_token": token}
+            events: list[tuple[str, dict[str, Any]]] = []
             for item in planned:
+                if not isinstance(item, Mapping) or set(item) != {"entity", "before", "after"}:
+                    raise ValueError("预览变更格式无效")
                 entity = _live_entity(item.get("entity"))
-                version = connection.execute("SELECT MAX(version) FROM live_events WHERE entity=?", (entity,)).fetchone()
-                versions[entity] = int(version[0]) if version is not None and version[0] is not None else 0
+                before = item.get("before")
+                after = _live_fields(item.get("after"))
+                if entity not in current_rows or current_rows[entity] != before:
+                    raise ValueError("实时表在预览后发生变化，旧预览已失效")
+                if any(existing == entity for existing, _fields in events):
+                    raise ValueError("预览包含重复实体")
+                events.append((entity, after))
+            versions: dict[str, int] = {}
+            for entity, _fields in events:
+                row_version = connection.execute(
+                    "SELECT MAX(version) FROM live_events WHERE entity=?", (entity,)).fetchone()
+                versions[entity] = int(row_version[0]) if row_version is not None and row_version[0] is not None else 0
+            applied = 0
+            for index, (entity, after) in enumerate(events):
+                if cancel is not None and index % 128 == 0 and cancel():
+                    raise InterruptedError("已取消实时表更新")
+                version = versions[entity] + 1
+                connection.execute("INSERT INTO live_events(entity,version,watermark,fields) VALUES(?,?,?,?)",
+                                   (entity, version, target, _live_json(after)))
+                versions[entity] = version
+                applied += 1
+            connection.execute("UPDATE live_meta SET value=? WHERE key='watermark'", (str(target),))
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
         finally:
             connection.close()
-        events = []
-        for item in planned:
-            entity = _live_entity(item.get("entity"))
-            after = _live_fields(item.get("after"))
-            events.append({"entity": entity, "version": versions[entity] + 1, "fields": after})
-        result = self.apply(events, watermark=watermark, cancel=cancel)
-        return {**result, "preview_token": token}
+        return {"watermark": target, "applied": applied, "late_watermark": False,
+                "stale": 0, "duplicates": 0, "digest": self.digest(), "preview_token": token}

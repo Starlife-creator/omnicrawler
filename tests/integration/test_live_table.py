@@ -125,3 +125,38 @@ def test_preview_apply_cancel_rolls_back(tmp_path):
         table.apply_preview(preview["preview_token"], **bind, cancel=lambda: True)
     assert table.digest() == before and table.query()["watermark"] == 1
 
+
+
+def test_apply_preview_rejects_manual_edit_inserted_before_write_lock(tmp_path):
+    import inspect
+    import sys
+
+    path = tmp_path / "live.sqlite3"
+    table = LiveTable(path)
+    table.init({"A": {"bucket": "X"}, "B": {"bucket": "Y"}}, watermark=1)
+    table.apply([{"entity": "A", "version": 2, "fields": {"bucket": "Y"}},
+                 {"entity": "B", "version": 2, "fields": {"bucket": "X"}}], watermark=2)
+    bind = {"rule_sha256": "a" * 64, "input_sha256": "b" * 64,
+            "scope_sha256": "c" * 64, "lock_sha256": "d" * 64}
+    preview = table.preview(2, {"A": {"bucket": "patch"}}, **bind)
+    lines, start = inspect.getsourcelines(LiveTable.apply_preview)
+    stop = start + next(i for i, line in enumerate(lines) if 'planned = payload.get("changes")' in line)
+    injected: list[int] = []
+
+    def inject(frame, event, arg):
+        if (event == "line" and frame.f_code is LiveTable.apply_preview.__code__
+                and frame.f_lineno == stop and not injected):
+            injected.append(1)
+            LiveTable(path).apply([{"entity": "A", "version": 3, "fields": {"bucket": "manual"}}], watermark=3)
+        return inject
+
+    sys.settrace(inject)
+    try:
+        with pytest.raises(ValueError, match="旧预览已失效"):
+            table.apply_preview(preview["preview_token"], **bind)
+    finally:
+        sys.settrace(None)
+    assert injected
+    history = table.history("A")
+    assert len(history) == 3 and history[-1]["fields"] == {"bucket": "manual"}
+    assert table.query()["watermark"] == 3

@@ -343,3 +343,17 @@ def test_chart_view_live_groups_freeze_members(qapp: QApplication, tmp_path: Pat
     assert table.query(filters={"group": "x"})["total"] == 1
     view.clear()
     assert view.live_selection_token is None and view._live_picker.isHidden()
+
+
+def test_chart_view_freezes_rendered_members_across_same_size_member_swap(qapp: QApplication, tmp_path: Path) -> None:
+    from omnicrawler.services.revision_table import LiveTable
+    table = LiveTable(tmp_path / "live.sqlite3")
+    table.init({"A": {"bucket": "X"}, "B": {"bucket": "Y"}}, watermark=1)
+    view = chart_view_module.ChartView()
+    view.load_live_groups(table, "bucket")
+    table.apply([{"entity": "A", "version": 2, "fields": {"bucket": "Y"}},
+                 {"entity": "B", "version": 2, "fields": {"bucket": "X"}}], watermark=2)
+    selection = view.select_category("X")
+    assert [row["entity"] for row in selection["rows"]] == ["A"]
+    assert table.resolve(selection["token"])["ids"] == ["A"]
+    assert [row["entity"] for row in table.query(filters={"bucket": "X"})["rows"]] == ["B"]

@@ -79,6 +79,7 @@ class ChartView(QWidget):
         self._live_labels: tuple[str, ...] = ()
         self._live_values: list[Any] = []
         self._live_counts: dict[str, int] = {}
+        self._live_tokens: dict[str, str | None] = {}
         self._live_token: str | None = None
         self._live_picker = QComboBox(self)
         self._live_picker.setAccessibleName(_("实时图表类别"))
@@ -126,6 +127,7 @@ class ChartView(QWidget):
         self._live_labels = tuple(str(item["value"]) for item in groups["groups"])
         self._live_values = [item["value"] for item in groups["groups"]]
         self._live_counts = {label: int(item["count"]) for label, item in zip(self._live_labels, groups["groups"], strict=True)}
+        self._live_tokens = {}
         self._live_token = None
         self._live_picker.clear()
         self._live_picker.setVisible(bool(self._live_labels))
@@ -134,8 +136,16 @@ class ChartView(QWidget):
             self._set_summary(_("结果文件为空"))
             self.setVisible(True)
             return cast(dict[str, Any], groups)
-        for label in self._live_labels:
+        for index, label in enumerate(self._live_labels):
             self._live_picker.addItem(label)
+            if self._live_counts[label] > 1000:
+                self._live_tokens[label] = None
+                continue
+            frozen = table.freeze(
+                as_of=groups.get("as_of", groups["watermark"]),
+                filters={**self._live_filters, field: self._live_values[index]}, page_size=1000,
+            )
+            self._live_tokens[label] = frozen["token"]
         pairs = [(label, float(self._live_counts[label])) for label in self._live_labels]
         self._set_summary(_("实时字段分布：{0} 类，{1} 条").format(len(pairs), groups["total"]))
         if charts_available():
@@ -154,17 +164,13 @@ class ChartView(QWidget):
         """Freeze the members of one rendered chart category at the current watermark."""
         if self._live_table is None or self._live_field is None:
             raise ValueError("尚未加载实时图表分组")
-        try:
-            index = self._live_labels.index(label)
-        except ValueError:
-            raise ValueError("类别不在当前图表中") from None
-        count = self._live_counts.get(label, 0)
-        if count > 1000:
+        if label not in self._live_labels:
+            raise ValueError("类别不在当前图表中")
+        token = self._live_tokens.get(label)
+        if token is None:
             raise ValueError("图表类别成员超过冻结上限，请先缩小筛选")
-        selection = self._live_table.freeze(
-            filters={**self._live_filters, self._live_field: self._live_values[index]}, page_size=1000,
-        )
-        self._live_token = selection["token"]
+        selection = self._live_table.resolve(token)
+        self._live_token = token
         self.bucket_selected.emit(label, selection)
         return cast(dict[str, Any], selection)
 
@@ -185,6 +191,7 @@ class ChartView(QWidget):
         self._live_labels = ()
         self._live_values = []
         self._live_counts = {}
+        self._live_tokens = {}
         self._live_token = None
         self._live_picker.clear()
         self._live_picker.setVisible(False)
