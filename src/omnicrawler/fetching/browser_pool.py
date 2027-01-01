@@ -1189,20 +1189,43 @@ class ScheduledPlaywrightPool(PlaywrightPool):
                 if task is None:
                     break
                 try:
-                    if browser is None or not self._browser_alive(browser):
-                        if browser is not None:
+                    attempt = 0
+                    while True:
+                        if browser is None or not self._browser_alive(browser):
+                            if browser is not None:
+                                for context in contexts.values():
+                                    with suppress(Exception):
+                                        context.close()
+                                contexts.clear()
+                                with suppress(Exception):
+                                    browser.close()
+                            browser = self._launch_scheduled_browser(playwright)
+                            with self._condition:
+                                self._stats["browsers_started"] += 1
+                                if self._stats["browsers_started"] > 1:
+                                    self._stats["browser_restarts"] += 1
+                        # Use an inner task so the caller only sees the final
+                        # outcome: a dead browser can be rebuilt once in place.
+                        inner = _PoolTask(request=task.request, done=threading.Event(), discarded=task.discarded)
+                        inner.enqueued_at = task.enqueued_at
+                        inner.sticky_key = task.sticky_key
+                        self._handle_task(browser, contexts, inner)
+                        if (inner.error is not None and attempt == 0 and not task.discarded.is_set()
+                                and not self._browser_alive(browser)):
+                            attempt += 1
+                            LOGGER.warning("Browser target closed during a task; rebuilding once")
                             for context in contexts.values():
                                 with suppress(Exception):
                                     context.close()
                             contexts.clear()
                             with suppress(Exception):
                                 browser.close()
-                        browser = self._launch_scheduled_browser(playwright)
-                        with self._condition:
-                            self._stats["browsers_started"] += 1
-                            if self._stats["browsers_started"] > 1:
-                                self._stats["browser_restarts"] += 1
-                    self._handle_task(browser, contexts, task)
+                            browser = None
+                            continue
+                        task.result = inner.result
+                        task.error = inner.error
+                        task.done.set()
+                        break
                 except BaseException as exc:
                     if not task.done.is_set():
                         task.error = exc

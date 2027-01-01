@@ -235,3 +235,33 @@ def test_timeout_discards_before_worker_returns_to_queue(tmp_path: Path) -> None
         assert pool.stats()["tasks_completed"] == 1
     finally:
         pool.close()
+
+
+class _CrashOnceHandler:
+    def __init__(self):
+        self.calls = 0
+        self.lock = threading.Lock()
+
+    def __call__(self, browser, contexts, task):
+        with self.lock:
+            self.calls += 1
+            number = self.calls
+        if number == 1:
+            browser.connected = False
+            task.error = RuntimeError("TargetClosedError")
+        else:
+            task.result = {"browser": browser.number, "call": number}
+        task.done.set()
+
+
+def test_dead_browser_error_is_retried_once_inside_one_fetch(tmp_path: Path) -> None:
+    pool = _pool(tmp_path, 1)
+    try:
+        handler = _CrashOnceHandler()
+        pool._handle_task = handler  # type: ignore[method-assign]
+        result = pool.fetch(_request("retry"))
+        assert result["call"] == 2 and result["browser"] == 2
+        assert pool.stats()["tasks_completed"] == 1
+        assert pool.stats()["browsers_started"] == 2
+    finally:
+        pool.close()
