@@ -43,7 +43,7 @@ from .browser_guards import (
     strip_cross_origin_credentials as strip_cross_origin_credentials,
 )
 from .browser_launch import require_owned_startup_budget, resolve_browser_runtime
-from .browser_pool import PlaywrightPool, browser_read_only_navigation
+from .browser_pool import PlaywrightPool, ScheduledPlaywrightPool, browser_read_only_navigation
 from .browser_pool import (
     _PoolTask as _PoolTask,
 )
@@ -175,7 +175,9 @@ class BrowserFetcher:
                 size = effective_browser_pool(
                     self.config, int(self.config.section("browser").get("pool_size", 2))
                 )
-                self._playwright_pool = PlaywrightPool(
+                scheduler = str(self.config.section("browser").get("pool_scheduler", "legacy")).lower()
+                pool_class = ScheduledPlaywrightPool if scheduler == "scheduled" else PlaywrightPool
+                self._playwright_pool = pool_class(
                     self.config, self.target_policy, max(1, min(size, 8)), self.egress
                 )
                 if self.config.trial:

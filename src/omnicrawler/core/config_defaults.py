@@ -196,6 +196,9 @@ DEFAULTS: dict[str, Any] = {
     },
     "browser": {
         "engine": "playwright", "headless": True, "pool_size": 2, "actions": [],
+        # Scheduled pool (opt-in for old/new comparison). Zero disables a bound.
+        "pool_scheduler": "legacy", "pool_idle_seconds": 0,
+        "pool_max_tasks": 0, "pool_max_rss_mb": 0,
         # **内核族**（不是驱动名）：用户选的「当前内核」持久化在这里。
         # 空串 = auto（按 `capability_slots` 的优先级自动选）。
         #

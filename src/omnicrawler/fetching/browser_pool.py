@@ -14,6 +14,7 @@ import logging
 import queue
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -68,6 +69,9 @@ class _PoolTask:
     error: BaseException | None = None
     # S2.5.11：fetch 调用方超时后置位，worker 据此跳过渲染或释放 context
     discarded: threading.Event = field(default_factory=threading.Event)
+    # Scheduled pool: FIFO age and session affinity are decided at enqueue time.
+    enqueued_at: float = 0.0
+    sticky_key: str = ""
 
 class PlaywrightPool:
     """Thread-safe browser pool; each worker owns one browser and isolated reusable contexts."""
@@ -909,3 +913,369 @@ class PlaywrightPool:
                 egress.disconnect_task()
         except Exception as exc:
             LOGGER.info("Evidence capture failed, skipping: %s", exc)
+
+
+
+@dataclass(slots=True)
+class _ScheduledWorker:
+    index: int
+    queue: deque[_PoolTask] = field(default_factory=deque)
+    ready: bool = True
+    alive: bool = True
+    context_keys: set[str] = field(default_factory=set)
+    tasks_done: int = 0
+
+
+class ScheduledPlaywrightPool(PlaywrightPool):
+    """Lazy browser workers with FIFO queue-age dispatch and session affinity."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        target_policy: NetworkTargetPolicy,
+        size: int,
+        egress: EgressBroker | None = None,
+    ) -> None:
+        self.config = config
+        self._api_origins = api_capture_origins(config.section("browser").get("api_capture_origins", []))
+        self.target_policy = target_policy
+        self.egress = egress or EgressBroker(config, policy=target_policy)
+        self.trial_resources: TrialResources | None = None
+        if config.trial and (config.section("browser").get("persist_profile")
+                             or config.section("browser").get("launch_args")
+                             or config.section("session").get("persist_cookies")):
+            raise PermissionError("浏览器试跑不允许持久会话或自定义启动参数")
+        self._size = max(1, int(size))
+        self._condition = threading.Condition()
+        self._closed = False
+        self._next_index = 0
+        self._workers: dict[int, _ScheduledWorker] = {}
+        self._waiting: deque[_PoolTask] = deque()
+        self._sticky: dict[str, int] = {}
+        self._threads: list[threading.Thread] = []
+        self._playwright_factory: Callable[[], Any] | None = None
+        browser = config.section("browser")
+        self._idle_seconds = max(0, int(browser.get("pool_idle_seconds", 0) or 0))
+        self._max_tasks = max(0, int(browser.get("pool_max_tasks", 0) or 0))
+        self._max_rss_mb = max(0, int(browser.get("pool_max_rss_mb", 0) or 0))
+        self._stats: dict[str, Any] = {
+            "workers_started": 0, "browsers_started": 0, "tasks_dispatched": 0,
+            "tasks_completed": 0, "tasks_discarded": 0, "browser_restarts": 0,
+            "idle_retired": 0, "memory_retired": 0, "task_retired": 0,
+            "queue_wait_ms_total": 0.0, "queue_wait_max_ms": 0.0,
+        }
+
+    def stats(self) -> dict[str, Any]:
+        with self._condition:
+            result = dict(self._stats)
+            dispatched = max(1, int(result["tasks_dispatched"]))
+            result["queue_wait_avg_ms"] = round(result["queue_wait_ms_total"] / dispatched, 3)
+            result["workers_live"] = len(self._workers)
+            result["waiting_tasks"] = len(self._waiting)
+            result["idle_workers"] = sum(worker.ready for worker in self._workers.values())
+            return result
+
+    def _drop_sticky_locked(self, index: int) -> None:
+        for key in [key for key, owner in self._sticky.items() if owner == index]:
+            self._sticky.pop(key, None)
+            worker = self._workers.get(index)
+            if worker is not None:
+                worker.context_keys.discard(key)
+
+    def _remove_worker_locked(self, index: int) -> None:
+        state = self._workers.pop(index, None)
+        if state is not None:
+            state.alive = False
+            for task in state.queue:
+                if not task.discarded.is_set():
+                    self._waiting.append(task)
+            state.queue.clear()
+        self._drop_sticky_locked(index)
+        if not self._closed and self._waiting and len(self._workers) < self._size:
+            self._spawn_locked()
+        self._condition.notify_all()
+
+    def _bind_locked(self, key: str, index: int) -> None:
+        if not key:
+            return
+        previous = self._sticky.get(key)
+        if previous == index:
+            worker = self._workers.get(index)
+            if worker is not None:
+                worker.context_keys.add(key)
+            return
+        if previous is not None:
+            prior = self._workers.get(previous)
+            if prior is not None:
+                prior.context_keys.discard(key)
+        self._sticky[key] = index
+        worker = self._workers.get(index)
+        if worker is not None:
+            worker.context_keys.add(key)
+
+    def _spawn_locked(self) -> _ScheduledWorker:
+        index = self._next_index
+        self._next_index += 1
+        worker = _ScheduledWorker(index)
+        self._workers[index] = worker
+        thread = threading.Thread(
+            target=self._scheduled_worker, args=(index,),
+            name=f"omnicrawler-browser-scheduled-{index}", daemon=True,
+        )
+        self._threads.append(thread)
+        self._stats["workers_started"] += 1
+        thread.start()
+        return worker
+
+    @staticmethod
+    def _idle_worker_locked(workers: dict[int, _ScheduledWorker]) -> _ScheduledWorker | None:
+        for worker in workers.values():
+            if worker.alive and worker.ready and not worker.queue:
+                return worker
+        return None
+
+    def _enqueue_locked(self, task: _PoolTask, key: str) -> None:
+        task.sticky_key = key
+        owner = self._sticky.get(key) if key else None
+        if owner is not None:
+            worker = self._workers.get(owner)
+            if worker is not None and worker.alive:
+                worker.queue.append(task)
+                worker.ready = False
+                return
+            self._drop_sticky_locked(owner)
+        idle = self._idle_worker_locked(self._workers)
+        if idle is not None:
+            idle.ready = False
+            idle.queue.append(task)
+            self._bind_locked(key, idle.index)
+            return
+        if len(self._workers) < self._size:
+            worker = self._spawn_locked()
+            worker.ready = False
+            worker.queue.append(task)
+            self._bind_locked(key, worker.index)
+            return
+        self._waiting.append(task)
+
+    def fetch(self, request: CrawlRequest) -> FetchResult:
+        task = _PoolTask(request, threading.Event())
+        task.enqueued_at = time.monotonic()
+        key = self._context_key(request)
+        with self._condition:
+            if self._closed:
+                raise RuntimeError("Browser pool is closed")
+            self._enqueue_locked(task, key)
+            self._condition.notify_all()
+        timeout = self._fetch_timeout()
+        if not task.done.wait(timeout):
+            task.discarded.set()
+            raise TimeoutError(f"Browser pool worker did not finish within {timeout:g} seconds")
+        if task.error is not None:
+            raise task.error
+        if task.result is None:
+            raise RuntimeError("Browser pool returned no result")
+        return task.result
+
+    def _pop_task_locked(self, worker: _ScheduledWorker) -> _PoolTask | None:
+        task = worker.queue.popleft() if worker.queue else None
+        if task is None:
+            for position, candidate in enumerate(self._waiting):
+                key = candidate.sticky_key
+                owner = self._sticky.get(key) if key else None
+                if owner is None or owner == worker.index:
+                    task = candidate
+                    del self._waiting[position]
+                    break
+            else:
+                return None
+        worker.ready = False
+        if task.sticky_key:
+            self._bind_locked(task.sticky_key, worker.index)
+        self._stats["tasks_dispatched"] += 1
+        if task.enqueued_at:
+            waited = max(0.0, (time.monotonic() - task.enqueued_at) * 1000.0)
+            self._stats["queue_wait_ms_total"] += waited
+            self._stats["queue_wait_max_ms"] = max(self._stats["queue_wait_max_ms"], waited)
+        return task
+
+    def _wait_for_task(self, index: int) -> _PoolTask | None:
+        with self._condition:
+            worker = self._workers.get(index)
+            if worker is None:
+                return None
+            idle_since: float | None = None
+            while True:
+                task = self._pop_task_locked(worker)
+                if task is not None:
+                    return task
+                if self._closed:
+                    return None
+                worker.ready = True
+                timeout: float | None = None
+                if self._idle_seconds > 0:
+                    if idle_since is None:
+                        idle_since = time.monotonic()
+                    remaining = self._idle_seconds - (time.monotonic() - idle_since)
+                    if remaining <= 0:
+                        self._remove_worker_locked(index)
+                        self._stats["idle_retired"] += 1
+                        return None
+                    timeout = remaining
+                notified = self._condition.wait(timeout)
+                if self._closed:
+                    return None
+                if notified:
+                    idle_since = None
+
+    @staticmethod
+    def _browser_alive(browser: Any) -> bool:
+        checker = getattr(browser, "is_connected", None)
+        if checker is None:
+            return True
+        try:
+            return bool(checker())
+        except Exception:
+            return False
+
+    def _launch_scheduled_browser(self, playwright: Any) -> Any:
+        browser_config = self.config.section("browser")
+        headless = bool(browser_config.get("headless", True))
+        runtime_spec = resolve_browser_runtime(self.config, headless=headless)
+        if runtime_spec.driver_kind != "playwright" and browser_config.get("selenium_fallback_engine") == "playwright":
+            fallback = "playwright" if runtime_spec.engine_family == "chromium" else "playwright-" + runtime_spec.engine_family
+            runtime_spec = resolve_browser_runtime(self.config, preferred_id=fallback, headless=headless)
+        if not runtime_spec.verify_tls:
+            LOGGER.warning("Playwright 路径 verify_tls=false：TLS 校验已关闭（仅限受控内网站点）")
+        return launch_playwright_browser(playwright, runtime_spec)
+
+    def _process_rss_bytes(self) -> int:
+        try:
+            import psutil
+            process = psutil.Process()
+            total = process.memory_info().rss
+            for child in process.children(recursive=True):
+                with suppress(Exception):
+                    total += child.memory_info().rss
+            return total
+        except Exception:
+            return 0
+
+    def _retire_reason(self, index: int) -> str:
+        with self._condition:
+            worker = self._workers.get(index)
+            if worker is None or self._closed:
+                return "closed"
+            if self._max_tasks > 0 and worker.tasks_done >= self._max_tasks:
+                return "task"
+        if self._max_rss_mb > 0 and self._process_rss_bytes() > self._max_rss_mb * 1024 * 1024:
+            return "memory"
+        return ""
+
+    def _scheduled_worker(self, index: int) -> None:
+        factory = self._playwright_factory
+        if factory is None:
+            from playwright.sync_api import sync_playwright
+            factory = sync_playwright
+        playwright_cm = None
+        playwright = None
+        browser = None
+        contexts: dict[str, Any] = {}
+        try:
+            playwright_cm = factory()
+            playwright = playwright_cm.__enter__()
+            while True:
+                task = self._wait_for_task(index)
+                if task is None:
+                    break
+                try:
+                    if browser is None or not self._browser_alive(browser):
+                        if browser is not None:
+                            for context in contexts.values():
+                                with suppress(Exception):
+                                    context.close()
+                            contexts.clear()
+                            with suppress(Exception):
+                                browser.close()
+                        browser = self._launch_scheduled_browser(playwright)
+                        with self._condition:
+                            self._stats["browsers_started"] += 1
+                            if self._stats["browsers_started"] > 1:
+                                self._stats["browser_restarts"] += 1
+                    self._handle_task(browser, contexts, task)
+                except BaseException as exc:
+                    if not task.done.is_set():
+                        task.error = exc
+                        task.done.set()
+                    LOGGER.warning("Scheduled browser worker task failed: %s", exc)
+                with self._condition:
+                    if task.discarded.is_set():
+                        self._stats["tasks_discarded"] += 1
+                    else:
+                        self._stats["tasks_completed"] += 1
+                    worker = self._workers.get(index)
+                    if worker is not None:
+                        worker.tasks_done += 1
+                reason = self._retire_reason(index)
+                if reason in {"closed", "task", "memory"}:
+                    with self._condition:
+                        if reason in {"task", "memory"}:
+                            self._stats["task_retired" if reason == "task" else "memory_retired"] += 1
+                        self._remove_worker_locked(index)
+                    break
+        except BaseException as exc:
+            LOGGER.warning("Scheduled browser worker failed: %s", exc)
+        finally:
+            with self._condition:
+                state = self._workers.pop(index, None)
+                if state is not None:
+                    state.alive = False
+                    for task in state.queue:
+                        if self._closed:
+                            if not task.done.is_set():
+                                task.error = RuntimeError("Browser worker unavailable")
+                                task.done.set()
+                        elif not task.discarded.is_set():
+                            self._waiting.append(task)
+                    state.queue.clear()
+                self._drop_sticky_locked(index)
+                # Unexpected worker death: do not busy-spawn forever. With no
+                # live worker left, fail queued waiters instead of hanging them.
+                if not self._closed and self._waiting and not self._workers:
+                    for task in self._waiting:
+                        if not task.done.is_set():
+                            task.error = RuntimeError("Browser worker unavailable")
+                            task.done.set()
+                    self._waiting.clear()
+                self._condition.notify_all()
+            for context in contexts.values():
+                with suppress(Exception):
+                    context.close()
+            if browser is not None:
+                with suppress(Exception):
+                    browser.close()
+            if playwright_cm is not None:
+                with suppress(Exception):
+                    playwright_cm.__exit__(None, None, None)
+
+    def close(self) -> None:
+        with self._condition:
+            if self._closed:
+                return
+            self._closed = True
+            pending = list(self._waiting)
+            self._waiting.clear()
+            for worker in self._workers.values():
+                pending.extend(worker.queue)
+                worker.queue.clear()
+                worker.alive = False
+            self._workers.clear()
+            self._sticky.clear()
+            for task in pending:
+                if not task.done.is_set():
+                    task.error = RuntimeError("Browser pool is closed")
+                    task.done.set()
+            self._condition.notify_all()
+            threads = list(self._threads)
+        for thread in threads:
+            thread.join(timeout=10.0)
