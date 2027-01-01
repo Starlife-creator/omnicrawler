@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 from typing import Any
 
 from PySide6.QtCore import QThread, Signal
@@ -10,6 +11,8 @@ from PySide6.QtWidgets import QWidget
 
 from omnicrawler.gui.core.background_worker import BackgroundWorker
 from omnicrawler.gui.i18n import _
+
+LOGGER = logging.getLogger(__name__)
 
 INTERVAL_OPTIONS = [
     (60, _("1 分钟")),
@@ -47,9 +50,11 @@ class _CheckWorker(QThread):
         fetcher: Any = None,
         mode: str = "check",
         complete_rule_set: bool = False,
+        revisit_advisor_factory: Any = None,
     ) -> None:
         super().__init__(parent)
         self.mode = mode
+        self._revisit_advisor_factory = revisit_advisor_factory
         self._rules_json = copy.deepcopy(rules_json)
         self._complete_rule_set = complete_rule_set
         self.report: dict[str, dict[str, Any]] = {}
@@ -78,10 +83,21 @@ class _CheckWorker(QThread):
     def run(self) -> None:
         import asyncio
 
+        closer: Any = None
+        advisor: Any = None
         try:
             from omnicrawler.scheduling.change_detector import ChangeDetector, MonitorRule
 
-            detector = ChangeDetector(fetcher=self._fetcher, durable_delivery=True)
+            if self._revisit_advisor_factory is not None and self.mode == "check":
+                try:
+                    advisor, closer = self._revisit_advisor_factory()
+                except Exception as exc:  # noqa: BLE001 - advice is optional
+                    LOGGER.warning("变更监控插件复访建议加载失败: %s", exc)
+                    advisor = None
+                    closer = None
+            detector = ChangeDetector(
+                fetcher=self._fetcher, durable_delivery=True, revisit_advisor=advisor,
+            )
             self._detector = detector
             for item in self._rules_json:
                 detector.add_rule(MonitorRule.from_dict(item))
@@ -114,6 +130,11 @@ class _CheckWorker(QThread):
             self.error.emit(str(exc))
         finally:
             self._detector = None
+            if closer is not None:
+                try:
+                    closer()
+                except Exception as exc:  # noqa: BLE001
+                    LOGGER.warning("关闭变更监控插件复访建议资源失败: %s", exc)
 
 
 class _ProbeWorker(BackgroundWorker):

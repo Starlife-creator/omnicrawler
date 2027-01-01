@@ -351,7 +351,15 @@ class CentralAreaBuilder(_BaseDelegate):
                 mw._probe_fetcher = mw._build_probe_fetcher()
             except Exception:  # noqa: BLE001 — 构建失败静默降级，监控回退 urllib
                 mw._probe_fetcher = None
-        mw._change_monitor = ChangeMonitorView(settings=mw._settings, fetcher=mw._probe_fetcher)
+        from ...plugins.revisit_advice import build_plugin_revisit_advisor
+
+        def _monitor_revisit_advisor() -> Any:
+            return build_plugin_revisit_advisor(mw._plugin_app_config())
+
+        mw._change_monitor = ChangeMonitorView(
+            settings=mw._settings, fetcher=mw._probe_fetcher,
+            revisit_advisor_factory=_monitor_revisit_advisor,
+        )
         mw._change_monitor.desktop_notify.connect(mw._chrome.on_monitor_desktop_notify)
         stack_index_by_key[NavKey.CHANGE_MONITOR] = mw._stack.addWidget(mw._change_monitor)
 

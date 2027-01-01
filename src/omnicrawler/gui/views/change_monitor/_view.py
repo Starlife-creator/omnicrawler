@@ -72,12 +72,14 @@ class ChangeMonitorView(QWidget):
         parent: QWidget | None = None,
         *,
         fetcher: Any = None,
+        revisit_advisor_factory: Any = None,
     ) -> None:
         super().__init__(parent)
         self.setAccessibleName(_("变更监控"))
         self._settings = settings
         # A3：可选共享 AsyncFetcher，检查时复用其连接池/EgressBroker 审计通道
         self._fetcher = fetcher
+        self._revisit_advisor_factory = revisit_advisor_factory
         self._rules_data: list[dict] = []
         self._paused: bool = False
 
@@ -410,7 +412,8 @@ class ChangeMonitorView(QWidget):
         self._status_label.setText(_("检查中..."))
         self._set_status_style("info")
 
-        self._worker = _CheckWorker(self._rules_data, self, fetcher=self._fetcher, complete_rule_set=True)
+        self._worker = _CheckWorker(self._rules_data, self, fetcher=self._fetcher, complete_rule_set=True,
+                                    revisit_advisor_factory=self._revisit_advisor_factory)
         self._start_check(self._worker, self._on_check_finished)
 
     def _start_check(self, worker: _CheckWorker, receive: Any) -> None:
@@ -450,7 +453,8 @@ class ChangeMonitorView(QWidget):
     def _delivery_action(self, mode: str) -> None:
         if self._shutting_down or self._worker is not None or (self._paused and mode != "status"):
             return
-        self._worker = _CheckWorker(self._rules_data, self, fetcher=self._fetcher, mode=mode, complete_rule_set=True)
+        self._worker = _CheckWorker(self._rules_data, self, fetcher=self._fetcher, mode=mode, complete_rule_set=True,
+                                    revisit_advisor_factory=self._revisit_advisor_factory)
         self._start_check(self._worker, self._on_delivery_status if mode == "status" else self._on_check_finished)
 
     @Slot(list)
@@ -722,6 +726,7 @@ class ChangeMonitorView(QWidget):
             if rule.get("rule_id") == rule_id:
                 self._status_label.setText(_("检查中..."))
                 self._set_status_style("info")
-                self._worker = _CheckWorker([rule], self, fetcher=self._fetcher)
+                self._worker = _CheckWorker([rule], self, fetcher=self._fetcher,
+                                            revisit_advisor_factory=self._revisit_advisor_factory)
                 self._start_check(self._worker, self._on_check_finished)
                 return
