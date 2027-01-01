@@ -304,3 +304,15 @@ def test_followup_configuration_requires_both_bounds() -> None:
     except ValueError:
         return
     raise AssertionError("partial followup configuration must be rejected")
+
+
+def test_rate_hint_is_a_floor_even_after_quiet_checks() -> None:
+    policy = RevisitPolicy.from_mapping({
+        "rate_hint_per_day": 12, "min_interval": 0, "max_interval": 86_400, "latest_interval": 86_400,
+    }, 86_400)
+    state = RevisitState(rule_id="r", last_success=1_000.0, evidence_version="h1")
+    assert state.rate(0, policy.max_interval, policy.rate_hint_per_day) == 12 / 86_400
+    observe_success(policy, state, 1_000.0 + 86_400.0, "h1", changed=False)
+    assert state.rate(0, policy.max_interval, policy.rate_hint_per_day) == 12 / 86_400
+    state.changes = 100
+    assert state.rate(0, policy.max_interval, policy.rate_hint_per_day) > 12 / 86_400

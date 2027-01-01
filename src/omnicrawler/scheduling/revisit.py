@@ -258,7 +258,11 @@ class RevisitState:
         prior_mean = (hint / 86_400.0) if hint is not None else (0.5 / float(max_interval))
         alpha0 = max(1e-6, prior_mean * beta0) if prior_mean > 0 else 1e-6
         exposure = max(0.0, self.exposure_seconds)
-        return (self.changes + alpha0) / (exposure + beta0)
+        posterior = (self.changes + alpha0) / (exposure + beta0)
+        # An explicit rate hint is a floor: observations may show an even
+        # higher rate, but quiet checks must not dilute the known baseline risk
+        # (for example an official announcement that is often corrected).
+        return max(posterior, hint / 86_400.0) if hint is not None else posterior
 
     def confidence(self, max_interval: int) -> float:
         beta0 = float(max_interval)
