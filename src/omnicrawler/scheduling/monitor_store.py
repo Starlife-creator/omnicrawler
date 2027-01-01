@@ -76,6 +76,11 @@ class MonitorStore:
                     CREATE TABLE IF NOT EXISTS baselines(rule_id TEXT PRIMARY KEY, body_json TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS observations(
                         id INTEGER PRIMARY KEY,rule_id TEXT NOT NULL,body_json TEXT NOT NULL,observed_at REAL NOT NULL);
+                    CREATE TABLE IF NOT EXISTS revisit(
+                        rule_id TEXT PRIMARY KEY,state_json TEXT NOT NULL,
+                        next_due REAL,retry_after REAL,latest_due REAL);
+                    CREATE INDEX IF NOT EXISTS revisit_next_due ON revisit(next_due);
+                    CREATE INDEX IF NOT EXISTS revisit_latest_due ON revisit(latest_due);
                 """ + DELIVERY_SCHEMA)
             connection.execute("BEGIN IMMEDIATE")
             for table in ("deliveries", "target_deliveries"):
@@ -194,6 +199,62 @@ class MonitorStore:
         with self.connection() as connection:
             return [json.loads(row[0]) for row in connection.execute(
                 "SELECT body_json FROM observations WHERE rule_id=? ORDER BY id DESC LIMIT 100", (rule_id,))]
+
+    def revisit_all(self) -> list[dict[str, Any]]:
+        """Return persisted revisit states in due-index order."""
+        if not self.path.is_file():
+            return []
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT state_json FROM revisit WHERE next_due IS NOT NULL ORDER BY next_due")
+            return [json.loads(row[0]) for row in rows]
+
+    def revisit_get(self, rule_id: str) -> dict[str, Any] | None:
+        if not self.path.is_file():
+            return None
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT state_json FROM revisit WHERE rule_id=?", (rule_id,)).fetchone()
+            return json.loads(row[0]) if row is not None else None
+
+    def revisit_save(self, rule_id: str, state: dict[str, Any]) -> None:
+        """Upsert one object; the next_due/latest_due indexes are maintained by SQLite."""
+        with self.connection() as connection:
+            connection.execute(
+                "INSERT INTO revisit(rule_id,state_json,next_due,retry_after,latest_due) VALUES(?,?,?,?,?)"
+                " ON CONFLICT(rule_id) DO UPDATE SET state_json=excluded.state_json,next_due=excluded.next_due,"
+                "retry_after=excluded.retry_after,latest_due=excluded.latest_due",
+                (rule_id, json.dumps(state, ensure_ascii=False),
+                 state.get("next_due"), state.get("retry_after"), state.get("latest_due")))
+
+    def revisit_due(self, now: float, limit: int | None = None) -> list[dict[str, Any]]:
+        """Read due objects in next_due index order, optionally bounded by k."""
+        if not self.path.is_file():
+            return []
+        with self.connection() as connection:
+            sql = ("SELECT state_json FROM revisit WHERE next_due IS NOT NULL AND next_due<=? "
+                   "AND (retry_after IS NULL OR retry_after<=?) ORDER BY next_due")
+            params: list[Any] = [now, now]
+            if limit is not None:
+                sql += " LIMIT ?"
+                params.append(max(0, int(limit)))
+            return [json.loads(row[0]) for row in connection.execute(sql, params)]
+
+    def revisit_overdue(self, now: float) -> list[dict[str, Any]]:
+        """Read objects past their latest acceptable recheck deadline."""
+        if not self.path.is_file():
+            return []
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT state_json FROM revisit WHERE latest_due IS NOT NULL AND latest_due<=? "
+                "ORDER BY latest_due", (now,))
+            return [json.loads(row[0]) for row in rows]
+
+    def revisit_delete(self, rule_id: str) -> None:
+        if not self.path.is_file():
+            return
+        with self.connection() as connection:
+            connection.execute("DELETE FROM revisit WHERE rule_id=?", (rule_id,))
 
     def desktop_event_detail(self, rule_id: str, event_id: str) -> dict[str, Any] | None:
         """Read one explicitly selected historical change; never dispatch or claim it."""

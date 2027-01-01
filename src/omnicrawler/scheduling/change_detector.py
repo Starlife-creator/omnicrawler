@@ -45,6 +45,7 @@ from uuid import uuid4
 from ..core.safe_data import safe_regex_search
 from ..core.utils import atomic_write, parse_iso_utc
 from .monitor_store import BaselineConflictError, default_monitor_dir
+from .revisit import RevisitPolicy, RevisitState, observe_success, observe_unverified, plan_due
 
 LOGGER = logging.getLogger(__name__)
 
@@ -142,6 +143,10 @@ class MonitorRule:
     last_notified_content: str | None = None
     # Scheduling only: saved in rule settings, never in the observation store.
     incomplete_attempt_iso: str | None = None
+    # Optional per-object revisit scheduling. ``fixed`` keeps the historical
+    # check_interval behaviour; ``adaptive`` uses scheduling.revisit.
+    revisit_mode: str = "fixed"
+    revisit: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         import uuid
@@ -159,6 +164,10 @@ class MonitorRule:
                 raise ValueError("Webhook 需要不含明文凭据的 HTTP(S) URL")
         if self.webhook_token_ref and not self.webhook_token_ref.startswith("secret://"):
             raise ValueError("Webhook 凭据必须使用 secret:// 引用")
+        if self.revisit_mode not in {"fixed", "adaptive"}:
+            raise ValueError("revisit_mode 只能是 fixed 或 adaptive")
+        if self.revisit_mode == "adaptive" or self.revisit:
+            self.revisit_policy()
         if not self.rule_id:
             self.rule_id = uuid.uuid4().hex[:12]
         if self.created_at is None:
@@ -171,6 +180,9 @@ class MonitorRule:
         d["last_checked"] = self.last_checked.isoformat() if self.last_checked else None
         d["last_notified"] = self.last_notified.isoformat() if self.last_notified else None
         return d
+
+    def revisit_policy(self) -> RevisitPolicy:
+        return RevisitPolicy.from_mapping(self.revisit, self.check_interval)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MonitorRule:
@@ -295,6 +307,10 @@ class ChangeDetector:
         # 消除 GUI 侧 "__baseline__" 哨兵假哈希导致的每轮误报变化
         self._baselines: dict[str, dict[str, Any]] = {}
         self._load_baselines()
+        self._revisit: dict[str, RevisitState] = {
+            row["rule_id"]: RevisitState.from_dict(row)
+            for row in self._store.revisit_all()
+        }
         # Import the old JSON baseline through CAS once; SQLite owns subsequent
         # updates. A concurrent importer must never overwrite the winning owner.
         persisted = self._store.baselines()
@@ -342,6 +358,19 @@ class ChangeDetector:
             if last_notified is not None:
                 rule.last_notified = last_notified
         self._rules[rule.rule_id] = rule
+        if rule.revisit_mode == "adaptive":
+            stored = self._store.revisit_get(rule.rule_id)
+            state = RevisitState.from_dict(stored) if stored else RevisitState(rule_id=rule.rule_id)
+            if state.last_success is None and rule.last_checked is not None and rule.last_hash is not None:
+                state.last_success = rule.last_checked.timestamp()
+                state.evidence_version = rule.observed_hash or rule.last_hash or ""
+            if state.next_due is None:
+                moment = state.last_success if state.last_success is not None else datetime.now(tz=UTC).timestamp()
+                due, latest, reason = rule.revisit_policy().schedule(state, moment)
+                state.next_due, state.latest_due, state.schedule_reason = due, latest, reason
+                state.version += 1
+            self._revisit[rule.rule_id] = state
+            self._store.revisit_save(rule.rule_id, state.to_dict())
         LOGGER.info("添加监控规则: %s (%s)", rule.name, rule.rule_id)
         return rule.rule_id
 
@@ -350,6 +379,8 @@ class ChangeDetector:
         if rule_id in self._rules:
             del self._rules[rule_id]
             self._history.pop(rule_id, None)
+            self._revisit.pop(rule_id, None)
+            self._store.revisit_delete(rule_id)
             LOGGER.info("移除监控规则: %s", rule_id)
             return True
         return False
@@ -568,6 +599,10 @@ class ChangeDetector:
 
     async def check_rule(self, rule_id: str) -> ChangeEvent | None:
         """检查单条规则。返回 ChangeEvent（有变化时）或 None（无变化）。"""
+        return await self._check_rule(rule_id, datetime.now(tz=UTC), None)
+
+    async def _check_rule(self, rule_id: str, now: datetime, html_cache: dict[str, tuple[str | None, str]] | None,
+                          *, force: bool = False) -> ChangeEvent | None:
         rule = self._rules.get(rule_id)
         self._check_results[rule_id] = {"status": "not_checked"}
         self._bound_dict(self._check_results, _CHECK_RESULTS_MAX)
@@ -576,23 +611,41 @@ class ChangeDetector:
             return None
 
         self.retry_notifications()
-        now = datetime.now(tz=UTC)
+        adaptive = rule.revisit_mode == "adaptive"
+        state = self._revisit.get(rule_id) if adaptive else None
 
-        # 检查间隔
-        if incomplete_poll_deferred(rule.incomplete_attempt_iso, now, rule.check_interval):
-            self._check_results[rule_id]["status"] = "not_due"
-            return None
-        if rule.last_checked is not None:
-            elapsed = (now - rule.last_checked).total_seconds()
-            if elapsed < rule.check_interval:
+        # 检查间隔：fixed 保持历史行为，adaptive 只看复访层的到期点。
+        if adaptive:
+            if state is not None and not force and state.next_due is not None and now.timestamp() < state.next_due:
                 self._check_results[rule_id]["status"] = "not_due"
                 return None
+            if state is not None and not force and state.retry_after is not None and now.timestamp() < state.retry_after:
+                self._check_results[rule_id]["status"] = "not_due"
+                return None
+        else:
+            if not force and incomplete_poll_deferred(rule.incomplete_attempt_iso, now, rule.check_interval):
+                self._check_results[rule_id]["status"] = "not_due"
+                return None
+            if rule.last_checked is not None and not force:
+                elapsed = (now - rule.last_checked).total_seconds()
+                if elapsed < rule.check_interval:
+                    self._check_results[rule_id]["status"] = "not_due"
+                    return None
 
-        # 获取页面内容
-        html = await self._fetch_content(rule.url)
+        # 获取页面内容；同一活动周期内同 URL 的相容需求共用一次读取。
+        if html_cache is not None and rule.url in html_cache:
+            html, error_type = html_cache[rule.url]
+        else:
+            html = await self._fetch_content(rule.url)
+            error_type = "" if html is not None else self._fetch_errors.pop(rule.url, "fetch_failed")
+            if html_cache is not None:
+                html_cache[rule.url] = (html, error_type)
         if html is None:
-            error_type = self._fetch_errors.pop(rule.url, "fetch_failed")
-            if not self._cancelled and rule.check_interval > 0 and error_type == UnverifiedMonitorResponseError.__name__:
+            if adaptive and state is not None and not self._cancelled:
+                observe_unverified(rule.revisit_policy(), state, now.timestamp(), error_type)
+                self._persist_revisit(state)
+            if (not adaptive and not self._cancelled and rule.check_interval > 0
+                    and error_type == UnverifiedMonitorResponseError.__name__):
                 rule.incomplete_attempt_iso = now.isoformat()
             self._check_results[rule_id] = {"status": "cancelled" if self._cancelled else "failed",
                                             "error_type": error_type}
@@ -616,6 +669,12 @@ class ChangeDetector:
         rule.observed_content = content
         current_hash = self._compute_hash(content)
         rule.observed_hash = current_hash
+
+        # 只有完整校验过的正文才续期；304/204/205/206 与失败已在上面单独记账。
+        if adaptive and state is not None:
+            changed = bool(state.evidence_version) and state.evidence_version != current_hash
+            observe_success(rule.revisit_policy(), state, now.timestamp(), current_hash, changed=changed)
+            self._persist_revisit(state)
 
         # 首次检查：建立基线
         if rule.last_hash is None:
@@ -687,7 +746,68 @@ class ChangeDetector:
         return event
 
     def check_report(self) -> dict[str, dict[str, Any]]:
-        return {key: dict(value) for key, value in self._check_results.items()}
+        report = {key: dict(value) for key, value in self._check_results.items()}
+        now_ts = datetime.now(tz=UTC).timestamp()
+        for rule_id, rule in self._rules.items():
+            if rule.revisit_mode != "adaptive":
+                continue
+            state = self._revisit.get(rule_id) or RevisitState(rule_id=rule_id)
+            entry = report.setdefault(rule_id, {"status": "not_checked"})
+            entry["revisit"] = state.public(now_ts, rule.revisit_policy())
+        return report
+
+    def _persist_revisit(self, state: RevisitState) -> None:
+        self._revisit[state.rule_id] = state
+        self._store.revisit_save(state.rule_id, state.to_dict())
+
+    def revisit_report(self, now: datetime | None = None) -> dict[str, dict[str, Any]]:
+        """Age, next due point, evidence version and overdue state for adaptive rules."""
+        now_ts = (now or datetime.now(tz=UTC)).timestamp()
+        return {
+            rule_id: (self._revisit.get(rule_id) or RevisitState(rule_id=rule_id)).public(
+                now_ts, rule.revisit_policy())
+            for rule_id, rule in self._rules.items() if rule.revisit_mode == "adaptive"
+        }
+
+    def plan_revisit(self, budget: int = 10, now: datetime | None = None) -> dict[str, Any]:
+        """Select at most ``budget`` distinct due URLs; list deferred and overdue objects."""
+        now_ts = (now or datetime.now(tz=UTC)).timestamp()
+        rules = {rid: rule for rid, rule in self._rules.items()
+                 if rule.enabled and rule.revisit_mode == "adaptive"}
+        policies = {rid: rule.revisit_policy() for rid, rule in rules.items()}
+        urls = {rid: rule.url for rid, rule in rules.items()}
+        states = sorted(
+            (self._revisit[rid] for rid in rules if rid in self._revisit),
+            key=lambda state: (state.next_due if state.next_due is not None else float("inf")),
+        )
+        return plan_due(states, policies, urls, now_ts, max(0, int(budget)))
+
+    async def check_due(self, budget: int = 10, *, now: datetime | None = None) -> list[ChangeEvent]:
+        """Budgeted revisit cycle over adaptive objects; shares one fetch per due URL."""
+        moment = now or datetime.now(tz=UTC)
+        selected = self.plan_revisit(budget=budget, now=moment)["selected"]
+        html_cache: dict[str, tuple[str | None, str]] = {}
+        events: list[ChangeEvent] = []
+        for rule_id in selected:
+            if self._cancelled or not self._running:
+                break
+            try:
+                event = await self._check_rule(rule_id, moment, html_cache)
+                if event:
+                    events.append(event)
+            except Exception as exc:
+                self._check_results[rule_id] = {"status": "failed", "error_type": type(exc).__name__}
+                self._bound_dict(self._check_results, _CHECK_RESULTS_MAX)
+                LOGGER.error("检查规则 %s 异常: %s", rule_id, exc)
+        if self._durable_delivery and not self._cancelled:
+            active = {key for key, rule in self._rules.items() if rule.enabled}
+            known = {event.event_id for event in events}
+            for row in self._store.pending(active):
+                if row["event_id"] not in known:
+                    payload = json.loads(row["body_json"])
+                    payload["detected_at"] = _parse_event_time(payload["detected_at"])
+                    events.append(ChangeEvent(**payload))
+        return events
 
     @staticmethod
     def _notification_reason(rule: MonitorRule, content: str, now: datetime) -> str:
