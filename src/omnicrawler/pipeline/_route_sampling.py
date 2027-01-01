@@ -59,6 +59,18 @@ def _observe(pipeline: Any, request: CrawlRequest, *, render: bool) -> tuple[lis
     return records, links
 
 
+def _metric_totals(snapshot: dict[str, Any]) -> tuple[int, int]:
+    requests = 0
+    response_bytes = 0
+    for row in snapshot.get("counters", []):
+        name = str(row.get("name", ""))
+        value = int(float(row.get("value", 0) or 0))
+        if name == "omnicrawler_requests_total":
+            requests += value
+        elif name == "omnicrawler_response_bytes_total":
+            response_bytes += value
+    return requests, response_bytes
+
 def sample_route_evidence(pipeline: Any, requests: list[CrawlRequest], run_id: str) -> list[dict[str, Any]]:
     """Sample eligible groups with real HTTP/browser pairs without writing outputs.
 
@@ -87,6 +99,8 @@ def sample_route_evidence(pipeline: Any, requests: list[CrawlRequest], run_id: s
             continue
         selected = bucket[:MINIMUM_SAMPLES]
         outcome_rows: list[dict[str, Any]] = []
+        started = time.perf_counter()
+        before_requests, before_bytes = _metric_totals(pipeline.metrics.snapshot())
         try:
             for request in selected:
                 http_records, http_links = _observe(pipeline, request, render=False)
@@ -101,11 +115,21 @@ def sample_route_evidence(pipeline: Any, requests: list[CrawlRequest], run_id: s
                                      "reason": outcome.get("reason"), "samples": outcome.get("samples")})
         except Exception as exc:  # sampling is optional; preserve the default route
             LOGGER.warning("路线配对采样未完成，保留默认路径: %s", exc)
-            summaries.append({"group_key": key, "error": f"{type(exc).__name__}: {exc}", "samples": outcome_rows})
+            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            after_requests, after_bytes = _metric_totals(pipeline.metrics.snapshot())
+            summaries.append({"group_key": key, "error": f"{type(exc).__name__}: {exc}",
+                              "samples": outcome_rows, "elapsed_ms": elapsed_ms,
+                              "physical_requests": after_requests - before_requests,
+                              "response_bytes": after_bytes - before_bytes})
             continue
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        after_requests, after_bytes = _metric_totals(pipeline.metrics.snapshot())
         summaries.append({"group_key": key, "samples": outcome_rows,
                           "decision": outcome_rows[-1].get("decision") if outcome_rows else None,
-                          "urls": [_page_key(item) for item in selected]})
+                          "urls": [_page_key(item) for item in selected],
+                          "elapsed_ms": elapsed_ms,
+                          "physical_requests": after_requests - before_requests,
+                          "response_bytes": after_bytes - before_bytes})
     pipeline.route_sampling_report = summaries
     return summaries
 

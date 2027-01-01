@@ -301,4 +301,5 @@ def record_paired_observation(
                 "sample_keys": sorted(str(row["sample_key"]) for row in window),
                 **(details or {})}
     store.record(info["key"], decision, evidence, moment, moment + ttl_seconds)
-    return {"decision": decision, "key": info["key"], "parts": info["parts"], "evidence": evidence}
+    return {"decision": decision, "key": info["key"], "parts": info["parts"], "evidence": evidence,
+            "samples": len(window), "minimum_samples": threshold}

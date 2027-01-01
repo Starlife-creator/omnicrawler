@@ -121,3 +121,87 @@ def test_result_table_button_opens_editor_and_loads_effective_view(tmp_path, qap
         assert path.read_text(encoding="utf-8-sig").splitlines()[1].endswith("2026-01-02,N1")
     finally:
         table.close()
+
+
+def test_two_scope_columns_reopen_revoke_and_stale_manual_protection(tmp_path, qapp):
+    from omnicrawler.gui.views.intent_editor import IntentEditor
+    from omnicrawler.review.edit_intents import EditIntentLedger
+    from omnicrawler.state import StateStore
+
+    work = tmp_path / "work"
+    out = work / "output"
+    out.mkdir(parents=True)
+    path = out / "records.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["record_id", "region", "segment", "price", "unit"])
+        writer.writerow(["r1", "north", "metal", "12", "kg"])
+        writer.writerow(["r2", "south", "metal", "10", "kg"])
+        writer.writerow(["r3", "north", "plastic", "8", "kg"])
+    (out / "records.jsonl").write_text("", encoding="utf-8")
+    with StateStore(work / "state.sqlite3") as state:
+        state.start_run("purchase", "task.json")
+
+    def export_rows(name):
+        with (out / name).open(encoding="utf-8-sig", newline="") as stream:
+            return {row["record_id"]: row for row in csv.DictReader(stream)}
+
+    manual = IntentEditor(None, path, "r1", "price", "12", "north", "region")
+    manual.value.setText("99")
+    manual.intent.setCurrentIndex(manual.intent.findData("cell"))
+    manual.save.click()
+    assert manual.result() == manual.DialogCode.Accepted, manual.status.text()
+    first = IntentEditor(None, path, "r1", "price", "12", "north", "region")
+    first.value.setText("15")
+    first.intent.setCurrentIndex(first.intent.findData("rule"))
+    first.save.click()
+    assert first.result() == first.DialogCode.Accepted, first.status.text()
+    second = IntentEditor(None, path, "r1", "unit", "kg", "metal", "segment")
+    second.value.setText("ton")
+    second.intent.setCurrentIndex(second.intent.findData("rule"))
+    second.save.click()
+    assert second.result() == second.DialogCode.Accepted, second.status.text()
+    rows = export_rows("effective-rule.csv")
+    assert rows["r1"]["price"] == "99" and rows["r1"]["unit"] == "ton"
+    assert rows["r2"]["unit"] == "ton" and rows["r2"]["price"] == "10"
+    assert rows["r3"]["price"] == "15" and rows["r3"]["unit"] == "kg"
+    # Reopen the GUI and state, revoke one rule, and export from a new desktop cell edit.
+    with StateStore(work / "state.sqlite3") as state:
+        ledger = EditIntentLedger(state)
+        events = ledger.events(str(path.resolve()))
+        unit_event = next(e["event_id"] for e in events if e["kind"] == "rule" and e["field"] == "unit")
+        ledger.revoke(event_id="revoke-unit-gui", project=str(path.resolve()), target_op=unit_event, actor="bob")
+    reopened = IntentEditor(None, path, "r3", "unit", "kg", "north", "region")
+    reopened.value.setText("kg")
+    reopened.intent.setCurrentIndex(reopened.intent.findData("batch"))
+    reopened.scope.setText("plastic")
+    reopened.save.click()
+    assert reopened.result() != reopened.DialogCode.Accepted  # scope_value must match target
+    # A stale dialog prepared on the old version is rejected after CSV bytes change.
+    stale = IntentEditor(None, path, "r1", "price", "99", "north", "region")
+    stale.value.setText("77")
+    stale.intent.setCurrentIndex(stale.intent.findData("cell"))
+    raw = path.read_bytes().replace(b"r3,north,plastic,8,kg", b"r3,north,plastic,8,kg\n")
+    path.write_bytes(raw)
+    stale.save.click()
+    assert stale.result() != stale.DialogCode.Accepted
+    with StateStore(work / "state.sqlite3") as state:
+        ledger = EditIntentLedger(state)
+        effective = ledger.write_effective_csv(project=str(path.resolve()), source=str(path),
+                                               target=str(out / "effective-after-revoke.csv"), scope_field="segment")
+    rows = export_rows("effective-after-revoke.csv")
+    assert rows["r1"]["price"] == "99" and rows["r1"]["unit"] == "kg"
+    assert rows["r2"]["unit"] == "kg" and rows["r2"]["price"] == "10"
+    assert rows["r3"]["price"] == "15" and rows["r3"]["unit"] == "kg"
+    assert effective["rule_fields"] == 1
+    # New version (bytes changed): a fresh desktop cell edit reactivates the ledger;
+    # long-term rules still apply, while the previous version's manual cell does not leak.
+    new_version = IntentEditor(None, path, "r3", "price", "8", "north", "region")
+    new_version.value.setText("8")
+    new_version.intent.setCurrentIndex(new_version.intent.findData("cell"))
+    new_version.save.click()
+    assert new_version.result() == new_version.DialogCode.Accepted, new_version.status.text()
+    rows = export_rows("effective-cell.csv")
+    assert rows["r1"]["price"] == "15" and rows["r1"]["unit"] == "kg"
+    assert rows["r2"]["price"] == "10" and rows["r2"]["unit"] == "kg"
+    assert rows["r3"]["price"] == "8" and rows["r3"]["unit"] == "kg"
