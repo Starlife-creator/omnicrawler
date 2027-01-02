@@ -1,0 +1,22 @@
+from pathlib import Path
+
+from omnicrawler.core.config import AppConfig
+from omnicrawler.runtime.live_concurrency import admission_from_tuning
+
+
+def test_configured_admission_starts_conservative_and_climbs_on_healthy_samples():
+    config = AppConfig(Path('c.yaml'), Path.cwd(),
+                       {'resources': {'adaptive_concurrency': True}, 'crawl': {}, 'tuning': {}}, Path('ws'))
+    admission = admission_from_tuning(config, 4)
+    assert admission.current == 2
+    for _ in range(8):
+        admission.observe(0.01, domain='healthy')
+    assert admission.current == 3
+    for _ in range(8):
+        admission.observe(0.01, domain='healthy')
+    assert admission.current == 4
+
+
+def test_direct_constructor_keeps_existing_max_start():
+    from omnicrawler.runtime.live_concurrency import LiveConcurrency
+    assert LiveConcurrency(4).current == 4

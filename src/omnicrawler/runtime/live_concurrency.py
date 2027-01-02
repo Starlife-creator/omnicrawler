@@ -36,12 +36,14 @@ class LiveConcurrency:
         maximum: int,
         *,
         enabled: bool = True,
+        initial: int | None = None,
         history_window: int = LIVE_HISTORY_WINDOW_DEFAULT,
         audit_limit: int = LIVE_AUDIT_LIMIT_DEFAULT,
         adaptive_audit_limit: int = ADAPTIVE_AUDIT_LIMIT_DEFAULT,
     ) -> None:
         self.maximum = max(1, maximum)
-        self.current = self.maximum
+        self.current = (self.maximum if initial is None
+                        else max(1, min(self.maximum, int(initial))))
         self.enabled = enabled
         self._audit_limit = max(1, int(audit_limit))
         self._controller = AdaptiveController(
@@ -112,6 +114,7 @@ class DomainAdmission:
         maximum: int,
         *,
         enabled: bool = True,
+        initial: int | None = None,
         per_domain: int = 0,
         history_window: int = LIVE_HISTORY_WINDOW_DEFAULT,
         audit_limit: int = LIVE_AUDIT_LIMIT_DEFAULT,
@@ -125,6 +128,7 @@ class DomainAdmission:
         self.global_control = LiveConcurrency(
             maximum,
             enabled=enabled,
+            initial=initial,
             history_window=self._history_window,
             audit_limit=self._audit_limit,
             adaptive_audit_limit=self._adaptive_audit_limit,
@@ -266,6 +270,7 @@ def admission_from_tuning(config: Any, maximum: int) -> DomainAdmission:
     return DomainAdmission(
         maximum,
         enabled=bool(resources.get("adaptive_concurrency", True)),
+        initial=min(2, maximum),
         per_domain=int(crawl.get("per_domain_concurrency", 0)),
         history_window=int(tuning.get("live_history_window", LIVE_HISTORY_WINDOW_DEFAULT)),
         audit_limit=int(tuning.get("live_audit_limit", LIVE_AUDIT_LIMIT_DEFAULT)),
