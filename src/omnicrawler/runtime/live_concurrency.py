@@ -143,6 +143,18 @@ class LiveConcurrency:
         self.audit = (self.audit + [item])[-self._audit_limit:]
         return self.current
 
+    def step_up(self, reason: str) -> int:
+        """Apply one audited recovery step without bypassing priority/outcome gates."""
+        if not self.enabled or self.current >= self.maximum:
+            return self.current
+        before = self.current
+        after = min(self.maximum, before + 1)
+        self.current = after
+        item = {"parameter": "concurrency", "before": before, "after": after,
+                "reason": reason, "lower_bound": 1, "upper_bound": self.maximum}
+        self.audit = (self.audit + [item])[-self._audit_limit:]
+        return self.current
+
     def observe(self, latency: float, *, failed: bool = False, rate_limited: bool = False,
                 resource_pressure: bool = False) -> int:
         if not self.enabled:
@@ -290,6 +302,9 @@ class DomainAdmission:
         cap = max(1, min(self.maximum, int(decision.limit)))
         while self.current > cap:
             self.global_control.step_down(decision.reason)
+        if (decision.mode == "auto" and decision.limit > self.current
+                and not self._machine_hold and self.global_control._outcome_allows_increase()):
+            self.global_control.step_up(decision.reason)
         return decision
 
     @property
@@ -345,9 +360,10 @@ class DomainAdmission:
         return self.current
 
     def observe_outcome(self, accepted_records: int, elapsed_seconds: float, *,
-                        task_kind: str = "default") -> None:
+                        task_kind: str = "default", sampled_at: float | None = None) -> None:
         """Report validated new delivery records for effective-output gating."""
-        self.global_control.observe_outcome(accepted_records, elapsed_seconds, task_kind=task_kind)
+        self.global_control.observe_outcome(accepted_records, elapsed_seconds, task_kind=task_kind,
+                                            sampled_at=sampled_at)
 
     def outcome_summary(self) -> dict[str, dict[str, Any]]:
         return self.global_control.outcome_summary()
