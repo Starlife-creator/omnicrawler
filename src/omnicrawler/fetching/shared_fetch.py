@@ -14,6 +14,8 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +133,78 @@ def _paths(directory: Path, key: str) -> tuple[Path, Path]:
     return base / f"{key}.json", base / f"{key}.body"
 
 
+def _cache_control(headers: dict[str, str]) -> dict[str, str | bool] | None:
+    """Parse Cache-Control directives; None means malformed and therefore unshareable."""
+    raw = headers.get("cache-control", "")
+    directives: dict[str, str | bool] = {}
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        name, sep, value = item.partition("=")
+        name = name.strip().lower()
+        if not name:
+            return None
+        if sep:
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == "\"":
+                value = value[1:-1]
+            directives[name] = value
+        else:
+            directives[name] = True
+    return directives
+
+
+def _freshness_seconds(headers: dict[str, str], now: float | None = None) -> tuple[bool, float | None]:
+    """Return (shareable, response freshness lifetime). Zero or negative means already stale."""
+    directives = _cache_control(headers)
+    if directives is None:
+        return False, None
+    if any(name in directives for name in ("no-store", "private", "no-cache")):
+        return False, None
+    vary = headers.get("vary", "")
+    if any(part.strip() == "*" for part in vary.split(",")):
+        return False, None
+    if "cache-control" not in headers and "no-cache" in headers.get("pragma", "").lower():
+        return False, None
+    age = 0.0
+    if "age" in headers:
+        try:
+            age = float(headers["age"])
+        except ValueError:
+            return False, None
+        if not (age >= 0.0 and age < float("inf")):
+            return False, None
+    lifetime: float | None = None
+    for name in ("s-maxage", "max-age"):
+        if name not in directives:
+            continue
+        value = directives[name]
+        if value is True:
+            return False, None
+        try:
+            lifetime = float(str(value))
+        except ValueError:
+            return False, None
+        break
+    if lifetime is not None:
+        if not (lifetime > 0.0 and lifetime < float("inf")) or age >= lifetime:
+            return False, None
+        return True, lifetime - age
+    if "expires" in headers:
+        try:
+            expires = parsedate_to_datetime(headers["expires"])
+        except (TypeError, ValueError, IndexError):
+            return False, None
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        remaining = expires.timestamp() - (time.time() if now is None else now)
+        if remaining <= 0.0:
+            return False, None
+        return True, remaining
+    return True, None
+
+
 def _read(directory: Path, key: str, ttl: float, now: float) -> tuple[dict[str, Any], bytes] | None:
     meta_path, body_path = _paths(directory, key)
     try:
@@ -140,6 +214,11 @@ def _read(directory: Path, key: str, ttl: float, now: float) -> tuple[dict[str, 
         created = metadata.get("created_at")
         if not isinstance(created, (int, float)) or now - float(created) > ttl or float(created) > now + 5:
             return None
+        fresh = metadata.get("fresh_for_seconds")
+        if fresh is not None:
+            if (type(fresh) not in (int, float) or fresh <= 0.0
+                    or now - float(created) > float(fresh)):
+                return None
         body = body_path.read_bytes()
     except (OSError, ValueError, TypeError, UnicodeError):
         return None
@@ -155,15 +234,17 @@ def _storeable(result: Any) -> bool:
     headers = {str(key).lower(): str(value) for key, value in result.headers.items()}
     if "set-cookie" in headers or "set-cookie2" in headers:
         return False
-    cache_control = headers.get("cache-control", "").lower()
-    if "no-store" in cache_control or "private" in cache_control:
-        return False
-    return True
+    shareable, _freshness = _freshness_seconds(headers)
+    return shareable
 
 
 def _write(directory: Path, key: str, result: Any, *, now: float) -> None:
     meta_path, body_path = _paths(directory, key)
     body = bytes(result.body)
+    headers = {str(k).lower(): str(v) for k, v in result.headers.items()}
+    shareable, fresh_for = _freshness_seconds(headers, now)
+    if not shareable:
+        raise ValueError("response is not shareable")
     metadata = {
         "version": 1,
         "key": key,
@@ -175,6 +256,8 @@ def _write(directory: Path, key: str, result: Any, *, now: float) -> None:
         "body_sha256": hashlib.sha256(body).hexdigest(),
         "size_bytes": len(body),
     }
+    if fresh_for is not None:
+        metadata["fresh_for_seconds"] = fresh_for
     atomic_write(body_path, body)
     atomic_write(meta_path, json.dumps(metadata, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 

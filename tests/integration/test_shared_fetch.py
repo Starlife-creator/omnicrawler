@@ -23,6 +23,8 @@ class _Site(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         if cookie is not None:
             self.send_header("Set-Cookie", cookie)
+        for name, value in getattr(self.server, "extra_headers", []):
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -31,6 +33,25 @@ class _Site(BaseHTTPRequestHandler):
         delay = getattr(self.server, "delay", 0.0)
         if delay:
             time.sleep(delay)
+        if self.path.startswith("/always304/"):
+            self.send_response(304)
+            self.send_header("ETag", '"v1"')
+            self.end_headers()
+            return
+        if self.path.startswith("/etag/"):
+            if self.headers.get("If-None-Match") == '"v1"':
+                self.send_response(304)
+                self.send_header("ETag", '"v1"')
+                self.end_headers()
+                return
+            body = json.dumps({"id": self.path, "value": "v1"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("ETag", '"v1"')
+            self.end_headers()
+            self.wfile.write(body)
+            return
         value: str
         if self.path.startswith("/secret/"):
             cookie = self.headers.get("Cookie", "")
@@ -60,6 +81,7 @@ def site():
     server.hits = []  # type: ignore[attr-defined]
     server.posts = []  # type: ignore[attr-defined]
     server.delay = 0.0  # type: ignore[attr-defined]
+    server.extra_headers = []  # type: ignore[attr-defined]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield server
@@ -223,6 +245,86 @@ def test_shared_fetch_opt_in_is_absent_by_default(tmp_path: Path, site) -> None:
     config = _task(tmp_path, site, "plain", count=1, shared=None)
     ApplicationService(config).run()
     assert len(site.hits) == 1
+
+
+@pytest.mark.parametrize("extra", [
+    [("Cache-Control", "no-cache")],
+    [("Cache-Control", "max-age=0")],
+    [("Cache-Control", "max-age=2"), ("Age", "5")],
+    [("Vary", "*")],
+    [("Cache-Control", "private")],
+    [("Cache-Control", "no-store")],
+    [("Expires", "Thu, 01 Jan 1970 00:00:00 GMT")],
+], ids=["no-cache", "max-age-zero", "age-exceeds", "vary-star", "private", "no-store", "expired"])
+def test_uncacheable_response_headers_are_not_reused(tmp_path: Path, site, extra) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    site.extra_headers = extra
+    first = _task(tmp_path, site, "first", count=2, shared=shared)
+    second = _task(tmp_path, site, "second", count=2, shared=shared)
+    assert ApplicationService(first).run()["status"] == "succeeded"
+    assert ApplicationService(second).run()["status"] == "succeeded"
+    assert len(site.hits) == 4
+    assert not [p for p in (shared / "objects").rglob("*.json") if p.is_file()]
+
+
+def test_response_max_age_expires_the_shared_entry(tmp_path: Path, site) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    site.extra_headers = [("Cache-Control", "max-age=1")]
+    first = _task(tmp_path, site, "first", count=2, shared=shared, ttl=300)
+    second = _task(tmp_path, site, "second", count=2, shared=shared, ttl=300)
+    assert ApplicationService(first).run()["status"] == "succeeded"
+    assert len(site.hits) == 2
+    time.sleep(1.2)
+    assert ApplicationService(second).run()["status"] == "succeeded"
+    assert len(site.hits) == 4
+    assert _values(first) == _values(second)
+
+
+def test_fresh_public_response_is_reused_within_max_age(tmp_path: Path, site) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    site.extra_headers = [("Cache-Control", "public, max-age=30"), ("Age", "1")]
+    first = _task(tmp_path, site, "first", count=2, shared=shared, ttl=300)
+    second = _task(tmp_path, site, "second", count=2, shared=shared, ttl=300)
+    assert ApplicationService(first).run()["status"] == "succeeded"
+    assert ApplicationService(second).run()["status"] == "succeeded"
+    assert len(site.hits) == 2
+    assert _values(first) == _values(second)
+
+
+def test_always_304_without_a_baseline_is_not_shared_success(tmp_path: Path, site) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    first = _task(tmp_path, site, "first", shared=shared, paths=["/always304/0"])
+    second = _task(tmp_path, site, "second", shared=shared, paths=["/always304/0"])
+    first_result = ApplicationService(first).run()
+    second_result = ApplicationService(second).run()
+    assert first_result["status"] != "succeeded" and second_result["status"] != "succeeded"
+    assert len(site.hits) == 4
+    assert not [p for p in (shared / "objects").rglob("*") if p.is_file()]
+
+
+def test_conditional_304_refetches_a_full_body_instead_of_claiming_a_hit(tmp_path: Path, site) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    plain = _task(tmp_path, site, "plain", shared=shared, paths=["/etag/0"])
+    assert ApplicationService(plain).run()["status"] == "succeeded"
+    conditional = _task(tmp_path, site, "conditional", shared=shared, paths=["/etag/0"])
+    settings = json.loads(conditional.read_text(encoding="utf-8"))
+    settings["http"]["headers"] = {"If-None-Match": '"v1"'}
+    settings["egress"]["credential_domains"] = ["127.0.0.1"]
+    conditional.write_text(json.dumps(settings), encoding="utf-8")
+    result = ApplicationService(conditional).run()
+    # A conditional request never joins the shared key. Without a local baseline
+    # the persistent 304 cannot be turned into a successful extraction.
+    assert result["status"] != "succeeded"
+    assert len(site.hits) == 3
+    audit = (conditional.parent / "work" / "logs" / "egress-audit.jsonl").read_text(encoding="utf-8")
+    assert "shared_fetch_hit" not in audit
+    objects = [p for p in (shared / "objects").rglob("*.json") if p.is_file()]
+    assert len(objects) == 1 and '"status": 200' in objects[0].read_text(encoding="utf-8")
 
 
 def test_concurrent_tasks_single_flight_each_physical_get(tmp_path: Path, site) -> None:
