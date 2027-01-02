@@ -154,16 +154,46 @@ def _map_rule_values(values: list[Any], rule: Any) -> tuple[list[Any], list[str]
     return mapped_values, origins
 
 
+_META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*['\"]?\s*([A-Za-z0-9._-]+)", re.I)
+
+
 def decode_body(result: FetchResult) -> str:
+    body = result.body
     charset = result.charset
-    candidates = [charset] if charset else []
-    candidates.extend(["utf-8", "gb18030", "latin-1"])
-    for charset in candidates:
+    if charset:
         try:
-            return result.body.decode(charset)
+            return body.decode(charset)
+        except (UnicodeDecodeError, LookupError):
+            pass
+    for bom, encoding in ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+        if body.startswith(bom):
+            try:
+                return body.decode(encoding)
+            except (UnicodeDecodeError, LookupError):
+                pass
+    meta = _META_CHARSET.search(body[:4096])
+    if meta:
+        try:
+            return body.decode(meta.group(1).decode("ascii"))
+        except (UnicodeDecodeError, LookupError, UnicodeEncodeError):
+            pass
+    try:
+        from ..core.encoding import detect_encoding
+
+        detected = detect_encoding(body, fallback="")
+        if detected:
+            try:
+                return body.decode(detected)
+            except (UnicodeDecodeError, LookupError):
+                pass
+    except (ImportError, ValueError):
+        pass
+    for candidate in ("utf-8", "gb18030", "latin-1"):
+        try:
+            return body.decode(candidate)
         except (UnicodeDecodeError, LookupError):
             continue
-    return result.body.decode("utf-8", errors="replace")
+    return body.decode("utf-8", errors="replace")
 
 
 def _structured_metadata(document: Any, result: FetchResult, text: str = "") -> dict[str, Any]:
