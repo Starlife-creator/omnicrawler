@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.config import AppConfig
+from ..core.file_lock import file_lock
 from ..core.utils import json_text
 from ..quality.delivery_privacy import DeliveryPrivacy
 from .delivery_bundle import _MAX_PREVIEW_SCAN_ROWS, _delivery_run, _PreviewScanLimitError, _projected_rows
@@ -314,6 +315,8 @@ def refresh_delivery_branch(
             or previous.get("format") != "omnicrawler-delivery-branch-v1"
             or previous.get("branch") != definition["branch"]):
         raise ValueError("分支定义或现有摘要无效")
+    if hashlib.sha256(records_path.read_bytes()).hexdigest() != previous.get("records_sha256"):
+        raise ValueError("现有分支明细与摘要不一致，拒绝刷新")
     view = parse_view(definition["view"])
     manifest = {"version": 1, "branches": [{"name": definition["branch"], "conditions": definition["conditions"]}]}
     database = config.workspace / "state.sqlite3"
@@ -350,8 +353,22 @@ def refresh_delivery_branch(
         }
         staged_summary = Path(temporary) / "summary.json"
         staged_summary.write_text(json_text(summary) + "\n", encoding="utf-8")
-        os.replace(staged_records, records_path)
-        os.replace(staged_summary, summary_path)
+        with file_lock(branch_root.parent / ".branch-refresh.lock"):
+            latest = json.loads(summary_path.read_text(encoding="utf-8"))
+            original_records = records_path.read_bytes()
+            if (latest != previous
+                    or hashlib.sha256(original_records).hexdigest() != latest.get("records_sha256")):
+                raise ValueError("分支交付在刷新期间已变化或摘要不符，请重新预览后重试")
+            os.replace(staged_records, records_path)
+            try:
+                os.replace(staged_summary, summary_path)
+            except BaseException:
+                # The second replace is the generation switch.  If it fails, restore the
+                # old detail bytes so readers still see one complete old generation.
+                restore = Path(temporary) / "records.restore"
+                restore.write_bytes(original_records)
+                os.replace(restore, records_path)
+                raise
     return {
         "status": "branch_refreshed", "branch": definition["branch"],
         "source_run_id": run_id, "counts": counts, "records": counts["matched"],
