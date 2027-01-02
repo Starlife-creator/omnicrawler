@@ -63,6 +63,24 @@ def _require_monitor_body(status: int) -> None:
         raise UnverifiedMonitorResponseError("本次响应不能确认完整内容，保留既有监测基线")
 
 
+@dataclass
+class _SharedFetch:
+    """One same-URL fetch result shared inside a single check cycle."""
+
+    html: str | None
+    error_type: str
+    not_modified: bool
+    conditional_headers: dict[str, str] | None
+    response_headers: dict[str, str] = field(default_factory=dict)
+
+    def reusable_for(self, conditional_headers: dict[str, str] | None, baseline: str | None) -> bool:
+        """A 304 only validates the request that produced it, never a new rule's empty baseline."""
+        if not self.not_modified:
+            return True
+        return (baseline is not None and conditional_headers is not None
+                and self.conditional_headers == conditional_headers)
+
+
 def incomplete_poll_deferred(attempt_iso: str | None, now: datetime, interval: int) -> bool:
     """Keep the original poll interval without renewing verified content."""
     attempt = parse_iso_utc(attempt_iso)
@@ -624,7 +642,7 @@ class ChangeDetector:
         """检查单条规则。返回 ChangeEvent（有变化时）或 None（无变化）。"""
         return await self._check_rule(rule_id, datetime.now(tz=UTC), None)
 
-    async def _check_rule(self, rule_id: str, now: datetime, html_cache: dict[str, tuple[str | None, str, bool]] | None,
+    async def _check_rule(self, rule_id: str, now: datetime, html_cache: dict[str, _SharedFetch] | None,
                           *, force: bool = False) -> ChangeEvent | None:
         rule = self._rules.get(rule_id)
         self._check_results[rule_id] = {"status": "not_checked"}
@@ -673,13 +691,21 @@ class ChangeDetector:
                     headers["If-None-Match"] = str(state.etag)
                 if state.last_modified:
                     headers["If-Modified-Since"] = str(state.last_modified)
-                if headers:
+                baseline = rule.observed_content if rule.observed_content is not None else rule.last_content
+                if headers and baseline is not None:
                     self._pending_headers = headers
-                    self._conditional_baseline = rule.last_content
+                    self._conditional_baseline = baseline
 
         # 获取页面内容；同一活动周期内同 URL 的相容需求共用一次读取。
-        if html_cache is not None and rule.url in html_cache:
-            html, error_type, not_modified = html_cache[rule.url]
+        # A conditional 304 has no body and only validates the request that
+        # produced it: another rule may reuse it only when it carries the same
+        # validators and a verified baseline of its own.  A new same-URL rule
+        # must fetch its own representation instead of inheriting the 304 as
+        # an empty baseline.
+        request_headers = dict(self._pending_headers) if self._pending_headers else None
+        cached = html_cache.get(rule.url) if html_cache is not None else None
+        if cached is not None and cached.reusable_for(request_headers, self._conditional_baseline):
+            entry = cached
         else:
             self._response_not_modified = False
             try:
@@ -690,8 +716,18 @@ class ChangeDetector:
             not_modified = bool(self._response_not_modified)
             self._response_not_modified = False
             error_type = "" if html is not None else self._fetch_errors.pop(rule.url, "fetch_failed")
+            entry = _SharedFetch(
+                html=html,
+                error_type=error_type,
+                not_modified=not_modified,
+                conditional_headers=request_headers,
+                response_headers=dict(self._last_response_headers.pop(rule.url, {})),
+            )
             if html_cache is not None:
-                html_cache[rule.url] = (html, error_type, not_modified)
+                html_cache[rule.url] = entry
+        self._pending_headers = None
+        self._conditional_baseline = None
+        html, error_type, not_modified = entry.html, entry.error_type, entry.not_modified
         if html is None:
             self._last_response_headers.pop(rule.url, None)
             if adaptive and state is not None and not self._cancelled:
@@ -729,7 +765,7 @@ class ChangeDetector:
 
         # 只有完整校验过的正文才续期；304/204/205/206 与失败已在上面单独记账。
         if adaptive and state is not None:
-            response_headers = self._last_response_headers.pop(rule.url, {})
+            response_headers = dict(entry.response_headers)
             if response_headers.get("etag"):
                 state.etag = str(response_headers["etag"])
             if response_headers.get("last-modified"):
@@ -859,7 +895,7 @@ class ChangeDetector:
         """Budgeted revisit cycle over adaptive objects; shares one fetch per due URL."""
         moment = now or datetime.now(tz=UTC)
         selected = self.plan_revisit(budget=budget, now=moment)["selected"]
-        html_cache: dict[str, tuple[str | None, str, bool]] = {}
+        html_cache: dict[str, _SharedFetch] = {}
         events: list[ChangeEvent] = []
         for rule_id in selected:
             if self._cancelled or not self._running:
@@ -975,7 +1011,7 @@ class ChangeDetector:
                 elif len(selected_urls) < max(0, int(budget)):
                     selected.append(rule_id)
                     selected_urls.add(url)
-            html_cache: dict[str, tuple[str | None, str, bool]] = {}
+            html_cache: dict[str, _SharedFetch] = {}
             for rule_id in selected:
                 if self._cancelled or not self._running:
                     break

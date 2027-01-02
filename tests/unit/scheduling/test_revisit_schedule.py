@@ -436,7 +436,7 @@ def test_shared_conditional_304_keeps_each_rules_selector_value(tmp_path: Path) 
             revisit={"min_interval": 0, "max_interval": 100, "latest_interval": 200},
         ))
     first = datetime.now(tz=UTC)
-    cache: dict[str, tuple[str | None, str, bool]] = {}
+    cache: dict = {}
     assert asyncio.run(detector._check_rule("rule-a", first, cache, force=True)) is None
     assert asyncio.run(detector._check_rule("rule-b", first, cache, force=True)) is None
     assert len(fetcher.requests) == 1
@@ -449,6 +449,82 @@ def test_shared_conditional_304_keeps_each_rules_selector_value(tmp_path: Path) 
     assert detector._check_results["rule-b"]["status"] == "unchanged"
     assert detector.get_rule("rule-a").observed_content == "12"
     assert detector.get_rule("rule-b").observed_content == "34"
+
+
+def test_check_all_new_same_url_rule_does_not_inherit_other_rules_304(tmp_path: Path) -> None:
+    """A conditional 304 from an established rule must not baseline a new same-URL rule."""
+    fetcher = _ScriptedFetcher([
+        (200, {"content-type": "text/html; charset=utf-8", "etag": '"v1"'},
+         b'<html><span id="a">12</span><span id="b">22</span></html>'),
+        (304, {"content-type": "text/html; charset=utf-8"}, b""),
+        (200, {"content-type": "text/html; charset=utf-8", "etag": '"v1"'},
+         b'<html><span id="a">12</span><span id="b">22</span></html>'),
+    ])
+    detector = ChangeDetector(
+        data_dir=tmp_path / "monitor", fetcher=fetcher,
+        revisit_advisor=lambda url: {"action": "conditional_revalidate"},
+    )
+    policy = {"min_interval": 0, "max_interval": 2, "latest_interval": 2}
+    detector.add_rule(MonitorRule(
+        url="https://example.org/shared", rule_id="A-old", selector="#a",
+        revisit_mode="adaptive", revisit=dict(policy),
+    ))
+    t0 = datetime.now(tz=UTC) + timedelta(seconds=1)
+    assert asyncio.run(detector.check_all(budget=1, now=t0)) == []
+    a_due = detector._revisit["A-old"].next_due
+    assert a_due is not None
+    detector.add_rule(MonitorRule(
+        url="https://example.org/shared", rule_id="B-new", selector="#b",
+        revisit_mode="adaptive", revisit=dict(policy),
+    ))
+    # Both rules are due at t1; A is earlier so it is selected first under budget=1.
+    b_state = detector._revisit["B-new"]
+    b_state.next_due = a_due + 0.5
+    b_state.latest_due = b_state.next_due
+    t1 = datetime.fromtimestamp(a_due + 1.0, UTC)
+    assert asyncio.run(detector.check_all(budget=1, now=t1)) == []
+    assert len(fetcher.requests) == 3, "new rule must fetch its own representation, not reuse a 304"
+    assert fetcher.requests[1].headers.get("If-None-Match") == '"v1"'
+    assert fetcher.requests[2].headers == {}
+    b_rule = detector.get_rule("B-new")
+    assert b_rule.last_content == "22" and b_rule.last_hash == detector._compute_hash("22")
+    assert detector._check_results["A-old"]["status"] == "unchanged"
+    assert detector._check_results["B-new"]["status"] == "baseline"
+
+
+def test_same_url_rules_with_different_validators_do_not_share_a_304(tmp_path: Path) -> None:
+    fetcher = _ScriptedFetcher([
+        (200, {"content-type": "text/html; charset=utf-8", "etag": '"v1"'},
+         b'<html><span id="a">12</span><span id="b">34</span></html>'),
+        (304, {"content-type": "text/html; charset=utf-8"}, b""),
+        (200, {"content-type": "text/html; charset=utf-8", "etag": '"v0"'},
+         b'<html><span id="a">12</span><span id="b">44</span></html>'),
+    ])
+    detector = ChangeDetector(
+        data_dir=tmp_path / "monitor", fetcher=fetcher,
+        revisit_advisor=lambda url: {"action": "conditional_revalidate"},
+    )
+    for rid, selector in (("rule-a", "#a"), ("rule-b", "#b")):
+        detector.add_rule(MonitorRule(
+            url="https://example.org/shared", rule_id=rid, selector=selector,
+            revisit_mode="adaptive",
+            revisit={"min_interval": 0, "max_interval": 100, "latest_interval": 200},
+        ))
+    first = datetime.now(tz=UTC)
+    cache: dict = {}
+    assert asyncio.run(detector._check_rule("rule-a", first, cache, force=True)) is None
+    assert asyncio.run(detector._check_rule("rule-b", first, cache, force=True)) is None
+    assert len(fetcher.requests) == 1
+    detector._revisit["rule-b"].etag = '"v0"'
+    second = first + timedelta(seconds=1)
+    cache = {}
+    assert asyncio.run(detector._check_rule("rule-a", second, cache, force=True)) is None
+    event = asyncio.run(detector._check_rule("rule-b", second, cache, force=True))
+    assert event is not None and event.rule_id == "rule-b" and event.current_content == "44"
+    assert len(fetcher.requests) == 3
+    assert fetcher.requests[1].headers.get("If-None-Match") == '"v1"'
+    assert fetcher.requests[2].headers.get("If-None-Match") == '"v0"'
+    assert detector.get_rule("rule-b").last_content == "44"
 
 
 def test_plan_revisit_does_not_scan_all_stored_objects(tmp_path: Path, monkeypatch) -> None:
