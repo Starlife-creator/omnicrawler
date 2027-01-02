@@ -88,7 +88,16 @@ class RunControl:
         with self._lock, file_lock(self.path.with_suffix(".lock")):
             state = self.read()
             if new_generation:
+                # A pause can arrive between process launch and run registration.
+                # That request belongs to the next generation and must not be
+                # cleared by the startup reset. A stop still wins over a pause.
+                pending_pause = (bool(state.get("paused")) and bool(state.get("pause_request_id"))
+                                 and not state.get("stop_requested"))
+                request_id = state.get("pause_request_id")
                 state = {"paused": False, "stop_requested": False, "generation": uuid4().hex}
+                if pending_pause:
+                    state["paused"] = True
+                    state["pause_request_id"] = request_id
             elif state.get("stop_requested"):
                 return state  # Terminal for this generation; only an actual new run resets it.
             else:
