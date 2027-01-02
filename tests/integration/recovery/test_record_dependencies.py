@@ -83,6 +83,66 @@ def test_verified_observation_edges_are_rebuilt_from_receipts(tmp_path, monkeypa
     assert recomputed["result"]["reset"]["records"] == 1 and recomputed["result"]["reset"]["scoped"] == 1
 
 
+def test_manual_edits_keep_source_provenance_and_survive_scoped_recompute(tmp_path, monkeypatch):
+    from omnicrawler.state import StateStore
+
+    monkeypatch.setenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", "1")
+    folder = tmp_path / "owned"
+    config = _task(folder)
+    result = ApplicationService(config).run()
+    assert result["status"] == "succeeded"
+    run_id = result["run_id"]
+    record_id = _record_id(folder)
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        state.edit_record(record_id, "lot", "MANUAL-LOT", actor="test", reason="manual lot")
+        state.edit_record(record_id, "n", 99, actor="test", reason="manual count")
+    service = ApplicationService(config)
+    report = service.record_dependencies(run_id)
+    assert report["status"] == "complete" and report["requires_full_recompute"] is False
+    record = report["records"][0]
+    assert record["status"] == "verified" and record["manual_fields"] == ["lot", "n"]
+    edge = next(item for item in report["edges"] if item["record_id"] == record_id)
+    assert edge["manual_fields"] == ["lot", "n"]
+    assert set(edge["field_names"]) == {"lot", "n"}
+    graph = report["dependency_graph"]
+    manual_nodes = {item["field"] for item in graph["nodes"]
+                    if item["kind"] == "field" and item.get("manual") is True}
+    assert manual_nodes == {"lot", "n"}
+    rule_node = next(item["id"] for item in graph["nodes"] if item["kind"] == "rule")
+    recomputed = service.recompute_after_dependency_change(
+        run_id, [rule_node], authorization_scope="task",
+    )
+    assert recomputed["recompute_mode"] == "scoped_reprocess"
+    assert recomputed["status"] == "succeeded" and recomputed["run_id"] == run_id
+    assert recomputed["scoped"]["reset"] == {
+        "records": 0, "preserved_records": 1, "quality_stats": 0, "scoped": 1,
+    }
+    assert recomputed["result"]["manual_review_required"] is True
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        row = state.conn.execute(
+            "SELECT data_json FROM records WHERE run_id=? AND record_id=?", (run_id, record_id),
+        ).fetchone()
+        assert json.loads(row["data_json"]) == {"lot": "MANUAL-LOT", "n": 99}
+        assert state.conn.execute(
+            "SELECT COUNT(*) AS n FROM record_edits WHERE record_id=?", (record_id,),
+        ).fetchone()["n"] == 2
+    after = service.record_dependencies(run_id)
+    assert after["status"] == "complete" and after["requires_full_recompute"] is False
+    assert after["records"][0]["status"] == "verified"
+    assert after["records"][0]["manual_fields"] == ["lot", "n"]
+    assert after["edges"][0]["manual_fields"] == ["lot", "n"]
+    # Any direct rewrite that bypasses the recorded edit chain fails closed.
+    with StateStore(folder / "work" / "state.sqlite3") as state:
+        state.conn.execute(
+            "UPDATE records SET data_json=? WHERE run_id=? AND record_id=?",
+            (json.dumps({"lot": "FORGED", "n": 99}), run_id, record_id),
+        )
+        state.conn.commit()
+    tampered = service.record_dependencies(run_id)
+    assert tampered["status"] == "incomplete" and tampered["requires_full_recompute"] is True
+    assert tampered["records"][0]["status"] == "unverified"
+
+
 def test_missing_observation_edges_are_explicit_and_scoped_to_task(tmp_path, monkeypatch):
     monkeypatch.delenv("OMNICRAWL_LOCAL_RESPONSE_OCCURRENCES", raising=False)
     folder = tmp_path / "owned"

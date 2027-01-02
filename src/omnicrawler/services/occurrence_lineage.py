@@ -13,7 +13,12 @@ from ..core.models import ExtractedRecord, StreamRecordRequest
 from ..core.plugin_record_batch import IDENTITY_FIELD
 from ..core.record_storage_identity import storage_identity
 from ..core.utils import json_text
-from ..pipeline.response_occurrence import STAGE, _trusted_local_root, read_snapshot_receipt
+from ..pipeline.response_occurrence import (
+    STAGE,
+    _trusted_local_root,
+    read_snapshot_receipt,
+    restore_record_data,
+)
 
 
 def _sha(value: object) -> str:
@@ -227,6 +232,7 @@ def read_record_occurrences(
             if row is None:
                 return missing
             data = json.loads(row["data_json"])
+            source_data, manual_fields = restore_record_data(db, record_id, data)
             links = []
             for hit in db.execute(
                 "SELECT stage,idempotency_key,payload_json FROM stage_checkpoints "
@@ -236,8 +242,8 @@ def read_record_occurrences(
                 (run_id, STAGE, record_id),
             ):
                 key = hit["idempotency_key"]
-                found = (_local(db, workspace, run_id, row, key, data) if hit["stage"] == STAGE
-                         else _ordered(db, run_id, row, key, json.loads(hit["payload_json"]), data))
+                found = (_local(db, workspace, run_id, row, key, source_data) if hit["stage"] == STAGE
+                         else _ordered(db, run_id, row, key, json.loads(hit["payload_json"]), source_data))
                 if not found:
                     return missing
                 links.extend(found)
@@ -245,6 +251,7 @@ def read_record_occurrences(
                 return missing
             return {"status": "verified", "run_id": run_id, "record_id": record_id,
                     "observations": links, "distinct_sources": len({item["source"] for item in links}),
-                    "business": _business(data, roles, links)}
+                    "business": _business(data, roles, links),
+                    "manual_fields": sorted(manual_fields)}
     except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, RecursionError, AttributeError):
         return missing

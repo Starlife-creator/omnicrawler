@@ -40,6 +40,11 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
     """Canonical typed nodes/edges derived from delivered observation links."""
     nodes: dict[str, dict[str, Any]] = {}
     links: list[dict[str, Any]] = []
+    manual_fields = {
+        (str(edge.get("record_id")), str(field))
+        for edge in edges if isinstance(edge, dict)
+        for field in (edge.get("manual_fields") or ())
+    }
 
     def node(node_id: str, kind: str, **extra: Any) -> None:
         nodes[node_id] = {"id": node_id, "kind": kind, **extra}
@@ -75,7 +80,8 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
         field_hashes = edge.get("field_sha256")
         for field in sorted(field_hashes if isinstance(field_hashes, dict) else {}):
             field_node = f"field:{run_id}:{record_id}:{field}"
-            node(field_node, "field", record_id=record_id, field=field)
+            extra = {"manual": True} if (record_id, field) in manual_fields else {}
+            node(field_node, "field", record_id=record_id, field=field, **extra)
             link("field_belongs_to_record", field_node, record_node, basis="field_coordinates")
             if isinstance(rule_sha, str) and rule_sha:
                 link("field_from_rule", rule_node, field_node, basis="field_rule_sha256")
@@ -89,7 +95,8 @@ def _dependency_graph(run_id: str, edges: list[dict[str, Any]], delivered: bool,
             key_node = f"dedup_key:{run_id}:{dedup_field}:{value_sha[:24]}"
             node(key_node, "dedup_key", field=dedup_field, value_sha256=value_sha)
             field_node = f"field:{run_id}:{rec_id}:{dedup_field}"
-            node(field_node, "field", record_id=rec_id, field=dedup_field)
+            extra = {"manual": True} if (str(rec_id), dedup_field) in manual_fields else {}
+            node(field_node, "field", record_id=rec_id, field=dedup_field, **extra)
             record_node = f"record:{run_id}:{rec_id}"
             node(record_node, "record", record_id=rec_id, record_type=None)
             link("dedup_key_uses_field", field_node, key_node, basis="configured_deduplicate_by")
@@ -435,6 +442,7 @@ def record_dependency_report(
     for row in rows:
         trace = read_record_occurrences(workspace, run_id, row["record_id"])
         observations = trace.get("observations", []) if trace.get("status") == "verified" else []
+        manual_fields = sorted(trace.get("manual_fields") or []) if observations else []
         source_url = _safe_url(row["source_url"], policy)
         record_summary = {
             "record_id": row["record_id"],
@@ -445,6 +453,8 @@ def record_dependency_report(
             "distinct_sources": int(trace.get("distinct_sources", 0)) if observations else 0,
             "status": "verified" if observations else "unverified",
         }
+        if manual_fields:
+            record_summary["manual_fields"] = manual_fields
         records.append(record_summary)
         if not observations:
             unverified.append({"record_id": row["record_id"], "reason": "no_verified_source_observation"})
@@ -477,6 +487,9 @@ def record_dependency_report(
                 edge["delivery_disposition"] = observation["delivery_disposition"]
             if "observation_disposition" in observation:
                 edge["observation_disposition"] = observation["observation_disposition"]
+            observed_manual = sorted(set(manual_fields) & set(observation.get("field_sha256", {})))
+            if observed_manual:
+                edge["manual_fields"] = observed_manual
             edges.append(edge)
 
     missing = unverified if delivered else []

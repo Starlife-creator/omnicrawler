@@ -62,6 +62,49 @@ def _trusted_local_root(workspace: Path) -> bool:
                    for part in (*reversed(workspace.parents), workspace))
 
 
+def restore_record_data(
+    db: sqlite3.Connection, record_id: str, data: dict[str, Any],
+) -> tuple[dict[str, Any], set[str]]:
+    """Undo the recorded manual-edit chain for source-observation verification.
+
+    A manual correction overrides a delivered cell; it must not make the original
+    accepted observation disappear. Replay every edit for each field in sequence
+    and return the pre-edit values only when the current row equals the final edit.
+    Any broken chain fails closed.
+    """
+    if not isinstance(data, dict):
+        return data, set()
+    rows = list(db.execute(
+        "SELECT field_name, old_value_json, new_value_json FROM record_edits WHERE record_id=? ORDER BY id",
+        (record_id,),
+    ))
+    if not rows:
+        return dict(data), set()
+    originals: dict[str, Any] = {}
+    latest: dict[str, str] = {}
+    try:
+        for row in rows:
+            field = row[0]
+            if not isinstance(field, str) or not field:
+                return dict(data), set()
+            old = json.loads(row[1]) if row[1] is not None else None
+            new = json.loads(row[2]) if row[2] is not None else None
+            old_text, new_text = json_text(old), json_text(new)
+            if field in latest and latest[field] != old_text:
+                return dict(data), set()
+            originals.setdefault(field, old)
+            latest[field] = new_text
+        for field, new_text in latest.items():
+            if field not in data or json_text(data[field]) != new_text:
+                return dict(data), set()
+    except (TypeError, ValueError):
+        return dict(data), set()
+    restored = dict(data)
+    for field, value in originals.items():
+        restored[field] = value
+    return restored, set(originals)
+
+
 def archived_bytes_match(row: dict[str, Any], *, workspace: Path) -> bool:
     """Verify only a canonical host-owned object via the existing safe archive reader."""
     raw, size = row["raw_path"], row["size_bytes"]
@@ -209,13 +252,23 @@ def read_snapshot_receipt(
     if not isinstance(records, list) or not records:
         return {"status": "unverified", "reason": "record_binding_unavailable"}
     observed = {}
+    original_observed = {}
     for record_id, data in db.execute(
         "SELECT r.record_id,r.data_json FROM records r WHERE r.run_id=? AND r.record_id IN "
         "(SELECT json_extract(value,'$.record_id') FROM json_each(?, '$.records'))", (run_id, raw),
     ):
         observed[record_id] = hashlib.sha256(data.encode("utf-8")).hexdigest()
+        try:
+            restored, edited = restore_record_data(db, record_id, json.loads(data))
+        except (TypeError, ValueError):
+            restored, edited = {}, set()
+        original_observed[record_id] = (
+            hashlib.sha256(json_text(restored).encode("utf-8")).hexdigest() if edited else None
+        )
     if any(not isinstance(link, dict) or not isinstance(link.get("record_id"), str)
            or not isinstance(link.get("record_sha256"), str)
-           or observed.get(link["record_id"]) != link["record_sha256"] for link in records):
+           or (observed.get(link["record_id"]) != link["record_sha256"]
+               and original_observed.get(link["record_id"]) != link["record_sha256"])
+           for link in records):
         return {"status": "unverified", "reason": "record_binding_unavailable"}
     return {"status": "verified", "receipt": receipt}

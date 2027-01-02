@@ -1341,7 +1341,7 @@ class _PipelineRun(_PipelineBase):
         """
         from ..core.collection_contract import collection_reference
         from ..core.utils import json_text
-        from .response_occurrence import STAGE, LocalOccurrence, build_receipt
+        from .response_occurrence import STAGE, LocalOccurrence, build_receipt, restore_record_data
 
         extract_sec = self.config.section("extract")
         fields = extract_sec.get("fields", {}) or {}
@@ -1351,13 +1351,13 @@ class _PipelineRun(_PipelineBase):
         for row in archive_rows:
             fingerprint = str(row["request_fingerprint"])
             record_rows = self.state.rows(
-                "SELECT source_url, record_type, data_json, evidence_json FROM records "
+                "SELECT record_id, source_url, record_type, data_json, evidence_json FROM records "
                 "WHERE run_id=? AND request_fingerprint=?", (run_id, fingerprint))
-            records = [
-                ExtractedRecord(item["source_url"], item["record_type"],
-                                json.loads(item["data_json"]), json.loads(item["evidence_json"]))
-                for item in record_rows
-            ]
+            records = []
+            for item in record_rows:
+                data, _edited = restore_record_data(self.state.conn, item["record_id"], json.loads(item["data_json"]))
+                records.append(ExtractedRecord(item["source_url"], item["record_type"],
+                                                data, json.loads(item["evidence_json"])))
             if not records:
                 continue
             responses = self.state.rows(
@@ -1382,7 +1382,7 @@ class _PipelineRun(_PipelineBase):
         """Refresh only the affected plugin-batch group's producer-input receipt."""
         from ..core.models import ProjectedRecordRequest
         from ..core.plugin_record_batch import IDENTITY_FIELD
-        from .response_occurrence import STAGE, LocalOccurrence, build_receipt
+        from .response_occurrence import STAGE, LocalOccurrence, build_receipt, restore_record_data
 
         for row in archive_rows:
             fingerprint = str(row["request_fingerprint"])
@@ -1408,8 +1408,9 @@ class _PipelineRun(_PipelineBase):
                 item = rows.get(record_id)
                 if item is None:
                     raise RuntimeError("受限投影重放记录清单不一致")
+                data, _edited = restore_record_data(self.state.conn, record_id, json.loads(item["data_json"]))
                 records.append(ExtractedRecord(item["source_url"], item["record_type"],
-                                               json.loads(item["data_json"]), json.loads(item["evidence_json"])))
+                                               data, json.loads(item["evidence_json"])))
             responses = self.state.rows(
                 "SELECT id FROM responses WHERE run_id=? AND request_fingerprint=? "
                 "AND content_sha256=? AND status_code<>304 ORDER BY id DESC LIMIT 1",
