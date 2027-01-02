@@ -22,7 +22,7 @@ def test_outcome_plateau_step_down_above_two():
     for _ in range(8):
         control.observe(0.01)
     assert control.current == 3
-    for index in range(3):
+    for index in range(6):
         control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + 0.2 + index * 0.1)
     for _ in range(4):
         control.observe(0.01)
@@ -38,7 +38,7 @@ def test_outcome_plateau_never_drops_below_conservative_two():
     for _ in range(4):
         control.observe(0.01)
     assert control.current == 2
-    for index in range(4):
+    for index in range(6):
         control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + 0.2 + index * 0.1)
     for _ in range(8):
         control.observe(0.01)

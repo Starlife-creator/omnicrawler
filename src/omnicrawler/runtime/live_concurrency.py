@@ -145,7 +145,7 @@ class LiveConcurrency:
             current_items = [item for item in fresh if item[3] == self.current]
             rates = self._outcome_tier_rates(fresh)
             current_rate = rates.get(self.current)
-            if current_rate is None or len(current_items) < 3:
+            if current_rate is None or len(current_items) < 6:
                 continue
             lower_rates = [rate for tier, rate in rates.items() if tier < self.current]
             if not lower_rates:
