@@ -53,6 +53,39 @@ def _usable_archive(row: dict[str, Any] | None) -> bool:
             and row.get("content_type") == "application/json")
 
 
+def _archive_readable(config: AppConfig, row: dict[str, Any] | None) -> bool:
+    """A database raw_path is not proof: the body must still be the verified workspace object."""
+    if not _usable_archive(row):
+        return False
+    assert row is not None
+    raw_path = row.get("raw_path")
+    fingerprint = row.get("request_fingerprint")
+    digest = row.get("content_sha256")
+    size = row.get("size_bytes")
+    if (not isinstance(raw_path, str) or not isinstance(fingerprint, str) or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or type(size) is not int or size <= 0):
+        return False
+    workspace = config.workspace.resolve()
+    local = config.section("storage").get("objects", {}).get("local_directory", ".")
+    root = (workspace / str(local) / "raw").resolve()
+    path = Path(raw_path)
+    if (path.parent != root or path.stem != f"{fingerprint}_{digest[:12]}"
+            or path.suffix.lower() != ".json" or path.is_symlink()
+            or getattr(path, "is_junction", lambda: False)() or not path.is_file()):
+        return False
+    try:
+        if path.stat().st_size != size:
+            return False
+        hasher = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                hasher.update(chunk)
+    except OSError:
+        return False
+    return hasher.hexdigest() == digest
+
+
 def _host_allowed(host: str, patterns: list[Any]) -> bool:
     for item in patterns:
         text = str(item).strip().lower().lstrip(".")
@@ -148,7 +181,7 @@ def _classify(config: AppConfig, policy: AppConfig, db: sqlite3.Connection, run_
     classes: dict[str, dict[str, Any]] = {}
     for fingerprint, items in groups.items():
         row = archives.get(fingerprint)
-        if _usable_archive(row):
+        if _archive_readable(config, row):
             assert row is not None
             classes[fingerprint] = {"kind": "archive", "url": str(row.get("url") or items[0]["url"])}
         else:

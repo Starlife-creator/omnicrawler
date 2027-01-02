@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core.archived_source import PageMarkdownError
 from ..core.config import AppConfig, load_config
 from ..core.database_lease import database_lease
 from ..core.utils import utcnow
@@ -142,6 +143,8 @@ def accept_column(
         return _result("accepted", decision)
     except _BlockedError as exc:
         reason = str(exc)
+    except PageMarkdownError as exc:
+        reason = str(exc)
     except _FAILURES:
         reason = "无法核实原件、记录或修订回执；没有应用修订"
     return {"status": "blocked", "published": False, "reason": reason}
@@ -157,6 +160,8 @@ def show_column(config: AppConfig, *, run_id: str, record_id: str, revision: str
             field = receipt["field_name"]
             try:
                 item = _cell(db, config, run_id, record_id, field, receipt["json_path"], readback=True)
+            except PageMarkdownError as exc:
+                return {**_result("expired", receipt), "reason": str(exc)}
             except _FAILURES:
                 return _result("expired", receipt)
             if item["cell_sha256"] != receipt["cell_sha256"]:

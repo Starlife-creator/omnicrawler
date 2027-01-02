@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ..core.archived_source import read_archived_source
+from ..core.archived_source import PageMarkdownError, read_archived_source
 from ..core.config import AppConfig
 from ..core.config_identity import config_identity_digest
 from ..core.database_lease import pending_restore_path
@@ -348,6 +348,8 @@ def preview_column(config: AppConfig, *, run_id: str, record_id: str, field: str
             return _checked_preview(db, config, run_id, record_id, field, json_path)
     except _BlockedError as exc:
         reason = str(exc)
+    except PageMarkdownError as exc:
+        reason = str(exc)
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         # Decoder/SQLite exceptions may include raw paths, JSON keys or credential-bearing URLs.
         reason = "无法核对原运行、归档路径、摘要或 JSON 字段，请检查原始材料"
@@ -404,6 +406,7 @@ def preview_selected_missing(config: AppConfig, *, run_id: str, selection: Path)
             # privacy, identity and CAS checks; only the actual archive read is shared.
             verified = None
             archive_failed = False
+            archive_reason = "来源无法核验"
             for (field, path), requested in rules.items():
                 try:
                     if not archive_failed and verified is None:
@@ -412,16 +415,19 @@ def preview_selected_missing(config: AppConfig, *, run_id: str, selection: Path)
                             verified = _source(db, config, run_id, requested[0][0])
                             if verified[0] != fingerprint:
                                 raise _BlockedError("来源与选区不符")
+                        except PageMarkdownError as exc:
+                            archive_failed = True
+                            archive_reason = str(exc)
                         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError,
                                 RecursionError, OverflowError, _BlockedError):
                             archive_failed = True
                     if archive_failed:
-                        raise _BlockedError("来源无法核验")
+                        raise _BlockedError(archive_reason)
                     source = _checked_preview(db, config, run_id, requested[0][0], field, path,
                                               verified_archive=verified)
                 except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError,
                         RecursionError, OverflowError, _BlockedError):
-                    result.update((cell, {"state": "archive_not_verified"}) for cell in requested)
+                    result.update((cell, {"state": "archive_not_verified", "reason": archive_reason}) for cell in requested)
                     continue
                 by_id = {item["record_id"]: item for item in source["candidates"]}
                 for cell in requested:
@@ -444,7 +450,8 @@ def preview_selected_missing(config: AppConfig, *, run_id: str, selection: Path)
                     verified_count += 1
                 else:
                     for requested in rules.values():
-                        result.update((cell, {"state": "archive_not_verified"}) for cell in requested)
+                        result.update((cell, {"state": "archive_not_verified",
+                                               "reason": "归档在预演期间已变化，请重新核对原件"}) for cell in requested)
     details = [
         {"record_id": cell[0], "field": cell[1], "json_path": cell[2], **result[cell]} for cell in cells
     ]

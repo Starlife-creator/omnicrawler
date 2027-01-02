@@ -209,6 +209,74 @@ def test_backfill_plan_replays_archive_fetches_only_allowed_and_keeps_old(tmp_pa
         f["server"].server_close()
 
 
+def _delete_archive_for(f, page: str) -> None:
+    with closing(sqlite3.connect(f["database"])) as db:
+        row = db.execute("SELECT raw_path FROM responses WHERE run_id=? AND url LIKE ? AND raw_path IS NOT NULL",
+                         (f["run"], f"%/{page}")).fetchone()
+    assert row is not None
+    Path(row[0]).unlink()
+
+
+def test_missing_archive_body_falls_back_to_scoped_fetch(tmp_path: Path) -> None:
+    f = _fixture(tmp_path)
+    try:
+        config = load_config(f["config"])
+        policy = load_config(f["policy"])
+        before_delivery = (f["workspace"] / "output" / "records.jsonl").read_bytes()
+        before_db = f["database"].read_bytes()
+        before_hits = dict(f["hits"])
+        _delete_archive_for(f, "a")
+        plan = column_backfill_plan(config, run_id=f["run"], field="new", json_path="new", policy_config=policy)
+        assert plan["sources"] == {"total": 3, "archive": 0, "fetch": 2, "forbidden": 1}, plan
+        assert plan["records_by_class"] == {"archive": 0, "fetch": 4, "forbidden": 2}, plan
+        assert f["hits"] == before_hits and f["database"].read_bytes() == before_db
+        summary = column_backfill(config, run_id=f["run"], field="new", json_path="new", policy_config=policy)
+        assert summary["sources"] == {"total": 3, "archive": 0, "fetch": 2, "forbidden": 1}, summary
+        assert summary["fetch"] == {"sources": 2, "business_requests": 2}, summary["fetch"]
+        assert summary["records"] == {"total": 6, "filled": 4, "pending": 2, "value_null": 1, "manual_override": 0}
+        assert f["hits"] == {**before_hits, "a": before_hits["a"] + 1, "b": before_hits["b"] + 1}
+        assert (f["workspace"] / "output" / "records.jsonl").read_bytes() == before_delivery
+        assert f["database"].read_bytes() == before_db
+        patch = f["workspace"] / summary["patch"]
+        entries = [json.loads(line) for line in (patch / "entries.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert {item["origin"] for item in entries if item["state"] == "filled"} == {"online"}
+    finally:
+        f["server"].shutdown()
+        f["server"].server_close()
+
+
+def test_missing_archive_explains_invalidation_in_preview_accept_and_show(tmp_path: Path) -> None:
+    from omnicrawler.services.column_preview import preview_column
+    from omnicrawler.services.column_revisions import accept_column, show_column
+    f = _fixture(tmp_path)
+    try:
+        config = load_config(f["config"])
+        with closing(sqlite3.connect(f["database"])) as db:
+            rows = db.execute("SELECT record_id FROM records WHERE run_id=? AND source_url LIKE '%/a' ORDER BY rowid",
+                              (f["run"],)).fetchall()
+        ids = [row[0] for row in rows]
+        assert len(ids) == 2
+        preview = preview_column(config, run_id=f["run"], record_id=ids[0], field="new", json_path="new")
+        assert preview["status"] == "preview"
+        token = next(row["confirm_token"] for row in preview["candidates"] if row["record_id"] == ids[0])
+        accepted = accept_column(config, run_id=f["run"], record_id=ids[0], field="new", json_path="new",
+                                 confirm=token, reason="核对映射")
+        assert accepted["status"] == "accepted"
+        second_token = next(row["confirm_token"] for row in preview["candidates"] if row["record_id"] == ids[1])
+        _delete_archive_for(f, "a")
+        blocked_preview = preview_column(config, run_id=f["run"], record_id=ids[1], field="new", json_path="new")
+        assert blocked_preview["status"] == "blocked"
+        assert "归档" in blocked_preview["reason"] and "无法核对原运行、归档路径、摘要或 JSON 字段" not in blocked_preview["reason"]
+        blocked_accept = accept_column(config, run_id=f["run"], record_id=ids[1], field="new", json_path="new",
+                                       confirm=second_token, reason="核对映射")
+        assert blocked_accept["status"] == "blocked" and "归档" in blocked_accept["reason"]
+        expired = show_column(config, run_id=f["run"], record_id=ids[0], revision=accepted["revision_id"])
+        assert expired["status"] == "expired" and "归档" in expired.get("reason", "")
+    finally:
+        f["server"].shutdown()
+        f["server"].server_close()
+
+
 
 @pytest.mark.parametrize(("variant", "page", "filled", "pending", "reasons", "value"), [
     ("missing_zero_reordered",
