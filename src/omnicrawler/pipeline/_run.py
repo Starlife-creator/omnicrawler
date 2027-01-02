@@ -45,6 +45,7 @@ from ..pipeline_ops.record_batch_delivery import batch_input_manifest
 from ..pipeline_ops.run_limits import STREAM_SOURCE_KINDS, page_limit, stream_event_capacity, stream_limits
 from ..plugins.plugin_runtime import prepare_request, transform_record
 from ..runtime.live_concurrency import MACHINE_SAMPLE_SECONDS, admission_from_tuning, local_resource_pressure
+from ..runtime.user_priority import local_user_priority_signals
 from ..runtime.resource_profiles import effective_concurrency
 from ..runtime.resources import ResourceLimitError
 from ..security.paths import require_workspace_path
@@ -948,6 +949,7 @@ class _PipelineRun(_PipelineBase):
                 if admission.enabled and (pressure_checked is None or now - pressure_checked >= MACHINE_SAMPLE_SECONDS):
                     pressure_checked = now
                     admission.observe_machine_pressure(local_resource_pressure(tree_limit), sampled_at=now)
+                    admission.observe_user_priority(local_user_priority_signals(now=now))
                 self.metrics.gauge("omnicrawler_admission_concurrency", float(admission.current))
                 if overlap_mode:
                     promote_done()
@@ -1109,6 +1111,7 @@ class _PipelineRun(_PipelineBase):
                 "adjustments": admission.audit, "machine_pressure": admission.machine_pressure,
                 "outcomes": {"aware": admission.outcome_aware, "ready": admission.outcome_ready,
                              "buckets": admission.outcome_summary()},
+                "user_priority": admission.user_priority,
             }
             self.state.save_checkpoint(run_id, "adaptive", "admission", adaptive)
             crawl_status = {"processed": processed, "adaptive": adaptive, "effective_max_pages": limit,

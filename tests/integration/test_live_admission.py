@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from omnicrawler.services.quality_benchmark import TASKS, run_task
+from omnicrawler.runtime.user_priority import PrioritySignals
 
 
 @pytest.mark.parametrize("engine", ["urllib", "httpx_async"])
@@ -32,6 +33,9 @@ def test_real_pipeline_uses_response_feedback_without_changing_delivery(tmp_path
         return original(self, latency, **signals)
     monkeypatch.setattr(LiveConcurrency, "observe", observe)
     monkeypatch.setattr(_run, "local_resource_pressure", lambda _limit: False)
+    from omnicrawler.runtime.user_priority import PrioritySignals
+    monkeypatch.setattr(_run, "local_user_priority_signals",
+                        lambda **_kwargs: PrioritySignals(False, 10, 20))
     score = run_task(TASKS[0], workdir=tmp_path / "actual")
     assert observed and any(value > 0 for value in observed)
     assert score.ok
@@ -97,6 +101,8 @@ def test_loopback_pressure_keeps_claims_bounded_without_changing_delivery(tmp_pa
         requests.clear()
         waits.clear()
         monkeypatch.setattr(_run, "local_resource_pressure", lambda _limit, value=signal: value)
+        monkeypatch.setattr(_run, "local_user_priority_signals",
+                            lambda **_kwargs: PrioritySignals(False, 10, 20))
         root = tmp_path / name
         score = run_task(task, workdir=root)
         assert score.ok and score.matched_records == len(paths)
@@ -110,6 +116,8 @@ def test_loopback_pressure_keeps_claims_bounded_without_changing_delivery(tmp_pa
             adaptive = json.loads(row[0])
             assert adaptive["maximum"] == 2 and adaptive["final"] == limit
             assert adaptive["machine_pressure"]["latest"] == name
+            assert adaptive["user_priority"]["mode"] == "auto"
+            assert adaptive["user_priority"]["limit"] <= 2
             assert adaptive["outcomes"]["aware"] is True
             assert sum(item["records"] for item in adaptive["outcomes"]["buckets"].values()) > 0
             assert not any(item["after"] > item["before"] for item in adaptive["adjustments"])
