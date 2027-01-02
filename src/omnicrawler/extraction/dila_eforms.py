@@ -743,6 +743,148 @@ def _history_citations(project: Element, known: set[str], published: str) -> lis
     return result
 
 
+_REAL_ARCHIVE_PREFIX = "https://echanges.dila.gouv.fr/OPENDATA/BOAMP/FluxHistorique/Boamp_v240/"
+_REAL_CUSTOMIZATIONS = ("eforms-sdk-1.10", "eforms-sdk-1.12", "eforms-sdk-1.13", "eforms-sdk-1.14")
+
+
+def _optional_period(process: Element, name: str, base: str, *, opening: bool = False) -> dict[str, str] | None:
+    if not _children(process, _A + name):
+        return None
+    return _period(_one(process, _A + name), base + name, opening=opening)
+
+
+def _standard_archive_notice(data: bytes, selector: str, source: str) -> dict[str, Any]:
+    """Read an archived, real BOAMP 3.2.5 standard notice without weakening the strict paths.
+
+    The strict profile above encodes special rectification grammars. Real standard
+    notices use ordinary lot titles, optional per-lot notes and may carry only a
+    ChangedNoticeIdentifier when the deadline changes. This fallback accepts only
+    archived files with normative identity, explicit lot tables and strict date
+    parsing; it never infers a lot from prose and rejects an unreviewed reason code."""
+    root = _tree(data)
+    body = _one(root, "DONNEES")
+    envelope = _one(body, "EFORMS")
+    notice = _one(envelope, "ContractNotice")
+    if _value(notice, _B + "CustomizationID") not in _REAL_CUSTOMIZATIONS:
+        raise ValueError(_BAD)
+    management = _one(root, "GESTION")
+    indexation = _one(management, "INDEXATION")
+    if _value(indexation, "SCHEMA") != "3.2.5":
+        raise ValueError(_BAD)
+    ref = _one(management, "REFERENCE")
+    web = _value(ref, "IDWEB")
+    published = _value(indexation, "DATE_PUBLICATION")
+    suffix = published.replace("-", "/") + "/" + web + ".xml"
+    if (not re.fullmatch(r"[0-9]{2}-[0-9]{1,8}", web) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", published)
+            or source != _REAL_ARCHIVE_PREFIX + suffix):
+        raise ValueError(_BAD)
+    date.fromisoformat(published)
+    procedure = _value(notice, _B + "ContractFolderID").lower()
+    revision = _value(notice, _B + "ID", schemeName="notice-id").lower() + "-" + _value(notice, _B + "VersionID")
+    if not re.fullmatch(_ID, procedure) or not re.fullmatch(_ID + "-[0-9]{2}", revision):
+        raise ValueError(_BAD)
+    nodes = _children(notice, _A + "ProcurementProjectLot")
+    if not 1 <= len(nodes) <= 512:
+        raise ValueError(_BAD)
+    lots: dict[str, Any] = {}
+    contrasts: list[dict[str, str]] = []
+    for i, node in enumerate(nodes, 1):
+        path = f"{_BASE}/ProcurementProjectLot[{i}]"
+        key = _value(node, _B + "ID", schemeName="Lot")
+        if key in lots or not re.fullmatch("LOT-[0-9]{4}", key):
+            raise ValueError(_BAD)
+        project = _one(node, _A + "ProcurementProject")
+        title = _value(project, _B + "Name", languageID="FRA")
+        if not title.strip():
+            raise ValueError(_BAD)
+        process = _one(node, _A + "TenderingProcess")
+        base = path + "/TenderingProcess/"
+        deadline = "TenderSubmissionDeadlinePeriod"
+        selected = _period(_one(process, _A + deadline), base + deadline)
+        choices = [(_DEADLINE, selected["raw"], selected["locator"])]
+        question = _optional_period(process, "AdditionalInformationRequestPeriod", base)
+        if question is not None:
+            qlabel = "Date limite de demande d’informations complémentaires"
+            if question["offset"] != selected["offset"] or question["wall_deadline"] > selected["wall_deadline"]:
+                raise ValueError(_BAD)
+            choices.append((qlabel, question["raw"], question["locator"]))
+            contrasts.append({**question, "lot": key, "label": qlabel, "selected_locator": selected["locator"]})
+        opening = _optional_period(process, "OpenTenderEvent", base, opening=True)
+        if opening is not None:
+            olabel = "Date d’ouverture des plis"
+            if (opening["offset"] != selected["offset"]
+                    or opening["wall_deadline"] < selected["wall_deadline"]):
+                raise ValueError(_BAD)
+            choices.append((olabel, opening["raw"], opening["locator"]))
+            contrasts.append({**opening, "lot": key, "label": olabel, "selected_locator": selected["locator"]})
+        _pick(choices, selector)
+        ids = _children(project, _B + "ID")
+        identity = _value(project, _B + "ID") if ids else None
+        title_hash = hashlib.sha256(title.encode()).hexdigest()
+        lots[key] = {**selected, "lot_locator": path + "/ID",
+                     "title_locator": path + "/ProcurementProject/Name",
+                     "internal_locator": path + "/ProcurementProject/ID" if ids else None,
+                     "internal_id": identity, "title_sha256": title_hash,
+                     "lot_context": hashlib.sha256((procedure + "\0" + key + "\0" + title).encode()).hexdigest(),
+                     "nondeadline_context": hashlib.sha256(
+                         json.dumps([title, identity], ensure_ascii=False).encode()).hexdigest()}
+    locations = {"procedure": _BASE + "/ContractFolderID", "revision": _BASE + "/ID",
+                 "version": _BASE + "/VersionID", "idweb": _REF + "/IDWEB",
+                 "published": "/ann/GESTION/INDEXATION/DATE_PUBLICATION"}
+    result: dict[str, Any] = {"procedure": procedure, "revision": revision, "idweb": web, "published": published,
+                              "locations": locations, "lots": lots, "contrasts": contrasts, "claims": []}
+    extension = _one(notice, _X + "UBLExtensions", _X + "UBLExtension", _X + "ExtensionContent",
+                     _EXT + "EformsExtension")
+    if _children(extension, _AC + "Changes") or _children(ref, "ANNONCE_ANTERIEUR"):
+        changes = _one(extension, _AC + "Changes")
+        parent = _value(changes, _BC + "ChangedNoticeIdentifier").lower()
+        previous_nodes = _children(ref, "ANNONCE_ANTERIEUR")
+        if not previous_nodes:
+            raise ValueError(_BAD)
+        previous_ids = [_value(node, "IDWEB") for node in previous_nodes]
+        previous = previous_ids[-1]
+        if (not (re.fullmatch(_ID + "-[0-9]{2}", parent) or re.fullmatch(r"[0-9]{6}-[0-9]{4}", parent))
+                or any(not re.fullmatch("[0-9]{2}-[0-9]{1,8}", item) or item == web for item in previous_ids)
+                or len(set(previous_ids)) != len(previous_ids)):
+            raise ValueError(_BAD)
+        locations["parent"] = _CHANGE_PATH + "/ChangedNoticeIdentifier"
+        locations["parent_idweb"] = _REF + "/ANNONCE_ANTERIEUR/IDWEB"
+        reason_nodes = _children(changes, _AC + "ChangeReason")
+        if len(reason_nodes) > 1:
+            raise ValueError(_BAD)
+        reason = reason_nodes[0] if reason_nodes else None
+        if (reason is not None and _value(reason, _B + "ReasonCode") != "cor-buy"
+                and _one(reason, _B + "ReasonCode").get("listName") != "change-corrig-justification"):
+            raise ValueError(_BAD)
+        change_nodes = _children(changes, _AC + "Change")
+        if change_nodes:
+            project_nodes = _children(notice, _A + "ProcurementProject")
+            project_ref = _value(project_nodes[0], _B + "ID") if project_nodes else ""
+            result["claims"] = _daily_claims(project_ref, changes, reason, lots, contrasts)
+        elif len(changes) != 1:
+            raise ValueError(_BAD)
+        result.update(parent=parent, parent_idweb=previous)
+        if len(previous_ids) > 1:
+            result["wrapper_history"] = previous_ids
+    return result
+
+
+def parse_dila_notice(
+    data: bytes, selector: str, source: str, *, allow_cumulative_day: bool = False,
+) -> dict[str, Any]:
+    try:
+        return _parse_dila_notice_strict(data, selector, source, allow_cumulative_day=allow_cumulative_day)
+    except DilaFormatGateError:
+        raise
+    except ValueError as strict_error:
+        if not source.startswith(_REAL_ARCHIVE_PREFIX):
+            raise
+        try:
+            return _standard_archive_notice(data, selector, source)
+        except ValueError:
+            raise strict_error from None
+
+
 def _cumulative_claim(
     changes: Element, lots: dict[str, Any], published: str, issue: datetime,
 ) -> dict[str, Any]:
@@ -932,7 +1074,7 @@ def _daily_technical(
 
 
 
-def parse_dila_notice(
+def _parse_dila_notice_strict(
     data: bytes, selector: str, source: str, *, allow_cumulative_day: bool = False,
 ) -> dict[str, Any]:
     root = _tree(data)
