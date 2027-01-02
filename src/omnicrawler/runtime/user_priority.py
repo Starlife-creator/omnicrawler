@@ -46,13 +46,14 @@ class UserPriorityPolicy:
         self.mode = mode if mode in {"auto", "fixed", "pause"} else "auto"
         self.recovery_seconds = max(0.0, float(recovery_seconds))
         self.sample_seconds = max(0.0, float(sample_seconds))
-        self.limit = min(2, self.maximum)
+        self.limit = self.minimum if self.mode == "pause" else self.maximum
         self._pressure_streak = 0
         self._low_since: float | None = None
         self._pause_until: float | None = None
 
     def pause_heavy(self, seconds: float, *, now: float) -> None:
         self._pause_until = float(now) + max(0.0, float(seconds))
+        self.limit = self.minimum
 
     def observe(self, signals: PrioritySignals) -> PriorityDecision:
         now = float(signals.sampled_at)
@@ -73,7 +74,9 @@ class UserPriorityPolicy:
         if high:
             self._low_since = None
             self._pressure_streak += 1
-            if self._pressure_streak >= 2:
+            if self._pressure_streak == 1:
+                self.limit = min(self.limit, min(2, self.maximum))
+            else:
                 self.limit = max(self.minimum, self.limit - 1)
                 self._pressure_streak = 0
             return PriorityDecision(self.limit, "前台或系统压力，降低新重任务配额",

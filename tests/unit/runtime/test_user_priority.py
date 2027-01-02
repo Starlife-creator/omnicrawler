@@ -22,7 +22,8 @@ def test_pause_heavy_is_time_bounded_and_fixed_does_not_reduce():
     policy = UserPriorityPolicy(4)
     policy.pause_heavy(10, now=100.0)
     assert policy.observe(PrioritySignals(False, 0, 0, sampled_at=101.0)).limit == 1
-    assert policy.observe(PrioritySignals(False, 0, 0, sampled_at=111.0)).limit == 2
+    assert policy.observe(PrioritySignals(False, 0, 0, sampled_at=111.0)).limit == 1
+    assert policy.observe(PrioritySignals(False, 0, 0, sampled_at=126.0)).limit == 2
     fixed = UserPriorityPolicy(4, mode='fixed')
     assert fixed.observe(PrioritySignals(True, 99, 99, sampled_at=1.0)).limit == 4
 
