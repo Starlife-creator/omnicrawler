@@ -832,7 +832,8 @@ def _standard_archive_notice(data: bytes, selector: str, source: str) -> dict[st
                  "version": _BASE + "/VersionID", "idweb": _REF + "/IDWEB",
                  "published": "/ann/GESTION/INDEXATION/DATE_PUBLICATION"}
     result: dict[str, Any] = {"procedure": procedure, "revision": revision, "idweb": web, "published": published,
-                              "locations": locations, "lots": lots, "contrasts": contrasts, "claims": []}
+                              "locations": locations, "lots": lots, "contrasts": contrasts, "claims": [],
+                              "standard_archive": True}
     extension = _one(notice, _X + "UBLExtensions", _X + "UBLExtension", _X + "ExtensionContent",
                      _EXT + "EformsExtension")
     if _children(extension, _AC + "Changes") or _children(ref, "ANNONCE_ANTERIEUR"):

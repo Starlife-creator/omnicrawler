@@ -94,8 +94,15 @@ def _issues(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
     cumulative = "daily_all_context" in after
     if cumulative != ("daily_all_context" in before):
         return [{"reason": "dila_identity_mismatch"}]
-    web_link = (before.get("idweb") in after["wrapper_history"] if cumulative
-                else after.get("parent_idweb") == before.get("idweb"))
+    if cumulative:
+        web_link = before.get("idweb") in after["wrapper_history"]
+    elif after.get("standard_archive") and after.get("wrapper_history"):
+        # Real cumulative BOAMP corrections keep ChangedNoticeIdentifier on the
+        # original revision while listing every previous IDWEB in order. The parent
+        # revision check below still must name the exact before revision.
+        web_link = before.get("idweb") in after["wrapper_history"]
+    else:
+        web_link = after.get("parent_idweb") == before.get("idweb")
     ted_parent = ("idweb" in after and isinstance(after.get("parent"), str)
                   and re.fullmatch(r"[0-9]{6}-[0-9]{4}", after["parent"]) is not None)
     ted_revision_parent = (after.get("source_format") == before.get("source_format") == "ted_eforms"

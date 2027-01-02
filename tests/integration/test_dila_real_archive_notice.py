@@ -53,9 +53,10 @@ def _changes(parent: str | None, *, change_blocks: list[tuple[str, str, str]] | 
 
 
 def _xml(notice_id: str, version: str, web: str, published: str, lots: list[str], *,
-         parent: str | None = None, parent_web: str | None = None, changes: str = '',
-         sdk: str = 'eforms-sdk-1.13') -> str:
-    previous = f'<ANNONCE_ANTERIEUR><IDWEB>{parent_web}</IDWEB></ANNONCE_ANTERIEUR>' if parent_web else ''
+         parent: str | None = None, parent_web: str | None = None, parent_webs: list[str] | None = None,
+         changes: str = '', sdk: str = 'eforms-sdk-1.13') -> str:
+    webs = parent_webs if parent_webs is not None else ([parent_web] if parent_web else [])
+    previous = ''.join(f'<ANNONCE_ANTERIEUR><IDWEB>{w}</IDWEB></ANNONCE_ANTERIEUR>' for w in webs)
     return ('<o:ann xmlns:o="http://boamp.journal-officiel.gouv.fr/XML/3.2.5" ' +
             'xmlns:b="urn:boamp:names:specification:ubl:schema:xsd:CommonBasicComponents-2" ' +
             'xmlns:a="urn:boamp:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" ' +
@@ -137,3 +138,28 @@ def test_real_archive_shape_requires_matching_archive_url():
         pass
     else:
         raise AssertionError('mismatched archive URL accepted')
+
+
+def test_real_archive_shape_multi_previous_cumulative_correction(tmp_path):
+    original = _xml(_ID1, '01', '25-000040', '2025-01-01', [_lot('LOT-0001', 'Nettoyage', '2025-01-10', '1')])
+    parent = _ID1 + '-01'
+    corrected = _xml(_ID2, '02', '25-000043', '2025-01-03', [_lot('LOT-0001', 'Nettoyage', '2025-01-15', '1')],
+                     parent=parent, parent_webs=['25-000040', '25-000041', '25-000042'],
+                     changes=_changes(parent))
+    report = review_tenders(_write_job(tmp_path, [('a.xml', '2025-01-01', original), ('b.xml', '2025-01-03', corrected)]))
+    assert report['status'] == 'ready_for_review' and report['issues'] == []
+    assert report['affected_lots'] == ['LOT-0001']
+    assert report['notices'][1]['wrapper_history'] == ['25-000040', '25-000041', '25-000042']
+
+
+def test_real_archive_shape_intermediate_version_cannot_skip_parent_revision(tmp_path):
+    intermediate = _xml('33333333-3333-4333-8333-333333333333', '01', '25-000051', '2025-01-02',
+                        [_lot('LOT-0001', 'Nettoyage', '2025-01-12', '1')],
+                        parent=_ID1 + '-01', parent_web='25-000050', changes=_changes(_ID1 + '-01'))
+    corrected = _xml(_ID2, '02', '25-000052', '2025-01-03', [_lot('LOT-0001', 'Nettoyage', '2025-01-15', '1')],
+                     parent=_ID1 + '-01', parent_webs=['25-000050', '25-000051'],
+                     changes=_changes(_ID1 + '-01'))
+    report = review_tenders(_write_job(tmp_path, [('a.xml', '2025-01-02', intermediate), ('b.xml', '2025-01-03', corrected)]))
+    assert report['status'] == 'needs_review'
+    assert {'reason': 'predecessor_mismatch', 'notice_index': 1} in [
+        {k: v for k, v in row.items() if k in {'reason', 'notice_index'}} for row in report['issues']]

@@ -77,7 +77,11 @@ def _fit(rows: list[dict[str, Any]], field: str) -> set[str] | None:
 
 def _bind_dila(required: set[str], before: dict[str, Any], after: dict[str, Any], lot: str) -> dict[str, Any]:
     # The lookup has already checked all claims, technical identifiers, offsets and lot coverage.
-    passed = _checks((before["revision"], before["idweb"]), (after["parent"], after["parent_idweb"]),
+    parent_idweb = after["parent_idweb"]
+    if (after.get("standard_archive") and after.get("parent") == before["revision"]
+            and before["idweb"] in after.get("wrapper_history", ())):
+        parent_idweb = before["idweb"]
+    passed = _checks((before["revision"], before["idweb"]), (after["parent"], parent_idweb),
                      bool(after["claims"]), before["lots"][lot]["wall_deadline"] != after["lots"][lot]["wall_deadline"],
                      before["published"], after["published"])
     if not required <= passed:
