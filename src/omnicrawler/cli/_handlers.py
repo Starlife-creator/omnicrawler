@@ -515,6 +515,9 @@ def _run_templates(args: argparse.Namespace) -> None:
         parameter_file=getattr(args, 'parameters', ''), run_id=getattr(args, 'run_id', ''),
         expected=getattr(args, 'expected', ''),
         example_rows=examples[0] if examples else '', holdout_rows=held[0] if held else '',
+        request=getattr(args, 'request', ''), draft_out=getattr(args, 'draft_out', ''),
+        name=getattr(args, 'name', ''), workspace=getattr(args, 'workspace', ''),
+        candidate=getattr(args, 'candidate', ''),
     )
     if isinstance(result, dict) and result.get("ok") is False:
         _json(result)

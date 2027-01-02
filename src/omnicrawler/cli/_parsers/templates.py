@@ -63,6 +63,17 @@ def configure(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     template_recommend.add_argument("--holdout-rows", action="append", metavar="FILE",
                                     help="与 --example-rows 同用：另给不同标识的完整真值、来源 URL 和本地 HTML/JSON 页面")
     template_recommend.add_argument("--limit", type=int, default=5, help="最多返回几条推荐（默认 5）")
+    template_recommend.add_argument(
+        "--request", default="", metavar="TEXT",
+        help="与 --example-rows 合用：三行样例入口自己的需求文本；独立编译，不复制已有网址草稿",
+    )
+    template_recommend.add_argument(
+        "--draft-out", dest="draft_out", default="", metavar="FILE",
+        help="与 --example-rows 合用：用候选模板与样例列生成可编辑 YAML 草稿（不手填缺失字段）",
+    )
+    template_recommend.add_argument("--name", default="", help="草稿的 project.name/task_id（默认取草稿文件名）")
+    template_recommend.add_argument("--workspace", default="", help="草稿的 workspace（默认草稿旁 <名>-work）")
+    template_recommend.add_argument("--candidate", default="", help="候选不唯一时指定使用的模板 id")
 
     inventory = templates_sub.add_parser(
         "catalog-inventory", help="离线重数官方签名模板目录与固定样本声明；不安装、不执行",

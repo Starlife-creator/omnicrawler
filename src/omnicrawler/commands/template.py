@@ -64,10 +64,17 @@ def execute(
     base: str = "", user: str = "", update: str = "",
     config: str = "", acceptance: str = "", parameter_file: str = "", run_id: str = "",
     expected: str = "", example_rows: str = "", holdout_rows: str = "",
+    request: str = "", draft_out: str = "", name: str = "", workspace: str = "", candidate: str = "",
 ) -> Any:
+    if (request or draft_out) and not example_rows:
+        raise ValueError("--request/--draft-out 仅与 --example-rows 合用")
     if example_rows or holdout_rows:
         if action != "recommend" or not example_rows:
             raise ValueError("仅 templates recommend 支持 --example-rows，可另附留出真值")
+        if request or draft_out:
+            from ..services.example_recommendation import draft_from_examples
+            return draft_from_examples(example_rows, request=request, url=url, limit=limit,
+                                       draft_out=draft_out, task_name=name, workspace=workspace, candidate=candidate)
         from ..services.example_recommendation import recommend_examples
 
         return recommend_examples(example_rows, limit=limit, url=url, body_file=body_file, json_file=json_file,

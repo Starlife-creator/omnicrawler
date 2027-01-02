@@ -5,12 +5,16 @@ import hashlib
 import io
 import json
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from omnicrawler.cli import main
+from omnicrawler.services.example_recommendation import draft_from_examples
+from omnicrawler.services.natural_language_task import compile_natural_language
 
 _URL = "https://example.test/collection"
 _METHODS = {"doi": "paper-evidence", "notice_id": "announcement-evidence", "sku": "product-changes"}
@@ -299,3 +303,91 @@ def test_explicit_examples_do_not_silently_use_last_conflicting_input(
 def test_plain_recommend_still_uses_the_last_input() -> None:
     _prepare("sku")
     assert _call("--json-file", "missing-file", "--json-file", "source") == _call("--json-file", "source")
+
+
+def _sample_rows() -> list[dict[str, Any]]:
+    return [
+        {"sku": "S1", "title": "One", "price": "10", "stock": "yes"},
+        {"sku": "S2", "title": "Two", "price": "20", "stock": "no"},
+        {"sku": "S3", "title": "Three", "price": "30", "stock": "yes"},
+    ]
+
+
+def test_draft_from_examples_uses_own_request_and_exposes_template_gaps(tmp_path: Path) -> None:
+    _write("sample-rows.json", _sample_rows())
+    out = tmp_path / "draft.yaml"
+    request = ("抓取 https://example.test/api 的 sku、title、price、stock，按 sku 去重，最多 1 页，"
+               "按 price 从低到高排序，输出 CSV 和 XLSX")
+    report = draft_from_examples("sample-rows.json", request=request, draft_out=str(out),
+                                 task_name="sample-task", workspace=str(tmp_path / "work"))
+    assert report["status"] == "draft" and report["candidate"] == "scenarios/product-changes"
+    assert set(report["fields"]) == {"sku", "title", "price", "stock"}
+    assert report["dedup"] == ["sku"] and report["pages"] == 1
+    assert report["outputs"] == {"jsonl": False, "csv": True, "xlsx": True}
+    pending = {(item["kind"], item["detail"]) for item in report["pending"]}
+    assert ("template_field_missing_from_sample", "availability") in pending
+    assert ("template_field_missing_from_sample", "noise") in pending
+    assert any("--sort" in warning for warning in report["warnings"])
+    data = yaml.safe_load(out.read_text(encoding="utf8"))
+    assert set(data["extract"]["fields"]) == {"sku", "title", "price", "stock"}
+    assert not {"availability", "noise"} & set(data["extract"]["fields"])
+    assert data["extract"]["deduplicate_by"] == ["sku"]
+    assert data["crawl"]["max_pages"] == 1
+    assert data["source"]["seeds"] == ["https://example.test/api"]
+    assert data["task"]["goal_warnings"] == report["warnings"]
+    assert data["project"]["task_id"] == "sample-task" and data["project"]["workspace"] == str(tmp_path / "work")
+
+
+def test_draft_warnings_are_compiled_from_its_own_request_not_a_url_draft(tmp_path: Path) -> None:
+    _write("sample-rows.json", _sample_rows())
+    url_draft = compile_natural_language("抓取 https://example.test/list 的 sku、title、price、stock，输出 CSV")
+    sentinel = replace(url_draft, task=replace(url_draft.task, warnings=("SENTINEL_FILE_URL_WARNING",)))
+    assert "SENTINEL_FILE_URL_WARNING" in sentinel.task.warnings  # the URL draft is a different object
+    request = ("抓取 https://example.test/api 的 sku、title、price、stock，按 sku 去重，最多 1 页，"
+               "按 price 从低到高排序，输出 CSV 和 XLSX")
+    report = draft_from_examples("sample-rows.json", request=request, draft_out=str(tmp_path / "draft.yaml"))
+    text = " ".join(report["warnings"])
+    assert "SENTINEL_FILE_URL_WARNING" not in text and "--sort" in text and "待补" in text
+
+
+def test_draft_pending_reports_missing_requested_fields_and_never_fabricates(tmp_path: Path) -> None:
+    _write("sample-rows.json", _sample_rows())
+    no_request = draft_from_examples("sample-rows.json", draft_out=str(tmp_path / "no-request.yaml"))
+    assert no_request["status"] == "pending"
+    kinds = {item["kind"] for item in no_request["pending"]}
+    assert {"request_missing", "source_url_missing", "template_field_missing_from_sample"} <= kinds
+    data = yaml.safe_load((tmp_path / "no-request.yaml").read_text(encoding="utf8"))
+    assert set(data["extract"]["fields"]) == {"sku", "title", "price", "stock"}
+    assert not {"availability", "noise"} & set(data["extract"]["fields"])
+    assert not data["extract"].get("deduplicate_by") and data["source"]["seeds"] == []
+    small = [{k: v for k, v in row.items() if k != "price"} for row in _sample_rows()]
+    _write("small-rows.json", small)
+    request = "抓取 https://example.test/api 的 sku、title、price、stock，按 sku 去重，输出 CSV"
+    missing = draft_from_examples("small-rows.json", request=request, draft_out=str(tmp_path / "missing.yaml"))
+    kinds = {item["kind"] for item in missing["pending"]}
+    assert "requested_field_missing_from_sample" in kinds
+    detail = {item["detail"] for item in missing["pending"] if item["kind"] == "requested_field_missing_from_sample"}
+    assert detail == {"price"}
+    data = yaml.safe_load((tmp_path / "missing.yaml").read_text(encoding="utf8"))
+    assert "price" not in data["extract"]["fields"]
+    assert {"sku", "title", "stock"} <= set(data["extract"]["fields"])
+    request2 = "抓取 https://example.test/api 的 sku、title、price，按 sku 去重，输出 CSV"
+    extra = draft_from_examples("sample-rows.json", request=request2, draft_out=str(tmp_path / "extra.yaml"))
+    kinds2 = {item["kind"] for item in extra["pending"]}
+    assert "sample_column_not_requested" in kinds2
+    data2 = yaml.safe_load((tmp_path / "extra.yaml").read_text(encoding="utf8"))
+    assert data2["extract"]["fields"]["stock"]["required"] is False
+
+
+def test_cli_recommend_draft_out_writes_yaml_and_reports_pending(tmp_path: Path) -> None:
+    _write("sample-rows.json", _sample_rows())
+    request = ("抓取 https://example.test/api 的 sku、title、price、stock，按 sku 去重，最多 1 页，"
+               "按 price 从低到高排序，输出 CSV 和 XLSX")
+    payload = _call("--example-rows", "sample-rows.json", "--request", request,
+                    "--draft-out", "draft.yaml", "--name", "cli-sample", "--workspace", "cli-work")
+    assert payload["status"] == "draft" and payload["candidate"] == "scenarios/product-changes"
+    assert set(payload["fields"]) == {"sku", "title", "price", "stock"}
+    assert any(item["kind"] == "template_field_missing_from_sample" for item in payload["pending"])
+    data = yaml.safe_load((tmp_path / "draft.yaml").read_text(encoding="utf8"))
+    assert data["project"]["task_id"] == "cli-sample" and data["project"]["workspace"] == "cli-work"
+    assert data["extract"]["deduplicate_by"] == ["sku"]
