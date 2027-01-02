@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-09T17:52:08+00:00",
-  "sequence": 1791080437,
+  "generated_at": "2026-12-31T06:34:35+00:00",
+  "sequence": 1791080440,
   "publisher": "starlife",
   "trust_model": "dual-rail-ed25519",
   "official_publishers": [
@@ -1800,6 +1800,32 @@
   ],
   "templates": [
     {
+      "id": "benchmarks/t7-detail-fair",
+      "name": "T7 详情优先基准方法",
+      "version": "1.0.0",
+      "publisher": "starlife",
+      "category": "benchmarks",
+      "summary": "本地 T7 同题基准使用的市场模板方法：priority 翻页并优先 /books 详情路径。",
+      "description_file": "templates/benchmarks--t7-detail-fair/versions/1.0.0/listing.md",
+      "template_file": "templates/benchmarks--t7-detail-fair/versions/1.0.0/template.yaml",
+      "signature_file": "templates/benchmarks--t7-detail-fair/versions/1.0.0/template.yaml.sig",
+      "signature_algorithm": "ed25519",
+      "compatible_core": ">=0.11.1",
+      "license": "OmniCrawler-MIT",
+      "tags": [
+        "benchmark",
+        "t7"
+      ],
+      "updated_at": "2026-12-25",
+      "creator_signature_file": "templates/benchmarks--t7-detail-fair/versions/1.0.0/creator.sig",
+      "creator_identity_file": "templates/benchmarks--t7-detail-fair/versions/1.0.0/creator.identity",
+      "package_manifest_file": "templates/benchmarks--t7-detail-fair/versions/1.0.0/package.manifest.json",
+      "creator_package_signature_file": "templates/benchmarks--t7-detail-fair/versions/1.0.0/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/benchmarks--t7-detail-fair/versions/1.0.0/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "8724f25bd923ad38da24f2bfaecd4a0f8097b9ebccc666e8da4c09a9aac5121d",
+      "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
+    },
+    {
       "id": "cms/market/discourse-topics",
       "name": "Discourse 公开话题列表",
       "version": "1.1.2",
@@ -1995,13 +2021,13 @@
     {
       "id": "environment/market/openaq-air",
       "name": "OpenAQ 空气质量监测站",
-      "version": "1.1.1",
+      "version": "1.1.2",
       "publisher": "starlife",
       "category": "environment/air",
       "summary": "用 OpenAQ v3 Locations API 获取指定国家的监测站清单",
-      "description_file": "templates/environment--market--openaq-air/versions/1.1.1/listing.md",
-      "template_file": "templates/environment--market--openaq-air/versions/1.1.1/template.yaml",
-      "signature_file": "templates/environment--market--openaq-air/versions/1.1.1/template.yaml.sig",
+      "description_file": "templates/environment--market--openaq-air/versions/1.1.2/listing.md",
+      "template_file": "templates/environment--market--openaq-air/versions/1.1.2/template.yaml",
+      "signature_file": "templates/environment--market--openaq-air/versions/1.1.2/template.yaml.sig",
       "signature_algorithm": "ed25519",
       "compatible_core": ">=1.3.1",
       "license": "OmniCrawler-MIT; API 行为依据该服务官方文档; 内容版权归各自作者与平台",
@@ -2011,13 +2037,13 @@
         "环境",
         "公开数据"
       ],
-      "updated_at": "2026-12-08",
-      "creator_signature_file": "templates/environment--market--openaq-air/versions/1.1.1/creator.sig",
-      "creator_identity_file": "templates/environment--market--openaq-air/versions/1.1.1/creator.identity",
-      "package_manifest_file": "templates/environment--market--openaq-air/versions/1.1.1/package.manifest.json",
-      "creator_package_signature_file": "templates/environment--market--openaq-air/versions/1.1.1/package.manifest.creator.sig",
-      "maintainer_package_signature_file": "templates/environment--market--openaq-air/versions/1.1.1/package.manifest.maintainer.sig",
-      "package_manifest_sha256": "0f1d4e0f968ef767bfc3f08dcbc1ca883efb45e237926e8eadac556b12a7c002",
+      "updated_at": "2026-12-31",
+      "creator_signature_file": "templates/environment--market--openaq-air/versions/1.1.2/creator.sig",
+      "creator_identity_file": "templates/environment--market--openaq-air/versions/1.1.2/creator.identity",
+      "package_manifest_file": "templates/environment--market--openaq-air/versions/1.1.2/package.manifest.json",
+      "creator_package_signature_file": "templates/environment--market--openaq-air/versions/1.1.2/package.manifest.creator.sig",
+      "maintainer_package_signature_file": "templates/environment--market--openaq-air/versions/1.1.2/package.manifest.maintainer.sig",
+      "package_manifest_sha256": "37da843c748cbea135120f7827e6b3fc57c8e87034d3a793fdfb49d09e7ac7bd",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -2844,6 +2870,37 @@
       "creator_package_signature_file": "templates/social--market--xiaohongshu-note/versions/1.0.2/package.manifest.creator.sig",
       "maintainer_package_signature_file": "templates/social--market--xiaohongshu-note/versions/1.0.2/package.manifest.maintainer.sig",
       "package_manifest_sha256": "91b0e448fc542f2f8e6095610b397e3fa6cb8890379796751ade39f29e4376bd",
+      "benchmark_receipt": {
+        "schema": "omnicrawler.benchmark_receipt.v1",
+        "key_id": "market-benchmark-2026",
+        "payload": {
+          "receipt_id": "t7-market-1",
+          "package": {
+            "name": "social/market/xiaohongshu-note",
+            "version": "1.0.2",
+            "sha256": "91b0e448fc542f2f8e6095610b397e3fa6cb8890379796751ade39f29e4376bd"
+          },
+          "platform": "windows-amd64",
+          "provider": "market",
+          "task_family": "t7-local-coverage",
+          "suite": "T7",
+          "execution": "ran",
+          "sample_sha256": "d378a1e17293c2546b01420ad7feacd626e939e8be0487fbaa9648318092b3c4",
+          "raw_receipt_sha256": "3f35a6d1047db20649e2bae2ad7a2ff8bc4ac0bbe25ccfbdac265c42a9669b04",
+          "denominator": 77,
+          "passed": 6,
+          "total": 77,
+          "attempts": 1,
+          "successes": 1,
+          "failures": 0,
+          "requests_budget": 60,
+          "requests_used": 60,
+          "warm_state": "cold",
+          "issued_at": "2020-01-01T00:00:00Z",
+          "valid_until": "2099-01-01T00:00:00Z"
+        },
+        "signature": "BN0TmmFgPx8I9T6hITmo/a97r//Ys9AZ1xOLOqhPJ4VesgTWCG4xXh0IV084K/EKGdCwrkO2qcrU4kwsHJmsBA=="
+      },
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     },
     {
@@ -7900,5 +7957,8 @@
       "creator_signature_file": "components/extract/xmltodict/creator.sig",
       "creator_fingerprint": "4c3014804d85de2568f85e62a3048429"
     }
-  ]
+  ],
+  "benchmark_trusted_keys": {
+    "market-benchmark-2026": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAm118DHErEpp47A/BuzNm9xtzT2JndmCuRr1JNWMlwVY=\n-----END PUBLIC KEY-----"
+  }
 }
