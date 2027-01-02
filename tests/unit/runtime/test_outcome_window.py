@@ -41,10 +41,10 @@ def test_conservative_step_explores_once_then_requires_marginal_gain():
     control.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.2)
     control.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.3)
     control.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.4)
-    for _ in range(8):
+    for _ in range(4):
         control.observe(0.01)
     assert control.current == 2
     control.observe_outcome(8, 0.5, task_kind='page', sampled_at=base + 0.5)
-    for _ in range(8):
+    for _ in range(4):
         control.observe(0.01)
     assert control.current == 3

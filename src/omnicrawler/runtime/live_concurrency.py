@@ -199,7 +199,8 @@ class LiveConcurrency:
             self._healthy_latency = (max(0.0, latency) if self._healthy_latency is None
                                      else self._healthy_latency * 0.8 + max(0.0, latency) * 0.2)
         self._healthy = 0 if failed or rate_limited or resource_pressure else self._healthy + 1
-        if not (failed or rate_limited or resource_pressure or self._healthy >= 8):
+        threshold = 4 if self._outcome_aware else 8
+        if not (failed or rate_limited or resource_pressure or self._healthy >= threshold):
             return self.current
         signals = RuntimeSignals(
             latency_seconds=sum(item[0] for item in self._samples) / max(1, len(self._samples)),

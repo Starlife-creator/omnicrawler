@@ -24,7 +24,7 @@ def test_outcome_plateau_step_down_above_two():
     assert control.current == 3
     for index in range(3):
         control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + 0.2 + index * 0.1)
-    for _ in range(8):
+    for _ in range(4):
         control.observe(0.01)
     assert control.current == 2
     assert any('平台期' in item['reason'] for item in control.audit)
@@ -35,7 +35,7 @@ def test_outcome_plateau_never_drops_below_conservative_two():
     base = time.monotonic()
     control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base)
     control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + 0.1)
-    for _ in range(8):
+    for _ in range(4):
         control.observe(0.01)
     assert control.current == 2
     for index in range(4):
