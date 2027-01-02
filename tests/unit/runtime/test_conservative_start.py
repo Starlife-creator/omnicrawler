@@ -25,3 +25,10 @@ def test_configured_admission_starts_conservative_and_climbs_on_healthy_samples(
 def test_direct_constructor_keeps_existing_max_start():
     from omnicrawler.runtime.live_concurrency import LiveConcurrency
     assert LiveConcurrency(4).current == 4
+
+
+def test_disabled_adaptive_keeps_requested_fixed_tier():
+    config = AppConfig(Path('c.yaml'), Path.cwd(),
+                       {'resources': {'adaptive_concurrency': False}, 'crawl': {}, 'tuning': {}}, Path('ws'))
+    admission = admission_from_tuning(config, 4)
+    assert admission.enabled is False and admission.current == 4

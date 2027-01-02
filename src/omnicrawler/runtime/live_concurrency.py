@@ -418,10 +418,11 @@ def admission_from_tuning(config: Any, maximum: int) -> DomainAdmission:
     tuning = config.section("tuning") if config is not None else {}
     resources = config.section("resources") if config is not None else {}
     crawl = config.section("crawl") if config is not None else {}
+    adaptive_enabled = bool(resources.get("adaptive_concurrency", True))
     return DomainAdmission(
         maximum,
-        enabled=bool(resources.get("adaptive_concurrency", True)),
-        initial=min(2, maximum),
+        enabled=adaptive_enabled,
+        initial=min(2, maximum) if adaptive_enabled else maximum,
         outcome_aware=True,
         user_priority=UserPriorityPolicy(maximum),
         per_domain=int(crawl.get("per_domain_concurrency", 0)),
