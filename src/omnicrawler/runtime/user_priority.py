@@ -84,7 +84,8 @@ class UserPriorityPolicy:
         elif now - self._low_since >= self.recovery_seconds and self.limit < self.maximum:
             self.limit = min(self.maximum, self.limit + 1)
             self._low_since = now
-        confidence = "measured" if signals.cpu_percent is not None or signals.memory_percent is not None else "partial"
+        confidence = ("measured" if signals.cpu_percent is not None and signals.memory_percent is not None
+                      and signals.gpu_percent is not None else "partial")
         return PriorityDecision(self.limit, "低压稳定，逐步恢复", now + self.recovery_seconds,
                                 confidence, "auto")
 
