@@ -17,6 +17,8 @@ def test_configured_admission_starts_conservative_and_climbs_on_healthy_samples(
     for _ in range(8):
         admission.observe(0.01, domain='healthy')
     assert admission.current == 3
+    admission.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.3)
+    admission.observe_outcome(8, 0.5, task_kind='page', sampled_at=base + 0.4)
     for _ in range(8):
         admission.observe(0.01, domain='healthy')
     assert admission.current == 4

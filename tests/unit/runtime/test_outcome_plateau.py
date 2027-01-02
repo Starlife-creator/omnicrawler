@@ -15,10 +15,15 @@ def test_outcome_window_expires_stale_samples_and_requires_marginal_gain():
 
 
 def test_outcome_plateau_step_down_above_two():
-    control = LiveConcurrency(4, initial=3, outcome_aware=True)
+    control = LiveConcurrency(4, initial=2, outcome_aware=True)
     base = time.monotonic()
-    for index in range(4):
-        control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + index * 0.1)
+    control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base)
+    control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + 0.1)
+    for _ in range(8):
+        control.observe(0.01)
+    assert control.current == 3
+    for index in range(3):
+        control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + 0.2 + index * 0.1)
     for _ in range(8):
         control.observe(0.01)
     assert control.current == 2
@@ -26,10 +31,15 @@ def test_outcome_plateau_step_down_above_two():
 
 
 def test_outcome_plateau_never_drops_below_conservative_two():
-    control = LiveConcurrency(4, initial=2, outcome_aware=True)
+    control = LiveConcurrency(4, initial=1, outcome_aware=True)
     base = time.monotonic()
+    control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base)
+    control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + 0.1)
+    for _ in range(8):
+        control.observe(0.01)
+    assert control.current == 2
     for index in range(4):
-        control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + index * 0.1)
+        control.observe_outcome(5, 0.5, task_kind='page', sampled_at=base + 0.2 + index * 0.1)
     for _ in range(8):
         control.observe(0.01)
     assert control.current == 2
