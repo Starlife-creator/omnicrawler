@@ -90,13 +90,17 @@ class LiveConcurrency:
         return result
 
     @staticmethod
-    def _outcome_interval_rates(fresh: list[tuple[int, float, float, int]]) -> dict[int, list[float]]:
-        rates: dict[int, list[float]] = {}
-        for index in range(1, len(fresh)):
-            delta = fresh[index][2] - fresh[index - 1][2]
-            if delta <= 0:
+    def _outcome_tier_rates(fresh: list[tuple[int, float, float, int]]) -> dict[int, float]:
+        grouped: dict[int, list[tuple[int, float, float, int]]] = {}
+        for item in fresh:
+            grouped.setdefault(item[3], []).append(item)
+        rates: dict[int, float] = {}
+        for tier, items in grouped.items():
+            if len(items) < 2:
                 continue
-            rates.setdefault(fresh[index][3], []).append(fresh[index][0] / delta)
+            span = items[-1][2] - items[0][2]
+            if span > 0:
+                rates[tier] = sum(item[0] for item in items) / span
         return rates
 
     @property
@@ -121,16 +125,14 @@ class LiveConcurrency:
             return total_samples >= 2 and total_records > 0
         for bucket in self._outcomes.values():
             fresh = [item for item in bucket if current - item[2] <= 120.0]
-            rates = self._outcome_interval_rates(fresh)
-            current_rates = rates.get(self.current, [])
-            if len(current_rates) < 2:
+            rates = self._outcome_tier_rates(fresh)
+            current_rate = rates.get(self.current)
+            if current_rate is None:
                 continue
-            lower = [rate for tier, values in rates.items() if tier < self.current for rate in values]
-            if not lower:
+            lower_rates = [rate for tier, rate in rates.items() if tier < self.current]
+            if not lower_rates:
                 continue
-            current_mean = sum(current_rates) / len(current_rates)
-            prior = sum(lower) / len(lower)
-            if current_mean >= prior * 1.05 and current_mean > 0:
+            if current_rate >= max(lower_rates) * 1.05 and current_rate > 0:
                 return True
         return False
 
@@ -140,16 +142,16 @@ class LiveConcurrency:
         current = time.monotonic() if now is None else float(now)
         for bucket in self._outcomes.values():
             fresh = [item for item in bucket if current - item[2] <= 120.0]
-            rates = self._outcome_interval_rates(fresh)
-            current_rates = rates.get(self.current, [])
-            if len(current_rates) < 3:
+            current_items = [item for item in fresh if item[3] == self.current]
+            rates = self._outcome_tier_rates(fresh)
+            current_rate = rates.get(self.current)
+            if current_rate is None or len(current_items) < 3:
                 continue
-            lower = [rate for tier, values in rates.items() if tier < self.current for rate in values]
-            if not lower:
+            lower_rates = [rate for tier, rate in rates.items() if tier < self.current]
+            if not lower_rates:
                 continue
-            prior = sum(lower) / len(lower)
-            latest = sum(current_rates[-3:]) / 3
-            if prior > 0 and latest <= prior * 1.02:
+            prior = max(lower_rates)
+            if prior > 0 and current_rate <= prior * 1.02:
                 return True
         return False
 
