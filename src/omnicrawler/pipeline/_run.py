@@ -678,6 +678,12 @@ class _PipelineRun(_PipelineBase):
                     self._handle_result(run_id, result, maximum_depth, feedback=candidates, seen_keys=seen_keys)
                 else:
                     self._handle_result(run_id, result, maximum_depth)
+                accepted_new = result.meta.get("_accepted_new_records")
+                if type(accepted_new) is int:
+                    admission.observe_outcome(
+                        accepted_new, max(0.001, time.monotonic() - consume_started),
+                        task_kind=str(getattr(request, "kind", "unknown") or "unknown"),
+                    )
                 self.metrics.record_stage("result_processing", time.monotonic() - consume_started)
                 frontier_exhausted = False
                 # 已成功处理重定向响应后，把精确最终 URL 记为同一请求的已完成别名。

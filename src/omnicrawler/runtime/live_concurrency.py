@@ -37,6 +37,7 @@ class LiveConcurrency:
         *,
         enabled: bool = True,
         initial: int | None = None,
+        outcome_aware: bool = False,
         history_window: int = LIVE_HISTORY_WINDOW_DEFAULT,
         audit_limit: int = LIVE_AUDIT_LIMIT_DEFAULT,
         adaptive_audit_limit: int = ADAPTIVE_AUDIT_LIMIT_DEFAULT,
@@ -53,6 +54,34 @@ class LiveConcurrency:
         self._healthy = 0
         self._healthy_latency: float | None = None
         self.audit: list[dict[str, Any]] = []
+        self._outcome_aware = outcome_aware
+        self._outcomes: dict[str, deque[tuple[int, float]]] = {}
+
+    def observe_outcome(self, accepted_records: int, elapsed_seconds: float, *,
+                        task_kind: str = "default") -> None:
+        """Record accepted new results per task bucket for effective-output gating."""
+        if not self.enabled or type(accepted_records) is not int or accepted_records < 0:
+            return
+        if not isinstance(elapsed_seconds, (int, float)) or elapsed_seconds <= 0:
+            return
+        bucket = self._outcomes.setdefault(str(task_kind or "default"), deque(maxlen=32))
+        bucket.append((accepted_records, float(elapsed_seconds)))
+
+    def outcome_summary(self) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {}
+        for kind, bucket in self._outcomes.items():
+            records = sum(item[0] for item in bucket)
+            seconds = sum(item[1] for item in bucket)
+            result[kind] = {"samples": len(bucket), "records": records, "seconds": round(seconds, 6),
+                            "records_per_second": round(records / seconds, 6) if seconds else None}
+        return result
+
+    def _outcome_allows_increase(self) -> bool:
+        if not self._outcome_aware:
+            return True
+        records = sum(item[0] for bucket in self._outcomes.values() for item in bucket)
+        samples = sum(len(bucket) for bucket in self._outcomes.values())
+        return samples >= 2 and records > 0
 
     def reset_healthy_streak(self) -> None:
         """Responses from a previous recovery window do not count toward a new step."""
@@ -97,6 +126,8 @@ class LiveConcurrency:
         for adjustment in self._controller.propose({"concurrency": self.current, "ocr": False,
                                                   "healthy_latency_seconds": self._healthy_latency or 0.8}, signals):
             if adjustment.parameter == "concurrency" and adjustment.before != adjustment.after:
+                if adjustment.after > adjustment.before and not self._outcome_allows_increase():
+                    continue
                 self.current = int(adjustment.after)
                 item = asdict(adjustment)
                 if resource_pressure:
@@ -115,6 +146,7 @@ class DomainAdmission:
         *,
         enabled: bool = True,
         initial: int | None = None,
+        outcome_aware: bool = False,
         per_domain: int = 0,
         history_window: int = LIVE_HISTORY_WINDOW_DEFAULT,
         audit_limit: int = LIVE_AUDIT_LIMIT_DEFAULT,
@@ -129,6 +161,7 @@ class DomainAdmission:
             maximum,
             enabled=enabled,
             initial=initial,
+            outcome_aware=outcome_aware,
             history_window=self._history_window,
             audit_limit=self._audit_limit,
             adaptive_audit_limit=self._adaptive_audit_limit,
@@ -246,6 +279,14 @@ class DomainAdmission:
                 self._reset_clearance()
         return self.current
 
+    def observe_outcome(self, accepted_records: int, elapsed_seconds: float, *,
+                        task_kind: str = "default") -> None:
+        """Report validated new delivery records for effective-output gating."""
+        self.global_control.observe_outcome(accepted_records, elapsed_seconds, task_kind=task_kind)
+
+    def outcome_summary(self) -> dict[str, dict[str, Any]]:
+        return self.global_control.outcome_summary()
+
     @property
     def audit(self) -> list[dict[str, Any]]:
         entries = [{**item, "scope": "machine"} for item in self.global_control.audit]
@@ -271,6 +312,7 @@ def admission_from_tuning(config: Any, maximum: int) -> DomainAdmission:
         maximum,
         enabled=bool(resources.get("adaptive_concurrency", True)),
         initial=min(2, maximum),
+        outcome_aware=True,
         per_domain=int(crawl.get("per_domain_concurrency", 0)),
         history_window=int(tuning.get("live_history_window", LIVE_HISTORY_WINDOW_DEFAULT)),
         audit_limit=int(tuning.get("live_audit_limit", LIVE_AUDIT_LIMIT_DEFAULT)),

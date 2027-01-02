@@ -9,6 +9,8 @@ def test_configured_admission_starts_conservative_and_climbs_on_healthy_samples(
                        {'resources': {'adaptive_concurrency': True}, 'crawl': {}, 'tuning': {}}, Path('ws'))
     admission = admission_from_tuning(config, 4)
     assert admission.current == 2
+    for _ in range(2):
+        admission.observe_outcome(3, 0.5, task_kind='page')
     for _ in range(8):
         admission.observe(0.01, domain='healthy')
     assert admission.current == 3
