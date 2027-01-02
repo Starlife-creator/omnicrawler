@@ -1107,6 +1107,8 @@ class _PipelineRun(_PipelineBase):
             adaptive = {
                 "enabled": admission.enabled, "maximum": admission.maximum, "final": admission.current,
                 "adjustments": admission.audit, "machine_pressure": admission.machine_pressure,
+                "outcomes": {"aware": admission.outcome_aware, "ready": admission.outcome_ready,
+                             "buckets": admission.outcome_summary()},
             }
             self.state.save_checkpoint(run_id, "adaptive", "admission", adaptive)
             crawl_status = {"processed": processed, "adaptive": adaptive, "effective_max_pages": limit,

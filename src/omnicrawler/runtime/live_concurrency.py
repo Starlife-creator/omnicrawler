@@ -76,6 +76,14 @@ class LiveConcurrency:
                             "records_per_second": round(records / seconds, 6) if seconds else None}
         return result
 
+    @property
+    def outcome_aware(self) -> bool:
+        return self._outcome_aware
+
+    @property
+    def outcome_ready(self) -> bool:
+        return self._outcome_allows_increase()
+
     def _outcome_allows_increase(self) -> bool:
         if not self._outcome_aware:
             return True
@@ -286,6 +294,14 @@ class DomainAdmission:
 
     def outcome_summary(self) -> dict[str, dict[str, Any]]:
         return self.global_control.outcome_summary()
+
+    @property
+    def outcome_aware(self) -> bool:
+        return self.global_control.outcome_aware
+
+    @property
+    def outcome_ready(self) -> bool:
+        return self.global_control.outcome_ready
 
     @property
     def audit(self) -> list[dict[str, Any]]:

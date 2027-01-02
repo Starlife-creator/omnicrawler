@@ -105,4 +105,6 @@ def test_loopback_pressure_keeps_claims_bounded_without_changing_delivery(tmp_pa
             adaptive = json.loads(row[0])
             assert adaptive["maximum"] == 2 and adaptive["final"] == limit
             assert adaptive["machine_pressure"]["latest"] == name
+            assert adaptive["outcomes"]["aware"] is True
+            assert sum(item["records"] for item in adaptive["outcomes"]["buckets"].values()) > 0
             assert not any(item["after"] > item["before"] for item in adaptive["adjustments"])
