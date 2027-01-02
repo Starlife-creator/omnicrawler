@@ -55,7 +55,7 @@ class LiveConcurrency:
         self._healthy_latency: float | None = None
         self.audit: list[dict[str, Any]] = []
         self._outcome_aware = outcome_aware
-        self._outcomes: dict[str, deque[tuple[int, float]]] = {}
+        self._outcomes: dict[str, deque[tuple[int, float, float]]] = {}
 
     def observe_outcome(self, accepted_records: int, elapsed_seconds: float, *,
                         task_kind: str = "default", sampled_at: float | None = None) -> None:
