@@ -163,3 +163,14 @@ def test_real_archive_shape_intermediate_version_cannot_skip_parent_revision(tmp
     assert report['status'] == 'needs_review'
     assert {'reason': 'predecessor_mismatch', 'notice_index': 1} in [
         {k: v for k, v in row.items() if k in {'reason', 'notice_index'}} for row in report['issues']]
+
+
+def test_real_archive_shape_ted_parent_uses_wrapper_history(tmp_path):
+    original = _xml(_ID1, '01', '25-000060', '2025-01-01', [_lot('LOT-0001', 'Nettoyage', '2025-01-10', '1')])
+    corrected = _xml(_ID2, '02', '25-000063', '2025-01-03', [_lot('LOT-0001', 'Nettoyage', '2025-01-15', '1')],
+                     parent_webs=['25-000060', '25-000061', '25-000062'], changes=_changes('741825-2025'))
+    report = review_tenders(_write_job(tmp_path, [('a.xml', '2025-01-01', original), ('b.xml', '2025-01-03', corrected)]))
+    assert report['status'] == 'ready_for_review' and report['issues'] == []
+    assert report['affected_lots'] == ['LOT-0001']
+    assert report['notices'][1]['parent'] == '741825-2025'
+    assert report['notices'][1]['wrapper_history'] == ['25-000060', '25-000061', '25-000062']

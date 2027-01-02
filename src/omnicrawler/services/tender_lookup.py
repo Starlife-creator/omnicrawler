@@ -133,7 +133,8 @@ def lookup_tenders(index: str, *, original: str, lot: str, index_sha256: str,
 
     # One direct successor only. Never infer a latest version from the order of the rows.
     matches = [doc for doc in by_web.values() if doc.get("parent") == before["revision"]
-               or doc.get("parent_idweb") == original]
+               or doc.get("parent_idweb") == original
+               or (doc.get("standard_archive") and original in doc.get("wrapper_history", ()))]
     if len(matches) > 1:
         return {**report, "reason": "ambiguous_successor"}
     if matches:

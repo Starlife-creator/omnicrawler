@@ -352,7 +352,14 @@ def _prepare(path: Path) -> tuple[dict[str, Any], bytes, dict[str, str]]:
         if i == 0:
             parent = None
         else:
-            parent = (by_idweb.get(notice.get("parent_idweb")) or notice.get("parent"))
+            parent = by_idweb.get(notice.get("parent_idweb"))
+            if parent is None:
+                for history_web in notice.get("wrapper_history", ()):
+                    if history_web in by_idweb:
+                        parent = by_idweb[history_web]
+                        break
+            if parent is None:
+                parent = notice.get("parent")
             if parent in by_publication:
                 parent = by_publication[parent]
         revisions.append(_revision(notice, parent))

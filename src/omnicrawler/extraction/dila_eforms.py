@@ -873,17 +873,18 @@ def _standard_archive_notice(data: bytes, selector: str, source: str) -> dict[st
 def parse_dila_notice(
     data: bytes, selector: str, source: str, *, allow_cumulative_day: bool = False,
 ) -> dict[str, Any]:
+    if source.startswith(_REAL_ARCHIVE_PREFIX):
+        # Use one consistent reader for real archived snapshots. Otherwise an
+        # original accepted by the strict legacy profile and its correction read
+        # by the standard profile would expose different identity fields.
+        try:
+            return _standard_archive_notice(data, selector, source)
+        except ValueError:
+            pass
     try:
         return _parse_dila_notice_strict(data, selector, source, allow_cumulative_day=allow_cumulative_day)
     except DilaFormatGateError:
         raise
-    except ValueError as strict_error:
-        if not source.startswith(_REAL_ARCHIVE_PREFIX):
-            raise
-        try:
-            return _standard_archive_notice(data, selector, source)
-        except ValueError:
-            raise strict_error from None
 
 
 def _cumulative_claim(
