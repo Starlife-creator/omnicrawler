@@ -45,9 +45,9 @@ from ..pipeline_ops.record_batch_delivery import batch_input_manifest
 from ..pipeline_ops.run_limits import STREAM_SOURCE_KINDS, page_limit, stream_event_capacity, stream_limits
 from ..plugins.plugin_runtime import prepare_request, transform_record
 from ..runtime.live_concurrency import MACHINE_SAMPLE_SECONDS, admission_from_tuning, local_resource_pressure
-from ..runtime.user_priority import local_user_priority_signals
 from ..runtime.resource_profiles import effective_concurrency
 from ..runtime.resources import ResourceLimitError
+from ..runtime.user_priority import local_user_priority_signals
 from ..security.paths import require_workspace_path
 from ..security.policy import is_private_target
 from ..services.progress import ProgressTracker, StageSpec, TaskProgressEvent

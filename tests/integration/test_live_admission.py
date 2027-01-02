@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from omnicrawler.services.quality_benchmark import TASKS, run_task
 from omnicrawler.runtime.user_priority import PrioritySignals
+from omnicrawler.services.quality_benchmark import TASKS, run_task
 
 
 @pytest.mark.parametrize("engine", ["urllib", "httpx_async"])
