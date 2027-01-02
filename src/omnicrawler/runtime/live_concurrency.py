@@ -47,6 +47,7 @@ class LiveConcurrency:
         self.maximum = max(1, maximum)
         self.current = (self.maximum if initial is None
                         else max(1, min(self.maximum, int(initial))))
+        self._upward_cap = self.maximum
         self.enabled = enabled
         self._audit_limit = max(1, int(audit_limit))
         self._controller = AdaptiveController(
@@ -192,7 +193,9 @@ class LiveConcurrency:
         if not self.enabled or self.current >= self.maximum:
             return self.current
         before = self.current
-        after = min(self.maximum, before + 1)
+        after = min(self.maximum, self._upward_cap, before + 1)
+        if after <= before:
+            return self.current
         self.current = after
         item = {"parameter": "concurrency", "before": before, "after": after,
                 "reason": reason, "lower_bound": 1, "upper_bound": self.maximum}
@@ -228,6 +231,9 @@ class LiveConcurrency:
                                                   "healthy_latency_seconds": self._healthy_latency or 0.8}, signals):
             if adjustment.parameter == "concurrency" and adjustment.before != adjustment.after:
                 if adjustment.after > adjustment.before:
+                    target = min(int(adjustment.after), self._upward_cap)
+                    if target <= self.current:
+                        continue
                     if self._outcome_plateau():
                         if self.current > 2:
                             self.step_down("有效产出进入平台期，回退较省资源档")
@@ -235,8 +241,11 @@ class LiveConcurrency:
                         return self.current
                     if not self._outcome_allows_increase():
                         continue
-                self.current = int(adjustment.after)
+                else:
+                    target = int(adjustment.after)
+                self.current = target
                 item = asdict(adjustment)
+                item["after"] = target
                 if resource_pressure:
                     item["reason"] = "本机 CPU 或内存压力，降低新请求认领量"
                 self.audit = (self.audit + [item])[-self._audit_limit:]
@@ -346,6 +355,7 @@ class DomainAdmission:
         decision = self._user_priority.observe(signals)
         self._last_priority = decision
         cap = max(1, min(self.maximum, int(decision.limit)))
+        self.set_upward_cap(cap)
         while self.current > cap:
             self.global_control.step_down(decision.reason)
         if (decision.mode == "auto" and decision.limit > self.current
@@ -356,6 +366,12 @@ class DomainAdmission:
     @property
     def user_priority(self) -> dict[str, Any] | None:
         return self._last_priority.to_dict() if self._last_priority is not None else None
+
+    def set_upward_cap(self, cap: int | None) -> None:
+        """Bound upward steps until the next priority decision; downward safety is untouched."""
+        self.global_control._upward_cap = (self.maximum if cap is None else
+                                           max(1, min(self.maximum, int(cap))))
+
     @property
     def maximum(self) -> int:
         return self.global_control.maximum
