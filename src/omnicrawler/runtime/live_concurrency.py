@@ -56,6 +56,18 @@ class LiveConcurrency:
         """Responses from a previous recovery window do not count toward a new step."""
         self._healthy = 0
 
+    def step_down(self, reason: str) -> int:
+        """Apply one explainable, audited concurrency reduction."""
+        if not self.enabled or self.current <= 1:
+            return self.current
+        before = self.current
+        after = max(1, before - 1)
+        self.current = after
+        item = {"parameter": "concurrency", "before": before, "after": after,
+                "reason": reason, "lower_bound": 1, "upper_bound": self.maximum}
+        self.audit = (self.audit + [item])[-self._audit_limit:]
+        return self.current
+
     def observe(self, latency: float, *, failed: bool = False, rate_limited: bool = False,
                 resource_pressure: bool = False) -> int:
         if not self.enabled:
@@ -150,7 +162,16 @@ class DomainAdmission:
         if pressure is None:
             self._machine_latest = "unknown"
             self._machine_unknown += 1
-            if self._machine_hold:
+            # Missing telemetry is not an idle machine. Fall back to a
+            # conservative ceiling (never above the static profile) instead
+            # of silently keeping an exploratory high-concurrency tier.
+            conservative = min(2, self.maximum)
+            if self.current > conservative:
+                self._reset_clearance()
+                while self.current > conservative:
+                    self.global_control.step_down("机器遥测不可用，回退保守档")
+                self._machine_hold = True
+            elif self._machine_hold:
                 self._reset_clearance()
             return self.current
         if pressure:
