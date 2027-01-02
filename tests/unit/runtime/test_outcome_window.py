@@ -27,3 +27,22 @@ def test_outcome_aware_disabled_on_direct_constructor_preserves_legacy_climb():
     for _ in range(8):
         control.observe(0.01)
     assert control.current == 3
+
+
+def test_conservative_step_explores_once_then_requires_marginal_gain():
+    control = LiveConcurrency(5, initial=2, outcome_aware=True)
+    base = time.monotonic()
+    control.observe_outcome(4, 0.5, task_kind='page', sampled_at=base)
+    control.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.1)
+    for _ in range(8):
+        control.observe(0.01)
+    assert control.current == 3
+    control.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.2)
+    control.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.3)
+    for _ in range(8):
+        control.observe(0.01)
+    assert control.current == 2
+    control.observe_outcome(8, 0.5, task_kind='page', sampled_at=base + 0.4)
+    for _ in range(8):
+        control.observe(0.01)
+    assert control.current == 3

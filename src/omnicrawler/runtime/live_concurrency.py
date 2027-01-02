@@ -99,6 +99,14 @@ class LiveConcurrency:
         if not self._outcome_aware:
             return True
         current = time.monotonic() if now is None else float(now)
+        if self.current <= 2:
+            total_samples = 0
+            total_records = 0
+            for bucket in self._outcomes.values():
+                fresh = [item for item in bucket if current - item[2] <= 120.0]
+                total_samples += len(fresh)
+                total_records += sum(item[0] for item in fresh)
+            return total_samples >= 2 and total_records > 0
         for bucket in self._outcomes.values():
             fresh = [item for item in bucket if current - item[2] <= 120.0]
             if len(fresh) < 2:
@@ -113,7 +121,7 @@ class LiveConcurrency:
         return False
 
     def _outcome_plateau(self, *, now: float | None = None) -> bool:
-        if not self._outcome_aware or self.current <= 2:
+        if not self._outcome_aware:
             return False
         current = time.monotonic() if now is None else float(now)
         for bucket in self._outcomes.values():
@@ -183,8 +191,9 @@ class LiveConcurrency:
                                                   "healthy_latency_seconds": self._healthy_latency or 0.8}, signals):
             if adjustment.parameter == "concurrency" and adjustment.before != adjustment.after:
                 if adjustment.after > adjustment.before:
-                    if self.current > 2 and self._outcome_plateau():
-                        self.step_down("有效产出进入平台期，回退较省资源档")
+                    if self._outcome_plateau():
+                        if self.current > 2:
+                            self.step_down("有效产出进入平台期，回退较省资源档")
                         self._healthy = 0
                         return self.current
                     if not self._outcome_allows_increase():
