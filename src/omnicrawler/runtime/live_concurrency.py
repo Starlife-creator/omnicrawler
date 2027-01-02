@@ -12,6 +12,7 @@ from .adaptive_execution import (
     AdaptiveController,
     RuntimeSignals,
 )
+from .user_priority import PriorityDecision, PrioritySignals, UserPriorityPolicy
 
 #: ``tuning.live_*`` 的默认值（与 ``config_defaults`` 一致）。
 #:
@@ -195,6 +196,7 @@ class DomainAdmission:
         enabled: bool = True,
         initial: int | None = None,
         outcome_aware: bool = False,
+        user_priority: UserPriorityPolicy | None = None,
         per_domain: int = 0,
         history_window: int = LIVE_HISTORY_WINDOW_DEFAULT,
         audit_limit: int = LIVE_AUDIT_LIMIT_DEFAULT,
@@ -222,6 +224,8 @@ class DomainAdmission:
         self._machine_latest = "unmeasured" if enabled else "disabled"
         self._last_clear: float | None = None
         self._clear_streak = 0
+        self._user_priority = user_priority
+        self._last_priority: PriorityDecision | None = None
 
     @property
     def machine_pressure(self) -> dict[str, Any]:
@@ -278,6 +282,19 @@ class DomainAdmission:
             self._clear_streak = min(2, self._clear_streak + 1)
         return self.current
 
+    def observe_user_priority(self, signals: PrioritySignals) -> PriorityDecision | None:
+        if self._user_priority is None:
+            return None
+        decision = self._user_priority.observe(signals)
+        self._last_priority = decision
+        cap = max(1, min(self.maximum, int(decision.limit)))
+        while self.current > cap:
+            self.global_control.step_down(decision.reason)
+        return decision
+
+    @property
+    def user_priority(self) -> dict[str, Any] | None:
+        return self._last_priority.to_dict() if self._last_priority is not None else None
     @property
     def maximum(self) -> int:
         return self.global_control.maximum
@@ -369,6 +386,7 @@ def admission_from_tuning(config: Any, maximum: int) -> DomainAdmission:
         enabled=bool(resources.get("adaptive_concurrency", True)),
         initial=min(2, maximum),
         outcome_aware=True,
+        user_priority=UserPriorityPolicy(maximum),
         per_domain=int(crawl.get("per_domain_concurrency", 0)),
         history_window=int(tuning.get("live_history_window", LIVE_HISTORY_WINDOW_DEFAULT)),
         audit_limit=int(tuning.get("live_audit_limit", LIVE_AUDIT_LIMIT_DEFAULT)),
