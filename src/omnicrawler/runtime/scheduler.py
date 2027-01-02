@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -44,6 +45,16 @@ CREATE TABLE IF NOT EXISTS schedules (
     conditions_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, next_run_at, lease_until);
+CREATE TABLE IF NOT EXISTS schedule_outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    schedule_id TEXT NOT NULL,
+    intent_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    next_check_at REAL,
+    deadline_at REAL,
+    created_at REAL NOT NULL,
+    UNIQUE(schedule_id, intent_id, state)
+);
 """
 
 
@@ -256,7 +267,7 @@ class ScheduleStore:
 
     def _finish_status(
         self, schedule_id: str, status: str, *, error: str, now: float | None = None,
-        lease_token: str | None,
+        lease_token: str | None, intent: dict[str, Any] | None = None,
     ) -> bool:
         now = time.time() if now is None else now
         with self._lock, self.conn:
@@ -268,7 +279,63 @@ class ScheduleStore:
                 """,
                 (now, status, error[:4000], now, schedule_id, lease_token, lease_token),
             )
-            return cursor.rowcount == 1
+            if cursor.rowcount != 1:
+                return False
+            if intent is not None:
+                self._apply_intent_locked(schedule_id, intent, now)
+            return True
+
+    def _apply_intent_locked(self, schedule_id: str, directive: dict[str, Any], now: float) -> None:
+        allowed = {"waiting", "superseded", "withdrawn", "matched",
+                   "expired_no_timely_evidence", "no_future_slot"}
+        rows = directive.get("intents") if isinstance(directive, dict) else None
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("schedule intent directive requires intents")
+        deadline_at = None
+        raw_deadline = directive.get("deadline_at")
+        if raw_deadline is not None:
+            parsed = datetime.fromisoformat(str(raw_deadline))
+            if parsed.tzinfo is None:
+                raise ValueError("schedule intent deadline requires timezone")
+            deadline_at = parsed.timestamp()
+        latest = None
+        latest_next = None
+        for item in rows:
+            if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                    or not item["id"] or item.get("state") not in allowed):
+                raise ValueError("invalid schedule intent")
+            next_at = item.get("next_check_at")
+            next_epoch = None
+            if next_at is not None:
+                parsed_next = datetime.fromisoformat(str(next_at))
+                if parsed_next.tzinfo is None:
+                    raise ValueError("schedule intent next check requires timezone")
+                next_epoch = parsed_next.timestamp()
+            if item["state"] == "waiting":
+                if next_epoch is None or (deadline_at is not None and next_epoch > deadline_at + 1e-6):
+                    raise ValueError("schedule intent needs an in-deadline next check")
+            self.conn.execute(
+                "INSERT OR IGNORE INTO schedule_outbox(schedule_id,intent_id,state,next_check_at,deadline_at,created_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (schedule_id, item["id"], item["state"], next_epoch, deadline_at, now),
+            )
+            latest = item
+            latest_next = next_epoch
+        if latest is None:
+            raise ValueError("missing schedule intent")
+        if latest["state"] == "waiting":
+            if latest_next is None:
+                raise ValueError("waiting schedule intent needs next check")
+            self.conn.execute(
+                "UPDATE schedules SET enabled=1, next_run_at=?, last_status='agenda_waiting', last_error='' "
+                "WHERE schedule_id=?",
+                (latest_next, schedule_id),
+            )
+        else:
+            self.conn.execute(
+                "UPDATE schedules SET enabled=0, last_status=?, last_error=? WHERE schedule_id=?",
+                ("agenda_" + latest["state"], latest["state"], schedule_id),
+            )
 
     def _release_unstarted(
         self, schedule_id: str, token: str | None, status: str, reason: str, *, retry_at: float | None,
@@ -366,7 +433,14 @@ class ScheduleStore:
                 return lost
             return {"schedule_id": schedule_id, "ok": False, "status": "failed", "error": str(exc)}
         status, error = _executor_outcome(value)
-        if not self._finish_status(schedule_id, status, error=error, lease_token=token):
+        directive = value.get("schedule_intent") if isinstance(value, dict) else None
+        try:
+            finished = self._finish_status(schedule_id, status, error=error, lease_token=token,
+                                           intent=directive)
+        except (TypeError, ValueError) as exc:
+            return {"schedule_id": schedule_id, "ok": False, "status": "failed",
+                    "error": f"invalid schedule intent: {exc}"}
+        if not finished:
             return lost
         result = {"schedule_id": schedule_id, "ok": status in SUCCESS_RUN_STATES, "status": status, "result": value}
         if error:

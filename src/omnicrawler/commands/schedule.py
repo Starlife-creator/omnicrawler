@@ -48,10 +48,28 @@ def execute(
                 # B09-003：run-due 的 config_path 来自本地调度库，消费前强制校验
                 # 存在且位于 CWD 内（与 queue 本地降级模式对齐，防越界加载）。
                 from ..pipeline import Pipeline  # 惰性：见文件头说明
+                from ..services.agenda_preview import preview_agenda
 
                 config_path = require_config_path(path, require_inside_cwd=True)
                 task_config = load_config(config_path)
                 with Pipeline(task_config) as pipeline:
-                    return pipeline.run()
+                    result = pipeline.run()
+                    recent = [row["run_id"] for row in pipeline.state.rows(
+                        "SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 8")]
+                if (isinstance(result, dict) and len(recent) >= 2 and result.get("run_id") == recent[0]
+                        and "agenda_watch" in task_config.section("task")):
+                    try:
+                        preview = preview_agenda(task_config, recent[-1], result["run_id"])
+                    except (ValueError, OSError, KeyError, TypeError, AttributeError, LookupError, OverflowError):
+                        preview = {}
+                    intents = preview.get("intents") if isinstance(preview, dict) else None
+                    if (isinstance(preview, dict) and preview.get("status") == "agenda_preview"
+                            and isinstance(intents, list) and intents):
+                        result = {**result, "schedule_intent": {
+                            "intents": [{"id": item.get("id"), "state": item.get("state"),
+                                         "next_check_at": item.get("next_check_at")} for item in intents],
+                            "deadline_at": preview.get("latest_at"),
+                        }}
+                return result
             return {"results": schedules.run_due(runner, limit=limit)}
     raise ValueError(f"未知调度操作: {action}")
