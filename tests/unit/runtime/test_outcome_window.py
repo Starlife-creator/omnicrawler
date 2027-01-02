@@ -1,19 +1,22 @@
+import time
+
 from omnicrawler.runtime.live_concurrency import LiveConcurrency
 
 
 def test_outcome_window_requires_valid_records_and_buckets_by_task_kind():
     control = LiveConcurrency(4, initial=2, outcome_aware=True)
+    base = time.monotonic()
     for _ in range(8):
         control.observe(0.01)
     assert control.current == 2
-    control.observe_outcome(0, 0.5, task_kind='page')
-    control.observe_outcome(0, 0.5, task_kind='page')
+    control.observe_outcome(0, 0.5, task_kind='page', sampled_at=base)
+    control.observe_outcome(0, 0.5, task_kind='page', sampled_at=base + 0.1)
     for _ in range(8):
         control.observe(0.01)
     assert control.current == 2
-    control.observe_outcome(4, 0.5, task_kind='page')
-    summary = control.outcome_summary()
-    assert summary['page'] == {'samples': 3, 'records': 4, 'seconds': 1.5, 'records_per_second': 2.666667}
+    control.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.2)
+    summary = control.outcome_summary(now=base + 0.2)
+    assert summary['page'] == {'samples': 3, 'expired': 0, 'records': 4, 'seconds': 1.5, 'records_per_second': 2.666667}
     for _ in range(8):
         control.observe(0.01)
     assert control.current == 3

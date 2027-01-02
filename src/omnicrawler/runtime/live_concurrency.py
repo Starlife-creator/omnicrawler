@@ -58,21 +58,31 @@ class LiveConcurrency:
         self._outcomes: dict[str, deque[tuple[int, float]]] = {}
 
     def observe_outcome(self, accepted_records: int, elapsed_seconds: float, *,
-                        task_kind: str = "default") -> None:
+                        task_kind: str = "default", sampled_at: float | None = None) -> None:
         """Record accepted new results per task bucket for effective-output gating."""
         if not self.enabled or type(accepted_records) is not int or accepted_records < 0:
             return
         if not isinstance(elapsed_seconds, (int, float)) or elapsed_seconds <= 0:
             return
+        now = time.monotonic() if sampled_at is None else float(sampled_at)
         bucket = self._outcomes.setdefault(str(task_kind or "default"), deque(maxlen=32))
-        bucket.append((accepted_records, float(elapsed_seconds)))
+        bucket.append((accepted_records, float(elapsed_seconds), now))
+        self._prune_outcomes(bucket, now)
 
-    def outcome_summary(self) -> dict[str, dict[str, Any]]:
+    @staticmethod
+    def _prune_outcomes(bucket: deque[tuple[int, float, float]], now: float) -> None:
+        while bucket and now - bucket[0][2] > 120.0:
+            bucket.popleft()
+
+    def outcome_summary(self, *, now: float | None = None) -> dict[str, dict[str, Any]]:
         result: dict[str, dict[str, Any]] = {}
+        current = time.monotonic() if now is None else float(now)
         for kind, bucket in self._outcomes.items():
-            records = sum(item[0] for item in bucket)
-            seconds = sum(item[1] for item in bucket)
-            result[kind] = {"samples": len(bucket), "records": records, "seconds": round(seconds, 6),
+            fresh = [item for item in bucket if current - item[2] <= 120.0]
+            records = sum(item[0] for item in fresh)
+            seconds = sum(item[1] for item in fresh)
+            result[kind] = {"samples": len(fresh), "expired": len(bucket) - len(fresh),
+                            "records": records, "seconds": round(seconds, 6),
                             "records_per_second": round(records / seconds, 6) if seconds else None}
         return result
 
@@ -84,12 +94,37 @@ class LiveConcurrency:
     def outcome_ready(self) -> bool:
         return self._outcome_allows_increase()
 
-    def _outcome_allows_increase(self) -> bool:
+    def _outcome_allows_increase(self, *, now: float | None = None) -> bool:
         if not self._outcome_aware:
             return True
-        records = sum(item[0] for bucket in self._outcomes.values() for item in bucket)
-        samples = sum(len(bucket) for bucket in self._outcomes.values())
-        return samples >= 2 and records > 0
+        current = time.monotonic() if now is None else float(now)
+        for bucket in self._outcomes.values():
+            fresh = [item for item in bucket if current - item[2] <= 120.0]
+            if len(fresh) < 2:
+                continue
+            rates = [records / seconds for records, seconds, _stamp in fresh]
+            prior = sum(rates[:-1]) / len(rates[:-1])
+            latest = rates[-1]
+            if prior == 0 and latest > 0:
+                return True
+            if prior > 0 and latest >= prior * 1.05:
+                return True
+        return False
+
+    def _outcome_plateau(self, *, now: float | None = None) -> bool:
+        if not self._outcome_aware or self.current <= 2:
+            return False
+        current = time.monotonic() if now is None else float(now)
+        for bucket in self._outcomes.values():
+            fresh = [item for item in bucket if current - item[2] <= 120.0]
+            if len(fresh) < 4:
+                continue
+            rates = [records / seconds for records, seconds, _stamp in fresh]
+            prior = sum(rates[-4:-2]) / 2
+            latest = sum(rates[-2:]) / 2
+            if prior > 0 and latest <= prior * 1.02:
+                return True
+        return False
 
     def reset_healthy_streak(self) -> None:
         """Responses from a previous recovery window do not count toward a new step."""
@@ -134,8 +169,13 @@ class LiveConcurrency:
         for adjustment in self._controller.propose({"concurrency": self.current, "ocr": False,
                                                   "healthy_latency_seconds": self._healthy_latency or 0.8}, signals):
             if adjustment.parameter == "concurrency" and adjustment.before != adjustment.after:
-                if adjustment.after > adjustment.before and not self._outcome_allows_increase():
-                    continue
+                if adjustment.after > adjustment.before:
+                    if self.current > 2 and self._outcome_plateau():
+                        self.step_down("有效产出进入平台期，回退较省资源档")
+                        self._healthy = 0
+                        return self.current
+                    if not self._outcome_allows_increase():
+                        continue
                 self.current = int(adjustment.after)
                 item = asdict(adjustment)
                 if resource_pressure:
