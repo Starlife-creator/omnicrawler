@@ -121,3 +121,12 @@ def test_loopback_pressure_keeps_claims_bounded_without_changing_delivery(tmp_pa
             assert adaptive["outcomes"]["aware"] is True
             assert sum(item["records"] for item in adaptive["outcomes"]["buckets"].values()) > 0
             assert not any(item["after"] > item["before"] for item in adaptive["adjustments"])
+            scheduling = adaptive["scheduling"]
+            assert scheduling["samples"] >= 2
+            assert scheduling["max_pending_tasks"] >= 1
+            assert scheduling["max_pending_bytes"] > 0
+            assert scheduling["pending_metadata_bytes"] >= 0
+            assert scheduling["max_pending_bytes"] >= scheduling["pending_bytes"]
+            assert scheduling["max_task_seconds"] > 0
+            assert scheduling["max_no_progress_seconds"] >= 0
+            assert "backpressure_events" in scheduling and "overlap_ready_bytes_peak" in scheduling

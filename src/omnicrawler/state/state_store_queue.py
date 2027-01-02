@@ -14,11 +14,12 @@ import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ..core.errors import SessionExpiredError
 from ..core.models import CrawlRequest
-from ..core.utils import canonicalize_url, json_text, redact_headers, utcnow
+from ..core.utils import canonicalize_url, json_text, parse_iso_utc, redact_headers, utcnow
 from .browser_selection import BROWSER_SELECTION_KEY, require_selection
 from .claim_index import ROLE_SQL, claim_batch, prepare_heads, temporary_ties
 
@@ -494,6 +495,45 @@ class QueueMixin:
                 "SELECT COUNT(*) AS n FROM frontier WHERE status='pending'"
             ).fetchone()
             return int(row["n"])
+
+    def queue_metrics(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """Bounded snapshot of pending request storage and oldest wait.
+
+        Bytes are the stored request columns (URL, redacted headers, body and
+        metadata) for pending rows. They are a storage estimate, not process RSS,
+        and never include record bodies or user content outside the frontier.
+        """
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*) AS n, "
+                "COALESCE(SUM(COALESCE(length(CAST(url AS BLOB)), 0) "
+                "+ COALESCE(length(CAST(headers_json AS BLOB)), 0) "
+                "+ COALESCE(length(CAST(meta_json AS BLOB)), 0)), 0) AS metadata_bytes, "
+                "COALESCE(SUM(COALESCE(length(CAST(body AS BLOB)), 0)), 0) AS body_bytes, "
+                "MIN(created_at) AS oldest_created_at "
+                "FROM frontier WHERE status='pending'"
+            ).fetchone()
+            in_progress = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM frontier WHERE status='in_progress'"
+            ).fetchone()
+        current = now or datetime.now(UTC)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=UTC)
+        oldest_created_at = row["oldest_created_at"]
+        oldest_at = parse_iso_utc(oldest_created_at) if oldest_created_at else None
+        if oldest_at is not None and oldest_at.tzinfo is None:
+            oldest_at = oldest_at.replace(tzinfo=UTC)
+        oldest_seconds = max(0.0, (current - oldest_at).total_seconds()) if oldest_at is not None else None
+        metadata_bytes = int(row["metadata_bytes"] or 0)
+        body_bytes = int(row["body_bytes"] or 0)
+        return {
+            "pending_tasks": int(row["n"] or 0),
+            "in_progress_tasks": int(in_progress["n"] or 0),
+            "pending_metadata_bytes": metadata_bytes,
+            "pending_body_bytes": body_bytes,
+            "pending_bytes": metadata_bytes + body_bytes,
+            "oldest_pending_seconds": round(oldest_seconds, 6) if oldest_seconds is not None else None,
+        }
 
     def pending_role_counts(self) -> dict[str, int]:
         """Pending frontier rows grouped by the submission role vocabulary."""

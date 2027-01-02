@@ -581,6 +581,43 @@ class _PipelineRun(_PipelineBase):
         self._overlap_backpressure_seconds = 0.0
         self._overlap_backpressure_events = 0
         backpressure_started: float | None = None
+        scheduling_stats: dict[str, Any] = {
+            "samples": 0, "pending_tasks": 0, "pending_bytes": 0,
+            "pending_metadata_bytes": 0, "pending_body_bytes": 0, "in_progress_tasks": 0,
+            "ready_tasks": 0, "ready_bytes": 0, "inflight_tasks": 0, "oldest_pending_seconds": None,
+            "max_pending_tasks": 0, "max_pending_bytes": 0, "max_ready_tasks": 0, "max_ready_bytes": 0,
+            "max_inflight_tasks": 0, "max_oldest_pending_seconds": 0.0, "max_task_seconds": 0.0,
+            "max_no_progress_seconds": 0.0, "_last_sample_monotonic": None,
+            "_last_progress_monotonic": started_monotonic,
+        }
+        inflight_started: dict[Future[FetchResult], float] = {}
+
+        def sample_queue(now_mono: float, *, force: bool = False) -> None:
+            previous = scheduling_stats["_last_sample_monotonic"]
+            if not force and previous is not None and now_mono - previous < 0.25:
+                return
+            scheduling_stats["_last_sample_monotonic"] = now_mono
+            snapshot = self.state.queue_metrics()
+            scheduling_stats["samples"] += 1
+            for key in ("pending_tasks", "pending_bytes", "pending_metadata_bytes",
+                        "pending_body_bytes", "in_progress_tasks", "oldest_pending_seconds"):
+                scheduling_stats[key] = snapshot[key]
+            scheduling_stats["ready_tasks"] = len(ready)
+            scheduling_stats["ready_bytes"] = ready_bytes
+            scheduling_stats["inflight_tasks"] = len(inflight)
+            scheduling_stats["max_pending_tasks"] = max(scheduling_stats["max_pending_tasks"], snapshot["pending_tasks"])
+            scheduling_stats["max_pending_bytes"] = max(scheduling_stats["max_pending_bytes"], snapshot["pending_bytes"])
+            scheduling_stats["max_ready_tasks"] = max(scheduling_stats["max_ready_tasks"], len(ready))
+            scheduling_stats["max_ready_bytes"] = max(scheduling_stats["max_ready_bytes"], ready_bytes)
+            scheduling_stats["max_inflight_tasks"] = max(scheduling_stats["max_inflight_tasks"], len(inflight))
+            oldest = snapshot["oldest_pending_seconds"]
+            if oldest is not None:
+                scheduling_stats["max_oldest_pending_seconds"] = max(
+                    scheduling_stats["max_oldest_pending_seconds"], oldest)
+            scheduling_stats["max_no_progress_seconds"] = max(
+                scheduling_stats["max_no_progress_seconds"],
+                now_mono - scheduling_stats["_last_progress_monotonic"],
+            )
 
         def pending_result_bytes(future: Future[FetchResult]) -> int:
             try:
@@ -662,6 +699,10 @@ class _PipelineRun(_PipelineBase):
                 request = request_hint
             if request is None:
                 return
+            started = inflight_started.pop(future, None)
+            if started is not None:
+                scheduling_stats["max_task_seconds"] = max(
+                    scheduling_stats["max_task_seconds"], time.monotonic() - started)
             if not slot_released:
                 release_domain_slot(request)
             publishing = False
@@ -729,6 +770,12 @@ class _PipelineRun(_PipelineBase):
                         hints[key] = result.final_url, url
                 processed += 1
                 extract_processed += 1
+                progress_now = time.monotonic()
+                scheduling_stats["max_no_progress_seconds"] = max(
+                    scheduling_stats["max_no_progress_seconds"],
+                    progress_now - scheduling_stats["_last_progress_monotonic"],
+                )
+                scheduling_stats["_last_progress_monotonic"] = progress_now
                 LOGGER.info("[%s/%s] %s %s", processed, limit, result.status, result.final_url)
                 tracker.set_item_progress(processed, limit)
                 if tracker._current_stage != "extract":
@@ -1026,12 +1073,15 @@ class _PipelineRun(_PipelineBase):
                             raise AliasRejectedError("builtin.copy_missing_alias refused an unselected request")
                         # A worker may change request metadata before submit returns.
                         role = submission_role(request)
-                        inflight[executor.submit(self._fetch_checked, run_id, request)] = request
+                        future = executor.submit(self._fetch_checked, run_id, request)
+                        inflight[future] = request
+                        inflight_started[future] = time.monotonic()
                         scope = _resolve_scope(request.url)
                         domain_active[scope] = domain_active.get(scope, 0) + 1
                         attempted += 1
                         by_role[role] += 1
 
+                sample_queue(time.monotonic())
                 if overlap_mode:
                     if ready:
                         future, request = ready.popleft()
@@ -1106,17 +1156,26 @@ class _PipelineRun(_PipelineBase):
                 # API may account for every row missing from this snapshot.
                 status = "partial_success"
 
+            sample_queue(time.monotonic(), force=True)
+            scheduling_stats["overlap_ready_tasks_peak"] = self._overlap_ready_peak
+            scheduling_stats["overlap_ready_bytes_peak"] = self._overlap_ready_bytes_peak
+            scheduling_stats["backpressure_events"] = self._overlap_backpressure_events
+            scheduling_stats["backpressure_seconds"] = round(self._overlap_backpressure_seconds, 6)
+            scheduling_stats.pop("_last_sample_monotonic", None)
+            scheduling_stats.pop("_last_progress_monotonic", None)
             adaptive = {
                 "enabled": admission.enabled, "maximum": admission.maximum, "final": admission.current,
                 "adjustments": admission.audit, "machine_pressure": admission.machine_pressure,
                 "outcomes": {"aware": admission.outcome_aware, "ready": admission.outcome_ready,
                              "buckets": admission.outcome_summary()},
                 "user_priority": admission.user_priority,
+                "scheduling": scheduling_stats,
             }
             self.state.save_checkpoint(run_id, "adaptive", "admission", adaptive)
             crawl_status = {"processed": processed, "adaptive": adaptive, "effective_max_pages": limit,
                             "submission_budget": {"maximum": max_requests, "submitted": attempted,
                                                   "by_role": dict(by_role), "interrupted": interrupted},
+                            "scheduling": scheduling_stats,
                             "page_limit_reached": processed >= limit and status in {"succeeded", "partial_success"},
                             **self.state.stats(run_id)}
             if browser_limited:
