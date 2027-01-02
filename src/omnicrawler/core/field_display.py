@@ -8,7 +8,11 @@ from typing import Any, Literal
 
 def descriptor_display_value(descriptor: dict[str, Any]) -> Any:
     """Keep an explicitly normalized value, including null and other falsey values."""
-    return descriptor.get("normalized_value", descriptor.get("value", ""))
+    if "normalized_value" in descriptor:
+        return descriptor["normalized_value"]
+    if "normalized" in descriptor:
+        return descriptor["normalized"]
+    return descriptor.get("value", "")
 
 
 def scalar_tooltip_kind(value: Any) -> Literal["null", "boolean", "integer", "number", "empty-text"] | None:

@@ -91,17 +91,43 @@ def _build_review_item(record: dict[str, Any]) -> ReviewItem:
     source_url = str(record.get("source_url", record.get("url", "")))
 
     fields: list[ReviewField] = []
-    field_values = record.get("field_values", record.get("fields", {}))
+    raw_data = record.get("data")
+    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+    field_values = record.get("field_values", record.get("fields"))
+    if not field_values and data:
+        field_values = data.get("field_values") or data.get("fields") or {}
+    raw_pages = data.get("field_pages")
+    raw_regions = data.get("field_regions")
+    field_pages: dict[str, Any] = raw_pages if isinstance(raw_pages, dict) else {}
+    field_regions: dict[str, Any] = raw_regions if isinstance(raw_regions, dict) else {}
+
+    def _page(name: str, descriptor: dict[str, Any]) -> Any:
+        page = descriptor.get("page_no", descriptor.get("page"))
+        if page is None:
+            page = field_pages.get(name)
+        if page is None:
+            region = field_regions.get(name)
+            page = region.get("page_no") if isinstance(region, dict) else None
+        return page
+
+    def _field_evidence(descriptor: dict[str, Any]) -> str:
+        text = str(descriptor.get("evidence", ""))
+        if "raw" in descriptor:
+            raw_text = f"原始值: {descriptor['raw']}"
+            text = f"{text}；{raw_text}" if text else raw_text
+        return text[:300]
+
     if isinstance(field_values, list):
         for fv in field_values:
             if isinstance(fv, dict):
+                name = str(fv.get("field_name", fv.get("name", "?")))
                 fields.append(ReviewField(
-                    name=str(fv.get("field_name", fv.get("name", "?"))),
+                    name=name,
                     value=descriptor_display_value(fv),
                     origin=fv.get("extraction_method", fv.get("origin", "raw")),  # type: ignore[arg-type]
-                    evidence=str(fv.get("evidence", ""))[:300],
+                    evidence=_field_evidence(fv),
                     confidence=_field_confidence(fv.get("confidence")),
-                    page=fv.get("page_no", fv.get("page")),
+                    page=_page(name, fv),
                 ))
     elif isinstance(field_values, dict):
         for name, fv in field_values.items():
@@ -110,9 +136,9 @@ def _build_review_item(record: dict[str, Any]) -> ReviewItem:
                     name=name,
                     value=descriptor_display_value(fv),
                     origin=fv.get("extraction_method", fv.get("origin", "raw")),  # type: ignore[arg-type]
-                    evidence=str(fv.get("evidence", ""))[:300],
+                    evidence=_field_evidence(fv),
                     confidence=_field_confidence(fv.get("confidence")),
-                    page=fv.get("page_no", fv.get("page")),
+                    page=_page(name, fv),
                 ))
 
     if not fields and isinstance(record.get("data"), dict):
