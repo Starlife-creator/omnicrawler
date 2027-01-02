@@ -59,6 +59,10 @@ def test_loopback_pressure_keeps_claims_bounded_without_changing_delivery(tmp_pa
     original_wait = HostRateLimiter.wait
     lock = threading.Lock()
     delay = 0.01
+    active = 0
+    peak = 0
+    requests: list[str] = []
+    waits: list[float] = []
 
     def configure(*args, **kwargs):
         config = original(*args, **kwargs)
@@ -88,9 +92,10 @@ def test_loopback_pressure_keeps_claims_bounded_without_changing_delivery(tmp_pa
     monkeypatch.setattr(bench._Site, "do_GET", measured_get)
     monkeypatch.setattr(HostRateLimiter, "wait", measured_wait)
     for name, signal, limit in (("normal", False, 2), ("pressure", True, 1), ("unknown", None, 2)):
-        active = peak = 0
-        requests = []
-        waits = []
+        active = 0
+        peak = 0
+        requests.clear()
+        waits.clear()
         monkeypatch.setattr(_run, "local_resource_pressure", lambda _limit, value=signal: value)
         root = tmp_path / name
         score = run_task(task, workdir=root)
