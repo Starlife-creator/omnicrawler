@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from calendar import monthrange
 from collections import Counter
 from datetime import date
 from typing import Any
@@ -45,12 +46,21 @@ def _identity(row: _Row) -> str | None:
         return None
 
 
-def _published(row: _Row) -> str:
+def _date_range(row: _Row) -> tuple[date, date]:
     parts = row["published"]["date-parts"]
     if (not isinstance(parts, list) or len(parts) != 1 or not isinstance(parts[0], list)
-            or len(parts[0]) != 3 or not all(type(n) is int for n in parts[0])):
+            or not 1 <= len(parts[0]) <= 3 or not all(type(n) is int for n in parts[0])):
         raise ValueError
-    return date(*parts[0]).isoformat()
+    values = parts[0]
+    if len(values) == 1:
+        return date(values[0], 1, 1), date(values[0], 12, 31)
+    if len(values) == 2:
+        return date(values[0], values[1], 1), date(values[0], values[1], monthrange(values[0], values[1])[1])
+    return date(values[0], values[1], values[2]), date(values[0], values[1], values[2])
+
+
+def _published(row: _Row) -> str:
+    return _date_range(row)[0].isoformat()
 
 
 def _serials(row: _Row) -> set[str]:
@@ -79,7 +89,8 @@ def _assess(row: _Row, index: dict[str, list[tuple[_Row, _Row]]], seen: Counter[
     if key in teaching:
         return unknown("teaching_overlap")
     try:
-        after = _published(row)
+        after_range = _date_range(row)
+        after = after_range[0].isoformat()
     except _Errors:
         return unknown("update_date_unverified")
     links = row.get("update-to")
@@ -113,15 +124,19 @@ def _assess(row: _Row, index: dict[str, list[tuple[_Row, _Row]]], seen: Counter[
         return unknown("duplicate_original")
     original, pointer = index[parent][0]
     try:
-        before = _published(original)
+        before_range = _date_range(original)
+        before = before_range[0].isoformat()
     except _Errors:
         return unknown("original_date_unverified")
     try:
         same_serial = bool(_serials(row) & _serials(original))
     except _Errors:
         return unknown("invalid_serial")
+    # Partial dates: only a strictly-later earliest update date proves "later".
     passed = _checks((_doi(original["DOI"]),), (parent,), kind in {"correction", "erratum"},
                      same_serial, before, after)
+    if after_range[0] <= before_range[1]:
+        passed.discard("later")
     failed = required - passed
     if failed - {"correction"}:
         return {**unknown("date_or_scope_unverified"), "failed": sorted(failed), "original": pointer}

@@ -66,7 +66,7 @@ def test_crossref_pages_preserve_locations_and_concordant_links(tmp_path, capsys
     assert negative["update"]["page"] == 2 and negative["reason"] == "not_correction"
 
 
-@pytest.mark.parametrize("mode", ["same_day", "partial", "boolean", "bad_day", "bad_issn", "different_journal",
+@pytest.mark.parametrize("mode", ["same_day", "boolean", "bad_day", "bad_issn", "different_journal",
                                   "self", "missing", "unknown_kind", "no_publisher", "mixed_type", "mixed_doi",
                                   "bad_link", "source_overlap", "invalid_doi"])
 def test_uncertain_rows_do_not_poison_valid_neighbours(tmp_path, capsys, mode):
@@ -149,3 +149,25 @@ def test_journal_match_uses_valid_overlap_not_position(tmp_path, capsys):
     result = _run(tmp_path, capsys, [_page([row])], [parent])
     assert result["reviews"][0]["event"] == "erratum"
     assert result["counts"]["candidate"] == 1
+
+def test_real_publisher_doi_with_parentheses_is_one_identifier(tmp_path, capsys):
+    parent = _work("S0140-6736(20)31180-6", 2023)
+    update = _change("S0140-6736(20)31324-6")
+    update["update-to"][0]["DOI"] = parent["DOI"]
+    report = _run(tmp_path, capsys, [_page([update])], [parent])
+    assert report["status"] == "review"
+    assert report["reviews"][0]["status"] == "candidate"
+    assert report["reviews"][0]["event"] == "correction"
+
+
+def test_partial_month_dates_are_compared_conservatively(tmp_path, capsys):
+    parent = _work(1, 2024)
+    parent["published"] = {"date-parts": [[2024, 2]]}
+    row = _change()
+    row["published"] = {"date-parts": [[2024, 3]]}
+    report = _run(tmp_path, capsys, [_page([row])], [parent])
+    assert report["reviews"][0]["status"] == "candidate"
+    row["published"] = {"date-parts": [[2024, 2]]}
+    ambiguous = _run(tmp_path, capsys, [_page([row])], [parent])
+    assert ambiguous["reviews"][0]["status"] == "unknown"
+    assert ambiguous["reviews"][0]["reason"] == "date_or_scope_unverified"
