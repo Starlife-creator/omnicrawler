@@ -264,3 +264,142 @@ def test_product_sampler_records_three_distinct_page_pairs(tmp_path: Path) -> No
     samples = store.samples(rows[0]["group_key"])
     assert len(samples) == 3 and len({row["sample_key"] for row in samples}) == 3
 
+
+def test_paired_group_mixed_page_decisions_conservatively_requires_browser(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    http_records = [{"record_type": "item", "data": {"id": 1}}]
+    browser_records = [{"record_type": "item", "data": {"id": 1, "price": "10"}}]
+    pages = _requests(4)
+    for page in pages[:2]:
+        record_paired_observation(config, page, http_records, browser_records, now=1_000.0, ttl_seconds=600)
+    last = record_paired_observation(config, pages[2], http_records, http_records, now=1_000.0, ttl_seconds=600)
+    assert last["samples"] == 3 and last["decision"] == "browser_required"
+    assert set(last["evidence"]["page_decisions"].values()) == {"http_equivalent", "browser_required"}
+    # Never reuse the HTTP-equivalent page to downgrade a mixed group.
+    assert route_decision_for_request(config, pages[3], now=1_001.0) == "browser_required"
+
+
+def test_paired_observation_keeps_hash_routes_as_distinct_pages(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    http_records = [{"record_type": "item", "data": {"id": 1}}]
+    browser_records = [{"record_type": "item", "data": {"id": 1, "price": "10"}}]
+    result = None
+    for index in range(1, 4):
+        result = record_paired_observation(
+            config, CrawlRequest(f"https://example.test/app#/item/{index}"),
+            http_records, browser_records, now=1_000.0, ttl_seconds=600,
+        )
+    assert result is not None and result["samples"] == 3 and result["decision"] == "browser_required"
+
+
+def _sampler_pipeline(config, fetch, *, extra=None):
+    from omnicrawler.pipeline._route_sampling import sample_route_evidence  # noqa: F401
+
+    class _Processor:
+        def process(self, result):
+            return SimpleNamespace(records=[{"record_type": "item", "data": {"id": 1}}])
+
+    values = dict(
+        config=config, metrics=RunMetrics(),
+        scope=SimpleNamespace(allowed=lambda *_args: (True, "")),
+        robots=SimpleNamespace(allowed=lambda *_args: True),
+        registry=SimpleNamespace(processors={"html": object()}),
+        _processor=lambda _name: _Processor(),
+        _transformers=[],
+        source=SimpleNamespace(discover=lambda _result: []),
+        _thread_fetcher=lambda _name: SimpleNamespace(fetch=fetch),
+    )
+    values.update(extra or {})
+    return SimpleNamespace(**values)
+
+
+def test_product_sampler_covers_distinct_url_shapes_and_page_key_work_is_linear(tmp_path: Path, monkeypatch) -> None:
+    import omnicrawler.pipeline._route_sampling as sampling
+    from omnicrawler.core.models import FetchResult
+    from omnicrawler.pipeline._route_sampling import sample_route_evidence
+
+    config = _config(tmp_path)
+    requests = [CrawlRequest(f"https://example.test/detail/{i}") for i in range(1, 801)]
+    requests.append(CrawlRequest("https://example.test/list"))
+    fetched_urls: list[str] = []
+
+    def fetch(request):
+        fetched_urls.append(request.url)
+        return FetchResult(request, request.url, 200, {"content-type": "text/html; charset=utf-8"},
+                           b"<html>record</html>", 0.01)
+
+    calls = {"n": 0}
+    original = sampling._page_key
+
+    def counting(request):
+        calls["n"] += 1
+        return original(request)
+
+    monkeypatch.setattr(sampling, "_page_key", counting)
+    sample_route_evidence(_sampler_pipeline(config, fetch), requests, "run-1")
+    # The late /list shape is represented even though 800 detail pages come first.
+    assert "https://example.test/list" in fetched_urls
+    assert len([url for url in fetched_urls if "/detail/" in url]) == 4
+    # 800 same-group requests used to trigger ~320400 page-key computations (O(n^2)).
+    assert calls["n"] < 5 * len(requests)
+
+
+def test_product_sampler_uses_auth_provider_and_robots_crawl_delay(tmp_path: Path) -> None:
+    from omnicrawler.core.models import FetchResult
+    from omnicrawler.pipeline._route_sampling import sample_route_evidence
+
+    config = _config(tmp_path)
+    seen: list[tuple[str, dict]] = []
+
+    def fetch(request):
+        seen.append((request.url, dict(request.headers or {})))
+        return FetchResult(request, request.url, 200, {"content-type": "text/html; charset=utf-8"},
+                           b"<html>record</html>", 0.01)
+
+    def auth(request):
+        return CrawlRequest(
+            url=request.url, method=request.method, headers={**request.headers, "Authorization": "Bearer probe"},
+            body=request.body, kind=request.kind, render=request.render, priority=request.priority,
+            depth=request.depth, parent_url=request.parent_url, meta=dict(request.meta),
+        )
+
+    class _Limiter:
+        def __init__(self):
+            self.delays: list[tuple[str, float]] = []
+
+        def set_host_delay(self, url: str, delay: float) -> None:
+            self.delays.append((url, delay))
+
+    limiter = _Limiter()
+    pipeline = _sampler_pipeline(config, fetch, extra={
+        "_auth_provider": auth, "limiter": limiter,
+        "robots": SimpleNamespace(allowed=lambda *_args: True, crawl_delay_for=lambda _url: 2.0),
+    })
+    sample_route_evidence(pipeline, _requests(3), "run-1")
+    # Both the HTTP and browser sampling arms carry the formal task's auth identity.
+    assert len(seen) == 6 and all(headers.get("Authorization") == "Bearer probe" for _, headers in seen)
+    # Same site restriction as formal fetch: robots Crawl-delay reaches the limiter.
+    assert len(limiter.delays) == 6 and all(delay == 2.0 for _, delay in limiter.delays)
+
+
+def test_product_sampler_reports_physical_egress_requests(tmp_path: Path) -> None:
+    from omnicrawler.core.models import FetchResult
+    from omnicrawler.pipeline._route_sampling import sample_route_evidence
+
+    config = _config(tmp_path)
+    state = {"requests": 0, "bytes": 0}
+
+    def fetch(request):
+        # One logical FetchResult but two physical requests/bytes (e.g. a retry).
+        state["requests"] += 2
+        state["bytes"] += 7
+        return FetchResult(request, request.url, 200, {"content-type": "text/html; charset=utf-8"},
+                           b"<html>record</html>", 0.01)
+
+    pipeline = _sampler_pipeline(config, fetch, extra={
+        "egress": SimpleNamespace(snapshot=lambda: SimpleNamespace(requests=state["requests"], response_bytes=state["bytes"])),
+    })
+    reports = sample_route_evidence(pipeline, _requests(3), "run-1")
+    assert sum(report["physical_requests"] for report in reports) == 12
+    assert sum(report["response_bytes"] for report in reports) == 42
+

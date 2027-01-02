@@ -254,7 +254,7 @@ def compare_route_outputs(
 def _observation_sample_key(request: CrawlRequest) -> str:
     """Stable page identity; repeated observations of one page are one sample."""
     return hashlib.sha256(_canonical({
-        "method": request.method.upper(), "url": request.url.split("#", 1)[0], "kind": request.kind,
+        "method": request.method.upper(), "url": request.url, "kind": request.kind,
     }).encode("utf-8")).hexdigest()
 
 
@@ -271,7 +271,8 @@ def record_paired_observation(
     matching paired outcomes. ``samples`` is retained for signature
     compatibility but deliberately ignored: a caller cannot promote one page by
     passing a number, and repeating one page cannot add independent samples.
-    Any conflicting page invalidates the group immediately.
+    A page whose HTTP and browser outputs disagree invalidates the group.
+    Mixed page decisions keep the safe group choice: browser_required.
     """
     if ttl_seconds <= 0:
         raise ValueError("路线证据有效期必须为正")
@@ -290,16 +291,21 @@ def record_paired_observation(
     decisions = {row["decision"] for row in window if row["decision"] is not None}
     common = {"key": info["key"], "samples": len(window), "minimum_samples": threshold,
               "sample_key": sample_key}
-    if decision is None or any(row["decision"] is None for row in window) or len(decisions) > 1:
+    if decision is None or any(row["decision"] is None for row in window):
         store.invalidate(info["key"], "paired_output_mismatch")
         # Start calibration from scratch after an invalidating observation.
         store.clear_samples(info["key"])
         return {**comparison, **common, "decision": None, "reason": "paired_output_mismatch"}
     if len(window) < threshold:
         return {**comparison, **common, "decision": None, "reason": "insufficient_samples"}
+    # A group may contain both HTTP-equivalent and browser-required pages (for
+    # example a dynamic parent with static detail pages).  Never reuse HTTP
+    # evidence for the mixed group: the safe group decision is browser_required.
+    group_decision = "browser_required" if len(decisions) > 1 else next(iter(decisions), decision)
     evidence = {**comparison, "samples": len(window), "minimum_samples": threshold,
                 "sample_keys": sorted(str(row["sample_key"]) for row in window),
+                "page_decisions": {str(row["sample_key"]): row["decision"] for row in window},
                 **(details or {})}
-    store.record(info["key"], decision, evidence, moment, moment + ttl_seconds)
-    return {"decision": decision, "key": info["key"], "parts": info["parts"], "evidence": evidence,
+    store.record(info["key"], group_decision, evidence, moment, moment + ttl_seconds)
+    return {"decision": group_decision, "key": info["key"], "parts": info["parts"], "evidence": evidence,
             "samples": len(window), "minimum_samples": threshold}
