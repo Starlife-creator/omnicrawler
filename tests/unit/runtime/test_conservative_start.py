@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 from omnicrawler.core.config import AppConfig
@@ -9,8 +10,10 @@ def test_configured_admission_starts_conservative_and_climbs_on_healthy_samples(
                        {'resources': {'adaptive_concurrency': True}, 'crawl': {}, 'tuning': {}}, Path('ws'))
     admission = admission_from_tuning(config, 4)
     assert admission.current == 2
-    admission.observe_outcome(2, 0.5, task_kind='page')
-    admission.observe_outcome(4, 0.5, task_kind='page')
+    base = time.monotonic()
+    admission.observe_outcome(2, 0.5, task_kind='page', sampled_at=base)
+    admission.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.1)
+    admission.observe_outcome(6, 0.5, task_kind='page', sampled_at=base + 0.2)
     for _ in range(8):
         admission.observe(0.01, domain='healthy')
     assert admission.current == 3

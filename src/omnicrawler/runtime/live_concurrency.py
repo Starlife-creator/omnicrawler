@@ -82,10 +82,22 @@ class LiveConcurrency:
             fresh = [item for item in bucket if current - item[2] <= 120.0]
             records = sum(item[0] for item in fresh)
             seconds = sum(item[1] for item in fresh)
+            span = max(0.0, fresh[-1][2] - fresh[0][2]) if len(fresh) >= 2 else 0.0
             result[kind] = {"samples": len(fresh), "expired": len(bucket) - len(fresh),
                             "records": records, "seconds": round(seconds, 6),
-                            "records_per_second": round(records / seconds, 6) if seconds else None}
+                            "window_seconds": round(span, 6),
+                            "records_per_second": round(records / span, 6) if span > 0 else None}
         return result
+
+    @staticmethod
+    def _outcome_interval_rates(fresh: list[tuple[int, float, float]]) -> list[float]:
+        rates = []
+        for index in range(1, len(fresh)):
+            delta = fresh[index][2] - fresh[index - 1][2]
+            if delta <= 0:
+                continue
+            rates.append(fresh[index][0] / delta)
+        return rates
 
     @property
     def outcome_aware(self) -> bool:
@@ -109,9 +121,9 @@ class LiveConcurrency:
             return total_samples >= 2 and total_records > 0
         for bucket in self._outcomes.values():
             fresh = [item for item in bucket if current - item[2] <= 120.0]
-            if len(fresh) < 2:
+            rates = self._outcome_interval_rates(fresh)
+            if len(rates) < 2:
                 continue
-            rates = [records / seconds for records, seconds, _stamp in fresh]
             prior = sum(rates[:-1]) / len(rates[:-1])
             latest = rates[-1]
             if prior == 0 and latest > 0:
@@ -126,10 +138,10 @@ class LiveConcurrency:
         current = time.monotonic() if now is None else float(now)
         for bucket in self._outcomes.values():
             fresh = [item for item in bucket if current - item[2] <= 120.0]
-            if len(fresh) < 4:
+            rates = self._outcome_interval_rates(fresh)
+            if len(rates) < 3:
                 continue
-            rates = [records / seconds for records, seconds, _stamp in fresh]
-            prior = sum(rates[-4:-2]) / 2
+            prior = sum(rates[:-2]) / len(rates[:-2])
             latest = sum(rates[-2:]) / 2
             if prior > 0 and latest <= prior * 1.02:
                 return True
