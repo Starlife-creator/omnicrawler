@@ -33,6 +33,11 @@ def _pct(value: Any) -> float | None:
     return None
 
 
+def _high(value: Any) -> bool:
+    percentage = _pct(value)
+    return percentage is not None and percentage >= 90.0
+
+
 class UserPriorityPolicy:
     def __init__(self, maximum: int, *, minimum: int = 1, mode: str = "auto",
                  recovery_seconds: float = 15.0, sample_seconds: float = 1.0) -> None:
@@ -57,9 +62,7 @@ class UserPriorityPolicy:
         if self.mode == "pause" or (self._pause_until is not None and now < self._pause_until):
             until = self._pause_until if self._pause_until is not None else now + self.sample_seconds
             return PriorityDecision(self.minimum, "暂停重负载", until, "measured", "pause")
-        high = _pct(signals.cpu_percent) is not None and _pct(signals.cpu_percent) >= 90
-        high = high or (_pct(signals.memory_percent) is not None and _pct(signals.memory_percent) >= 90)
-        high = high or (_pct(signals.gpu_percent) is not None and _pct(signals.gpu_percent) >= 90)
+        high = _high(signals.cpu_percent) or _high(signals.memory_percent) or _high(signals.gpu_percent)
         if signals.foreground_active is True:
             high = True
         if signals.foreground_active is None:
@@ -102,9 +105,11 @@ def local_user_priority_signals(*, now: float | None = None) -> PrioritySignals:
             from ctypes import wintypes
             class _LastInput(ctypes.Structure):
                 _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
-            info = _LastInput(); info.cbSize = ctypes.sizeof(info)
-            if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
-                tick = int(ctypes.windll.kernel32.GetTickCount64()) & 0xFFFFFFFF
+            info = _LastInput()
+            info.cbSize = ctypes.sizeof(info)
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None and windll.user32.GetLastInputInfo(ctypes.byref(info)):
+                tick = int(windll.kernel32.GetTickCount64()) & 0xFFFFFFFF
                 idle = ((tick - int(info.dwTime)) & 0xFFFFFFFF) / 1000.0
                 active = idle < 2.0
         except (OSError, AttributeError, TypeError, ValueError):
