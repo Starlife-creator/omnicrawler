@@ -29,6 +29,7 @@ LIVE_AUDIT_LIMIT_DEFAULT = 200
 LIVE_DOMAIN_CAPACITY_DEFAULT = 1000
 MACHINE_SAMPLE_SECONDS = 1.0
 _MACHINE_SAMPLE_MAX_AGE = 3 * MACHINE_SAMPLE_SECONDS
+OUTCOME_PLATEAU_COOLDOWN_SECONDS = 30.0
 
 
 class LiveConcurrency:
@@ -57,6 +58,7 @@ class LiveConcurrency:
         self.audit: list[dict[str, Any]] = []
         self._outcome_aware = outcome_aware
         self._outcomes: dict[str, deque[tuple[int, float, float, int]]] = {}
+        self._plateau_until: dict[int, float] = {}
 
     def observe_outcome(self, accepted_records: int, elapsed_seconds: float, *,
                         task_kind: str = "default", sampled_at: float | None = None) -> None:
@@ -96,11 +98,17 @@ class LiveConcurrency:
             grouped.setdefault(item[3], []).append(item)
         rates: dict[int, float] = {}
         for tier, items in grouped.items():
-            if len(items) < 2:
+            # The first concurrency-wide completion wave reflects requests
+            # admitted before this tier. Excluding that warm-up from the
+            # numerator while timing from the first completion prevents the
+            # startup burst from inflating a lower tier and inventing a
+            # plateau at the next tier.
+            if len(items) < tier + 2:
                 continue
             span = items[-1][2] - items[0][2]
-            if span > 0:
-                rates[tier] = sum(item[0] for item in items) / span
+            steady = items[tier:]
+            if span > 0 and steady:
+                rates[tier] = sum(item[0] for item in steady) / span
         return rates
 
     @property
@@ -115,6 +123,12 @@ class LiveConcurrency:
         if not self._outcome_aware:
             return True
         current = time.monotonic() if now is None else float(now)
+        target = min(self.maximum, self.current + 1)
+        blocked_until = self._plateau_until.get(target)
+        if blocked_until is not None:
+            if current < blocked_until:
+                return False
+            self._plateau_until.pop(target, None)
         if self.current <= 2:
             total_samples = 0
             total_records = 0
@@ -122,7 +136,7 @@ class LiveConcurrency:
                 fresh = [item for item in bucket if current - item[2] <= 120.0]
                 total_samples += len(fresh)
                 total_records += sum(item[0] for item in fresh)
-            return total_samples >= 2 and total_records > 0
+            return total_samples >= max(3, self.current + 2) and total_records > 0
         for bucket in self._outcomes.values():
             fresh = [item for item in bucket if current - item[2] <= 120.0]
             rates = self._outcome_tier_rates(fresh)
@@ -152,6 +166,8 @@ class LiveConcurrency:
                 continue
             prior = max(lower_rates)
             if prior > 0 and current_rate <= prior * 1.02:
+                blocked_tier = self.current if self.current > 2 else self.current + 1
+                self._plateau_until[blocked_tier] = current + OUTCOME_PLATEAU_COOLDOWN_SECONDS
                 return True
         return False
 

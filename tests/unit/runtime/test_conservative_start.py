@@ -14,12 +14,13 @@ def test_configured_admission_starts_conservative_and_climbs_on_healthy_samples(
     admission.observe_outcome(2, 0.5, task_kind='page', sampled_at=base)
     admission.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.1)
     admission.observe_outcome(6, 0.5, task_kind='page', sampled_at=base + 0.2)
+    admission.observe_outcome(8, 0.5, task_kind='page', sampled_at=base + 0.3)
     for _ in range(8):
         admission.observe(0.01, domain='healthy')
     assert admission.current == 3
-    admission.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 0.3)
-    admission.observe_outcome(8, 0.5, task_kind='page', sampled_at=base + 0.4)
-    for _ in range(8):
+    for index in range(5):
+        admission.observe_outcome(12, 0.5, task_kind='page', sampled_at=base + 0.4 + index * 0.1)
+    for _ in range(4):
         admission.observe(0.01, domain='healthy')
     assert admission.current == 4
 

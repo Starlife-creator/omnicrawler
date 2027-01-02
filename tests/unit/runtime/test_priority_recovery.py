@@ -13,6 +13,7 @@ def test_priority_recovery_is_gated_by_outcome_and_machine_hold():
     assert admission.current == 1
     admission.observe_outcome(2, 0.5, task_kind='page', sampled_at=base + 2.0)
     admission.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 2.1)
+    admission.observe_outcome(4, 0.5, task_kind='page', sampled_at=base + 2.15)
     admission.observe_user_priority(PrioritySignals(False, 10, 20, sampled_at=base + 2.2))
     admission.observe_user_priority(PrioritySignals(False, 10, 20, sampled_at=base + 17.2))
     assert admission.current == 2
